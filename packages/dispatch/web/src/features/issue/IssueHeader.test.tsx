@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,11 +16,10 @@ import {
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
-import type { Result } from "../../api/paths";
+import { api } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Issue, IssueDetails, Marks, MarkV2, PatchIssueV2Input } from "../../api/types";
+import type { Issue, IssueDetails, Marks, MarkV2 } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
@@ -103,13 +102,7 @@ const closedDetails: IssueDetails = {
   status: "done",
 };
 
-type Patches = Mock<
-  (
-    key: string,
-    input: PatchIssueV2Input,
-    bounds: WriteBounds
-  ) => Promise<Result<"/api/v2/issues/{key}", "patch">>
->;
+type Patches = ReturnType<typeof answerIssuePatches>;
 
 /** The header of the issue the cache holds, drawn again from each answer a write of it merges
  *  there, as `IssuePage` draws it. */

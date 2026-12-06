@@ -15,7 +15,7 @@ import type { WholePage } from "../../web/src/api/whole-list";
 import { SEND_DEADLINE_MS } from "../../web/src/features/writes/keyed-write";
 import { nextFrames } from "../frames";
 import { MESSAGE_REFUSED, refusePosts } from "../sends";
-import { contextOptions, input, origin } from "./live-stack";
+import { contextOptions, input, messagesPath, origin } from "./live-stack";
 
 test.use(contextOptions);
 
@@ -227,7 +227,7 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
-    const path = `/api/v2/agents/${encodeURIComponent(session)}/messages`;
+    const path = messagesPath(session);
     const history = page.waitForResponse((response) => isReadFrom(response, path), {
       timeout: 30_000,
     });
@@ -331,7 +331,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
 
   const session = input("SEND_ROW_CLAUDE");
-  const path = `/api/v2/agents/${encodeURIComponent(session)}/messages`;
+  const path = messagesPath(session);
   const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
   const refusedText = `Refused Send row check. ${suffix}`;

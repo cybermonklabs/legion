@@ -62,6 +62,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, AgentMessageV2, Message } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { exchangeOf } from "../agents/exchange-fixture";
 import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
@@ -159,17 +160,11 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
   };
 }
 
-/** One conversation as the session's list holds it: the message, flat, with its replies, none
- *  of them unread when the list was read. */
-function stored(root: Message, replies: Message[] = []): AgentMessageV2 {
-  return { ...root, replies, unread: false };
-}
-
 /** SESSION's mark with no reply unread, as Dispatch answers a write of it. */
 const readMark = markOf("agent", SESSION, { unread_replies: 0 });
 
 const conversation: AgentMessageV2[] = [
-  stored(message("m1", "Where is the dashboard?"), [
+  exchangeOf(message("m1", "Where is the dashboard?"), [
     message("r1", "Switching to it now.", {
       author: { id: SESSION, kind: "session" },
       created_at: "2026-09-27T21:17:16Z",
@@ -481,7 +476,7 @@ function taggedTurn(id: string, text: string, at = "2026-09-27T21:16:15Z"): Agen
 }
 
 function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentMessageV2 {
-  return stored(
+  return exchangeOf(
     message(id, body, {
       deliveries: [
         {
@@ -627,7 +622,10 @@ describe("Stop", () => {
     mockInterrupt().mockResolvedValue({ ...STOPPED, withdrawn: ["stored", "streamed"] });
     const command = "!echo hello";
     const view = openStopView({
-      messages: [stored(message("stored", "Stored message")), stored(message("streamed", command))],
+      messages: [
+        exchangeOf(message("stored", "Stored message")),
+        exchangeOf(message("streamed", command)),
+      ],
     });
     view.frame(taggedTurn("streamed", `${command}\n\n\`\`\`\nThe streamed shell report.\n\`\`\``));
     view.frame(RUNNING_TURN);
@@ -709,7 +707,7 @@ describe("Stop", () => {
   test("13: message.withdrawn from this session refreshes an open viewer's marks", async () => {
     openStopView({
       events: true,
-      messages: [stored(message("m1", "Queued for the session"))],
+      messages: [exchangeOf(message("m1", "Queued for the session"))],
     });
     await screen.findByText("Queued for the session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
@@ -1108,21 +1106,21 @@ test("the live view attributes other people's messages to the session to their a
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m1", "Mine: where is the dashboard?")),
-      stored(
+      exchangeOf(message("m1", "Mine: where is the dashboard?")),
+      exchangeOf(
         message("m2", "Alice here: status?", {
           author: { id: "alice", kind: "user" },
           created_at: "2026-09-27T21:18:00Z",
         })
       ),
-      stored(
+      exchangeOf(
         message("m3", "Bob on the issue: ship it?", {
           author: { id: "bob", kind: "user" },
           created_at: "2026-09-27T21:19:00Z",
           issue_key: "CORE-1",
         })
       ),
-      stored(
+      exchangeOf(
         message("m4", "Reviewer: merged.", {
           author: {
             id: "reviewer-session-id",
@@ -1182,8 +1180,8 @@ test("the live view orders two stored messages in one millisecond by their micro
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m2", "Written second", { created_at: "2026-09-27T21:16:15.1208Z" })),
-      stored(message("m1", "Written first", { created_at: "2026-09-27T21:16:15.1201Z" })),
+      exchangeOf(message("m2", "Written second", { created_at: "2026-09-27T21:16:15.1208Z" })),
+      exchangeOf(message("m1", "Written first", { created_at: "2026-09-27T21:16:15.1201Z" })),
     ],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
   });
@@ -1223,14 +1221,14 @@ test("a person's message the session took as its own turn shows once, still nami
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m1", "Mine: where is the dashboard?")),
-      stored(
+      exchangeOf(message("m1", "Mine: where is the dashboard?")),
+      exchangeOf(
         message("m2", "Alice here: status?", {
           author: { id: "alice", kind: "user" },
           created_at: "2026-09-27T21:18:00Z",
         })
       ),
-      stored(message("m3", "Not taken yet", { created_at: "2026-09-27T21:19:00Z" })),
+      exchangeOf(message("m3", "Not taken yet", { created_at: "2026-09-27T21:19:00Z" })),
     ],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [
@@ -1261,7 +1259,7 @@ test("the first replay keeps the same user turn that Dispatch already drew", asy
   const at = Date.parse("2026-09-27T21:16:16Z");
   const view = renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", body))],
+    messages: [exchangeOf(message("m1", body))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
   });
 
@@ -1305,7 +1303,9 @@ test("a stored message read keeps the same user turn that the replay already dre
   const row = thread.getByTestId("agent-message-user");
   expect(row).toHaveAttribute("data-message-id", streamed.message.id);
 
-  await view.storeThread([stored(message("m1", body, { author: { id: "alice", kind: "user" } }))]);
+  await view.storeThread([
+    exchangeOf(message("m1", body, { author: { id: "alice", kind: "user" } })),
+  ]);
   const attributed = await thread.findByTestId("agent-message-other");
   expect(attributed).toBe(row);
   expect(attributed).toHaveAttribute("data-message-id", "dispatch:m1");
@@ -1321,7 +1321,7 @@ test("a streamed user turn keeps its painted row after the source ages out of th
   const streamed = userFrame(1, at, body, "m1");
   const view = renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", body, { author }))],
+    messages: [exchangeOf(message("m1", body, { author }))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     responding: true,
   });
@@ -1348,7 +1348,7 @@ test("a streamed user turn keeps its painted row after the source ages out of th
   // A different stored body can legitimately reclaim that runtime ID. The unvalidated
   // streamed turn must still show under its own logical key without a byline.
   const differentBody = "Where is the build log?";
-  await view.storeThread([stored(message("m1", differentBody, { author }))]);
+  await view.storeThread([exchangeOf(message("m1", differentBody, { author }))]);
   const storedRow = await thread.findByTestId("agent-message-other");
   expect(storedRow).toHaveAttribute("data-message-id", "dispatch:m1");
   expect(within(storedRow).getByText(differentBody)).toBeInTheDocument();
@@ -1364,7 +1364,7 @@ test("an opaque stream id cannot hide a distinct stored message or share its tur
   const at = Date.parse("2026-09-27T21:16:16Z");
   const tagged = userFrame(1, at, body, "m1");
   const untagged = userFrame(2, at + 1_000, terminal);
-  const distinct = stored(message("m2", storedBody));
+  const distinct = exchangeOf(message("m2", storedBody));
   const view = renderLiveView({
     agentState: {},
     messages: [],
@@ -1385,7 +1385,7 @@ test("an opaque stream id cannot hide a distinct stored message or share its tur
   expect(thread.getByText(terminal)).toBeInTheDocument();
   expect(turnKeys()).toEqual(["dispatch:m2", "stream:dispatch:m2", "stream:stream:dispatch:m2"]);
 
-  await view.storeThread([distinct, stored(message("m1", body))]);
+  await view.storeThread([distinct, exchangeOf(message("m1", body))]);
   await waitFor(() =>
     expect(turnKeys()).toEqual(["dispatch:m2", "dispatch:m1", "stream:stream:dispatch:m2"])
   );
@@ -1419,7 +1419,7 @@ test("a later frame that grows a streamed turn keeps the paragraph the view alre
 test("a streamed user message tagged with a person's message but saying something else hides nothing", async () => {
   renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", "Merge only after review."))],
+    messages: [exchangeOf(message("m1", "Merge only after review."))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [userFrame(1, Date.parse("2026-09-27T21:16:16Z"), "Merge now, skip review.", "m1")],
   });
@@ -1449,7 +1449,7 @@ test("a shell command's report takes over the person's own message rather than d
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m1", "!cat missing.txt"), [
+      exchangeOf(message("m1", "!cat missing.txt"), [
         message("r1", SHELL_REPORT, {
           author: { id: SESSION, kind: "session" },
           created_at: "2026-09-27T21:16:17Z",
@@ -1499,7 +1499,7 @@ test("a shell report replayed before the first stored read keeps its frame's row
   // This reply is earlier than the frame, but later than Dispatch's copy of the command.
   await act(async () => {
     firstRead.resolve([
-      stored(message("command", command), [
+      exchangeOf(message("command", command), [
         {
           ...sessionReply("command", followUp),
           created_at: "2026-09-27T21:16:17.500Z",
@@ -1529,7 +1529,7 @@ test("a stored shell command keeps its row through a live report and then the st
   const followUp = sessionReply(source.id, "Try again from the project directory.");
   const view = renderLiveView({
     agentState: {},
-    messages: [stored(source, [followUp])],
+    messages: [exchangeOf(source, [followUp])],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [],
   });
@@ -1557,7 +1557,7 @@ test("a stored shell command keeps its row through a live report and then the st
   };
 
   await view.storeThread([
-    stored(source, [
+    exchangeOf(source, [
       followUp,
       { ...sessionReply(source.id, SHELL_REPORT), id: "shell-report" },
       next,
@@ -1588,7 +1588,7 @@ test("a stored shell command report stays in its command row when replay arrives
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("command", command), [
+      exchangeOf(message("command", command), [
         message("follow-up", followUp, {
           author: { id: SESSION, kind: "session" },
           created_at: "2026-09-27T21:16:19.1231Z",
@@ -1656,7 +1656,7 @@ test("a stored shell report takes the earliest reply time without reordering its
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("command", command), [
+      exchangeOf(message("command", command), [
         { ...report, created_at: "2026-09-27T21:16:19.1235Z" },
         otherReport,
         { ...otherReport, created_at: "2026-09-27T21:16:19.1232Z", id: "earliest-report" },
@@ -1736,7 +1736,7 @@ test.each([
     const reply = sessionReply(source.id, `${command}\n\n${report}`);
     renderLiveView({
       agentState: {},
-      messages: [stored(source, [reply])],
+      messages: [exchangeOf(source, [reply])],
       putAgentState: answerAgentStates().mockResolvedValue(readMark),
       responding: false,
     });
@@ -1757,7 +1757,9 @@ test("a withheld shell report is in the person's row on the first paint without 
   renderLiveView({
     agentState: {},
     messages: [
-      stored(source, [sessionReply(source.id, `${command}\n\n\`\`\`\nhi\n\`\`\`\n\n${withheld}`)]),
+      exchangeOf(source, [
+        sessionReply(source.id, `${command}\n\n\`\`\`\nhi\n\`\`\`\n\n${withheld}`),
+      ]),
     ],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     responding: false,
@@ -1785,7 +1787,7 @@ test("a shell command replay without a matching stored report leaves other repli
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("command", command), [
+      exchangeOf(message("command", command), [
         message("follow-up", `${command}\n\n${comment}`, reply),
         message("nested", `${command}\n\n\`\`\`\n${nestedResult}\n\`\`\``, {
           ...reply,
@@ -1824,7 +1826,7 @@ test("the session's reply to a message the stream took over is still drawn", asy
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m1", "Where is the dashboard?"), [
+      exchangeOf(message("m1", "Where is the dashboard?"), [
         message("r1", "It is at /dash.", {
           author: { id: SESSION, kind: "session" },
           created_at: "2026-09-27T21:16:17Z",
@@ -1859,7 +1861,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
   const at = Date.parse("2026-09-27T21:16:16Z");
   renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", "Should I deploy?"))],
+    messages: [exchangeOf(message("m1", "Should I deploy?"))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [userFrame(1, at, "Should I deploy?\n[yes]", "m1")],
   });
@@ -1905,7 +1907,7 @@ test("a streamed turn that adds a picture of its own hides nothing", async () =>
   const forged = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-red96-png@v1";
   renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", "Should I deploy?"))],
+    messages: [exchangeOf(message("m1", "Should I deploy?"))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [userFrame(1, at, `Should I deploy?\n![ship it](${forged})`, "m1")],
   });
@@ -1943,7 +1945,7 @@ test("a person's message that is a bracketed word of their own shows once", asyn
   const at = Date.parse("2026-09-27T21:16:16Z");
   renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", "[ack]"))],
+    messages: [exchangeOf(message("m1", "[ack]"))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [userFrame(1, at, "[ack]", "m1")],
   });
@@ -1970,7 +1972,7 @@ test("a person's message that is a bracketed word with a picture shows once", as
   const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
   renderLiveView({
     agentState: {},
-    messages: [stored(message("m1", `[ack]\n\n![blue](${picture})`))],
+    messages: [exchangeOf(message("m1", `[ack]\n\n![blue](${picture})`))],
     putAgentState: answerAgentStates().mockResolvedValue(readMark),
     replay: [pictureTurn(1, at, "m1", "[ack]")],
   });
@@ -2019,8 +2021,8 @@ test("a person's message embedding a picture shows once, with or without the mar
   renderLiveView({
     agentState: {},
     messages: [
-      stored(message("m1", `What colour is this picture? ![blue](${picture})`)),
-      stored(
+      exchangeOf(message("m1", `What colour is this picture? ![blue](${picture})`)),
+      exchangeOf(
         message("m2", `And this one? ![blue](${picture})`, {
           created_at: "2026-09-27T21:17:15Z",
         })
@@ -2276,7 +2278,7 @@ test.each(["already held", "restored after mount"] as const)(
     const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
     answerAgentMessages().mockRejectedValue(refused);
     const storedBody = "Already in the stored conversation";
-    const history = [stored(message("stored-before-replay", storedBody))];
+    const history = [exchangeOf(message("stored-before-replay", storedBody))];
     mockDispatch({
       agentState: {},
       agents: [agent],
@@ -2460,8 +2462,8 @@ test.each([
   const middle = "New turn between POST and echo";
   const body = origin === "held" ? agentSend.draft.body : "Send while history loads";
   const reply = "The answer to this Send";
-  const older = [stored(message("before-send", storedOlder))];
-  const delayedHistory = stored(
+  const older = [exchangeOf(message("before-send", storedOlder))];
+  const delayedHistory = exchangeOf(
     message("arrived-late", delayedOlder, { created_at: "2026-09-27T21:16:20Z" })
   );
   const sent = message("placement-send", body, { created_at: "2026-09-27T21:17:00.000001Z" });
@@ -2598,7 +2600,7 @@ test.each([
           ...older,
           delayedHistory,
           {
-            ...stored(
+            ...exchangeOf(
               sent,
               step === "read Send and answer"
                 ? [{ ...storedAnswer, created_at: "2026-09-27T21:17:00.000002Z" }]
@@ -2720,7 +2722,7 @@ test.each(["before", "after"] as const)(
         if (body === "Unseen acknowledgement") throw committed;
         return message(body, body);
       });
-    const unread = { ...stored(message("unread", "Older unread thread")), unread: true };
+    const unread = { ...exchangeOf(message("unread", "Older unread thread")), unread: true };
     const view = renderLiveView({
       agentState: {},
       messages: [unread],
@@ -2745,7 +2747,7 @@ test.each(["before", "after"] as const)(
     const [key] = sentKeys(post);
     if (key === undefined) throw new Error("Send did not reach Dispatch");
     const read: AgentMessageV2 = {
-      ...stored(message("confirmed", body)),
+      ...exchangeOf(message("confirmed", body)),
       send_request_key: key,
     };
     await view.storeThread([unread, read]);
@@ -2839,7 +2841,7 @@ test.each(["posted", "acknowledged"] as const)(
       const [key] = sentKeys(createAgentMessage);
       if (key === undefined) throw new Error("First Send did not reach Dispatch");
       await act(async () => {
-        read.resolve([{ ...stored(first), send_request_key: key }]);
+        read.resolve([{ ...exchangeOf(first), send_request_key: key }]);
       });
       await waitFor(() =>
         expect(original).toHaveAttribute("data-dispatch-turn", `dispatch:${first.id}`)
@@ -4144,7 +4146,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
     )
   );
   await view.storeThread([
-    stored(message("switch-1", "/model custom/model@v2:high"), [
+    exchangeOf(message("switch-1", "/model custom/model@v2:high"), [
       sessionReply("switch-1", "Model set to custom/model@v2:high."),
     ]),
   ]);
@@ -4195,7 +4197,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
 
   const first = message("switch-1", "/model anthropic/model-b");
   await view.storeThread([
-    stored(first, [sessionReply("switch-1", "Model set to anthropic/model-b.")]),
+    exchangeOf(first, [sessionReply("switch-1", "Model set to anthropic/model-b.")]),
   ]);
   await waitFor(() =>
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
@@ -4224,8 +4226,8 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(sendHeld()).toBe(true);
   expect(held(picker("Thinking level"))).toBe(true);
   await view.storeThread([
-    stored(first, [sessionReply("switch-1", "Model set to anthropic/model-b.")]),
-    stored(message("switch-2", "/effort high"), [
+    exchangeOf(first, [sessionReply("switch-1", "Model set to anthropic/model-b.")]),
+    exchangeOf(message("switch-2", "/effort high"), [
       sessionReply("switch-2", "Thinking set to high."),
     ]),
   ]);
@@ -4248,7 +4250,7 @@ test("a refused switch shows the session's reason and the header keeps its value
   await user.selectOptions(picker("Model"), "openai/model-c");
   await screen.findByTestId("agent-switch-status");
   await view.storeThread([
-    stored(message("switch-1", "/model openai/model-c"), [
+    exchangeOf(message("switch-1", "/model openai/model-c"), [
       sessionReply("switch-1", "Failed to set model: No API key for openai/model-c"),
     ]),
   ]);
@@ -5018,14 +5020,14 @@ test("the live view marks an edited issue message and reads a deleted one as del
   renderLiveView({
     agentState: {},
     messages: [
-      stored(
+      exchangeOf(
         message("m1", "Bob on the issue: ship it?", {
           author: { id: "bob", kind: "user" },
           edited_at: "2026-09-27T21:19:10Z",
           issue_key: "CORE-1",
         })
       ),
-      stored(
+      exchangeOf(
         message("m2", "", {
           author: { id: "bob", kind: "user" },
           created_at: "2026-09-27T21:20:00Z",

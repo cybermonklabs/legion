@@ -8,8 +8,6 @@ import {
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
-import type { MessageDelivery } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 
@@ -37,23 +35,6 @@ export function capabilityLabel(capability: string): string {
  *  closed list that string is one of. Every surface that needs the mode itself narrows here. */
 export function deliveryMode(value: string): MessageDeliveryMode | undefined {
   return DELIVERY_CAPABILITIES.find((known) => known === value);
-}
-
-/** The delivery a reply into a message thread inherits: the thread's `target`, in the mode of
- *  the most recent attempt of `messages` - the root, then its replies - or `steer` where none has
- *  one this dashboard knows. The conversation's thread and the outline's both read it here. */
-export function inheritedDelivery(
-  target: string,
-  messages: readonly { readonly deliveries?: readonly MessageDelivery[] | null }[]
-): { readonly delivery: MessageDeliveryMode; readonly target: string } {
-  let last: MessageDelivery | undefined;
-  for (const attempt of messages.flatMap((message) => message.deliveries ?? [])) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target };
 }
 
 /**

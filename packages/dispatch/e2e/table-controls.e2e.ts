@@ -129,6 +129,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -2962,12 +2963,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   // 47614600826: the marks went out a second after the walk's `j`, between More's press and the
   // item's). They are held here until that press has landed, so it acts on the threads the seed
   // left unread; each is let through after it, onto threads already read.
-  const heldMarks: Route[] = [];
-  const holdMark = (route: Route) => {
-    if (route.request().method() !== "PATCH") return route.fallback();
-    heldMarks.push(route);
-  };
-  await page.route("**/api/v2/me/marks/thread/*", holdMark);
+  const heldMarks = await holdPosts(page, "**/api/v2/me/marks/thread/*", "PATCH");
 
   // `Shift+J` carries the range from the row marked last to the next row, `Shift+K` back again,
   // and `Shift+X` takes every row from the row marked last to the row in hand.
@@ -2999,8 +2995,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
       { message: "Mark all read" }
     )
     .toBe(0);
-  await page.unroute("**/api/v2/me/marks/thread/*", holdMark);
-  for (const route of heldMarks) await route.continue();
+  heldMarks.release();
 
   // The selection bar: two marks, Select all, Clear selection.
   const clock = seeded((row) => row.type === "question" && row.priority === "P3");

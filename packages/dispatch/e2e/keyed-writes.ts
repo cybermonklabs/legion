@@ -32,6 +32,11 @@ export function keyedWrite<T>(request: Request, shape?: BodyShape<T>): KeyedWrit
   return { input, key: request.headers()["idempotency-key"] };
 }
 
+/** Whether `pathname` is `path`, or matches it where `path` is a pattern. */
+function pathMatches(pathname: string, path: string | RegExp): boolean {
+  return typeof path === "string" ? pathname === path : path.test(pathname);
+}
+
 /** Every `method` request the page makes to `path` (a pathname, or a pattern a pathname must
  *  match) from here on, in order, as body and key - a route that fulfils or aborts a request
  *  itself still lists it, since the request event fires before any route answers. */
@@ -56,7 +61,7 @@ export function watchWrites<T>(
   page.on("request", (request) => {
     if (request.method() !== method) return;
     const pathname = new URL(request.url()).pathname;
-    if (typeof path === "string" ? pathname === path : path.test(pathname)) {
+    if (pathMatches(pathname, path)) {
       writes.push(shape === undefined ? keyedWrite(request) : keyedWrite(request, shape));
     }
   });
@@ -253,7 +258,7 @@ export function watchAnswers(page: Page, method: string, path: string | RegExp):
   const answers: KeyedAnswer[] = [];
   page.on("response", async (response) => {
     const pathname = new URL(response.url()).pathname;
-    const matches = typeof path === "string" ? pathname === path : path.test(pathname);
+    const matches = pathMatches(pathname, path);
     if (response.request().method() !== method || !matches) {
       return;
     }

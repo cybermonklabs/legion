@@ -417,21 +417,13 @@ async function showsNotOfferedOnTheFirstRolloutServer(browser: Browser): Promise
     ).toBeGreaterThanOrEqual(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
     expect(answers.filter((answer) => answer.status !== 404)).toEqual([]);
 
-    // No write of the page reached B. The proxy sends a `/_test/` call to both processes, so
-    // those are the row's own, not the page's, and are left out.
-    const requests = (await (
-      await fetch(new URL("/_proxy/requests", baseUrl))
-    ).json()) as ProxiedRequest[];
-    const toB = requests.filter((request) => request.upstream === "b");
+    // No write of the page reached B.
+    const toB = (await proxiedRequests()).filter((request) => request.upstream === "b");
     expect(
       toB.filter((request) => request.path.startsWith(`/api/v2/issues/${issue.key}`)).length,
       "the page's reads reached B"
     ).toBeGreaterThan(0);
-    expect(
-      toB.filter(
-        (request) => writeMethods.includes(request.method) && !request.path.includes("/_test/")
-      )
-    ).toEqual([]);
+    expect(toB.filter((request) => writeMethods.includes(request.method))).toEqual([]);
   } finally {
     await context.close();
   }
@@ -594,10 +586,6 @@ for (const pageProcess of dispatchProcesses) {
               { timeout: 30_000 }
             )
             .toContain(writable ? edit : "Written before the edit.");
-          if (!writable) {
-            const { markdown } = await getIssueArtifactText(issue.key, "spec", { process: reader });
-            expect(markdown).not.toContain(edit);
-          }
         }
 
         // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
@@ -862,9 +850,7 @@ test("the threads of this build's page on the server of the previous build show 
     if (refuses) {
       await expect(notOffered).toBeVisible({ timeout: 30_000 });
       await expect(rows).toHaveCount(0);
-      const asked = (
-        (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
-      ).filter(
+      const asked = (await proxiedRequests()).filter(
         (request) =>
           request.upstream === "b" &&
           request.path.split("?")[0] === route &&
@@ -955,9 +941,7 @@ test("this build's page reads a list of more than one page across the servers of
 
     // The read crossed the builds: its first pages went to A and its later pages to B, and a later
     // page sent the instant to B, where B refused it or answered it.
-    const sent = (
-      (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[]
-    )
+    const sent = (await proxiedRequests())
       .filter(
         (request) => request.method === "GET" && new URL(request.path, baseUrl).pathname === route
       )

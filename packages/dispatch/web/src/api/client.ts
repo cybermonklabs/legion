@@ -1926,13 +1926,7 @@ export class DispatchApiClient {
   /** Every conversation of one session, every page: the direct messages and issue messages sent
    *  to it, each with its replies. */
   async listAgentMessages(sessionID: string) {
-    return (
-      await this.readWholeList(
-        "/api/v2/agents/{session_id}/messages",
-        { session_id: sessionID },
-        byId
-      )
-    ).items;
+    return (await this.readWholeList(agentMessagesPath, { session_id: sessionID }, byId)).items;
   }
 
   /** A person's message to many sessions. */

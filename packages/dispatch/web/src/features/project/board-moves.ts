@@ -13,12 +13,18 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
+import {
+  type CardFilter,
+  EVERY_CARD,
+  type IssueMove,
+  type IssueStatus,
+  moveIssue,
+  moveIssueToLane,
+  type PriorityLane,
+} from "./board-model";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
-
-const everyIssue = () => true;
 
 /** What one board move sends: the issue (`key`) and its change (`input`). */
 export interface BoardMoveVariables {
@@ -28,9 +34,7 @@ export interface BoardMoveVariables {
 
 /** A move as the board makes it of the list it reads: the list with the card placed, and the
  *  change the PATCH sends; undefined when the card is unknown or would not move. */
-type MovePlan = (
-  issues: readonly IssueSummary[]
-) => { issues: IssueSummary[]; input: PatchIssueV2Input } | undefined;
+type MovePlan = (issues: readonly IssueSummary[]) => IssueMove | undefined;
 
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<IssuePatchAnswer | null>;
@@ -109,7 +113,7 @@ function withStatusChange(
 export function useBoardMoves(
   project: string,
   labels: readonly string[] = [],
-  isVisible: (issue: IssueSummary) => boolean = everyIssue
+  isVisible: CardFilter = EVERY_CARD
 ): {
   error: string | undefined;
   moveCard: (

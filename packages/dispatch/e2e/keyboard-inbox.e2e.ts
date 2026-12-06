@@ -518,7 +518,7 @@ test.describe("inbox selection", () => {
 
       expect(await moment(deferred.id)).toBe(byHand);
       const keys = distinctKeys(writes);
-      // One PUT for the folded ask by hand, one for the live ask in bulk, and one retry of the live ask.
+      // One PATCH for the folded ask by hand, one for the live ask in bulk, and one retry of the live ask.
       expect(writes).toHaveLength(3);
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {
@@ -564,7 +564,7 @@ test.describe("inbox selection", () => {
       await page.keyboard.press("ArrowDown");
       await expect(picker).toHaveAttribute("aria-expanded", "false");
       expect(distinctKeys(writes)).toHaveLength(2);
-      // One held PUT for each marked ask from the first pick; the second press sends nothing.
+      // One held PATCH for each marked ask from the first pick; the second press sends nothing.
       expect(writes).toHaveLength(2);
 
       const retry = answerTo(page, "PATCH", path);
@@ -573,7 +573,7 @@ test.describe("inbox selection", () => {
       expect(await firstAnswer).toBe(200);
       await expect(bar).toHaveCount(0);
       const keys = distinctKeys(writes);
-      // The two original PUTs and one retry for the ask whose first answer was dropped.
+      // The two original PATCHes and one retry for the ask whose first answer was dropped.
       expect(writes).toHaveLength(3);
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
     } finally {

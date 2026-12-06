@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -74,7 +75,7 @@ func runReadOf(project, repository, commit string, run, attempt int64) specresul
 
 // refuseRunReads records each seed as a read Dispatch refused, through the writer the CI-results
 // read writes a refusal with (specresults.RefuseRead), and sets when its row was written to the
-// seed's time.
+// seed's time, all in one transaction.
 func refuseRunReads(t *testing.T, rig *specResultsRig, seeds ...runReadSeed) {
 	t.Helper()
 	ctx := context.Background()
@@ -84,25 +85,36 @@ func refuseRunReads(t *testing.T, rig *specResultsRig, seeds ...runReadSeed) {
 			if alreadyRead, err := specresults.RefuseRead(ctx, tx, seed.read, "CALLER_NOT_THE_SHAPE", words); err != nil || alreadyRead {
 				return fmt.Errorf("refuse run %d attempt %d of %s = already read %v, %v: want it recorded", seed.read.RunID, seed.read.Attempt, seed.read.Repository, alreadyRead, err)
 			}
+			if err := runReadAtSet(ctx, tx, seed); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("record the refused reads: %v", err)
-	}
-	for _, seed := range seeds {
-		setRunReadAt(t, rig, seed)
 	}
 }
 
 // setRunReadAt sets when the row of seed's read was written to seed's time.
 func setRunReadAt(t *testing.T, rig *specResultsRig, seed runReadSeed) {
 	t.Helper()
-	tag, err := rig.database.Pool.Exec(context.Background(),
+	if err := runReadAtSet(context.Background(), rig.database.Pool, seed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runReadAtSet sets, through q, when the row of seed's read was written to seed's time, failing
+// unless it updates that one row.
+func runReadAtSet(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, seed runReadSeed) error {
+	tag, err := q.Exec(ctx,
 		`update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
 		seed.at, strings.ToLower(seed.read.Repository), seed.read.RunID, seed.read.Attempt)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("set read_at of %+v: rows=%d err=%v, want 1 row updated", seed.read.RunKey, tag.RowsAffected(), err)
+		return fmt.Errorf("set read_at of %+v: rows=%d err=%v, want 1 row updated", seed.read.RunKey, tag.RowsAffected(), err)
 	}
+	return nil
 }
 
 // runReadKey is the key of an entry of run_reads, as a failure names it.

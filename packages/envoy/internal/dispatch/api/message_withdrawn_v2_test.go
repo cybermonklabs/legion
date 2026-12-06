@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -98,7 +100,7 @@ func requireSameWithdrawnAt(t *testing.T, what string, read withdrawalRead, want
 func TestBothVersionsAnswerTheSameWithdrawnAtOnAMessagesDeliveries(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	issue := createInteractionIssue(t, handler, "STOP", "A message a stop withdrew one attempt of", "Spec")
 	message := sendWithdrawalMessage(t, handler, issue.Key, interruptTestSession)
 	seedExec(t, database, "a newer attempt to the same session", `
@@ -110,19 +112,12 @@ func TestBothVersionsAnswerTheSameWithdrawnAtOnAMessagesDeliveries(t *testing.T)
 	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{message.ID}, "")
 	after := databaseCut(t, database)
 
-	var stored []*time.Time
 	rows, err := database.Pool.Query(t.Context(), `select withdrawn_at from message_deliveries where message_id = $1 order by attempt`, message.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for rows.Next() {
-		var withdrawnAt *time.Time
-		if err := rows.Scan(&withdrawnAt); err != nil {
-			t.Fatal(err)
-		}
-		stored = append(stored, withdrawnAt)
-	}
-	if err := rows.Err(); err != nil {
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[*time.Time])
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(stored) != 2 || stored[0] != nil || stored[1] == nil {
@@ -151,19 +146,10 @@ func TestBothVersionsAnswerTheSameWithdrawnAtOnAMessagesDeliveries(t *testing.T)
 		withdrawalReadOf(t, "GET /api/v1/agents/{session_id}/messages", conversations, message.ID), want)
 
 	contract := newTourContract(t)
-	routes := map[string]apiRoute{}
-	for _, mounted := range served.routes() {
-		if mounted.Method == http.MethodGet {
-			routes[mounted.Pattern] = mounted
-		}
-	}
 	// v2Read is the message as the GET of pattern at target answers it, held to the document.
 	v2Read := func(t *testing.T, pattern, target string, list bool) withdrawalRead {
 		t.Helper()
-		route, mounted := routes[pattern]
-		if !mounted {
-			t.Fatalf("the server mounts no GET %s", pattern)
-		}
+		route := mountedV2Route(t, http.MethodGet, pattern)
 		response := read(t, target)
 		contract.hold(t, route, response)
 		if list {

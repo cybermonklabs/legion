@@ -56,7 +56,7 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
   the `person` scope, and is its author's alone, so the A13 and A15 comment sections sign that person in with a
   cookie jar, write the comments that person edits, and send each edit with the dashboard's origin.
   Unset, each of those two sections prints one
-  `SKIP: … PATCH /api/v2/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; …`
+  `SKIP: <section> PATCH /api/v2/comments/{id} is sent only by the comment author, and the comments <section> edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; …`
   line, and every other section runs.
 
 It writes two issues in `PROJECT`: the first holds the spec, comments, messages and the documents

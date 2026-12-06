@@ -36,7 +36,7 @@ import {
   withGuidance,
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
-import { writePin } from "../issue/pin-write";
+import { toggleItemPin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
@@ -487,12 +487,7 @@ function ItemControls({
         <button
           aria-pressed={pinned}
           className={control}
-          onClick={() =>
-            writePin(queryClient, issueKey, (pinnedItems) => ({
-              id: pinId,
-              op: isPinnedConversation(pinnedItems, pinId) ? "unpin" : "pin",
-            }))
-          }
+          onClick={() => toggleItemPin(queryClient, issueKey, pinId)}
           ref={pinControl}
           type="button"
           {...pageChrome}

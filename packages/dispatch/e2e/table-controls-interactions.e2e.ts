@@ -67,6 +67,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -120,10 +121,6 @@ async function seedLongInbox(): Promise<void> {
  *  priorities, the three urgencies the seed pairs with them, two kinds and the one project. */
 const NINE_NARROWINGS =
   "/?priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE";
-
-/** The Inbox's own read of its rows, `GET /api/v2/asks` with each ask's thread
- *  (`include=thread`). */
-const INBOX_READ = /\/api\/v2\/asks\?(.*&)?include=thread(&|$)/u;
 
 // SLOW(>=2s): twenty-two seeded questions, read at three widths with and without nine narrowings.
 // R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
@@ -5974,7 +5971,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const unanswered = new Set<Request>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(INBOX_READ, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await new Promise((settle) => setTimeout(settle, 2_000));
@@ -5995,7 +5992,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   // The route lets every held read go, and is taken off, so no later read is held.
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(INBOX_READ);
+  await page.unroute(inboxRead);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
   // them, in which the list adopts it: the focus stays where the landing put it.
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);

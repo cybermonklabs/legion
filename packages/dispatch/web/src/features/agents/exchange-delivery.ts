@@ -10,6 +10,7 @@ import type {
   Agent,
   Message,
   MessageDelivery,
+  MessageDeliveryMode,
   MessageThreadV2,
   MessageWithTrees,
 } from "../../api/types";
@@ -30,6 +31,17 @@ export function newestAttempt(
     }
   }
   return last;
+}
+
+/** The delivery a reply into a message thread inherits: the thread's `target`, in the mode of
+ *  the most recent attempt of `messages` - the root, then its replies (`newestAttempt`) - or
+ *  `steer` where none has one this dashboard knows. The conversation's thread and the outline's
+ *  both read it here. */
+export function inheritedDelivery(
+  target: string,
+  messages: readonly Pick<Message, "deliveries">[]
+): { readonly delivery: MessageDeliveryMode; readonly target: string } {
+  return { delivery: deliveryMode(newestAttempt(messages)?.delivery ?? "") ?? "steer", target };
 }
 
 /** The delivery a reply into this exchange inherits: the agent, in the mode of the exchange's

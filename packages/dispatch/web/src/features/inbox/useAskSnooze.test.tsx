@@ -712,12 +712,12 @@ test("a refused snooze puts back its own ask's moment alone, and keeps the momen
 });
 
 /**
- * Has Dispatch take a first snooze whose answer is lost on the way back, and refuse the page's
- * retry of it, the snooze's moment having passed: a snooze is a `PUT`, which sends no key, so the
- * retry runs Dispatch's handler again. `retry` is how the page comes to try it again. A second
- * snooze is pressed meanwhile and stays out. That refusal says nothing of the attempt the page had
- * no answer to, so the first snooze's hold still waits for its event, which comes and ends no
- * hold of the second: a read of the Inbox waits for the second's own event.
+ * Has Dispatch take a first snooze, a keyed `PATCH /api/v2/me/marks/ask/{id}`, whose answer is
+ * lost on the way back, and refuse the page's retry of it (`refusal`). `retry` is how the page
+ * comes to try it again. A second snooze is pressed meanwhile and stays out. That refusal says
+ * nothing of the attempt the page had no answer to, so the first snooze's hold still waits for its
+ * event, which comes and ends no hold of the second: a read of the Inbox waits for the second's
+ * own event.
  */
 async function snoozeRefusedAfterLostAnswer(
   retry: (client: DispatchQueryClient) => Promise<void>

@@ -16,12 +16,10 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  * (`tree-drafts.ts`'s `ROOT_ORDER`). A single watermark cannot say "I read the third thread
  * only", so nothing above the end writes it, and under-marking never hides an unread one.
  *
- * The mark is a quiet write of the one write store (`useIssueReadMark`): made as the person
- * reading, tried under its key until Dispatch decides it, kept across a reload and never shown;
- * one Dispatch refuses is sent again once the stored mark changes. It names its issue, so an
- * answer that lands after the reader moved on is put where it belongs. It is drawn with no view
- * on and no document open alone (`slots/foot.tsx`): a view is a part of the conversation, and
- * its end is not the conversation's.
+ * The mark is written by `useIssueReadMark`, which says how it is sent and kept. Its answer
+ * replaces the marks read (`replaceQueryData`), so an older read of the marks still out cannot put
+ * the unread mark back. It is drawn with no view on and no document open alone (`slots/foot.tsx`):
+ * a view is a part of the conversation, and its end is not the conversation's.
  */
 export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const state = useQuery(userStateQuery());

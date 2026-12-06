@@ -722,10 +722,9 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
   // /api/v2/me/marks/document/{id}`), which is no write of the board's.
   const patches: string[] = [];
   page.on("request", (request) => {
+    if (request.method() !== "PATCH") return;
     const path = new URL(request.url()).pathname;
-    if (request.method() === "PATCH" && path.startsWith("/api/v2/issues/")) {
-      patches.push(path);
-    }
+    if (path.startsWith("/api/v2/issues/")) patches.push(path);
   });
   try {
     await page.goto("/projects/CORE");

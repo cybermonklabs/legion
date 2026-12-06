@@ -1,14 +1,4 @@
-import { type APIRequestContext, expect } from "@playwright/test";
-
 import { routeUrl } from "../../web/src/api/paths";
-import type { AgentMessageV2 } from "../../web/src/api/types";
-import {
-  byId,
-  type PageAt,
-  pageReadOf,
-  readWhole,
-  type WholePage,
-} from "../../web/src/api/whole-list";
 
 export function input(name: string): string {
   const value = process.env[name];
@@ -26,26 +16,8 @@ export const contextOptions = {
   viewport: { height: 950, width: 1280 },
 };
 
-/** Every conversation of `session`, every page of `GET /api/v2/agents/{session_id}/messages`,
- *  read as the live view's client reads them (`listAgentMessages`, web/src/api/client.ts): by key,
- *  each page at the present, since a reply the session stores moves its thread to the front while
- *  the pages are read. Each conversation is its root message's own fields with its `replies`. */
-export async function readConversations(
-  request: APIRequestContext,
-  session: string
-): Promise<readonly AgentMessageV2[]> {
-  const { items } = await readWhole<AgentMessageV2, WholePage<AgentMessageV2>>(
-    async (at: PageAt) => {
-      const url = new URL(
-        routeUrl("/api/v2/agents/{session_id}/messages", { session_id: session }, at),
-        origin
-      ).href;
-      const response = await request.get(url);
-      await expect(response, `GET ${url}`).toBeOK();
-      const page: WholePage<AgentMessageV2> = await response.json();
-      return pageReadOf(new Headers(response.headers()), page);
-    },
-    byId
-  );
-  return items;
+/** The path of `session`'s conversations, `/api/v2/agents/{session_id}/messages`, which the live
+ *  view reads them from and sends to. */
+export function messagesPath(session: string): string {
+  return routeUrl("/api/v2/agents/{session_id}/messages", { session_id: session });
 }

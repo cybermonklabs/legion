@@ -79,6 +79,7 @@ function serveThreadReads(
     },
   };
 }
+
 /**
  * The bar the Inbox draws **Mark all read** in (`Inbox.tsx`): an action of its **More**, kept
  * there at every width, with what a refused or stopped press says under the bar, and the one

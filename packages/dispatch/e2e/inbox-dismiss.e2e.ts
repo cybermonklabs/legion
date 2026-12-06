@@ -25,9 +25,11 @@ import {
 import {
   agentRowId,
   asSession,
+  type DismissBody,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
+  rowOfItem,
   seedAgentThread,
   seedBulkReplyThreads,
   seedCommentThread,
@@ -134,20 +136,9 @@ function nextDismiss(page: Page): Promise<Request> {
   );
 }
 
-/** What a press that names its rows sends: each row as its own mark's item. */
-interface DismissBody {
-  readonly items?: MarkItemV2[];
-}
-
-/** A press's items by the Inbox row each names: a Reply row is its thread's mark, an Agent row
- *  the mark on its root message. */
+/** A press's items by the Inbox row each names (`rowOfItem`). */
 function itemsByRow(body: DismissBody): Record<string, MarkItemV2> {
-  return Object.fromEntries(
-    (body.items ?? []).map((item) => [
-      item.kind === "message" ? agentRowId(item.id) : replyRowId(item.id),
-      item,
-    ])
-  );
+  return Object.fromEntries((body.items ?? []).map((item) => [rowOfItem(item), item]));
 }
 
 /** What the reader has dismissed out of their Inbox, counted row by row from the whole list

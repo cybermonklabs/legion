@@ -188,7 +188,6 @@ type fakeBrokerRig struct {
 	lastQuery       string
 	lastBody        string
 	calls           int
-	callsByRoute    map[string]int
 	lastBodyByRoute map[string]string
 	statusByRoute   map[string]int
 	bodyByRoute     map[string]string
@@ -213,7 +212,6 @@ func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
 	rig := &fakeBrokerRig{
-		callsByRoute:    map[string]int{},
 		lastBodyByRoute: map[string]string{},
 		statusByRoute:   map[string]int{},
 		bodyByRoute:     map[string]string{},
@@ -226,7 +224,6 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		body, _ := io.ReadAll(r.Body)
 		rig.lastBody = string(body)
 		key := r.Method + " " + r.URL.Path
-		rig.callsByRoute[key]++
 		rig.lastBodyByRoute[key] = string(body)
 		rig.mu.Lock()
 		rig.relays = append(rig.relays, credentialRelay{route: key, headers: r.Header.Clone()})
@@ -1044,7 +1041,13 @@ func TestBothVersionsRelayADispatchSignInsScopesAlike(t *testing.T) {
 					t.Fatalf("%s %s: code = %q, want %q (body %s)", tc.method, tc.path, got.Code, tc.wantCode, response.Body.String())
 				}
 			}
-			if calls := rig.callsByRoute[tc.brokerRoute]; calls != tc.wantCalls {
+			calls := 0
+			for _, relay := range rig.relaysSince(0) {
+				if relay.route == tc.brokerRoute {
+					calls++
+				}
+			}
+			if calls != tc.wantCalls {
 				t.Fatalf("%s %s: broker route %s called %d times, want %d", tc.method, tc.path, tc.brokerRoute, calls, tc.wantCalls)
 			}
 			if tc.wantCalls > 0 && rig.lastBodyByRoute[tc.brokerRoute] != tc.wantSent {

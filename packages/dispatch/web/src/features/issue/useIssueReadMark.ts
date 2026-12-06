@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { issueStateRequest } from "../../api/client";
+import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Marks } from "../../api/types";
 import { type DwellRef, useDwell } from "../shell/useDwell";
@@ -48,7 +49,7 @@ export function useIssueReadMark({
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
     onSuccess: (next, mark) =>
-      replaceQueryData<Marks>(queryClient, ["user-state"], (current) => ({
+      replaceQueryData<Marks>(queryClient, userStateQuery().queryKey, (current) => ({
         ...current,
         [mark.issueKey]: next,
       })),

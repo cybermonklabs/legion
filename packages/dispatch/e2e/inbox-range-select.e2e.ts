@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MarkItemV2, MyThreadsV2 } from "../web/src/api/types";
+import type { MyThreadsV2 } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
@@ -17,17 +17,19 @@ import {
   selectRow,
 } from "./inbox-pane";
 import {
-  agentRowId,
   asSession,
+  type DismissBody,
   replyRowId,
+  rowOfItem,
   seedBulkReplyThreads,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
+import { type KeyedWrite, watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expandedState } from "./settled";
-import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -103,26 +105,9 @@ async function barCount(page: Page): Promise<number | null> {
   return counted === null ? null : Number(counted[1]);
 }
 
-/** Every `PATCH` to the dismiss route the page makes from here on. */
-function watchDismisses(page: Page): Request[] {
-  const posted: Request[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "PATCH" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
-  });
-  return posted;
-}
-
-/** What a press that names its rows sends: each row as its own mark's item. */
-interface DismissBody {
-  readonly items?: MarkItemV2[];
-}
-
-/** The Inbox row a press's item names: a Reply row is its thread's mark, an Agent row the mark on
- *  its root message. */
-function rowOfItem(item: MarkItemV2): string {
-  return item.kind === "message" ? agentRowId(item.id) : replyRowId(item.id);
+/** Every `PATCH` to the dismiss route the page makes from here on, as body and key. */
+function watchDismisses(page: Page): KeyedWrite<unknown>[] {
+  return watchWrites(page, "PATCH", DISMISS_PATH);
 }
 
 /** The rows the next press of Dismiss or of Move to Inbox names, once it is sent. */
@@ -355,9 +340,11 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
 /** What each press `watchDismisses` recorded asked for: whether it put its rows back in the
  *  Inbox (`restore`: every item `dismissed: false`, which Move to Inbox sends), and the rows it
  *  named, sorted. */
-function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
-  return posted.map((request) => {
-    const body: DismissBody = request.postDataJSON();
+function pressesOf(
+  posted: readonly KeyedWrite<unknown>[]
+): { restore: boolean; threads: string[] }[] {
+  return posted.map((write) => {
+    const body = write.input as DismissBody;
     const items = body.items ?? [];
     return {
       restore:

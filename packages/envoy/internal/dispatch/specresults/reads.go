@@ -97,22 +97,22 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 	return read, true, nil
 }
 
-// readsAt is the rows of the reads read: those of project ($1) at commit ($2), the commit the run
-// ran at, whatever its repository, run, attempt or outcome.
-const readsAt = `from spec_check_run_reads where project_key = $1 and head_sha = $2`
+// readsAtFrom is the rows of the reads read: those of project ($1) at commit ($2), the commit the
+// run ran at, whatever its repository, run, attempt or outcome.
+const readsAtFrom = `from spec_check_run_reads where project_key = $1 and head_sha = $2`
 
 // ReadsAt is the reads read of both versions: the reads recorded of a run of project at commit
-// (readsAt), in the wire shape model.SpecCheckRunRead (ReadAt in UTC), and a non-nil empty slice
-// where there is none: newest first by the time its row was written, then the higher run first,
-// then the higher attempt first, and by repository where two reads share all three; limit of them
-// from offset where limit is 1 or more and every one of them where it is 0. GET
+// (readsAtFrom), in the wire shape model.SpecCheckRunRead (ReadAt in UTC), and a non-nil empty
+// slice where there is none: newest first by the time its row was written, then the higher run
+// first, then the higher attempt first, and by repository where two reads share all three; limit
+// of them from offset where limit is 1 or more and every one of them where it is 0. GET
 // /api/v1/projects/{key}/results answers every one as its run_reads, so a refusal is read with its
 // code and words through Dispatch itself, and GET /api/v2/projects/{key}/spec-check-run-reads a
 // page of them, so both versions answer one statement's reads in one order. The index
 // spec_check_run_reads_project_commit (20261203134531) serves the read.
 func ReadsAt(ctx context.Context, q Queryer, project, commit string, limit, offset int) ([]model.SpecCheckRunRead, error) {
 	rows, err := q.Query(ctx,
-		`select `+storedReadColumns+` `+readsAt+`
+		`select `+storedReadColumns+` `+readsAtFrom+`
 		order by read_at desc, run_id desc, attempt desc, repository
 		limit nullif($3::int, 0) offset $4`,
 		project, commit, limit, offset)
@@ -145,10 +145,10 @@ func ReadsAt(ctx context.Context, q Queryer, project, commit string, limit, offs
 }
 
 // ReadsAtCount is how many reads ReadsAt answers of project at commit with no limit and no offset
-// (readsAt): the total GET /api/v2/projects/{key}/spec-check-run-reads carries.
+// (readsAtFrom): the total GET /api/v2/projects/{key}/spec-check-run-reads carries.
 func ReadsAtCount(ctx context.Context, q RowQueryer, project, commit string) (int, error) {
 	var total int
-	if err := q.QueryRow(ctx, `select count(*) `+readsAt, project, commit).Scan(&total); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) `+readsAtFrom, project, commit).Scan(&total); err != nil {
 		return 0, fmt.Errorf("count the reads of CI-results runs of %s at %s: %w", project, commit, err)
 	}
 	return total, nil

@@ -3163,11 +3163,11 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(async (id) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, null) : row));
-    return { id, kind: "ask" };
+    return storedMark("ask", id);
   });
   const getAsk = mockAskReads([askA, askB]);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -3302,7 +3302,7 @@ test("a snooze still saving says Snoozing…, not Un-snoozing…, in the band it
       new Promise((resolve) => {
         settle = () => {
           served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-          resolve({ id, kind: "ask", snoozed_until: until ?? undefined });
+          resolve(storedMark("ask", id, { snoozed_until: until ?? undefined }));
         };
       })
   );
@@ -3554,7 +3554,7 @@ test("a Snooze pick keeps its row in its band, held, through the commit after it
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads([askA, askB, askC]);
   const commits = recordCommits<null>(() => drawnSnooze("ask-b", "CORE-2: Which format?"));
@@ -3626,7 +3626,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
   const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(async (id) => {
     await landing.promise;
     served = served.map((row) => (row.id === id ? withSnooze(row, null) : row));
-    return { id, kind: "ask" };
+    return storedMark("ask", id);
   });
   const getAsk = mockAskReads([askA, askB, askC]);
   const commits = recordCommits<null>(() => drawnSnooze("ask-b", "CORE-2: Which format?"));
@@ -3692,7 +3692,7 @@ test("the bar's Snooze keeps its rows in their band until its write lands", asyn
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -3737,7 +3737,7 @@ test("a bulk Snooze deep in a long list hands the focus to the row that moves up
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   // Each row's mark is drawn where its row stands now, 100 px a row, with the tenth row at the
@@ -3840,23 +3840,18 @@ function markOf(id: string): HTMLElement {
  *  answered, which no case here asserts. Answers the function that puts the reads back. */
 function listThreads(count: number, asks: readonly InboxRow[] = []): () => void {
   const threads = Array.from({ length: count }, (_, index) => replyRow(`c${index + 1}`));
+  const read = {
+    as_of: "2026-10-12T00:00:00Z",
+    items: threads,
+    limit: 200,
+    offset: 0,
+    total: threads.length,
+  };
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...asks]),
     mockAskReads(asks),
-    spyOn(api, "listEveryMyThread").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      items: threads,
-      limit: 200,
-      offset: 0,
-      total: threads.length,
-    }),
-    spyOn(api, "listMyThreads").mockResolvedValue({
-      as_of: "2026-10-12T00:00:00Z",
-      items: threads,
-      limit: 200,
-      offset: 0,
-      total: threads.length,
-    }),
+    spyOn(api, "listEveryMyThread").mockResolvedValue(read),
+    spyOn(api, "listMyThreads").mockResolvedValue(read),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
@@ -3966,7 +3961,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landed.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const laidOut = layRowsDown(0);
@@ -4072,7 +4067,7 @@ function heldReadsAndSnoozes(rows: readonly InboxRow[]) {
       });
     }
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const decide = async (id: string, taken: boolean) => {
     await act(async () => {
@@ -4685,7 +4680,7 @@ test("a bulk Snooze that lands with the pointer on a row below the marked rows l
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landed.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const laidOut = layRowsDown(5 * LAID_ROW_PX);
@@ -4739,7 +4734,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landed.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   // Five rows above the window: the third and the fourth, which the reader marks, among them.
@@ -5079,7 +5074,7 @@ test("the bar's Snooze holds each marked row's own Snooze, saying it is snoozing
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const marked = [
@@ -5144,9 +5139,9 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
-  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockResolvedValue({ id: "ask-b", kind: "ask" });
+  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockResolvedValue(storedMark("ask", "ask-b"));
   const getAsk = mockAskReads(rows);
   const marked = [
     ["ask-a", "CORE-1: Which approach?"],
@@ -5208,7 +5203,7 @@ test("a refused bar Snooze leaves its refused row where it was, with its own Sno
       });
     }
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const label = "CORE-2: Which format?";
@@ -5262,7 +5257,7 @@ test("Escape from the bulk picker while its snooze is out passes over the rows i
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5323,7 +5318,7 @@ test("Escape from the bar's Snooze list while its write is out goes to the row h
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5396,7 +5391,7 @@ test("Escape onto a row whose own snooze is saving leaves the focus on the body 
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5726,7 +5721,7 @@ test("the bar's Snooze list opens with a text box, a typed word narrows the pres
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5778,7 +5773,7 @@ test("the bar's Snooze, held while its write is out, keeps the focus and sends n
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -7188,7 +7183,7 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -7267,7 +7262,7 @@ test("from 1280 px, Enter from the focus stop a Snooze in the column handed the 
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -8282,7 +8277,7 @@ test("a snooze under h drops the record: Escape lands on the question the column
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -9157,7 +9152,7 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -9270,7 +9265,7 @@ test("a bulk Snooze that lands after its pick's frame, at the reading column's w
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -9684,7 +9679,7 @@ test("a snooze from the column's head moves its row into Later once it lands aft
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10584,7 +10579,7 @@ test("a row the reader defers hands the selection to the next one, and the last 
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? withSnooze(row, until) : row));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -10934,7 +10929,7 @@ async function snoozeMarkedCardsOnAPhone(
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
     served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const getAsk = mockAskReads(rows);
   const { unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -11010,7 +11005,7 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
   const landing = Promise.withResolvers<void>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landing.promise;
-    return { id, kind: "ask", snoozed_until: until ?? undefined };
+    return storedMark("ask", id, { snoozed_until: until ?? undefined });
   });
   const dismissed = Promise.withResolvers<{ updated: number }>();
   answerMarksPatches().mockReturnValue(dismissed.promise);
@@ -11315,7 +11310,7 @@ for (const [host, column] of LIST_WIDTHS) {
         async (id, { snoozed_until: until }) => {
           await landing.promise;
           served = served.map((each) => (each.id === id ? withSnooze(each, until) : each));
-          return { id, kind: "ask", snoozed_until: until ?? undefined };
+          return storedMark("ask", id, { snoozed_until: until ?? undefined });
         }
       );
       const getAsk = mockAskReads(rows);

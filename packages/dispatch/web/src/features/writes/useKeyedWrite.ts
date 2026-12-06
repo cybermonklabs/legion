@@ -245,9 +245,8 @@ function pressCallbacks<TData, TVariables, TContext>(
  * `SendStoppedError` once the reader stops it, so the surface keeps its optimistic state until
  * then and rolls it back on anything but a landing.
  *
- * A press the reader stopped is no verdict: it may have reached Dispatch, which answers the key
- * of a `POST` or a `PATCH` with what it did there; a `PUT` or a `DELETE` sends no key, and is the
- * same change however often it is made. So the hook holds every press that ended stopped,
+ * A press the reader stopped is no verdict: it may have reached Dispatch, which answers its key,
+ * whatever its method, with what it did there. So the hook holds every press that ended stopped,
  * under its key, and that press belongs to the press that made it: the surface's own Retry
  * makes it again, through `retry` where the Retry is of the surface's newest press, or
  * through the handle `stopped` gives and `again` where more than one press is out at once. A

@@ -51,6 +51,7 @@ import type {
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
+import { exchangeOf } from "./exchange-fixture";
 import { type MarkFields, markOf, marksOf } from "./marks-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
 // its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
@@ -218,16 +219,6 @@ beforeEach(() => {
     urgency: "med",
   }));
 });
-
-/** One conversation as the session's list answers it: the message, flat, with its replies, and
- *  whether the server held it unread when the list was read. */
-function exchangeOf(
-  root: Message & Pick<AgentMessageV2, "body_tree">,
-  replies: Message[] = [],
-  unread = false
-): AgentMessageV2 {
-  return { ...root, replies, unread };
-}
 
 function message(body: string, overrides: Partial<Message> = {}): Message {
   return {

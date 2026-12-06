@@ -50,6 +50,15 @@ const picture = documentRow({
   slug: "shot-png",
 });
 
+/** CORE's `Runbook.md`, at version 4, as the project's document read answers it. */
+const runbook = documentRow({
+  id: "artifact-1",
+  latest_version: 4,
+  name: "Runbook.md",
+  project: "CORE",
+  slug: "runbook-md",
+});
+
 /** CORE-1's summary read, the one read behind a reference to it or to its documents. */
 function issueSummary(documents: ArtifactV2[]): IssueReadV2 {
   return issueRead({
@@ -1228,15 +1237,7 @@ test("a bare email in text renders as a link to its mailto: address", async () =
 test("two references in one body each resolve their own inline link and title, reading only what each shows", async () => {
   await warmMarkdownRenderer();
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(shipIt);
-  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
-    documentRow({
-      id: "artifact-1",
-      latest_version: 4,
-      name: "Runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    })
-  );
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(runbook);
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getArtifactText = spyOn(api, "getArtifactText");
@@ -1452,15 +1453,7 @@ test.each([
 });
 
 test("preserves unchanged nested task items and reference portals as the list grows", async () => {
-  const summary = spyOn(api, "getProjectArtifact").mockResolvedValue(
-    documentRow({
-      id: "artifact-1",
-      latest_version: 4,
-      name: "Runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    })
-  );
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(runbook);
   const first =
     "Opening.\n\n- Parent\n  - [x] Kept dispatch://CORE/artifact/runbook-md\n  - Growing";
   const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
@@ -1502,7 +1495,7 @@ test("preserves unchanged nested task items and reference portals as the list gr
   } finally {
     removed();
     view.unmount();
-    summary.mockRestore();
+    getProjectArtifact.mockRestore();
   }
 });
 
@@ -2423,15 +2416,7 @@ describe("A long body parsed in the worker", () => {
   });
 
   test("links the source and unmounts old portals when the final sliced paint throws", () => {
-    const summary = spyOn(api, "getProjectArtifact").mockResolvedValue(
-      documentRow({
-        id: "artifact-1",
-        latest_version: 4,
-        name: "Runbook.md",
-        project: "CORE",
-        slug: "runbook-md",
-      })
-    );
+    const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(runbook);
     const original = ["See dispatch://CORE/artifact/runbook-md"];
     const added = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
     const final = [...original, ...added];
@@ -2474,7 +2459,7 @@ describe("A long body parsed in the worker", () => {
     } finally {
       view.unmount();
       clock.restore();
-      summary.mockRestore();
+      getProjectArtifact.mockRestore();
     }
   });
 

@@ -153,7 +153,6 @@ function renderSidebar(
       waiting_on_person: "alice",
     }),
   ]);
-  // Without a broker the credential list answers `null`; with one, the requests themselves.
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
     getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));

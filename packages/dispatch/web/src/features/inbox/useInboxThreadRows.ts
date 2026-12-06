@@ -8,7 +8,7 @@ import type { InboxShow } from "../refs/routes";
 import type { InboxListRow } from "./list-row";
 import { useMotionHold } from "./motion-hold";
 
-/** The Inbox read's answer where it holds no thread, which the route sends as `rows: null`: one
+/** The Inbox read's answer where it holds no thread, which the route sends as `items: null`: one
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
 

@@ -147,13 +147,13 @@ export function dropTarget(
 }
 
 /** Which cards a move counts: the cards of the target cell, or the ones the board renders. */
-type CardFilter = (issue: IssueSummary) => boolean;
+export type CardFilter = (issue: IssueSummary) => boolean;
 
 /** Every card: the filter of a column without lanes, and of a board no filter hides cards of. */
-const EVERY_CARD: CardFilter = () => true;
+export const EVERY_CARD: CardFilter = () => true;
 
 /** A card's move: the optimistic list to show while the server answers, and the PATCH body. */
-interface IssueMove {
+export interface IssueMove {
   issues: IssueSummary[];
   input: PatchIssueV2Input;
 }

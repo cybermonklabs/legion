@@ -25,8 +25,12 @@ the suite carries a `Build contracts for dispatch e2e` step
 (`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
 yourself needs `bun run build:contracts` once.
 The driver (`e2e/api.ts`, `e2e/seed.ts`), the specs and the acceptance drivers call
-`/api/v2` for every request they make themselves, the test hooks at `/api/v2/_test/…`, and the
-stubbed recordings hold `/api/v2` answers checked against `dispatch-openapi-v2.json`.
+`/api/v2` for every request they make themselves, the test hooks at `/api/v2/_test/…`, with two
+exceptions: the owner acts `e2e/acceptance/outside-agent-tailnet.sh` makes with a browser session in
+place of the owner's commands call `/api/v1/projects/{key}/access`, a route Dispatch serves only
+once INFRA-6170 adds it, and `e2e/job-token-live.ts` calls `/api/v1` through `dispatch api` until
+INFRA-4073 moves it. The stubbed recordings hold `/api/v2` answers checked against
+`dispatch-openapi-v2.json`.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.

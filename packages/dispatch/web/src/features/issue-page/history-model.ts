@@ -264,8 +264,9 @@ export function historyBlocks(
   return blocks;
 }
 
-// Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
-// locally rather than asking those builds to filter it.
+// The history leaves out `message.withdrawn` with the post writes, but drops it here rather than
+// naming it in `exclude_types`: Dispatch refuses there, 400 INVALID_QUERY, a type it does not
+// write (`parseEventExcludeTypes`), and a build from before the withdrawal does not write it.
 const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
 
 /** The event types of a row the outline draws, which the history leaves out. Every other event

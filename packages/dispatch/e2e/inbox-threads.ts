@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { Actor, InboxRow, Message } from "../web/src/api/types";
+import type { Actor, InboxRow, MarkItemV2, Message } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
@@ -295,6 +295,18 @@ export function replyRowId(threadId: string): string {
 
 export function agentRowId(messageId: string): string {
   return `${THREAD_ROW_PREFIX.agent}${messageId}`;
+}
+
+/** What a press of Dismiss or of Move to Inbox sends where it names its rows: each row as its own
+ *  mark's item. */
+export interface DismissBody {
+  readonly items?: MarkItemV2[];
+}
+
+/** The Inbox row a press's item names: a Reply row is its thread's mark, an Agent row the mark on
+ *  its root message. */
+export function rowOfItem(item: MarkItemV2): string {
+  return item.kind === "message" ? agentRowId(item.id) : replyRowId(item.id);
 }
 
 /** Whether a row the Inbox list holds is one of the reader's own threads rather than an ask.

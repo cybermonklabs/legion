@@ -6,15 +6,16 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AgentStreamFrame, AgentStreamReplay } from "@legion/contracts";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
-import type { LiveServerFrame } from "../../web/src/api/types";
+import { routeUrl } from "../../web/src/api/paths";
+import type { LiveServerFrame, MessageReadV2 } from "../../web/src/api/types";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
 import { nextFrames } from "../frames";
 import { isLiveSocketUrl } from "../live-socket-watch";
-import { contextOptions, input, origin, readConversations } from "./live-stack";
+import { contextOptions, input, messagesPath, origin } from "./live-stack";
 
 const session = input("SEND_ROW_OMP");
 const liveURL = new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href;
-const messagesURL = new URL(`/api/v2/agents/${encodeURIComponent(session)}/messages`, origin).href;
+const messagesURL = new URL(messagesPath(session), origin).href;
 const replyLabel = "Reply via Dispatch";
 const replayLoads = 10;
 const timeout = 25_000;
@@ -43,6 +44,15 @@ async function send(page: Page, body: string): Promise<string> {
   return id;
 }
 
+/** The conversation root message `rootId` heads, as `GET /api/v2/messages/{id}` answers it: the
+ *  root's own fields with its `replies`, oldest first. */
+async function readConversation(page: Page, rootId: string): Promise<MessageReadV2> {
+  const url = new URL(routeUrl("/api/v2/messages/{id}", { id: rootId }), origin).href;
+  const response = await page.request.get(url);
+  await expect(response, `GET ${url}`).toBeOK();
+  return (await response.json()) as MessageReadV2;
+}
+
 async function storedReply(
   page: Page,
   rootId: string,
@@ -53,13 +63,10 @@ async function storedReply(
   await expect
     .poll(
       async () => {
-        const rows = await readConversations(page.request, session);
-        id = rows
-          .find((root) => root.id === rootId)
-          ?.replies?.find(
-            (reply) =>
-              reply.author.kind === "session" && reply.author.id === session && matches(reply.body)
-          )?.id;
+        id = (await readConversation(page, rootId)).replies?.find(
+          (reply) =>
+            reply.author.kind === "session" && reply.author.id === session && matches(reply.body)
+        )?.id;
         return id;
       },
       { message: `${description} is stored under root ${rootId}`, timeout }
@@ -497,11 +504,13 @@ async function seedWithInterveningSend(browser: Browser) {
       storedReply(page, commandId, (body) => body === report, "gated shell report"),
       storedReply(page, interveningId, (body) => body.trim() !== "", "/model reply"),
     ]);
-    const rows = await readConversations(page.request, session);
-    const commandRead = rows.find((root) => root.id === commandId);
-    const pressAt = commandRead?.created_at;
-    const interveningAt = rows.find((root) => root.id === interveningId)?.created_at;
-    const reportAt = commandRead?.replies?.find((reply) => reply.id === reportReplyId)?.created_at;
+    const [commandRead, interveningRead] = await Promise.all([
+      readConversation(page, commandId),
+      readConversation(page, interveningId),
+    ]);
+    const pressAt = commandRead.created_at;
+    const interveningAt = interveningRead.created_at;
+    const reportAt = commandRead.replies?.find((reply) => reply.id === reportReplyId)?.created_at;
     const times = { pressAt, interveningAt, reportAt };
     if (pressAt === undefined || interveningAt === undefined || reportAt === undefined) {
       throw new Error(`Missing stored timestamps: ${JSON.stringify(times)}`);

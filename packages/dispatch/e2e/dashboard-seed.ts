@@ -26,6 +26,7 @@ import {
   createProject,
   declineAsk,
   editArtifact,
+  fetchResponse,
   getIssue,
   getIssueDecisions,
   getIssueResults,
@@ -232,15 +233,15 @@ export async function writeHandoff(
   phase: HandoffPhase,
   token: string
 ): Promise<string> {
-  const answer = await fetch(new URL(`/api/v2/issues/${key}/handoffs`, baseUrl), {
-    body: JSON.stringify({
-      actor: PLANNER,
+  const answer = await fetchResponse(
+    `/api/v2/issues/${key}/handoffs`,
+    "POST",
+    {
       body: JSON.stringify({ phase, schemaVersion: 1, summary: roundSummary(key, phase) }),
       phase,
-    }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
+    },
+    { actor: PLANNER, as: "agent", token }
+  );
   if (answer.status !== 201) {
     throw new Error(
       `the ${phase} handoff of ${key} answered ${answer.status}: ${await answer.text()}`

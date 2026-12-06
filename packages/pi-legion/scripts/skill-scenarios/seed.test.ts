@@ -534,12 +534,18 @@ class FakeDispatch {
             versions: [],
           };
           this.artifacts.push(artifact);
-          if (issue.startsWith(`${this.project}-`))
-            return json(
-              { artifact: { ...artifactOf(artifact), slug: name.replace(/\./g, "-") } },
-              201
-            );
-          return json(artifactOf(artifact), 201);
+          // The create's 201 answer as /api/v2 sends it: the document and the version written.
+          const version = {
+            authors: [actor()],
+            created_at: new Date().toISOString(),
+            named: false,
+            number: 1,
+            summary: null,
+          };
+          const answered = issue.startsWith(`${this.project}-`)
+            ? { ...artifactOf(artifact), slug: name.replace(/\./g, "-") }
+            : artifactOf(artifact);
+          return json({ artifact: answered, version }, 201);
         },
       ],
       [

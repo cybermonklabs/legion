@@ -12,8 +12,8 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageThreadV2 } from "../../api/types";
+import { inheritedDelivery } from "../agents/exchange-delivery";
 import type { ReplyTarget } from "../conversation/composer-model";
-import { inheritedDelivery } from "../conversation/delivery";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,

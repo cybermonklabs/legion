@@ -248,6 +248,9 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const given = harnessPorts(environment);
   const listeners = options.listeners ?? targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
+  // Each process's output goes where the options send it, whoever starts the process.
+  const watchListener = (running: PipedRunning, listener: HarnessListener): Watched =>
+    watch(running, listener, options.logDir, options.stderrToo === true);
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
@@ -284,7 +287,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         ...heldInputs,
       };
       const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
-      const watched = watch(running, listener, options.logDir, options.stderrToo === true);
+      const watched = watchListener(running, listener);
       processes.push(watched);
       env[harnessVariables[listener.key]] = String(
         await serving(watched, given[listener.key].port, supervisor)
@@ -314,8 +317,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           `http://127.0.0.1:${proxyPort}`,
           supervisor,
           processes,
-          options.logDir,
-          options.stderrToo === true
+          watchListener
         )
       : undefined;
 
@@ -333,8 +335,7 @@ function createProcessControl(
   proxyOrigin: string,
   supervisor: Supervisor,
   processes: Watched[],
-  logDir: string | undefined,
-  stderrToo: boolean
+  watchListener: (running: PipedRunning, listener: HarnessListener) => Watched
 ): HarnessProcessControl {
   let queue: Promise<void> = Promise.resolve();
   const serialized = <T>(work: () => Promise<T>): Promise<T> => {
@@ -396,7 +397,7 @@ function createProcessControl(
       dispatchPackage,
       startEnv
     );
-    const watched = watch(running, state.listener, logDir, stderrToo);
+    const watched = watchListener(running, state.listener);
     try {
       await serving(watched, state.givenPort, supervisor);
     } catch (error) {

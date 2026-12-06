@@ -4,6 +4,7 @@
  *  reads R8 names for its first load, told apart from the shell's own, and what the rows that
  *  press the phase track read before the press. */
 
+import { ISSUE_DETAILS } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
@@ -140,15 +141,7 @@ export async function drawEveryItem(waiting: Locator, seed: DashboardSeed): Prom
 /** What the page asks `GET /api/v2/issues/{key}` to include: the details of the issue page
  *  (`getIssue`) and the Legion state (`getIssueLegion`). A read of the issue that includes
  *  nothing is the summary a reference reads. */
-const ISSUE_INCLUDES: readonly string[] = [
-  "open_asks",
-  "children",
-  "progress",
-  "design_gates",
-  "reach",
-  "referenced_by_count",
-  "legion",
-];
+const ISSUE_INCLUDES: readonly string[] = [...ISSUE_DETAILS, "legion"];
 
 /** Whether a read of Dashboard's first load is one R8 names on this main, for `seed`: the issue
  *  with its details, its Legion state or nothing included (the summary), its open asks, its

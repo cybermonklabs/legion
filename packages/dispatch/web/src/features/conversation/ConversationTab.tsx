@@ -40,6 +40,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deliveryAttempts } from "../agents/attempts";
+import { inheritedDelivery } from "../agents/exchange-delivery";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
 import { toggleItemPin } from "../issue/pin-write";
@@ -90,7 +91,6 @@ import {
   duplicateText,
   endedByDeleteText,
   failureGuidance,
-  inheritedDelivery,
   isSafeRetry,
   MODE_LABELS,
   queuedParts,
@@ -1336,11 +1336,8 @@ export function ConversationTab({
   // The issue's read mark, and the only writer of it: the newest conversation three-quarters on
   // screen for a second reads the issue through its head. A single watermark cannot say "I read
   // the third conversation only", so a dwell lower down writes nothing, and under-marking never
-  // hides an unread conversation. The mark is a quiet write of the one write store
-  // (`useIssueReadMark`): made as the person reading, tried under its key until Dispatch decides
-  // it, kept across a reload and never shown; one Dispatch refuses is sent again once the stored
-  // mark changes. It names its issue, so an answer that lands after the reader moved on is put
-  // where it belongs.
+  // hides an unread conversation. The mark is written by `useIssueReadMark`, which says how it is
+  // sent and kept.
   // A thread opened full-screen on a phone covers the list and renders it `inert` and
   // `aria-hidden` (below), so the card behind it is nothing the reader can see: the list's own
   // copy of the newest card gives up the ref while a thread is open. A thread showing the

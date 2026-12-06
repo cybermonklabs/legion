@@ -150,10 +150,7 @@ func specCheckResultsTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-run-reads", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				project := tour.project(t)
-				read := specresults.RunRead{
-					RunKey:  specresults.RunKey{Repository: "tour/spec-" + uuid.NewString()[:8], RunID: 1, Attempt: 1},
-					Project: project, WorkflowPath: ".github/workflows/ci-results-push.yaml", Event: "push", HeadSHA: tourSpecCommit,
-				}
+				read := runReadOf(project, "tour/spec-"+uuid.NewString()[:8], tourSpecCommit, 1, 1)
 				if alreadyRead, err := specresults.RefuseRead(t.Context(), tour.database.Pool, read,
 					"CALLER_SHAPE_REFUSED", "ci-results-push.yaml is not the shape Dispatch takes"); err != nil || alreadyRead {
 					t.Fatalf("record a refused read of %s = already read %v, %v: want it recorded", read.Repository, alreadyRead, err)
