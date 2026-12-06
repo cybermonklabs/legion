@@ -347,7 +347,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 					if stored, ok := h.store.delivery(testToken); ok {
 						t.Fatalf("the store still holds the delivery %+v, want it retired", stored)
 					}
-					if lines := h.logs.lines("that retro is no longer open", "delivery="+retroID, "run=7"); len(lines) != 1 {
+					if lines := h.logs.lines("a retro of no phase that no longer holds", "delivery="+retroID, "run=7"); len(lines) != 1 {
 						t.Fatalf("the log says of the drop %q, want one line naming the delivery and the run", lines)
 					}
 				}
