@@ -468,7 +468,9 @@ type DispatchArgs struct {
 	// component, and the key never enters Pulumi config, an output or state: the component holds
 	// the Secret's name and key alone. A list needs the cancel App. The cancel App renders without
 	// a list too, and Dispatch builds no cancel from it, so unsetting the list alone turns the
-	// cancel off; Dispatch still parses the App's key at boot. The list, whether the cancel App is
+	// cancel off. Dispatch still parses the cancel App's key at boot, even while the list is unset.
+	// So the Secret CancelAppPrivateKeySecretName must still exist, and the cancel App's key in it
+	// must still parse, or Dispatch does not start. The list, whether the cancel App is
 	// set and its ID are held to the rules Dispatch's boot reads them by. Each input is refused with
 	// clusterOnly.
 	MergeGroupCancels             []string `pulumi:"mergeGroupCancels,optional"`

@@ -172,7 +172,7 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	})
 }
 
-func TestDispatchRefusesMergeGroupCancelsItCannotUse(t *testing.T) {
+func TestDispatchRefusesInvalidMergeGroupCancels(t *testing.T) {
 	type row struct {
 		name, input string
 		edit        func(*gcp.DispatchArgs)
