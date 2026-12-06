@@ -1,0 +1,2 @@
+drop packages/daemon/internal/prompts/roles/core/tester.md controls/drops/own-work-no-own-pass.txt
+drop packages/daemon/internal/prompts/roles/core/tester.md controls/drops/own-work-no-tester-checks.txt

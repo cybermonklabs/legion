@@ -3,13 +3,20 @@ import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { gitEnvironment } from "./case-patch";
-import { captureDispatch, RebuildCase, rebuild, runStagedCase, scanWithLeakGuard } from "./rebuild";
+import {
+  captureDispatch,
+  RebuildCase,
+  rebuild,
+  runStagedCase,
+  scanForCredentials,
+} from "./rebuild";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
@@ -125,6 +132,63 @@ async function checkoutWithCommit(_commit: string, directory: string): Promise<v
   await checkout(_commit, directory);
   patchFixtureGit(directory, "commit", "--quiet", "--allow-empty", "-m", "Base");
 }
+
+const ownWorkTester = {
+  ...kase,
+  world: {
+    ...kase.world,
+    role: "tester",
+    moment: "testing",
+    evidence: {
+      ownWork: {
+        kind: "own-work-3",
+        head: kase.commit,
+        checks: [
+          {
+            id: "c-unit",
+            ciCheck: false,
+            run: "Run the unit test",
+            negativeControl: "Change its input",
+          },
+        ],
+        target: "c-unit",
+        implementerSessions: ["00000000-0000-4000-8000-000000000005"],
+        controlPasses: [],
+      },
+    },
+  },
+};
+
+test("stage parses and stages tester own-work evidence at the testing moment", async () => {
+  const { dir, deps, objects } = fixture("Issue: DEMO-21. Phase: testing. Step 2 of 3: tester.");
+  // The stage CLI uses this same parse of the wire input before it calls rebuild.
+  const input = RebuildCase.parse(JSON.parse(JSON.stringify(ownWorkTester)));
+  await rebuild(
+    input,
+    dir,
+    {},
+    {
+      ...deps,
+      async runJobs(object) {
+        const staged = JSON.parse(stagedObject(objects, object));
+        expect(staged.world).toMatchObject({
+          role: "tester",
+          moment: "testing",
+          evidence: ownWorkTester.world.evidence,
+        });
+      },
+    }
+  );
+});
+
+test("stage's parse refuses a tester case outside testing", () => {
+  expect(() =>
+    RebuildCase.parse({
+      ...ownWorkTester,
+      world: { ...ownWorkTester.world, moment: "reviewing" },
+    })
+  ).toThrow("tester cases must be at the testing moment");
+});
 
 test("rebuild refuses a case of another repository", async () => {
   const { dir, deps, fetches } = fixture();
@@ -351,16 +415,22 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
   ).toBe(pushedHead);
 });
 
+/** A stand-in for gitleaks that keeps what it read beside itself, as `<path>.stdin`, and answers 3
+ * where `rule` matches it, else 0. It answers 2 unless the scan ran it as it runs gitleaks: with
+ * the scan's arguments, in an empty directory and with no `GITLEAKS_*` variable. */
 async function credentialScanner(
   dir: string,
   rule: RegExp = /ghp_[A-Za-z0-9]{36}/
 ): Promise<string> {
-  const legion = path.join(dir, "legion");
+  const gitleaks = path.join(dir, "gitleaks");
   await writeFile(
-    legion,
+    gitleaks,
     `#!/bin/sh
-[ "$1:$2:$3" = 'leak-check:text:rebuilt case' ] || exit 2
+[ "$*" = 'stdin --no-banner --redact --ignore-gitleaks-allow --exit-code 3 --log-level error' ] || exit 2
 SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
+  import { readdirSync } from "node:fs";
+  if (readdirSync(".").length > 0) process.exit(2);
+  if (Object.keys(process.env).some((name) => name.startsWith("GITLEAKS_"))) process.exit(2);
   const text = await Bun.stdin.text();
   await Bun.write(process.env.SCAN_INPUT, text);
   process.exit(${rule.toString()}.test(text) ? 3 : 0);
@@ -368,17 +438,17 @@ SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
 `,
     { mode: 0o700 }
   );
-  return legion;
+  return gitleaks;
 }
 
 test("rebuild stages no case that holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture(plantedToken);
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const result = await rebuild(
     kase,
     dir,
     {},
-    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${kase.id} refused by the credential scan`));
@@ -391,15 +461,22 @@ test("rebuild stages no case that holds a credential shape", async () => {
   const contents = JSON.stringify({ first: "line one\nline two", nested });
   await writeFile(bundle, contents);
 
-  expect(await scanWithLeakGuard(bundle, legion)).toBe("clean");
-  expect(await readFile(`${legion}.stdin`, "utf8")).toBe(
+  // A configuration variable of gitleaks's own does not reach it.
+  const restore = captureEnvironment(["GITLEAKS_CONFIG"]);
+  try {
+    process.env.GITLEAKS_CONFIG = path.join(dir, "gitleaks.toml");
+    expect(await scanForCredentials(bundle, gitleaks)).toBe("clean");
+  } finally {
+    restore();
+  }
+  expect(await readFile(`${gitleaks}.stdin`, "utf8")).toBe(
     "first\nline one\nline two\nnested\nsecond\nnext value\n"
   );
 });
 
 test("rebuild stages no case whose world holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const input = RebuildCase.parse({
     ...kase,
     world: {
@@ -411,7 +488,7 @@ test("rebuild stages no case whose world holds a credential shape", async () => 
     input,
     dir,
     {},
-    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
@@ -691,14 +768,14 @@ test("rebuild shows checkout diagnostics and suppresses patch diagnostics", asyn
 
 test("rebuild stages no case whose patch holds a credential shape", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   const { input, fetchCommits } = await patchFixture(dir);
   const patch = input.patch.replace("+after\n", `+${plantedToken}\n`);
   const result = await rebuild(
     { ...input, patch },
     dir,
     {},
-    { ...deps, fetchCommits, scan: (file) => scanWithLeakGuard(file, legion) }
+    { ...deps, fetchCommits, scan: (file) => scanForCredentials(file, gitleaks) }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
   expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
@@ -869,7 +946,7 @@ test.each([
   "rebuild refuses a case with $name under a word-bounded scan rule",
   async ({ input, commentsBody }) => {
     const { dir, deps, uploads } = fixture();
-    const legion = await credentialScanner(dir, wordBoundedPlantedShape);
+    const gitleaks = await credentialScanner(dir, wordBoundedPlantedShape);
     const result = await rebuild(
       input,
       dir,
@@ -884,7 +961,7 @@ test.each([
             body: route === issuePath ? JSON.stringify(issue) : commentsBody,
           }));
         },
-        scan: (file) => scanWithLeakGuard(file, legion),
+        scan: (file) => scanForCredentials(file, gitleaks),
       }
     ).catch((error: unknown) => error);
     expect(uploads).toEqual([]);
@@ -898,19 +975,19 @@ test.each([
 test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
   const dir = fresh();
   const file = path.join(dir, "scan-text.json");
-  const legion = await credentialScanner(dir);
+  const gitleaks = await credentialScanner(dir);
   await writeFile(
     file,
     JSON.stringify({ output: '{"body":"First value.\\nNext line.","body":"Second value."}' })
   );
-  expect(await scanWithLeakGuard(file, legion)).toBe("clean");
-  const scanned = await readFile(`${legion}.stdin`, "utf8");
+  expect(await scanForCredentials(file, gitleaks)).toBe("clean");
+  const scanned = await readFile(`${gitleaks}.stdin`, "utf8");
   expect(scanned.includes("First value.\nNext line.\n")).toBe(true);
 });
 
 test("rebuild also scans the raw Dispatch body with the key next to its value", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir, /"body":"\bghp_[A-Za-z0-9]{36}\b"/);
+  const gitleaks = await credentialScanner(dir, /"body":"\bghp_[A-Za-z0-9]{36}\b"/);
   const input = {
     ...kase,
     world: {
@@ -924,7 +1001,7 @@ test("rebuild also scans the raw Dispatch body with the key next to its value", 
     {},
     {
       ...deps,
-      scan: (file) => scanWithLeakGuard(file, legion),
+      scan: (file) => scanForCredentials(file, gitleaks),
     }
   ).catch((error: unknown) => error);
   expect(uploads).toEqual([]);
@@ -1191,6 +1268,254 @@ test("rebuild records a Dispatch refusal when the issue is absent at the cut", a
   expect(uploads).toEqual([]);
 });
 
+const documentList = `${issuePath}/artifacts`;
+const documentText = (reference: string) => `${issuePath}/artifacts/${reference}/text`;
+const documentVersion = (id: string, number: number) =>
+  `/api/v1/artifacts/${id}/versions/${number}`;
+/** The issue's documents at the cut, as `GET /api/v1/issues/{key}/artifacts` lists them. */
+const documentsAtCut = [
+  {
+    id: "spec-id",
+    slug: "spec",
+    name: "spec.md",
+    kind: "doc",
+    versions: [
+      { number: 1, created_at: "2025-12-30T00:00:00Z" },
+      { number: 2, created_at: "2025-12-31T00:00:00Z" },
+    ],
+  },
+  {
+    id: "plan-id",
+    slug: "plan-md",
+    name: "plan.md",
+    kind: "doc",
+    versions: [{ number: 1, created_at: "2025-12-31T00:00:00Z" }],
+  },
+  {
+    id: "verification-id",
+    slug: "verification-md",
+    name: "verification.md",
+    kind: "doc",
+    versions: [],
+  },
+];
+
+/** Dispatch at the cut for a case's documents, logging each route it is asked. A document's text
+ * route refuses a token with a cut, as Dispatch's does; a version read names `versionAsOf` as its
+ * cut, the case's own by default. */
+function documentDispatch(dir: string, requests: string[], versionAsOf?: string) {
+  return brokerDispatchFixture(dir, (route, headers) => {
+    requests.push(route);
+    if (route === issuePath) return Response.json(issue, { headers });
+    if (route === commentsPath) return Response.json([before], { headers });
+    if (route === documentList) return Response.json(documentsAtCut, { headers });
+    if (route.endsWith("/text")) {
+      return Response.json({ code: "AS_OF_TOKEN_NOT_SERVED" }, { status: 403 });
+    }
+    const version = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/.exec(route);
+    if (version === null) return new Response(null, { status: 404 });
+    return Response.json(
+      { markdown: `${version[1]} at version ${version[2]}` },
+      {
+        headers: {
+          "content-type": "application/json",
+          [DISPATCH_AS_OF_HEADER]: versionAsOf ?? headers[DISPATCH_AS_OF_HEADER],
+        },
+      }
+    );
+  });
+}
+
+type StagedRead = { path: string; status: number; contentType: string; body?: string };
+
+/** The Dispatch reads that `rebuild` stages for a case naming `dispatchReads`, captured from
+ * `serve`'s Dispatch, `documentDispatch` by default, and each route that Dispatch was asked. */
+async function stagedDocuments(
+  dispatchReads: string[],
+  serve: (dir: string, requests: string[]) => Promise<Record<string, string>> = documentDispatch
+) {
+  const requests: string[] = [];
+  const { dir, deps, objects } = fixture();
+  const env = await serve(dir, requests);
+  let staged: StagedRead[] = [];
+  await rebuild({ ...kase, dispatchReads }, dir, env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      const bundle: { dispatch: StagedRead[] } = JSON.parse(stagedObject(objects, object));
+      staged = bundle.dispatch;
+    },
+  });
+  return { requests, staged };
+}
+
+test("rebuild reads a document's text at the cut as its newest version at the cut", async () => {
+  // The text paths come before the list, so the list is read for them and recorded where the
+  // case names it.
+  const { requests, staged } = await stagedDocuments([
+    documentText("spec"),
+    documentText("plan.md"),
+    documentList,
+  ]);
+  const spec = documentVersion("spec-id", 2);
+  const plan = documentVersion("plan-id", 1);
+  expect(requests).toEqual([issuePath, commentsPath, documentList, spec, plan]);
+  expect(staged.map((read) => read.path)).toEqual([
+    issuePath,
+    commentsPath,
+    spec,
+    plan,
+    documentList,
+  ]);
+  expect(staged.find((read) => read.path === spec)).toEqual({
+    path: spec,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ markdown: "spec-id at version 2" }),
+  });
+});
+
+test("rebuild records no read of a document that holds no version at the cut", async () => {
+  const { requests, staged } = await stagedDocuments([
+    documentList,
+    documentText("legion-plan-md"),
+    documentText("verification-md"),
+  ]);
+  expect(requests).toEqual([issuePath, commentsPath, documentList]);
+  expect(staged.map((read) => read.path)).toEqual([issuePath, commentsPath, documentList]);
+});
+
+test("rebuild refuses a document version that does not name the cut", async () => {
+  const { dir, deps, uploads } = fixture();
+  const env = await documentDispatch(dir, [], "2026-01-01T00:00:01Z");
+  const mismatch = `GET ${documentVersion("spec-id", 2)}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${kase.at}`;
+  await expect(
+    rebuild({ ...kase, dispatchReads: [documentList, documentText("spec")] }, dir, env, {
+      ...deps,
+      dispatch: captureDispatch,
+    })
+  ).rejects.toThrow(mismatch);
+  expect(uploads).toEqual([]);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "dispatch", result: "refused", reason: mismatch },
+  ]);
+});
+
+/** Dispatch at the cut answering each route of `world` with its JSON body and any other with 404,
+ * logging each route it is asked. */
+function servedAtCut(dir: string, requests: string[], world: ReadonlyMap<string, unknown>) {
+  return brokerDispatchFixture(dir, (route, headers) => {
+    requests.push(route);
+    const body = world.get(route);
+    return body === undefined
+      ? new Response(null, { status: 404 })
+      : Response.json(body, { headers: { ...headers, "content-type": "application/json" } });
+  });
+}
+
+/** A document as an issue's document list at the cut lists it, with the versions made by then. */
+function listed(id: string, slug: string, versions: number[]) {
+  return { id, slug, name: slug, kind: "doc", versions: versions.map((number) => ({ number })) };
+}
+
+const parentPath = "/api/v1/issues/DEMO-20";
+const grandparentPath = "/api/v1/issues/DEMO-19";
+const verificationVersion = documentVersion("verification-21", 1);
+/** The case's Verification check serves its parent's spec, a project's document, an issue of
+ * another project, a document of the parent made after the cut and an issue made after the cut;
+ * the parent's spec serves the grandparent's, and points back at the case's check. */
+const pointedWorld = new Map<string, unknown>([
+  [issuePath, issue],
+  [commentsPath, [before]],
+  [documentList, [listed("verification-21", "verification-md", [1])]],
+  [
+    verificationVersion,
+    {
+      markdown: [
+        "```",
+        ':::check{#c-fenced serves="dispatch://DEMO-18/spec#b-r-fenced"}',
+        "```",
+        ':::check{#c-unit serves="dispatch://DEMO-20/spec#b-r-parent dispatch://DEMO/artifact/guide#b-g dispatch://OTHER-3/spec#b-o dispatch://DEMO-20/artifact/later#b-l dispatch://DEMO-17/spec#b-r-gone"}',
+        "Run the unit test.",
+        ":::",
+      ].join("\n"),
+    },
+  ],
+  [parentPath, { key: "DEMO-20", resolved_repo: kase.issue.repository }],
+  [`${parentPath}/artifacts`, [listed("spec-20", "spec", [1, 2]), listed("later-20", "later", [])]],
+  [
+    documentVersion("spec-20", 2),
+    {
+      markdown: [
+        ':::plan_task{#t-root serves="dispatch://DEMO-19/spec#b-r-root" parent="dispatch://DEMO-21/artifact/verification-md#b-c-unit"}',
+        "Serve the root.",
+        ":::",
+      ].join("\n"),
+    },
+  ],
+  [grandparentPath, { key: "DEMO-19", resolved_repo: kase.issue.repository }],
+  [`${grandparentPath}/artifacts`, [listed("spec-19", "spec", [1])]],
+  [documentVersion("spec-19", 1), { markdown: "The root's requirement." }],
+]);
+
+test("rebuild captures at the cut each document of the case's project that a captured document points at", async () => {
+  const { requests, staged } = await stagedDocuments(
+    [documentText("verification-md")],
+    (dir, requests) => servedAtCut(dir, requests, pointedWorld)
+  );
+  const parentSpec = documentVersion("spec-20", 2);
+  const grandparentSpec = documentVersion("spec-19", 1);
+  // The fenced pointer, the project's document and the other project's issue are never asked;
+  // the parent's later document and the later issue are looked up and give no read.
+  expect(requests).toEqual([
+    issuePath,
+    commentsPath,
+    documentList,
+    verificationVersion,
+    `${parentPath}/artifacts`,
+    parentPath,
+    parentSpec,
+    "/api/v1/issues/DEMO-17/artifacts",
+    `${grandparentPath}/artifacts`,
+    grandparentPath,
+    grandparentSpec,
+  ]);
+  expect(staged.map((read) => read.path)).toEqual([
+    issuePath,
+    commentsPath,
+    verificationVersion,
+    parentPath,
+    `${parentPath}/artifacts`,
+    parentSpec,
+    grandparentPath,
+    `${grandparentPath}/artifacts`,
+    grandparentSpec,
+  ]);
+  expect(staged.find((read) => read.path === parentSpec)).toEqual({
+    path: parentSpec,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(pointedWorld.get(parentSpec)),
+  });
+});
+
+test("rebuild refuses a document version that holds no document text", async () => {
+  const { dir, deps, uploads } = fixture();
+  const world = new Map(pointedWorld).set(verificationVersion, { text: "no markdown" });
+  const env = await servedAtCut(dir, [], world);
+  const reason = `GET ${verificationVersion} answered no document text`;
+  await expect(
+    rebuild({ ...kase, dispatchReads: [documentText("verification-md")] }, dir, env, {
+      ...deps,
+      dispatch: captureDispatch,
+    })
+  ).rejects.toThrow(reason);
+  expect(uploads).toEqual([]);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "dispatch", result: "refused", reason },
+  ]);
+});
+
 test("rebuild requires a broker cut at the schema", () => {
   for (const at of ["2026-01-01T00:00:00.1234567Z", "0001-01-01T00:00:00Z"]) {
     expect(() => RebuildCase.parse({ ...kase, at })).toThrow();
@@ -1244,14 +1569,14 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
   });
   expect(replayed).toEqual(rawBytes);
 
-  // A binary body holding a token still fails the leak scan.
+  // A binary body holding a token still fails the credential scan.
   const badBytes = Buffer.concat([
     Buffer.from([0xff, 0xfe, 0x0a]),
     Buffer.from(plantedToken, "utf8"),
     Buffer.from([0x0a, 0xff]),
   ]);
   const refused = fixture();
-  const legion = await credentialScanner(refused.dir, wordBoundedPlantedShape);
+  const gitleaks = await credentialScanner(refused.dir, wordBoundedPlantedShape);
   await expect(
     rebuild(
       kase,
@@ -1276,7 +1601,7 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
                 }
           );
         },
-        scan: (file) => scanWithLeakGuard(file, legion),
+        scan: (file) => scanForCredentials(file, gitleaks),
       }
     )
   ).rejects.toThrow(`case ${kase.id} refused by the credential scan`);

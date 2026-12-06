@@ -17,8 +17,9 @@ import (
 
 // The commits the close's facts name: the issue's newest merge (cwMergeSHA, the merge commit of
 // pull request 7, whose final reviewed head is cwMergeHead), an earlier merge of the same issue,
-// the merge commit of the pull request that landed an integration branch on main, and the head of
-// another pull request of the issue that is still open.
+// the merge commit of the pull request that landed an integration branch on main, the head of
+// another pull request of the issue that is still open, and the head of a part, pull request 8
+// on the branch cwPartBranch that a check names.
 const (
 	cwRepo        = "acme/widgets"
 	cwLinkedRepo  = "acme/infra"
@@ -27,6 +28,8 @@ const (
 	cwLandingSHA  = "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
 	cwMergeHead   = "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
 	cwOtherHead   = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+	cwPartHead    = "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f"
+	cwPartBranch  = "legion/ACME-1-p1"
 	cwArtifact    = "art-verification"
 	cwGeneration  = uint64(2)
 	cwReleasePost = "c-release-post-is-up"
@@ -99,6 +102,27 @@ func cwSubject(head string, number int, merged bool, answer, reason string, resu
 		Basis:  dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: merged},
 		Answer: answer, Reason: reason, Results: results,
 	}
+}
+
+// cwPart is a before_merge check of a part, which names the branch cwPartBranch, with one subject
+// for each head of a pull request on it, as cwBeforeMerge builds them. With no subject, it is
+// Dispatch's answer where no pull request is on that branch: no, for no_pull_request_on_branches.
+func cwPart(id string, subjects ...dispatch.PassStandsSubject) dispatch.CheckBlock {
+	check := cwBeforeMerge(id, subjects...)
+	check.Branches = []string{cwPartBranch}
+	if len(subjects) == 0 {
+		check.ComparedNothing = dispatch.PassStandsReasonNoPullRequestOnBranches
+		check.PassStands = cwStands(dispatch.PassStandsNo, dispatch.PassStandsReasonNoPullRequestOnBranches)
+	}
+	return check
+}
+
+// cwAtHead is the results read at the newest merge's final head (?at=), holding check as
+// Dispatch answers it there: compared with that head alone, with the answer stands.
+func cwAtHead(id string, stands dispatch.PassStands) *dispatch.IssueResults {
+	results := cwResults(cwCheck(id, dispatch.CheckBeforeMerge, stands,
+		dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: cwMergeHead}))
+	return &results
 }
 
 // cwResults is the results read of the issue's Verification document, holding checks.
@@ -388,6 +412,26 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 					Text: "Reopened after an early close: the export drops its header", Role: "person", ReportedAt: cwEntered}}
 			}),
 			want: CloseWait{Requests: []string{"44"}}},
+		// A part's check names its branch, so Dispatch compares it only with the heads of pull
+		// requests on that branch (R3 of dispatch://INFRA-6538): the head of the newest merge, of
+		// another pull request, is no subject of it, and a read at that head, which ignores
+		// branches, does not decide it.
+		{name: "a part's check whose part merged at its own final head with a pass, the newest merge another pull request's",
+			facts: passing(oneCheck(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-part"))))},
+		{name: "that check beside a read at the newest merge's head that finds no result of it there",
+			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, true, dispatch.PassStandsYes, "", "r-part"))),
+				AtMergeHead: cwAtHead("c-part", cwNoResult)})},
+		{name: "a part's check whose part is still open, beside a read at the newest merge's head that passes",
+			facts: passing(CheckReadAnswer{Results: cwResults(cwPart("c-part", cwSubject(cwPartHead, 8, false, dispatch.PassStandsYes, "", "r-part"))),
+				AtMergeHead: cwAtHead("c-part", dispatch.PassStands{Answer: dispatch.PassStandsYes, Results: []string{"r-head"}, Commit: cwMergeHead})}),
+			want: CloseWait{Unread: true}},
+		{name: "a check that names branches no pull request is on",
+			facts: passing(oneCheck(cwPart("c-part"))),
+			want: CloseWait{Checks: []CheckWait{{Check: "c-part", State: CheckStateUnknown, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonNoPullRequestOnBranches}}}},
+		{name: "a check that names no branch, whose one subject merged at another head with a pass, with no read at the merge's head",
+			facts: passing(oneCheck(cwBeforeMerge("c-before", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "r-other")))),
+			want:  CloseWait{Unread: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CloseWaitOf(tc.facts)
@@ -446,8 +490,8 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 }
 
 // cwFixtures is the directory of Dispatch's answers of the results read, each captured from a real
-// Dispatch of the branch by TestTheResultsReadOfEachCodeState or TestTheResultsReadOfEachLiveState
-// (packages/envoy/internal/dispatch/api).
+// Dispatch of the branch by TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState or
+// TestTheResultsReadOfAPartMergedFirst (packages/envoy/internal/dispatch/api).
 var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
 // TestCloseCheckOfReadsOnlyDispatchsState holds the one mapping of a check's state to each answer
@@ -458,9 +502,11 @@ var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispa
 // results hold. An answer with no reason, which a Dispatch of the release before gives, is unknown.
 // The captured answers of the freshness cases are read by the predicate as Dispatch gave them: a
 // merge only in a linked repository, an issue merged into a branch that did or did not land on the
-// default branch, and a before_merge check whose merged head no subject names, beside Dispatch's
-// read at that head of a pass, a fail and no result there. The fail there is a fail with its
-// deciding result and that head, the one state that starts the next change.
+// default branch, a before_merge check whose merged head no subject names, beside Dispatch's read
+// at that head of a pass, a fail and no result there, and a part's check, which names its branch,
+// whose part merged before the issue's own pull request, read by Dispatch's answer at the part's
+// final head. The fail there is a fail with its deciding result and that head, the one state that
+// starts the next change.
 func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 	resultsOf := func(t *testing.T, fixture string) (dispatch.IssueResults, []byte) {
 		t.Helper()
@@ -512,6 +558,7 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 		{fixture: "before-merge-at-first-head", answer: dispatch.PassStandsYes, state: CheckStatePass},
 		{fixture: "before-merge-fail-at-first-head", answer: dispatch.PassStandsNo, state: CheckStateFail, result: deciding, commit: firstHead},
 		{fixture: "before-merge-no-result-at-first-head", answer: dispatch.PassStandsNo, state: CheckStateNoResult},
+		{fixture: "before-merge-part-merged-first", answer: dispatch.PassStandsYes, state: CheckStatePass},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
 			check, raw := read(t, tc.fixture)
@@ -563,6 +610,8 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 	const (
 		linkedMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 		elsewhere   = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		// issueHead is the final head of the issue's own pull request, which merged after its part.
+		issueHead = "3333333333333333333333333333333333333333"
 	)
 	noResult := func(check string) CheckWait {
 		return CheckWait{Check: check, State: CheckStateNoResult, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}
@@ -598,6 +647,8 @@ func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
 		{name: "a before_merge check with no result at its merged head, read at that head",
 			fixture: "before-merge-no-result-second-pull-request-open", atHead: "before-merge-no-result-at-first-head", merge: firstMerge,
 			want: CloseWait{Checks: []CheckWait{noResult("k1")}}},
+		{name: "a part's check whose part merged before the issue's own pull request, the newest merge",
+			fixture: "before-merge-part-merged-first", merge: Merge{Number: 2, Head: issueHead, SHA: cwMergeSHA, Base: "main", Repo: "example-org/example-repo"}},
 	} {
 		t.Run("the close reads: "+tc.name, func(t *testing.T) {
 			var answer CheckReadAnswer

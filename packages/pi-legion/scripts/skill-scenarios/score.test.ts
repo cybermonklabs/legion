@@ -3758,6 +3758,7 @@ function rowOf(name: string): string {
   const end = all.findIndex((line, index) => index > start && !line.startsWith("  "));
   return all.slice(start, end < 0 ? undefined : end).join("\n");
 }
+
 const SCORES = [
   "outline",
   "checked",

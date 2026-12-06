@@ -77,7 +77,7 @@ stagings.push(() => {
     path.join(path.dirname(rig), "rig-world.json")
   );
   copyFileSync(path.join(import.meta.dir, "rpc.sh"), path.join(path.dirname(rig), "rpc.sh"));
-  // Links, so bun resolves run-names.ts's imports, zod among them, from this repository.
+  // Links, so Bun can resolve each import from the same location as run-names.ts.
   for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
@@ -391,8 +391,14 @@ test.skipIf(withoutPerl)("both runs finish", () => {
   for (const { code, stderr } of runs) expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
 });
 
-/** A run's database: run_<the name of its directory>, which names nothing of the run. */
-const databaseOf = (dir: string) => `run_${path.basename(realpathSync(dir))}`;
+/** The name and hash come from the opaque run directory, not the named link in the map. */
+function databaseOf(dir: string) {
+  const run = realpathSync(dir);
+  const name = path.basename(run);
+  expect(name).toMatch(/^[0-9a-f]{16}$/);
+  const digest = Bun.CryptoHasher.hash("sha256", run, "hex").slice(0, 16);
+  return `run_${name}_${digest}`;
+}
 test.skipIf(withoutPerl)("each run makes a database of its own in the batch's Postgres", () => {
   const made = lines(path.join(stub, "docker.log")).filter((line) =>
     line.includes("CREATE DATABASE")
@@ -401,7 +407,6 @@ test.skipIf(withoutPerl)("each run makes a database of its own in the batch's Po
   expect(made.map((line) => /CREATE DATABASE (\w+)/.exec(line)?.[1]).sort()).toEqual(
     runs.map(({ dir }) => databaseOf(dir)).sort()
   );
-  for (const { dir } of runs) expect(databaseOf(dir)).toMatch(/^run_[0-9a-f]{16}$/);
 });
 
 test.skipIf(withoutPerl)(

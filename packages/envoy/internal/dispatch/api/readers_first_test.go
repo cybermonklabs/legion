@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// This build, at block schema version 14, reads the decision and reading blocks and an ask's
-// shaped, and creates none of them: each is read from version 12 and created only from version 15
+// This build, at block schema version 15, reads the decision and reading blocks and an ask's
+// shaped, and creates none of them: each is read from version 12 and created only from version 16
 // (pmdoc's TestThisBuildReadsTheDecisionBlocksAndThePlanRoleAndCreatesNone). Each write route
 // refuses to put one into a document that holds none, and a document a later build stored with
 // them is read and edited around them.

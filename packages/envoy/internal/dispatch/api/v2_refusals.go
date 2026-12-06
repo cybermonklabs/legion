@@ -97,6 +97,7 @@ var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	ciCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
+	checkBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
 	documentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
 	targetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	quoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
@@ -107,13 +108,15 @@ var (
 // markdownWriteRefusals are the refusals of markdown a write puts into a document whole or in
 // part, after more, the route's own: markdown that is no Proof document or names a block it may
 // not, an ask block that does not read or an open one it changes, a check block breaking a rule
-// of a check CI proves, and a document past its size bound. POST /api/v2/issues, which seeds its
+// of a check CI proves or naming branches git does not take, and a document past its size bound.
+// POST /api/v2/issues, which seeds its
 // spec straight into the store, the rebuild,
 // and the markdown round trips, which write no document, declare them through this helper
 // and not documentContentRefusals; the edit route declares its own, since it answers a markdown
 // refusal as INVALID_OP.
 func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, markdownRefusedRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, documentPastSizeBoundRefusal)
+	return append(more, markdownRefusedRefusal, askBlockRefusedRefusal, ciCheckRuleBrokenRefusal, checkBranchesInvalidRefusal,
+		documentPastSizeBoundRefusal)
 }
 
 // documentContentRefusals are the refusals of markdown a write puts into a document through the

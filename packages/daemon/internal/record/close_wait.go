@@ -127,12 +127,12 @@ type CheckWait struct {
 // CheckReadAnswer is what one read of Dispatch's states for an issue's close answered, the layout
 // CheckRead.Answer keeps it in. Results is GET /api/v1/issues/{key}/results with no query.
 // AtMergeHead is the same route asked at the newest merge's final head (?at=<merge_head>), made
-// only where another pull request of the issue is open and no subject of Results names that
-// head: the close takes only its before_merge checks' answers. Children is each child of the
-// issue as Dispatch's read of its children lists it (dispatch.Client.IssueChildren). Approval is
-// the Verification document's newest approval and what it approved, nil where the issue has no
-// Verification document. Every field is in Dispatch's own names (the dispatch package's types),
-// so a stored read decodes as the read did.
+// only where another pull request of the issue is open and a before_merge check of Results that
+// names no branch has no subject at that head: the close takes only the answers of such checks.
+// Children is each child of the issue as Dispatch's read of its children lists it
+// (dispatch.Client.IssueChildren). Approval is the Verification document's newest approval and
+// what it approved, nil where the issue has no Verification document. Every field is in
+// Dispatch's own names (the dispatch package's types), so a stored read decodes as the read did.
 type CheckReadAnswer struct {
 	Results     dispatch.IssueResults  `json:"results"`
 	AtMergeHead *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -167,9 +167,12 @@ const (
 //   - Beneath and OpenChildren are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
 //     verifying. Each check counts only where the read holds the newest merge for its class
-//     (checkAtNewestMerge). A check that does not makes the read Unread and is not listed, since
-//     its state is of another merge. Each check that counts and does not pass is listed with its
-//     state (CloseCheckOf).
+//     (checkAtNewestMerge). A before_merge check that names branches and has no subject at the
+//     newest merge's final head counts by Dispatch's own answer once every pull request on its
+//     branches has merged: its branches are its own (R3 of dispatch://INFRA-6538), so another pull
+//     request's head is no head of it. A check that does not count makes the read Unread and is
+//     not listed, since its state is of another merge, or of work on its branches still open.
+//     Each check that counts and does not pass is listed with its state (CloseCheckOf).
 //   - Unapproved compares the approved version's check blocks with the current ones
 //     (unapprovedSince).
 //   - The production term reads only the check of the issue's generation at its newest merge
@@ -294,8 +297,12 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 //     a merge_commit only where a pull request that landed that branch holds the newest merge.
 //     That rests on Dispatch's landing rule, so the entry is fresh, and where it names none the
 //     work has not reached the default branch and Dispatch's answer is no result.
-//   - A before_merge check: its subject whose basis.commit is the newest merge's final head, else
-//     the check in the read at that head (atMergeHead), which names that head as its one basis.
+//   - A before_merge check: its subject whose basis.commit is the newest merge's final head. Where
+//     no subject is that head, a check that names branches is Dispatch's own answer for it, fresh
+//     only once each of its subjects has merged: Dispatch compares it only with the heads of pull
+//     requests on its branches (R3 of dispatch://INFRA-6538), and the read at the newest merge's
+//     head ignores them. Every other check is the check in the read at that head (atMergeHead),
+//     which names that head as its one basis (checkAtMergeHead).
 //
 // A check of another class is not fresh.
 func (f CloseFacts) checkAtNewestMerge(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
@@ -343,8 +350,20 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 
 // checkAtMergeHead is a before_merge check as the close reads it: its state at the final head of
 // the issue's newest merged pull request, which is the subject of the results read whose
-// basis.commit is that head, and where no subject names it, the check in the read at that head,
-// whose one basis names it. It answers false where neither read holds that head.
+// basis.commit is that head. Where no subject names it:
+//
+//   - A check that names branches is Dispatch's own answer for it (CloseCheckOf). Dispatch
+//     compares such a check only with the heads of pull requests on its branches (R3 of
+//     dispatch://INFRA-6538), so where the newest merge is of another pull request, its head is
+//     no head of the check, and the read at that head, which ignores branches, would wait for a
+//     result no role records there. The answer is fresh only where each subject has merged
+//     (Basis.Merged): while a pull request on its branches is open, the work it checks has not all
+//     merged. A check whose branches match no pull request has no subject, so Dispatch's answer
+//     for it (no, for no_pull_request_on_branches) is fresh.
+//   - Every other check is the check in the read at that head, whose one basis names it.
+//
+// It answers false where no read holds the head the check is read at, and before the first
+// merge, which has no final head.
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {
 	if f.Merge.Head == "" {
 		return CheckWait{}, false
@@ -355,6 +374,14 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 			atHead.PassStands = dispatch.PassStands{Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit}
 			return CloseCheckOf(atHead), true
 		}
+	}
+	if len(check.Branches) > 0 {
+		for _, subject := range check.PassStands.Subjects {
+			if !subject.Basis.Merged {
+				return CheckWait{}, false
+			}
+		}
+		return CloseCheckOf(check), true
 	}
 	if atMergeHead == nil {
 		return CheckWait{}, false

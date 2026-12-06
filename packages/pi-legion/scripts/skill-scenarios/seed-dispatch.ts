@@ -1,8 +1,7 @@
 // What seed.ts and owner-walk-seed.ts share of a run's scratch Dispatch: the person who files a
-// run's issues and answers its asks, Dispatch's approval answer, the session of the implementer
-// some of seed.ts's requests are made as, the requests made as the agent bearer, and every handoff
-// record of an issue. e2e/api.ts, which this module imports, reads its port (DISPATCH_E2E_PORT)
-// when it loads.
+// run's issues and answers its asks, Dispatch's approval answer, the fixture's implementer
+// session, and the agent-bearer requests (including handoff reads).
+// e2e/api.ts reads its port (DISPATCH_E2E_PORT) when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
 import { baseUrl, e2eAgentToken } from "@legion/dispatch-e2e/api";
 
@@ -10,8 +9,7 @@ import { baseUrl, e2eAgentToken } from "@legion/dispatch-e2e/api";
 export const PERSON = "alice";
 /** Dispatch's approval answer (packages/envoy/internal/dispatch/docs/approval_review.go). */
 export const APPROVE = "Approve";
-/** The implementer's session, never the run's own: tester-proof's implement handoff and its pass
- * are written as it. */
+/** The fixture's implementer session, never the run's own. */
 export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
 
 /** `GET route` as the agent bearer, its JSON answer; a refusal names the route and Dispatch's answer. */

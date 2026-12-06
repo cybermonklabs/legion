@@ -24,8 +24,9 @@ import (
 // an entry into verifying is not taken as one after it. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the newest merge's final head (IssueResultsAt, the record's Merge.Head), only
-//     where a before_merge check has subjects and none of them is at that head: another pull
-//     request of the issue is open, and the close takes only that check's answer at the head;
+//     where a before_merge check that names no branch has subjects and none of them is at that
+//     head: another pull request of the issue is open, and the close takes only that check's
+//     answer at the head (needsReadAtHead);
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
@@ -95,15 +96,18 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue, mergeHead string) (
 	return answer, nil
 }
 
-// needsReadAtHead says whether a before_merge check of results has subjects and none of them at
-// mergeHead: another pull request of the issue is open, so the state at the newest merge's final
-// head is read with ?at=. Before the first merge there is no head to read.
+// needsReadAtHead says whether a before_merge check of results names no branch, has subjects and
+// has none of them at mergeHead: another pull request of the issue is open, so the state at the
+// newest merge's final head is read with ?at=. A check that names branches never asks for it:
+// Dispatch compares such a check only with the heads of pull requests on its branches (R3 of
+// dispatch://INFRA-6538), a read at one commit ignores them, and the close reads Dispatch's own
+// answer for it (record's checkAtMergeHead). Before the first merge there is no head to read.
 func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	if mergeHead == "" {
 		return false
 	}
 	for _, check := range results.Checks {
-		if check.When != dispatch.CheckBeforeMerge || len(check.PassStands.Subjects) == 0 {
+		if check.When != dispatch.CheckBeforeMerge || len(check.Branches) > 0 || len(check.PassStands.Subjects) == 0 {
 			continue
 		}
 		atHead := false

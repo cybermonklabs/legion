@@ -91,7 +91,10 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
 		return newestResultStands(check, compared)
 	}
-	if compared.reason == model.ReasonRepositoryUnreadable {
+	switch compared.reason {
+	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
+		return model.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
+	case model.ReasonRepositoryUnreadable:
 		return model.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
@@ -143,7 +146,7 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // Results is empty. A read at one commit places each result at that commit or at another
 // (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
 // proves is read at the named commit in each repository where that commit heads an open or a
-// merged pull request among the check's rows (ciHeadsOf), each read in compared.ci, which, like
+// merged pull request among the check's rows (issueCIHeads), each read in compared.ci, which, like
 // the results derived for the check, holds the check's own heads alone. Where any of those reads
 // did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with no
 // result named, whichever head comes first: the run that read missed may be a fail, and a fail in
