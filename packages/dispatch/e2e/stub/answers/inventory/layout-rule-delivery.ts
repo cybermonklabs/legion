@@ -6,6 +6,9 @@
  *  - which deploy shipped a pull request: the first run on main whose production job succeeded,
  *    of the runs whose head commit is not before the merge (the fake GitHub App answers no
  *    containment, so the commit times decide);
+ *  - whether a pull request is lead-timed (`lead_timed`, `delivery/deploy_attribution.go`,
+ *    `PullRequestDeploy.LeadTimed`): it has a deploy, and it merged at or after the first deploy
+ *    the database records of its repository, of any source;
  *  - the timeline's measures (`delivery/measures/measures.go#Compute`, `KPIStatus`);
  *  - the Pipeline's cards (`delivery/measures/pipeline.go`: `PRChecks`, `FailingJobs`,
  *    `DeployJobs`, `LeadTimes`), its quantiles linear between the nearest ranks
@@ -21,6 +24,7 @@ import {
   PIPELINE_AT,
   PIPELINE_JOB_NAMES,
   PIPELINE_PULLS,
+  PIPELINE_ROUTE_DEPLOY,
   PIPELINE_RUNS,
   PULL_AUTHOR,
   PULL_REPO,
@@ -30,6 +34,7 @@ import {
   TIMELINE_FIXTURE_QUERY,
   TIMELINE_ISSUE,
   TIMELINE_PULLS,
+  TIMELINE_ROUTE_DEPLOY,
   TIMELINE_RUNS,
 } from "../../../delivery-fixture";
 import { SESSION_GROUP_NAME, stressSessions } from "../../../layout-seed-texts";
@@ -153,6 +158,28 @@ function shippedBy(mergedAt: string): DeployRun | undefined {
   )[0];
 }
 
+/** When the deploy repository's first recorded deploy, of any source, deployed: the earliest of
+ *  the route's deploy each fixture records (`TIMELINE_ROUTE_DEPLOY`, `PIPELINE_ROUTE_DEPLOY`) and
+ *  the deploy recorded at the production job's completion of each run `shippedBy` can attribute
+ *  (`SHIP_AS_A_LINEAR_HISTORY`, `e2e/delivery-seed.ts`). Every fixture pull request, and so every
+ *  deploy attributed to one, is of that repository. */
+const FIRST_DEPLOY_AT = Math.min(
+  ...[TIMELINE_ROUTE_DEPLOY, PIPELINE_ROUTE_DEPLOY].map((deploy) => Date.parse(deploy.deployed_at)),
+  ...DEPLOY_RUNS.flatMap((run) =>
+    run.onMainPush && reachedProduction(run) && run.production.completedAt !== null
+      ? [Date.parse(run.production.completedAt)]
+      : []
+  )
+);
+
+/** Whether the server sends a pull request merged at `mergedAt` and shipped by `deploy` as
+ *  lead-timed (`lead_timed`, `delivery/deploy_attribution.go`, `PullRequestDeploy.LeadTimed`): it
+ *  has a deploy, and it merged at or after its repository's first recorded deploy. The measures
+ *  count lead times to production for such a pull request alone (`measures.go#leadTimeEnd`,
+ *  `pipeline.go#LeadTimes`). */
+const isLeadTimed = (mergedAt: string, deploy: DeployRun | undefined): boolean =>
+  deploy !== undefined && Date.parse(mergedAt) >= FIRST_DEPLOY_AT;
+
 /** One lead-time spread: median and p90 linear, and the largest; null with no sample. */
 function spread(samples: readonly number[]) {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -177,11 +204,12 @@ const WINDOW_DAYS = Array.from(
   (_, index) => utcDay(Date.parse(WINDOW.from) + index * DAY)
 );
 
-/** The timeline's pull requests merged in its window, each with the deploy that shipped it. */
-const windowPulls = TIMELINE_PULLS.filter((pull) => inWindow(pull.merged_at)).map((pull) => ({
-  pull,
-  deploy: shippedBy(pull.merged_at),
-}));
+/** The timeline's pull requests merged in its window, each with the deploy that shipped it and
+ *  whether it is lead-timed. */
+const windowPulls = TIMELINE_PULLS.filter((pull) => inWindow(pull.merged_at)).map((pull) => {
+  const deploy = shippedBy(pull.merged_at);
+  return { pull, deploy, leadTimed: isLeadTimed(pull.merged_at, deploy) };
+});
 const windowRuns = DEPLOY_RUNS.filter((run) => run.onMainPush && inWindow(run.startedAt));
 
 const pullId = (number: number): string => `${PULL_REPO}#${number}`;
@@ -202,10 +230,12 @@ const componentOf = ({ pull }: (typeof windowPulls)[number]): string =>
   pull.issue_key === null ? "__no_issue__" : "__no_component__";
 
 function timelineBody(ids: IdMap): DeliveryTimelineWithMeasures {
-  const shipped = windowPulls.filter(({ deploy }) => deploy?.production.completedAt != null);
+  const measured = windowPulls.filter(
+    ({ deploy, leadTimed }) => leadTimed && deploy?.production.completedAt != null
+  );
   const leadTimes = (from: (pull: (typeof windowPulls)[number]["pull"]) => string) =>
     spread(
-      shipped.map(({ pull, deploy }) =>
+      measured.map(({ pull, deploy }) =>
         minutesBetween(from(pull), deploy?.production.completedAt ?? "")
       )
     );
@@ -234,7 +264,7 @@ function timelineBody(ids: IdMap): DeliveryTimelineWithMeasures {
     value === null ? null : value < target;
   return {
     window: WINDOW,
-    prs: windowPulls.map(({ pull, deploy }) => ({
+    prs: windowPulls.map(({ pull, deploy, leadTimed }) => ({
       id: pullId(pull.number),
       repo: PULL_REPO,
       number: pull.number,
@@ -259,6 +289,7 @@ function timelineBody(ids: IdMap): DeliveryTimelineWithMeasures {
       deployed_at: deploy?.production.completedAt ?? null,
       deployed_status: deploy === undefined ? "waiting" : "deployed",
       unfetchable_reason: null,
+      lead_timed: leadTimed,
     })),
     // Every pull request merged in the window has shipped, so none waits.
     waiting: [],
@@ -578,8 +609,9 @@ function pipelineBody(): DeliveryPipelineResponse {
   };
   const pulls = [...TIMELINE_PULLS, ...PIPELINE_PULLS];
   const mergeToProduction = pulls.flatMap((pull) => {
-    const deployedAt = shippedBy(pull.merged_at)?.production.completedAt;
-    return deployedAt == null
+    const deploy = shippedBy(pull.merged_at);
+    const deployedAt = deploy?.production.completedAt;
+    return deployedAt == null || !isLeadTimed(pull.merged_at, deploy)
       ? []
       : [{ day: utcDay(pull.merged_at), minutes: minutesBetween(pull.merged_at, deployedAt) }];
   });
