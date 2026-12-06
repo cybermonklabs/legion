@@ -20,8 +20,8 @@ const narrowings: readonly Narrowing[] = [
   ["/?type=reply", true, { type: ["reply"] }],
   ["/?type=agent", true, { type: ["agent"] }],
   ["/?type=question", false, { type: ["question"] }],
-  // A Reply row can carry any priority, and none at all on a project document; an Agent row
-  // carries none, which the filter reads as `none`.
+  // A Reply row can carry any priority, `none` included; an Agent row carries none, which the
+  // filter reads as `none`.
   ["/?type=reply&priority=P0", true, { priority: ["P0"], type: ["reply"] }],
   ["/?type=reply&priority=none", true, { priority: ["none"], type: ["reply"] }],
   ["/?type=agent&priority=P0", false, { priority: ["P0"], type: ["agent"] }],
