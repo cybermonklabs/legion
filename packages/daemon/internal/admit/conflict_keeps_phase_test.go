@@ -18,11 +18,11 @@ import (
 )
 
 // A confirmed conflict moves no phase and writes no start, so it changes nothing of what the cap
-// counts: an issue in accepting, retro or merging, which keep no slot, takes no slot for it, and an
-// issue in testing keeps the slot it already held (record.KeepsSlot). The conflict is read through
-// the workflow engine as the daemon reads it, two CONFLICTING reads of the head a minute apart,
-// against a base that requires a check the head has not passed and requires a current head
-// (rules.Strict) for every issue here. Only merging asks for the merge forward, of the merger.
+// counts. The issues in accepting, retro and merging have no live binding and take no slot.
+// The issue in testing keeps the slot it already held (record.KeepsSlot). The workflow engine
+// reads two CONFLICTING results for the head a minute apart, as it does in production. The base
+// requires a check the head has not passed and a current head (rules.Strict) for every issue
+// here. Only merging asks for the merge forward, of the merger.
 // Testing asks nobody and holds nobody whatever the base's rules: the tester's round goes on in
 // the slot it held. In accepting and retro of these default steps the daemon asks nobody either,
 // because the conflict waits for merging. The cap has room for every issue here, so a merge
