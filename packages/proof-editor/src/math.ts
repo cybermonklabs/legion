@@ -42,25 +42,32 @@ const ending = (code: Code): boolean => code === null || code === -3 || code ===
 /**
  * The one form of an inline formula's source: what the Markdown writer writes between its
  * dollars, and what Go's read of a document gives (pmdoc's CanonicalInlineSource holds the same
- * rule); `cell` is whether the formula stands in a table cell. White_Space at either end is
- * dropped, which the dollar rules refuse beside a dollar; a backslash that ends the source and
- * escapes nothing, the last of an odd run, is dropped, since it would escape the closing `$`; a
- * line ending inside it, LF or CR (a CRLF is both), the line endings both parsers read, is written
- * with the whitespace around it as one space, since an inline formula's dollars hold one line; and
- * a `$` no backslash escapes, after an even run of them or none, is written `\$`, since it would
- * close the formula. In a table cell a `|` that ends an odd run of backslashes is written, with
- * that last backslash, `\Vert`, and a space after it where a letter or `@` follows, which KaTeX
- * reads into a control word: a cell writes each `|` of a source `\|` and reads one backslash off
- * each again, and `\\|` ends the cell in both parsers, so `\|` has no other spelling there, and
- * KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point, and a source whose
- * canonical form is empty is an empty formula. The live editor keeps a source as typed.
+ * rule, and its testdata/math-canonical-source.json the rows both are held to); `cell` is whether
+ * the formula stands in a table cell. A `%` no backslash escapes, after an even run of them or
+ * none, on a line that a line ending follows inside the source, is dropped with the rest of that
+ * line, as TeX drops a comment; the line ending stays, and a `%` on the last line, so every `%` of
+ * a source on one line, is kept. Then White_Space at either end is dropped, which the dollar rules
+ * refuse beside a dollar; a backslash that ends the source and escapes nothing, the last of an odd
+ * run, is dropped, since it would escape the closing `$`; a line ending inside it, LF or CR (a
+ * CRLF is both), the line endings both parsers read, is written with the whitespace around it as
+ * one space, since an inline formula's dollars hold one line; and the `$` signs no backslash
+ * escapes, which would close the formula, are paired from left to right, each pair written `\(`
+ * and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and the last, where
+ * their number is odd, written `\$`. In a table cell a `|` that ends an odd run of backslashes is
+ * written, with that last backslash, `\Vert`, and a space after it where a letter or `@` follows,
+ * which KaTeX reads into a control word: a cell writes each `|` of a source `\|` and reads one
+ * backslash off each again, and `\\|` ends the cell in both parsers, so `\|` has no other spelling
+ * there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point, and a source
+ * whose canonical form is empty is an empty formula. The live editor keeps a source as typed.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
-  const trimmed = trimInlineSource(source);
+  const trimmed = trimInlineSource(withoutComments(source));
+  const dollars = unescapedDollars(trimmed);
   // One pass, so that no run of backslashes or of whitespace is read twice.
   let canonical = "";
   let written = 0;
   let backslashes = 0;
+  let paired = 0;
   for (let index = 0; index < trimmed.length; ) {
     const char = trimmed.charAt(index);
     if (whiteSpace.test(char)) {
@@ -79,8 +86,10 @@ export function canonicalInlineSource(source: string, cell = false): string {
       continue;
     }
     if (char === "$" && backslashes % 2 === 0) {
-      canonical += `${trimmed.slice(written, index)}\\`;
-      written = index;
+      const dollar = paired % 2 === 1 ? "\\)" : paired + 1 < dollars ? "\\(" : "\\$";
+      canonical += `${trimmed.slice(written, index)}${dollar}`;
+      paired++;
+      written = index + 1;
     } else if (char === "|" && cell && backslashes % 2 === 1) {
       const space = /[A-Za-z@]/.test(trimmed.charAt(index + 1)) ? " " : "";
       canonical += `${trimmed.slice(written, index - 1)}\\Vert${space}`;
@@ -90,6 +99,39 @@ export function canonicalInlineSource(source: string, cell = false): string {
     index++;
   }
   return canonical === "" ? trimmed : canonical + trimmed.slice(written);
+}
+
+/**
+ * `source` with each `%` no backslash escapes, on a line that a line ending (LF or CR) follows,
+ * dropped with the rest of that line up to the line ending, which stays. A `%` on the last line
+ * is kept.
+ */
+function withoutComments(source: string): string {
+  let kept = "";
+  let written = 0;
+  for (let index = source.indexOf("%"); index >= 0; index = source.indexOf("%", index + 1)) {
+    let run = 0;
+    while (source.charCodeAt(index - 1 - run) === 92) run++;
+    if (run % 2 === 1) continue;
+    let end = index;
+    while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
+    if (end === source.length) break;
+    kept += source.slice(written, index);
+    written = end;
+    index = end;
+  }
+  return written === 0 ? source : kept + source.slice(written);
+}
+
+/** How many `$` of `source` no backslash escapes: those after an even run of them, or none. */
+function unescapedDollars(source: string): number {
+  let count = 0;
+  let backslashes = 0;
+  for (const char of source) {
+    if (char === "$" && backslashes % 2 === 0) count++;
+    backslashes = char === "\\" ? backslashes + 1 : 0;
+  }
+  return count;
 }
 
 /** `source` without edge whitespace and an ending backslash that escapes nothing, until neither. */
@@ -121,7 +163,9 @@ function escapeCellPipes(canonical: string): string {
 
 /** Whether `node` is an inline formula whose canonical source is empty, which no writer writes. */
 export function emptyInlineFormula(node: ProseMirrorNode): boolean {
-  return node.type.name === "math_inline" && trimInlineSource(node.textContent) === "";
+  return (
+    node.type.name === "math_inline" && trimInlineSource(withoutComments(node.textContent)) === ""
+  );
 }
 
 export function mathCreatable(schema: BlockSchema | undefined): boolean {

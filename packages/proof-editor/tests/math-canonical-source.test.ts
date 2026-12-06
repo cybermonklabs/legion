@@ -26,6 +26,23 @@ const sources = JSON.parse(
   )
 ) as string[];
 
+// The rows of pmdoc's TestMathCanonicalInlineSource and
+// TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt, which Go writes to this file and holds
+// it to (TestMathCanonicalSourceRowsAreTheBrowsersToo).
+const shared = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/testdata/math-canonical-source.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+) as {
+  canonical: { source: string; cell: boolean; canonical: string }[];
+  edges: { edge: string; space: boolean }[];
+  dollars_before_a_formula: { markdown: string; reads: [string, string][]; written: string }[];
+};
+
 // Each document holds one formula whose source is X, in each place a formula stands.
 const inlineContainers = {
   "top level": "Before $X$ after.\n",
@@ -93,56 +110,16 @@ test("each generated source reads back through the creating engine's writer and 
   expect(failures.slice(0, 12)).toEqual([]);
 });
 
-// The rows of pmdoc's TestMathCanonicalInlineSource: the same rule on both sides.
+// The rows of pmdoc's TestMathCanonicalInlineSource: the same rule on both sides, and its own
+// fixed point.
 test("the canonical form of an inline source is Go's", () => {
-  const rows: [string, boolean, string][] = [
-    ["x", false, "x"],
-    ["x ", false, "x"],
-    [" x", false, "x"],
-    ["\tx\u00a0", false, "x"],
-    ["x\n", false, "x"],
-    ["x\\", false, "x"],
-    ["x\\\\", false, "x\\\\"],
-    ["x\\\\\\", false, "x\\\\"],
-    ["x\\ ", false, "x"],
-    ["x \\", false, "x"],
-    ["x\\\\ ", false, "x\\\\"],
-    ["a$b", false, "a\\$b"],
-    ["a\\$b", false, "a\\$b"],
-    ["a\\\\$b", false, "a\\\\\\$b"],
-    ["$", false, "\\$"],
-    ["$$", false, "\\$\\$"],
-    ["$1", false, "\\$1"],
-    ["\\$", false, "\\$"],
-    ["\\", false, ""],
-    [" ", false, ""],
-    [" \\ ", false, ""],
-    ["\\\\", false, "\\\\"],
-    ["a b", false, "a b"],
-    ["\ufeffx\u200b", false, "\ufeffx\u200b"],
-    ["a\nb", false, "a b"],
-    ["a\r\nb", false, "a b"],
-    ["a\rb", false, "a b"],
-    ["a \n\t b", false, "a b"],
-    ["a\n\nb", false, "a b"],
-    ["a\u00a0\n b", false, "a b"],
-    ["a\u2028b", false, "a\u2028b"],
-    ["a\\\nb", false, "a\\ b"],
-    ["$\n$", false, "\\$ \\$"],
-    ["\\|x\\|", false, "\\|x\\|"],
-    ["|x|", true, "|x|"],
-    ["\\|x\\|", true, "\\Vert x\\Vert"],
-    ["a\\|b", true, "a\\Vert b"],
-    ["a\\|1", true, "a\\Vert1"],
-    ["a\\| b", true, "a\\Vert b"],
-    ["a\\|", true, "a\\Vert"],
-    ["a\\\\|b", true, "a\\\\|b"],
-    ["a\\\\\\|b", true, "a\\\\\\Vert b"],
-    ["\\|$", true, "\\Vert\\$"],
-    ["a\\|@b", true, "a\\Vert @b"],
-  ];
-  for (const [source, cell, want] of rows) {
-    expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, want]);
+  for (const { source, cell, canonical } of shared.canonical) {
+    expect([source, cell, canonicalInlineSource(source, cell)]).toEqual([source, cell, canonical]);
+    expect([canonical, cell, canonicalInlineSource(canonical, cell)]).toEqual([
+      canonical,
+      cell,
+      canonical,
+    ]);
   }
   for (const source of sources) {
     for (const cell of [false, true]) {
@@ -156,8 +133,8 @@ test("the canonical form of an inline source is Go's", () => {
   }
 });
 
-// Go's unicode.IsSpace answer for each character, which pmdoc's TestMathCanonicalInlineSource
-// holds its own rule and parser to: the canonical form drops exactly the whitespace the dollar
+// Go's unicode.IsSpace answer for each character of pmdoc's TestMathCanonicalInlineSource, which
+// holds its own rule and parser to it: the canonical form drops exactly the whitespace the dollar
 // rule refuses beside a dollar.
 test("the canonical form drops the whitespace the dollar rule refuses, as Go's does", async () => {
   const engine = await creatingEngine();
@@ -168,22 +145,7 @@ test("the canonical form drops the whitespace the dollar rule refuses, as Go's d
     });
     return count;
   };
-  for (const [edge, space] of [
-    ["\t", true],
-    ["\v", true],
-    ["\f", true],
-    [" ", true],
-    ["\u0085", true],
-    ["\u00a0", true],
-    ["\u1680", true],
-    ["\u2000", true],
-    ["\u2028", true],
-    ["\u202f", true],
-    ["\u3000", true],
-    ["\u200b", false],
-    ["\ufeff", false],
-    ["x", false],
-  ] as const) {
+  for (const { edge, space } of shared.edges) {
     const name = edge.codePointAt(0)?.toString(16);
     expect([name, canonicalInlineSource(`${edge}y${edge}`) === "y"]).toEqual([name, space]);
     expect([name, formulas(`a $${edge}y$ b\n`), formulas(`a $y${edge}$ b\n`)]).toEqual([
@@ -208,42 +170,7 @@ test("a dollar written as an escape or a reference before a formula reads as Pan
     });
     return read;
   };
-  const rows: [string, [string, string][], string][] = [
-    [
-      "a\\$$y$\n",
-      [
-        ["text", "a$"],
-        ["formula", "y"],
-      ],
-      "a\\$$y$\n",
-    ],
-    [
-      "&#36;$x$\n",
-      [
-        ["text", "$"],
-        ["formula", "x"],
-      ],
-      "\\$$x$\n",
-    ],
-    [
-      "[&#36;$x$](u)\n",
-      [
-        ["text", "$"],
-        ["formula", "x"],
-      ],
-      "[\\$$x$](u)\n",
-    ],
-    [
-      "a\\\\\\$$y$\n",
-      [
-        ["text", "a\\$"],
-        ["formula", "y"],
-      ],
-      "a\\\\\\$$y$\n",
-    ],
-    ["a\\\\$$y$\n", [["text", "a\\$$y$"]], "a\\\\\\$\\$y\\$\n"],
-  ];
-  for (const [markdown, want, written] of rows) {
+  for (const { markdown, reads: want, written } of shared.dollars_before_a_formula) {
     const doc = engine.parseMarkdown(markdown);
     expect([markdown, inline(doc)]).toEqual([markdown, want]);
     expect([markdown, engine.serializeMarkdown(doc)]).toEqual([markdown, written]);

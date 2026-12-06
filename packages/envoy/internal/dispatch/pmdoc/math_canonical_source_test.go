@@ -1,11 +1,12 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode"
@@ -14,8 +15,9 @@ import (
 )
 
 // mathPropertySources is the formula sources the source property is held for, inline and display
-// alike: fixed sources naming each way a source's ends, escapes, dollars, pipes and lines can go
-// wrong, and 600 drawn with a fixed seed from an alphabet of the characters that make them.
+// alike: fixed sources naming each way a source's ends, escapes, dollars, pipes, comments and
+// lines can go wrong, and 600 drawn with a fixed seed from an alphabet of the characters that make
+// them.
 func mathPropertySources() []string {
 	sources := []string{
 		"x", "x ", " x", " x ", "x\\", "x\\\\", "a$b", "$", "$$", "a\\$b", "a\\\\$b", "\\", " ", "\t",
@@ -28,6 +30,11 @@ func mathPropertySources() []string {
 		"a\r\nb", "a\rb", "a \n\t b", "a\n\nb",
 		// Pipes after an even run of backslashes and after an odd one.
 		"|x|", "\\|x\\|", "a\\|b", "a\\\\|b", "a\\\\\\|b", "a\\|", "\\|b", "\\|1",
+		// A `%` on a line that a line ending follows, a `%` on the last line, and an escaped one.
+		"a % b", "50% off", "x%", "a % note\nb", "a%c\nb", "x\n%c", "%c\nx", "x %c\n", "%\n",
+		"a%c\r\nb", "a%c\rb", "a\\%\nb", "a\\\\%c\nb", "x %c\\\ny", "%$\nx$", "a\\|b % c\nd",
+		// Dollars paired in a text group and in math, and one left over.
+		"\\text{if $x>0$}", "\\text{$a$ and $b$}", "\\text{$a\\$b$}", "a$b$c", "$a$ $b$ $",
 	}
 	random := rand.New(rand.NewSource(2768))
 	alphabet := []string{"a", "x", "1", " ", "\\", "$", "{", "}", "_", "^", "\n", "`", "|", "*", "&", "\t"}
@@ -43,21 +50,230 @@ func mathPropertySources() []string {
 	return sources
 }
 
+// writeMathFilesEnv names the variable that has TestMathPropertySourcesAreTheBrowsersToo and
+// TestMathCanonicalSourceRowsAreTheBrowsersToo write their files rather than compare them.
+const writeMathFilesEnv = "PMDOC_WRITE_MATH_FILES"
+
+// holdBrowsersFile holds the file at path to value, written as JSON with two-space indents and no
+// HTML escapes, byte for byte. With PMDOC_WRITE_MATH_FILES set it writes the file instead.
+func holdBrowsersFile(t *testing.T, path string, value any) {
+	t.Helper()
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv(writeMathFilesEnv) != "" {
+		if err := os.WriteFile(path, encoded.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("wrote %s", path)
+		return
+	}
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(committed, encoded.Bytes()) {
+		t.Fatalf("%s is not what this package holds: run this test with %s=1 to write it, and read the diff", path, writeMathFilesEnv)
+	}
+}
+
 // The browser editor's test of the same property (proof-editor's
 // tests/math-canonical-source.test.ts) reads the sources from testdata/math-property-sources.json,
 // which holds them as mathPropertySources draws them, in order.
 func TestMathPropertySourcesAreTheBrowsersToo(t *testing.T) {
-	raw, err := os.ReadFile("testdata/math-property-sources.json")
-	if err != nil {
-		t.Fatal(err)
+	holdBrowsersFile(t, filepath.Join("testdata", "math-property-sources.json"), mathPropertySources())
+}
+
+// mathCanonicalRow is a source, whether it stands in a table cell, and its canonical form
+// (CanonicalInlineSource).
+type mathCanonicalRow struct {
+	Source    string `json:"source"`
+	Cell      bool   `json:"cell"`
+	Canonical string `json:"canonical"`
+}
+
+// mathCanonicalRows is the rows TestMathCanonicalInlineSource holds CanonicalInlineSource to.
+func mathCanonicalRows() []mathCanonicalRow {
+	return []mathCanonicalRow{
+		{"x", false, "x"},
+		{"x ", false, "x"},
+		{" x", false, "x"},
+		{"\tx\u00a0", false, "x"},
+		{"x\n", false, "x"},
+		{"x\\", false, "x"},
+		{"x\\\\", false, "x\\\\"},
+		{"x\\\\\\", false, "x\\\\"},
+		{"x\\ ", false, "x"},
+		{"x \\", false, "x"},
+		{"x\\\\ ", false, "x\\\\"},
+		{"a$b", false, "a\\$b"},
+		{"a\\$b", false, "a\\$b"},
+		{"a\\\\$b", false, "a\\\\\\$b"},
+		{"$", false, "\\$"},
+		{"$$", false, "\\(\\)"},
+		{"$1", false, "\\$1"},
+		{"\\$", false, "\\$"},
+		{"\\", false, ""},
+		{" ", false, ""},
+		{" \\ ", false, ""},
+		{"\\\\", false, "\\\\"},
+		{"a b", false, "a b"},
+		{"\ufeffx\u200b", false, "\ufeffx\u200b"},
+		{"a\nb", false, "a b"},
+		{"a\r\nb", false, "a b"},
+		{"a\rb", false, "a b"},
+		{"a \n\t b", false, "a b"},
+		{"a\n\nb", false, "a b"},
+		{"a\u00a0\n b", false, "a b"},
+		{"a\u2028b", false, "a\u2028b"},
+		{"a\\\nb", false, "a\\ b"},
+		{"$\n$", false, "\\( \\)"},
+		// A `%` on the source's only line is kept, a `%` at its end among them.
+		{"a % b", false, "a % b"},
+		{"50% off", false, "50% off"},
+		{"x%", false, "x%"},
+		// A `%` on a line that a line ending follows is dropped with the rest of that line, and the
+		// line ending is written as a space, CRLF and CR too.
+		{"a % note\nb", false, "a b"},
+		{"a%c\nb", false, "a b"},
+		{"a%c\r\nb", false, "a b"},
+		{"a%c\rb", false, "a b"},
+		{"a%1\nb%2\nc", false, "a b c"},
+		{"%c\nx", false, "x"},
+		{"x %c\n", false, "x"},
+		{"%\n", false, ""},
+		{"x %c\\\ny", false, "x y"},
+		{"x\\ %c\ny", false, "x\\ y"},
+		{"%$\nx$", false, "x\\$"},
+		// A `%` on the last line of a source of more lines is kept.
+		{"x\n%c", false, "x %c"},
+		{"a%1\nb%2", false, "a b%2"},
+		// A `%` after an odd run of backslashes is escaped and kept; one after an even run is not.
+		{"a\\%\nb", false, "a\\% b"},
+		{"a\\%c\nb", false, "a\\%c b"},
+		{"a\\%b%c\nd", false, "a\\%b d"},
+		{"a\\\\%c\nb", false, "a\\\\ b"},
+		// The dollars no backslash escapes are paired from left to right, the last written `\$`
+		// where their number is odd.
+		{"a$b$c", false, "a\\(b\\)c"},
+		{"x+$y$", false, "x+\\(y\\)"},
+		{"$a$ $b$", false, "\\(a\\) \\(b\\)"},
+		{"$a$b$", false, "\\(a\\)b\\$"},
+		{"$a\\$b$", false, "\\(a\\$b\\)"},
+		{"a\\\\$b$", false, "a\\\\\\(b\\)"},
+		{"a$b\nc$d", false, "a\\(b c\\)d"},
+		{"\\text{if $x>0$}", false, "\\text{if \\(x>0\\)}"},
+		{"\\text{$a$ and $b$}", false, "\\text{\\(a\\) and \\(b\\)}"},
+		{"\\text{$a\\$b$}", false, "\\text{\\(a\\$b\\)}"},
+		{"\\|x\\|", false, "\\|x\\|"},
+		{"|x|", true, "|x|"},
+		{"\\|x\\|", true, "\\Vert x\\Vert"},
+		{"a\\|b", true, "a\\Vert b"},
+		{"a\\|1", true, "a\\Vert1"},
+		{"a\\| b", true, "a\\Vert b"},
+		{"a\\|", true, "a\\Vert"},
+		{"a\\\\|b", true, "a\\\\|b"},
+		{"a\\\\\\|b", true, "a\\\\\\Vert b"},
+		{"\\|$", true, "\\Vert\\$"},
+		{"a\\|@b", true, "a\\Vert @b"},
+		{"$|x|$", true, "\\(|x|\\)"},
+		{"a % |b|", true, "a % |b|"},
+		{"|x| %c\n+1", true, "|x| +1"},
+		{"a\\|b % c\nd", true, "a\\Vert b d"},
+		{"a\\|%c\nb", true, "a\\Vert b"},
 	}
-	var shared []string
-	if err := json.Unmarshal(raw, &shared); err != nil {
-		t.Fatal(err)
+}
+
+// mathCanonicalEdges is the characters TestMathCanonicalInlineSource holds the canonical form's
+// trimmed ends and Go's dollar rule to unicode.IsSpace with.
+func mathCanonicalEdges() []rune {
+	return []rune{'\t', '\v', '\f', ' ', '\u0085', '\u00a0', '\u1680', '\u2000', '\u2028', '\u202f', '\u3000', '\u200b', '\ufeff', 'x'}
+}
+
+// mathDollarRow is a markdown holding a dollar before a formula, the inline content of the one
+// paragraph it reads as, and what Render writes of it.
+type mathDollarRow struct {
+	markdown string
+	want     []*Node
+	written  string
+}
+
+// mathDollarRows is the rows TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt holds the
+// parse and Render to.
+func mathDollarRows() []mathDollarRow {
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	formula := func(source string, marks ...Mark) *Node {
+		return &Node{Type: "math_inline", Marks: marks, Children: mathText(source)}
 	}
-	if sources := mathPropertySources(); !slices.Equal(shared, sources) {
-		t.Fatalf("testdata/math-property-sources.json holds %d sources other than the %d mathPropertySources draws; write them there as a JSON array", len(shared), len(sources))
+	link := Mark{Type: "link", Attrs: Attrs{"href": "u", "title": nil}}
+	return []mathDollarRow{
+		{"a\\$$y$\n", []*Node{text("a$"), formula("y")}, "a\\$$y$\n"},
+		{"&#36;$x$\n", []*Node{text("$"), formula("x")}, "\\$$x$\n"},
+		{"[&#36;$x$](u)\n", []*Node{text("$", link), formula("x", link)}, "[\\$$x$](u)\n"},
+		{"a\\\\\\$$y$\n", []*Node{text("a\\$"), formula("y")}, "a\\\\\\$$y$\n"},
+		{"a\\\\$$y$\n", []*Node{text("a\\$$y$")}, "a\\\\\\$\\$y\\$\n"},
 	}
+}
+
+// inlineReading is how the browser's test reads inline content: each text as ["text", its text]
+// and each inline formula as ["formula", its source], in order, marks and the nodes around them
+// left out.
+func inlineReading(nodes []*Node) [][2]string {
+	var reading [][2]string
+	for _, node := range nodes {
+		Walk(node, func(node *Node) bool {
+			switch node.Type {
+			case "text":
+				reading = append(reading, [2]string{"text", node.Text})
+			case "math_inline":
+				reading = append(reading, [2]string{"formula", mathSource(node)})
+				return false
+			}
+			return true
+		})
+	}
+	return reading
+}
+
+// mathEdgeRow is a character and unicode.IsSpace's answer for it.
+type mathEdgeRow struct {
+	Edge  string `json:"edge"`
+	Space bool   `json:"space"`
+}
+
+// mathDollarReading is a mathDollarRow as the browser's test reads it: the paragraph's inline
+// content as inlineReading gives it.
+type mathDollarReading struct {
+	Markdown string      `json:"markdown"`
+	Reads    [][2]string `json:"reads"`
+	Written  string      `json:"written"`
+}
+
+// mathCanonicalSourceFile is testdata/math-canonical-source.json: the rows of
+// TestMathCanonicalInlineSource and of TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt.
+type mathCanonicalSourceFile struct {
+	Canonical             []mathCanonicalRow  `json:"canonical"`
+	Edges                 []mathEdgeRow       `json:"edges"`
+	DollarsBeforeAFormula []mathDollarReading `json:"dollars_before_a_formula"`
+}
+
+// The browser editor's test of the canonical form and of a dollar before a formula (proof-editor's
+// tests/math-canonical-source.test.ts) reads their rows from testdata/math-canonical-source.json,
+// which holds them as this package's tests hold them: each edge with unicode.IsSpace's answer, and
+// each dollar row's inline content as that test reads it (inlineReading).
+func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
+	file := mathCanonicalSourceFile{Canonical: mathCanonicalRows()}
+	for _, edge := range mathCanonicalEdges() {
+		file.Edges = append(file.Edges, mathEdgeRow{string(edge), unicode.IsSpace(edge)})
+	}
+	for _, row := range mathDollarRows() {
+		file.DollarsBeforeAFormula = append(file.DollarsBeforeAFormula, mathDollarReading{row.markdown, inlineReading(row.want), row.written})
+	}
+	holdBrowsersFile(t, filepath.Join("testdata", "math-canonical-source.json"), file)
 }
 
 // mathContainer is a document holding one formula whose source is X, read by a build that
@@ -190,66 +406,22 @@ func TestMathSourcePropertyReadsBackInEveryContainer(t *testing.T) {
 	}
 }
 
-// The canonical form of an inline source drops the whitespace either end holds, the White_Space
-// characters both parsers' dollar rules refuse beside a dollar (unicode.IsSpace), drops a backslash
-// ending it that escapes nothing, writes each line ending inside it, with the whitespace around
-// it, as one space, escapes each `$` no backslash escapes and, in a table cell, writes a `|` after
-// an odd run of backslashes, with the last of them, `\Vert`. It is its own canonical form, and its
-// whitespace is the whitespace Go's dollar rule refuses: a formula opens before any other
-// character, and its canonical source keeps it.
+// The canonical form of an inline source drops a `%` that no backslash escapes on a line that a
+// line ending follows, with the rest of that line, and keeps one on the last line; drops the
+// whitespace either end holds, the White_Space characters both parsers' dollar rules refuse beside
+// a dollar (unicode.IsSpace), and a backslash ending it that escapes nothing; writes each line
+// ending inside it, with the whitespace around it, as one space; pairs the `$` signs no backslash
+// escapes, writing each pair `\(` and `\)` and one left over `\$`; and, in a table cell, writes a
+// `|` after an odd run of backslashes, with the last of them, `\Vert`. It is its own canonical
+// form, and its whitespace is the whitespace Go's dollar rule refuses: a formula opens before any
+// other character, and its canonical source keeps it.
 func TestMathCanonicalInlineSource(t *testing.T) {
-	for _, row := range []struct {
-		source string
-		cell   bool
-		want   string
-	}{
-		{"x", false, "x"},
-		{"x ", false, "x"},
-		{" x", false, "x"},
-		{"\tx\u00a0", false, "x"},
-		{"x\n", false, "x"},
-		{"x\\", false, "x"},
-		{"x\\\\", false, "x\\\\"},
-		{"x\\\\\\", false, "x\\\\"},
-		{"x\\ ", false, "x"},
-		{"x \\", false, "x"},
-		{"x\\\\ ", false, "x\\\\"},
-		{"a$b", false, "a\\$b"},
-		{"a\\$b", false, "a\\$b"},
-		{"a\\\\$b", false, "a\\\\\\$b"},
-		{"$", false, "\\$"},
-		{"$$", false, "\\$\\$"},
-		{"$1", false, "\\$1"},
-		{"\\$", false, "\\$"},
-		{"\\", false, ""},
-		{" ", false, ""},
-		{" \\ ", false, ""},
-		{"\\\\", false, "\\\\"},
-		{"a b", false, "a b"},
-		{"\ufeffx\u200b", false, "\ufeffx\u200b"},
-		{"a\nb", false, "a b"},
-		{"a\r\nb", false, "a b"},
-		{"a\rb", false, "a b"},
-		{"a \n\t b", false, "a b"},
-		{"a\n\nb", false, "a b"},
-		{"a\u00a0\n b", false, "a b"},
-		{"a\u2028b", false, "a\u2028b"},
-		{"a\\\nb", false, "a\\ b"},
-		{"$\n$", false, "\\$ \\$"},
-		{"\\|x\\|", false, "\\|x\\|"},
-		{"|x|", true, "|x|"},
-		{"\\|x\\|", true, "\\Vert x\\Vert"},
-		{"a\\|b", true, "a\\Vert b"},
-		{"a\\|1", true, "a\\Vert1"},
-		{"a\\| b", true, "a\\Vert b"},
-		{"a\\|", true, "a\\Vert"},
-		{"a\\\\|b", true, "a\\\\|b"},
-		{"a\\\\\\|b", true, "a\\\\\\Vert b"},
-		{"\\|$", true, "\\Vert\\$"},
-		{"a\\|@b", true, "a\\Vert @b"},
-	} {
-		if got := CanonicalInlineSource(row.source, row.cell); got != row.want {
-			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", row.source, row.cell, got, row.want)
+	for _, row := range mathCanonicalRows() {
+		if got := CanonicalInlineSource(row.Source, row.Cell); got != row.Canonical {
+			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want %q", row.Source, row.Cell, got, row.Canonical)
+		}
+		if again := CanonicalInlineSource(row.Canonical, row.Cell); again != row.Canonical {
+			t.Errorf("CanonicalInlineSource(%q, %t) = %q, want the canonical form unchanged", row.Canonical, row.Cell, again)
 		}
 	}
 	for _, source := range mathPropertySources() {
@@ -262,7 +434,7 @@ func TestMathCanonicalInlineSource(t *testing.T) {
 	}
 	restore := CreateStagedForTest()
 	defer restore()
-	for _, edge := range []rune{'\t', '\v', '\f', ' ', '\u0085', '\u00a0', '\u1680', '\u2000', '\u2028', '\u202f', '\u3000', '\u200b', '\ufeff', 'x'} {
+	for _, edge := range mathCanonicalEdges() {
 		space := unicode.IsSpace(edge)
 		if trimmed := CanonicalInlineSource(string(edge)+"y"+string(edge), false) == "y"; trimmed != space {
 			t.Errorf("%U: the canonical form drops it %t, unicode.IsSpace says %t", edge, trimmed, space)
@@ -287,31 +459,17 @@ func TestMathCanonicalInlineSource(t *testing.T) {
 func TestMathEscapedDollarBeforeAFormulaReadsAsPandocReadsIt(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
-	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
-	formula := func(source string) *Node { return &Node{Type: "math_inline", Children: mathText(source)} }
-	for _, row := range []struct {
-		markdown string
-		want     []*Node
-		written  string
-	}{
-		{"a\\$$y$\n", []*Node{text("a$"), formula("y")}, "a\\$$y$\n"},
-		{"&#36;$x$\n", []*Node{text("$"), formula("x")}, "\\$$x$\n"},
-		{"[&#36;$x$](u)\n", nil, "[\\$$x$](u)\n"},
-		{"a\\\\\\$$y$\n", []*Node{text("a\\$"), formula("y")}, "a\\\\\\$$y$\n"},
-		{"a\\\\$$y$\n", []*Node{text("a\\$$y$")}, "a\\\\\\$\\$y\\$\n"},
-	} {
+	for _, row := range mathDollarRows() {
 		t.Run(row.markdown, func(t *testing.T) {
 			got, err := ParseForWrite(row.markdown, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if row.want != nil {
-				want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.want}}}
-				if !got.Equal(want) {
-					gotJSON, _ := got.JSON()
-					wantJSON, _ := want.JSON()
-					t.Fatalf("%q reads\n%s\nwant\n%s", row.markdown, gotJSON, wantJSON)
-				}
+			want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.want}}}
+			if !got.Equal(want) {
+				gotJSON, _ := got.JSON()
+				wantJSON, _ := want.JSON()
+				t.Fatalf("%q reads\n%s\nwant\n%s", row.markdown, gotJSON, wantJSON)
 			}
 			if rendered, err := Render(got); err != nil || rendered != row.written {
 				t.Fatalf("Render = %q, %v; want %q", rendered, err, row.written)

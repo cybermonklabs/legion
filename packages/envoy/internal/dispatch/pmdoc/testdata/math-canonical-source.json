@@ -1,0 +1,525 @@
+{
+  "canonical": [
+    {
+      "source": "x",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x ",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": " x",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "\tx ",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x\n",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x\\",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x\\\\",
+      "cell": false,
+      "canonical": "x\\\\"
+    },
+    {
+      "source": "x\\\\\\",
+      "cell": false,
+      "canonical": "x\\\\"
+    },
+    {
+      "source": "x\\ ",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x \\",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x\\\\ ",
+      "cell": false,
+      "canonical": "x\\\\"
+    },
+    {
+      "source": "a$b",
+      "cell": false,
+      "canonical": "a\\$b"
+    },
+    {
+      "source": "a\\$b",
+      "cell": false,
+      "canonical": "a\\$b"
+    },
+    {
+      "source": "a\\\\$b",
+      "cell": false,
+      "canonical": "a\\\\\\$b"
+    },
+    {
+      "source": "$",
+      "cell": false,
+      "canonical": "\\$"
+    },
+    {
+      "source": "$$",
+      "cell": false,
+      "canonical": "\\(\\)"
+    },
+    {
+      "source": "$1",
+      "cell": false,
+      "canonical": "\\$1"
+    },
+    {
+      "source": "\\$",
+      "cell": false,
+      "canonical": "\\$"
+    },
+    {
+      "source": "\\",
+      "cell": false,
+      "canonical": ""
+    },
+    {
+      "source": " ",
+      "cell": false,
+      "canonical": ""
+    },
+    {
+      "source": " \\ ",
+      "cell": false,
+      "canonical": ""
+    },
+    {
+      "source": "\\\\",
+      "cell": false,
+      "canonical": "\\\\"
+    },
+    {
+      "source": "a b",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "﻿x​",
+      "cell": false,
+      "canonical": "﻿x​"
+    },
+    {
+      "source": "a\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a\r\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a\rb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a \n\t b",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a\n\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a \n b",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a\u2028b",
+      "cell": false,
+      "canonical": "a\u2028b"
+    },
+    {
+      "source": "a\\\nb",
+      "cell": false,
+      "canonical": "a\\ b"
+    },
+    {
+      "source": "$\n$",
+      "cell": false,
+      "canonical": "\\( \\)"
+    },
+    {
+      "source": "a % b",
+      "cell": false,
+      "canonical": "a % b"
+    },
+    {
+      "source": "50% off",
+      "cell": false,
+      "canonical": "50% off"
+    },
+    {
+      "source": "x%",
+      "cell": false,
+      "canonical": "x%"
+    },
+    {
+      "source": "a % note\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a%c\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a%c\r\nb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a%c\rb",
+      "cell": false,
+      "canonical": "a b"
+    },
+    {
+      "source": "a%1\nb%2\nc",
+      "cell": false,
+      "canonical": "a b c"
+    },
+    {
+      "source": "%c\nx",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "x %c\n",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "%\n",
+      "cell": false,
+      "canonical": ""
+    },
+    {
+      "source": "x %c\\\ny",
+      "cell": false,
+      "canonical": "x y"
+    },
+    {
+      "source": "x\\ %c\ny",
+      "cell": false,
+      "canonical": "x\\ y"
+    },
+    {
+      "source": "%$\nx$",
+      "cell": false,
+      "canonical": "x\\$"
+    },
+    {
+      "source": "x\n%c",
+      "cell": false,
+      "canonical": "x %c"
+    },
+    {
+      "source": "a%1\nb%2",
+      "cell": false,
+      "canonical": "a b%2"
+    },
+    {
+      "source": "a\\%\nb",
+      "cell": false,
+      "canonical": "a\\% b"
+    },
+    {
+      "source": "a\\%c\nb",
+      "cell": false,
+      "canonical": "a\\%c b"
+    },
+    {
+      "source": "a\\%b%c\nd",
+      "cell": false,
+      "canonical": "a\\%b d"
+    },
+    {
+      "source": "a\\\\%c\nb",
+      "cell": false,
+      "canonical": "a\\\\ b"
+    },
+    {
+      "source": "a$b$c",
+      "cell": false,
+      "canonical": "a\\(b\\)c"
+    },
+    {
+      "source": "x+$y$",
+      "cell": false,
+      "canonical": "x+\\(y\\)"
+    },
+    {
+      "source": "$a$ $b$",
+      "cell": false,
+      "canonical": "\\(a\\) \\(b\\)"
+    },
+    {
+      "source": "$a$b$",
+      "cell": false,
+      "canonical": "\\(a\\)b\\$"
+    },
+    {
+      "source": "$a\\$b$",
+      "cell": false,
+      "canonical": "\\(a\\$b\\)"
+    },
+    {
+      "source": "a\\\\$b$",
+      "cell": false,
+      "canonical": "a\\\\\\(b\\)"
+    },
+    {
+      "source": "a$b\nc$d",
+      "cell": false,
+      "canonical": "a\\(b c\\)d"
+    },
+    {
+      "source": "\\text{if $x>0$}",
+      "cell": false,
+      "canonical": "\\text{if \\(x>0\\)}"
+    },
+    {
+      "source": "\\text{$a$ and $b$}",
+      "cell": false,
+      "canonical": "\\text{\\(a\\) and \\(b\\)}"
+    },
+    {
+      "source": "\\text{$a\\$b$}",
+      "cell": false,
+      "canonical": "\\text{\\(a\\$b\\)}"
+    },
+    {
+      "source": "\\|x\\|",
+      "cell": false,
+      "canonical": "\\|x\\|"
+    },
+    {
+      "source": "|x|",
+      "cell": true,
+      "canonical": "|x|"
+    },
+    {
+      "source": "\\|x\\|",
+      "cell": true,
+      "canonical": "\\Vert x\\Vert"
+    },
+    {
+      "source": "a\\|b",
+      "cell": true,
+      "canonical": "a\\Vert b"
+    },
+    {
+      "source": "a\\|1",
+      "cell": true,
+      "canonical": "a\\Vert1"
+    },
+    {
+      "source": "a\\| b",
+      "cell": true,
+      "canonical": "a\\Vert b"
+    },
+    {
+      "source": "a\\|",
+      "cell": true,
+      "canonical": "a\\Vert"
+    },
+    {
+      "source": "a\\\\|b",
+      "cell": true,
+      "canonical": "a\\\\|b"
+    },
+    {
+      "source": "a\\\\\\|b",
+      "cell": true,
+      "canonical": "a\\\\\\Vert b"
+    },
+    {
+      "source": "\\|$",
+      "cell": true,
+      "canonical": "\\Vert\\$"
+    },
+    {
+      "source": "a\\|@b",
+      "cell": true,
+      "canonical": "a\\Vert @b"
+    },
+    {
+      "source": "$|x|$",
+      "cell": true,
+      "canonical": "\\(|x|\\)"
+    },
+    {
+      "source": "a % |b|",
+      "cell": true,
+      "canonical": "a % |b|"
+    },
+    {
+      "source": "|x| %c\n+1",
+      "cell": true,
+      "canonical": "|x| +1"
+    },
+    {
+      "source": "a\\|b % c\nd",
+      "cell": true,
+      "canonical": "a\\Vert b d"
+    },
+    {
+      "source": "a\\|%c\nb",
+      "cell": true,
+      "canonical": "a\\Vert b"
+    }
+  ],
+  "edges": [
+    {
+      "edge": "\t",
+      "space": true
+    },
+    {
+      "edge": "\u000b",
+      "space": true
+    },
+    {
+      "edge": "\f",
+      "space": true
+    },
+    {
+      "edge": " ",
+      "space": true
+    },
+    {
+      "edge": "",
+      "space": true
+    },
+    {
+      "edge": " ",
+      "space": true
+    },
+    {
+      "edge": " ",
+      "space": true
+    },
+    {
+      "edge": " ",
+      "space": true
+    },
+    {
+      "edge": "\u2028",
+      "space": true
+    },
+    {
+      "edge": " ",
+      "space": true
+    },
+    {
+      "edge": "　",
+      "space": true
+    },
+    {
+      "edge": "​",
+      "space": false
+    },
+    {
+      "edge": "﻿",
+      "space": false
+    },
+    {
+      "edge": "x",
+      "space": false
+    }
+  ],
+  "dollars_before_a_formula": [
+    {
+      "markdown": "a\\$$y$\n",
+      "reads": [
+        [
+          "text",
+          "a$"
+        ],
+        [
+          "formula",
+          "y"
+        ]
+      ],
+      "written": "a\\$$y$\n"
+    },
+    {
+      "markdown": "&#36;$x$\n",
+      "reads": [
+        [
+          "text",
+          "$"
+        ],
+        [
+          "formula",
+          "x"
+        ]
+      ],
+      "written": "\\$$x$\n"
+    },
+    {
+      "markdown": "[&#36;$x$](u)\n",
+      "reads": [
+        [
+          "text",
+          "$"
+        ],
+        [
+          "formula",
+          "x"
+        ]
+      ],
+      "written": "[\\$$x$](u)\n"
+    },
+    {
+      "markdown": "a\\\\\\$$y$\n",
+      "reads": [
+        [
+          "text",
+          "a\\$"
+        ],
+        [
+          "formula",
+          "y"
+        ]
+      ],
+      "written": "a\\\\\\$$y$\n"
+    },
+    {
+      "markdown": "a\\\\$$y$\n",
+      "reads": [
+        [
+          "text",
+          "a\\$$y$"
+        ]
+      ],
+      "written": "a\\\\\\$\\$y\\$\n"
+    }
+  ]
+}

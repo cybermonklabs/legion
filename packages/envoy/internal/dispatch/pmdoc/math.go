@@ -238,25 +238,30 @@ func mathSource(node *Node) string {
 // (CanonicalInlineSource) is empty: every reader and writer here leaves such a formula out, as it
 // does one with no source at all.
 func emptyMathInline(node *Node) bool {
-	return node.Type == "math_inline" && trimInlineSource(mathSource(node)) == ""
+	return node.Type == "math_inline" && trimInlineSource(withoutComments(mathSource(node))) == ""
 }
 
 // CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
 // between its dollars and what Go's read of a document gives, so that it reads back as itself;
 // cell is whether the formula stands in a table cell. The browser editor's math.ts holds the same
-// rule (canonicalInlineSource). Whitespace at either end is dropped: the White_Space characters
-// (unicode.IsSpace) that both parsers' dollar rules refuse right after an opening `$` and right
-// before a closing one. A backslash that ends the source and escapes nothing, the last of an odd
-// run, is dropped: it would escape the closing `$`. A line ending inside it, LF or CR (a CRLF is
-// both), the line endings both parsers read, is written with the whitespace around it as one
-// space: an inline formula's dollars hold one line. A `$` that no backslash escapes, after an even
-// run of them or none, is written `\$`: it would close the formula. In a table cell a `|` that
-// ends an odd run of backslashes is written, with that last backslash, `\Vert`, and a space after
-// it where a letter or `@` follows, which KaTeX reads into a control word: a cell writes each `|`
-// of a source `\|` and reads one backslash off each again (unescapeTablePipes), and `\\|` ends the
-// cell in both parsers, so `\|` has no other spelling there, and KaTeX draws `\Vert` as it draws
-// `\|`. The rule is its own fixed point, and a source whose canonical form is empty is an empty
-// formula (emptyMathInline).
+// rule (canonicalInlineSource). A `%` that no backslash escapes, after an even run of them or
+// none, on a line that a line ending follows inside the source, is dropped with the rest of that
+// line, as TeX drops a comment; the line ending stays, and a `%` on the last line, so every `%`
+// of a source on one line, is kept. Then whitespace at either end is dropped: the White_Space
+// characters (unicode.IsSpace) that both parsers' dollar rules refuse right after an opening `$`
+// and right before a closing one. A backslash that ends the source and escapes nothing, the last
+// of an odd run, is dropped: it would escape the closing `$`. A line ending inside it, LF or CR (a
+// CRLF is both), the line endings both parsers read, is written with the whitespace around it as
+// one space: an inline formula's dollars hold one line. The `$` signs that no backslash escapes
+// would close the formula: they are paired from left to right, each pair written `\(` and `\)`,
+// which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and the last, where their
+// number is odd, written `\$`. In a table cell a `|` that ends an odd run of backslashes is
+// written, with that last backslash, `\Vert`, and a space after it where a letter or `@` follows,
+// which KaTeX reads into a control word: a cell writes each `|` of a source `\|` and reads one
+// backslash off each again (unescapeTablePipes), and `\\|` ends the cell in both parsers, so `\|`
+// has no other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed
+// point, and a source whose canonical form is empty is an empty formula (emptyMathInline).
+// testdata/math-canonical-source.json holds its rows for the browser's test of the same rule.
 func CanonicalInlineSource(source string, cell bool) string {
 	source = canonicalLineSource(source)
 	if cell && strings.Contains(source, "|") {
@@ -293,10 +298,11 @@ func cellVerts(source string) string {
 
 // canonicalLineSource is CanonicalInlineSource outside a table cell.
 func canonicalLineSource(source string) string {
-	source = trimInlineSource(source)
+	source = trimInlineSource(withoutComments(source))
+	dollars := unescapedDollars(source)
 	var out strings.Builder
 	changed := false
-	written, backslashes := 0, 0
+	written, backslashes, paired := 0, 0, 0
 	for index := 0; index < len(source); {
 		char, width := utf8.DecodeRuneInString(source[index:])
 		if unicode.IsSpace(char) {
@@ -312,7 +318,7 @@ func canonicalLineSource(source string) string {
 			if breaks {
 				if !changed {
 					changed = true
-					out.Grow(len(source))
+					out.Grow(len(source) + dollars)
 				}
 				out.WriteString(source[written:index])
 				out.WriteByte(' ')
@@ -324,11 +330,19 @@ func canonicalLineSource(source string) string {
 		if char == '$' && backslashes%2 == 0 {
 			if !changed {
 				changed = true
-				out.Grow(len(source) + 1)
+				out.Grow(len(source) + dollars)
 			}
 			out.WriteString(source[written:index])
-			out.WriteByte('\\')
-			written = index
+			switch {
+			case paired%2 == 1:
+				out.WriteString(`\)`)
+			case paired+1 < dollars:
+				out.WriteString(`\(`)
+			default:
+				out.WriteString(`\$`)
+			}
+			paired++
+			written = index + 1
 		}
 		if char == '\\' {
 			backslashes++
@@ -342,6 +356,56 @@ func canonicalLineSource(source string) string {
 	}
 	out.WriteString(source[written:])
 	return out.String()
+}
+
+// withoutComments is source with each `%` that no backslash escapes, on a line that a line ending
+// (LF or CR) follows, dropped with the rest of that line up to the line ending, which stays
+// (CanonicalInlineSource). A `%` on the last line is kept.
+func withoutComments(source string) string {
+	var out strings.Builder
+	changed := false
+	written := 0
+	for index := 0; index < len(source); index++ {
+		if source[index] != '%' || oddBackslashesBefore(source, index) {
+			continue
+		}
+		end := strings.IndexAny(source[index:], "\n\r")
+		if end < 0 {
+			break
+		}
+		if !changed {
+			changed = true
+			out.Grow(len(source))
+		}
+		out.WriteString(source[written:index])
+		written = index + end
+		index = written
+	}
+	if !changed {
+		return source
+	}
+	out.WriteString(source[written:])
+	return out.String()
+}
+
+// unescapedDollars is how many `$` of source no backslash escapes: those after an even run of
+// backslashes, or none.
+func unescapedDollars(source string) int {
+	count, backslashes := 0, 0
+	for index := range len(source) {
+		switch source[index] {
+		case '$':
+			if backslashes%2 == 0 {
+				count++
+			}
+			backslashes = 0
+		case '\\':
+			backslashes++
+		default:
+			backslashes = 0
+		}
+	}
+	return count
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that
