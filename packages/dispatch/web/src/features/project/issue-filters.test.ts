@@ -37,6 +37,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,

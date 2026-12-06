@@ -591,6 +591,7 @@ var issueStateFields = []payloadField{
 	field("claimed_by", jsonbValue, "claim", "actor"),
 	field("claimed_at", timeValue, "claim", "at"),
 	field("repo", textValue, "repo"),
+	field("due_date", textValue, "due_date"),
 }
 
 // readIssueState: an issue.created, issue.updated or issue.closed payload is the whole issue. The

@@ -69,7 +69,10 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
   // src/daemon-api-version.test.ts got `legion: { daemonApiVersion: <this tree's contract> }` and
   // took two merge groups out of the queue. Every write moves the file's change time, a rewrite that
   // puts the bytes back included, so the row fails such a pack too.
-  test("packs from a copy: the checkout's manifest keeps its bytes and its change time, and the packed one declares this tree's contract", () => {
+  // The preload module a microVM pod's shim names by its path under the image's unpacked package,
+  // /opt/legion/pi-legion/preload/not-dumpable.ts (packages/daemon's AgentPreloadModule), is read
+  // off the archive the release's steps make, not off the `files` list that should put it there.
+  test("packs from a copy: the checkout's manifest keeps its bytes and its change time, and the packed one declares this tree's contract and ships the preload module", () => {
     const file = path.join(PACKAGE_ROOT, "package.json");
     const before = { bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs };
     const out = path.join(work, "out");
@@ -88,6 +91,12 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     expect(packed.legion?.daemonApiVersion).toBe(
       daemonContract(JSON.parse(before.bytes) as PluginManifest, import.meta.dir)
     );
+    const listing = Bun.spawnSync(["tar", "tzf", tarball], { stderr: "pipe" });
+    expect({ exit: listing.exitCode, stderr: listing.stderr.toString() }).toEqual({
+      exit: 0,
+      stderr: "",
+    });
+    expect(listing.stdout.toString().split("\n")).toContain("package/preload/not-dumpable.ts");
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
   }, 120_000);
 });

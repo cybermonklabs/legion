@@ -381,7 +381,7 @@ func readStallBackstops(value *yaml.Node, key string) (map[claim.Role]time.Durat
 // variable where its text holds a token's run (keyWithDuration, durationShown), and the ladder by
 // `their sum`. 0 is the backstop off for that role and is refused nothing.
 func checkStallBackstops(cfg Config) error {
-	for _, role := range cfg.roleConfigRoles() {
+	for _, role := range cfg.OverlayRoles() {
 		bound, named := cfg.WorkerStallBackstops[role]
 		if !named || bound == 0 {
 			continue

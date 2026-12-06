@@ -1,7 +1,19 @@
+/** @stack real each row writes a record and then reads its own write, as the server resolves it:
+ *  the bare key and the address read as the titles of issues the server holds, the party as the
+ *  name of a session in the fake registry, and the decision as the person's answer to an ask in
+ *  the document; the Activity row pins an event and reads it back in the margin */
 import type { Locator } from "@playwright/test";
 
 import { issueProject } from "../web/src/lib/issue-key";
-import { createAsk, createComment, createHandoff, createIssueArtifact, createMessage } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createHandoff,
+  createIssueArtifact,
+  createMessage,
+} from "./api";
+import { indexedBlockAsk } from "./editor";
 import { nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -17,7 +29,7 @@ import {
   scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
-import { conversationTurn, RENDERED_BODY } from "./reference-surfaces";
+import { conversationTurn, expectStatusMark, RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
 /**
@@ -46,8 +58,10 @@ const readingAgent = {
   as: "agent" as const,
 };
 
-/** The heading of the one decision the decision row writes. */
-const DECISION = "Read the references";
+/** The question of the one decision the decision row writes, and the block it is asked in: a
+ *  person's answer to it is that decision. */
+const DECISION = "Which references does the reading name?";
+const DECISION_BLOCK = "d-read";
 
 // SLOW(>=2s): seeds the reading world and a comment, loads the Activity tab, pins the comment's
 // row, and opens the margin's Pinned tab, which reads the pinned event back before it draws it.
@@ -209,22 +223,28 @@ test("issue-decision: a decision's paragraph draws every form of a stored refere
   page,
 }) => {
   const seeded = await seedReadingWorld();
-  // A decision is a passage of `decisions.md`, so a `#id` in it is read against that document:
-  // the document declares the question block itself, ahead of its first decision, and the world
-  // is scoped to it.
-  const decisions = await createIssueArtifact(
+  // A person's decision is the ask they answered, and the panel draws it by their answer, a
+  // record of the document the ask's block stands in, so a `#id` in it is read against that
+  // document: the document declares the question block itself beside the decision's own ask,
+  // and the world is scoped to it.
+  const choices = await createIssueArtifact(
     seeded.host.key,
     {
-      content: `${readingQuestionBlock()}\n\n## ${DECISION}\n\n${readingText(seeded)}\n`,
-      name: "decisions.md",
+      content: `${readingQuestionBlock()}\n\n:::ask{#${DECISION_BLOCK} urgency="med"}\n${DECISION}\n:::\n`,
+      name: "choices.md",
     },
     readingAgent
   );
-  expect(decisions.artifact.slug).toBe("decisions-md");
-  const world = await scopedTo(seeded, decisions.artifact.id);
+  const world = await scopedTo(seeded, choices.artifact.id);
+  const asked = await indexedBlockAsk(world.host.key, DECISION_BLOCK);
+  await answerAsk(
+    asked.id,
+    { expected_edited_at: null, text: readingText(world) },
+    { login: "bob" }
+  );
 
-  // A decision whose text names a question is one a person's answer made (`readDecisions`), so
-  // the panel lists it among the reader's own rather than as an agent's waiting for review.
+  // A person's answer is their decision, so the panel lists it among the reader's own rather
+  // than as an agent's waiting for review.
   await page.goto(`/issues/${world.host.key}/decisions`);
   const card = page.getByRole("region", { name: "Your decisions" }).locator("[data-decision]");
   await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
@@ -271,8 +291,10 @@ test("node-row-words: a comment's row on the new issue page draws every form but
 
 /**
  * Holds a row's words on the new issue page to what R8 says of each form they carry: a link that
- * reads as its node's name and opens that node, and nothing left as written. The row names a bare
- * key, an address and a short id with a link pass of its own, from the page's one batched read
+ * reads as its node's name and opens that node, and nothing left as written. An issue reads as
+ * its status mark and its key, named by its key, its status's words and its title, since a row
+ * opens no peek; a worded link reads as its author's words alone, with no mark. The row names a
+ * bare key, an address and a short id with a link pass of its own, from the page's one batched read
  * of what its references point at (`row-references.ts`), and marks each with the reference as it
  * reads it (`data-row-reference`) rather than the renderer's `data-dispatch-ref`, which the
  * reading's own links - a dashboard URL, a party, a worded link - carry; so each form is found by
@@ -280,9 +302,16 @@ test("node-row-words: a comment's row on the new issue page draws every form but
  * dashboard's own route resolves to its comment (`e2e/prefix-links.e2e.ts`).
  */
 async function expectRowReadsForms(scope: Locator, world: ReadingWorld): Promise<void> {
-  for (const { form, opens, reads, unread, written } of formReadings(world)) {
-    const link = scope.getByRole("link", { exact: true, name: reads });
-    await expect(link, `the ${form} reads as its node's name`).toHaveCount(1);
+  for (const { form, label, opens, reads, status, unread, written } of formReadings(world)) {
+    const link = scope.getByRole("link", { exact: true, name: label ?? reads });
+    await expect(link, `the ${form} is named by its node's name`).toHaveCount(1);
+    await expect(link, `the ${form} reads as its node's name`).toHaveText(reads);
+    const mark = link.locator("svg[data-status-glyph]");
+    if (label === undefined || status === undefined) {
+      await expect(mark, `the ${form} draws no status mark`).toHaveCount(0);
+    } else {
+      await expectStatusMark(mark, status, `the ${form}`);
+    }
     const prefix = written.slice(written.lastIndexOf("/") + 1);
     await expect(link, `the ${form} opens its node`).toHaveAttribute(
       "href",

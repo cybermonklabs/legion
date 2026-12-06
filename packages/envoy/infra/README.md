@@ -157,7 +157,7 @@ named after `<n>` rather than after the hub's own name:
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
 | Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
 | NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
-| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds. |
+| PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumer `ossv-find-builder`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
 | ServiceAccount `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' account. It mounts no token because no container calls the Kubernetes API. With `tailnetIdentity` it carries `iam.gke.io/gcp-service-account: <googleServiceAccount>`. |
@@ -777,7 +777,9 @@ the stream's names; it has no metric of whether a copy is current. An alert on a
 than three current copies therefore counts the servers whose copy's `nats_stream_last_seq` equals
 the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it. The
 PodMonitoring drops every series named `nats_consumer_*`, each of which names a JetStream consumer,
-so none reaches Managed Prometheus; `-jsz=streams` would serve none of them, but no
+but those of the OSS Verify find-index runner's consumer, `ossv-find-builder`, whose name carries
+no project's text and which it keeps without their `consumer_desc`, so no other consumer's series
+reaches Managed Prometheus; `-jsz=streams` would serve none of them, but no
 `nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
 [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md` gives the metric
 names, their labels and the PromQL. A pod that is down, a hub pod (container `nats`), a tailnet
@@ -853,6 +855,9 @@ runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar.
 The front door Deployment `<hostname>-tailnet` uses Tailscale to host `svc:<hostname>`.
 The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
 With `mergeWindowImage`, a separate Deployment runs the conflict worker.
+`mergeWindowRepos` names the repositories whose merge window Dispatch runs.
+It defaults to an empty list, which leaves the window off even if the worker runs.
+`mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -885,7 +890,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
-| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without the input none of this renders and the app gets no such setting; `clusterOnly` refuses the input. | Not built |
+| With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
 Four inputs change what the first four rows register:
 
@@ -1199,6 +1204,19 @@ from another resource or stack.
 | --- | --- | --- |
 | `tailnetAuthKey` | with the tailnet group, exactly one of `tailnetAuthKey` and `tailnetIdentity` | A secret: the Tailscale auth key the front door's nodes join with. |
 | `tailnetIdentity` | with the tailnet group, exactly one of `tailnetAuthKey` and `tailnetIdentity` | The federated identity the front door's nodes join with: `clientId`, the bare Tailscale federated identity's client ID, `audience`, the audience that identity trusts, and `googleServiceAccount`, the Google IAM service account's email. Each field is a required plain string and none is secret. |
+
+`mergeWindowRepos` is an optional list of GitHub repositories (`owner/name`).
+The component renders the list in `DISPATCH_MERGE_WINDOW_REPOS`, in order and separated by commas.
+An empty list is the default: the component omits the variable and the merge window stays off.
+A non-empty list requires the digest-pinned `mergeWindowImage` and is refused with `clusterOnly`.
+The component refuses invalid repository names and any entry that contains commas or whitespace.
+Dispatch lowercases the names and ignores duplicates.
+
+`mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its merge queue cap, a whole number of at least 1: the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
+The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.
+An empty map is the default: the component omits the variable and no repository has a cap.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
+A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
 `databaseVersion` defaults to `POSTGRES_18`, `databaseTier` to `db-custom-4-15360`, `namespace`
 to `dispatch`, and `deletionProtection` to `true`; it sets both Pulumi's own guard and the Cloud SQL
@@ -1954,10 +1972,12 @@ exits at boot. With either group unset, nothing renders and the app's pod templa
 
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
-CI reconcile pass, which the App's key runs, leaves that App's check suites out of the CI record, as
-the listener does under `ENVOY_VERDICT_APP_ID` (`aws:WebhookListener`'s `verdictAppId`). Set the
-listener's and this one to the same App id, or neither: with the listener's set and this one unset,
-the pass writes the App's completed suite back into a settled record and the head is published twice.
+CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
+that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
+record, as the listener does under its verdict App. Set this one to the listener's verdict
+App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
+given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
+reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
 
 The Azure embedder's inputs are a third optional group, which takes no secret value either, and
 which reaches the app's `envoy-dispatch` container alone. `azureEmbedEndpoint` turns meaning search
@@ -3489,8 +3509,8 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `apiTokenSecretVersionId` | required | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
-| `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. |
-| `verdictAppId` | optional, with `github` | The App whose own check suites the listener leaves out of the CI record. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the same App id (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), or the head is published twice: Dispatch's CI reconcile pass otherwise writes the App's completed suite back into a settled record. |
+| `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
+| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn`, `executionRoleArn`, `taskRoleArn` | required | The ECS cluster and the task's two roles. |
 | `executionRoleName` | required | The execution role's name, which the read policies attach to. |
@@ -4615,15 +4635,17 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 `core` also hands out the grants Envoy's own clients need, so no consumer spells Envoy's subjects.
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
-(`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus` and
-`packages/envoy/internal/contracts`), and `core` wraps each. The NATS auth service answers each
-connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)),
+(`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
+`packages/envoy/internal/contracts` and `packages/envoy/legiontasks`), and `core` wraps each. The
+NATS auth service answers each connection it admits with a grant of the same table
+([The auth service](docs/nats-hub.md#the-auth-service)),
 so a hub's static user and an admitted connection of the same kind hold the same lists, deny
 lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' and the task bucket's is the base `HostPermissions` and
+`DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -4793,7 +4815,8 @@ listener takes it, and in the machine's own group, `notifications.role.> envoy-l
 a listener of an earlier release subscribes in and a listener refused the shared group falls back
 to.
 
-After those entries, and in `ListenerPermissions` and `ListenerHostPermissions` alone, come the
+After those entries, and in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions` alone, come the
 calls of the session consumers, one durable pull consumer per session named `s-<session id>`
 (`bus.SessionConsumers`), on any consumer of the stream: `$JS.API.CONSUMER.CREATE` (with and
 without a filter subject in its subject), `INFO`, `DELETE` and `MSG.NEXT` on
@@ -4809,6 +4832,22 @@ own durable alone; the server refuses its consumer calls, so it refuses every re
 asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
 episode), writing nothing, and a session registering through it is not registered at all and
 receives nothing until that user's grant carries the session consumers.
+
+After the session consumers' calls, and in `ListenerPermissions`, `ListenerHostPermissions` and
+`WebhookListenerHostPermissions` alone, come the reads of the Legion daemons' task bucket
+`legion_tasks`, which holds each Legion
+claim's current task number as the delivered copy of the daemon's record, with the daemon as its
+one writer: the info of its stream `$JS.API.STREAM.INFO.KV_legion_tasks` (the open, and the
+bucket's epoch, the stream's creation time), its direct and stored-message gets
+`$JS.API.DIRECT.GET.KV_legion_tasks.>` and `$JS.API.STREAM.MSG.GET.KV_legion_tasks`, its watch's
+consumer create and delete `$JS.API.CONSUMER.CREATE.KV_legion_tasks.>` and
+`$JS.API.CONSUMER.DELETE.KV_legion_tasks.>`, and their flow-control replies
+`$JS.FC.KV_legion_tasks.>`. With them the listener that gives a session consumer delivery watches
+the bucket and relays each claim's value to the session holding the claim's role. They hold no
+create or update of the bucket's stream and no publish to its keys, so the server refuses the
+listener every write of a value. The bucket is not one of the listener's buckets above, so
+`HostPermissions`, `DispatchPermissions` and `SessionPermissions` hold nothing of it: a session
+reads its value from the relay frame its listener publishes, never from the bucket.
 
 `SessionPermissions()` is what any agent session needs, with `*` for the session id. It publishes
 to `_INBOX.>`, for the replies to a session consumer's
@@ -4837,8 +4876,9 @@ A host's user, holding `HostPermissions`, subscribes to `_INBOX.>` for its liste
 
 `HostPermissions(machineID)` is the grant of a host's one NATS user, which its listener and every
 session on the host share: in each direction the listener's base entries, the session consumers'
-left out, then each of the session's the base lacks, and `notifications.>` itself, which keeps a
-shared host user's sessions at today's reach until the auth service's per-session credentials;
+and the task bucket's left out, then each of the session's the base lacks, and `notifications.>`
+itself, which keeps a shared host user's sessions at today's reach until the auth service's
+per-session credentials;
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane
 and GitHub's lane, so no session on the host publishes directly on either. A session on the host
@@ -4860,8 +4900,9 @@ lane queue groups, and the session user's refusal of a consumer create, in
 command that runs it.
 
 `ListenerHostPermissions(machineID)` is the grant of a listener's own NATS user, one no session
-shares: `ListenerPermissions(machineID)`, the session consumers' calls included, then a plain
-`notifications.>` subscribe that no Envoy program uses any more. A `gcp:NatsHub` user with
+shares: `ListenerPermissions(machineID)`, the session consumers' calls and the task bucket's reads
+included, then a plain `notifications.>` subscribe that no Envoy program uses any more. A
+`gcp:NatsHub` user with
 `listenerMachineId` holds it, for a listener whose process is the only thing holding that seed: a
 session connecting as it could create, pull and delete any session's consumer. A host whose
 sessions share the listener's user takes `machineId` and `HostPermissions` instead, whose
@@ -4933,6 +4974,9 @@ bucket, so it can change no stream's subjects, limits or republish:
   and was accepted for day one until the hub that renders this set ran nats-server 2.15.3, which
   refuses every publish whose reply is under `$JS.`. That is met: the deployment renders this set
   on the clustered hub alone, which runs 2.15.3, so no deployed edge has the reach.
+
+It holds none of the task bucket's reads that `ListenerPermissions` adds, and an edge listener runs no task relay: one bucket holds every project's claims, under keys no subject can hold to the edge's projects, and those reads carry the bucket's direct get, which the edge holds of no bucket.
+So a session at the edge that holds a claim's role is relayed no task value.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
 none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
@@ -5101,10 +5145,16 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 starts. A daemon user that should delete that consumer takes `permissions` in place of
 `daemon: true`: this set's entries and that delete, for its project.
 
+The daemon is the one writer of the task bucket `legion_tasks` (`packages/envoy/legiontasks`),
+whose key for each Legion claim, the claim's token, holds the number of the claim's current task,
+the delivered copy of the daemon's record that the listeners relay to each claim's session. This
+set holds no subject of the bucket: a hub grants the bucket's reads to its listener alone, and the
+daemon code that writes the bucket brings the daemon's grant.
+
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' left out, the info, filtered create,
-delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
+`ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
+filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; and subscription to every session's
@@ -5134,12 +5184,15 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
-Four grants have no static set, since no hub renders a user for them: the auth service alone
-answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread` and
-`stepdown`. The first two are each listed once, as `operator/-/*=<account>` and
-`probe/-/*=<account>`, `jsread` once for each account the deployment's Legion pods run under, as
-`jsread/-/*=<account>`, and `stepdown` once for each account the operator's step-down command runs
-under, as `stepdown/-/*=<account>`. A client asks for a `stepdown` entry with the CONNECT user
+Six grants have no static set, since no hub renders a user for them: the auth service alone
+answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
+`stepdown`, `ossv-find` and `ossv-find-consumers`. The first two are each listed once, as
+`operator/-/*=<account>` and `probe/-/*=<account>`, `jsread` once for each account the
+deployment's Legion pods run under, as `jsread/-/*=<account>`, `stepdown` once for each account
+the operator's step-down command runs under, as `stepdown/-/*=<account>`, and `ossv-find` and
+`ossv-find-consumers` each for the one account of the OSS Verify find-index runner and of the Job
+that makes its consumer, as `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>`.
+A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`, which `natscred.StepDown` presents) and for an entry of every
 other kind with the user `service`, so one account may be named in a `stepdown` entry and in one
 entry of another kind, the user `service` reaching the other (below).
@@ -5177,7 +5230,14 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
-  captures the pull's reply subject; every other principal can store only a server JSON document,
+  captures the pull's reply subject, and OSSVFind can the same with a notification its durable
+  admits; Edge, which writes buckets but holds no direct get of them, can publish a notification
+  and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
+  while its durable is absent, can create it as a push consumer whose deliver subject it chooses,
+  and Edge can create such consumers on a bucket's stream or the notification stream, so that while
+  some client subscribes that subject any stream capturing it stores each message the consumer's
+  filters admit (`EdgePermissions`, above, says what such a delivery reaches); every
+  other principal can store only a server JSON document,
   and the held operator writes keys by design. Session grants hold no `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
@@ -5240,6 +5300,49 @@ entry's grant, never both; a token whose account has no entry for the user it se
 `service_not_listed`. Two `stepdown` entries of one account, or two of its entries of other kinds,
 are refused at the broker's start, naming both. The deployment's `hub-stepdown` must connect as
 the user `stepdown`.
+
+`natsgrant.OSSVFind()` is the grant of the OSS Verify find-index runner, which reads GitHub push
+events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS`
+(`natsgrant.OSSVFindDurable`). It publishes
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder`,
+`$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
+`$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and it subscribes its own inbox prefix alone,
+`_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
+`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
+other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
+kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
+filters it reads through, and no stored-message get and no direct get. nats-server checks the
+reply subject of a pull against no permission, and 2.15.3, which the clustered hub runs, refuses
+only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
+notification its durable admits delivered to a subject of its choosing and stored by any stream
+that captures that subject (`released`, above). So only the runner, which runs reviewed code,
+holds this kind; the deployment's test Jobs hold no NATS credential, and no second durable is
+named.
+`natsgrant.OSSVFindConsumers()` is the grant of the Job that makes that consumer: it publishes
+`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder`, the create of the durable with its
+filter subjects in the request's body, which also updates it when it exists, and
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder`, and it subscribes
+`_INBOX_ossv_find_consumers.>` (`natsgrant.OSSVFindConsumersInbox`) alone, so the Job connects with
+the inbox prefix `_INBOX_ossv_find_consumers`; it holds no next message, no acknowledgement, no
+consumer delete, no stored-message get and no direct get. Each prefix is one subject token, with
+no trailing dot, so neither kind's subscribe reaches the other's inbox. NATS authorizes subjects
+alone, so a create's body can name any filter subject and, for a push consumer, a deliver subject
+of its choosing, which nats-server checks against no permission (`EdgePermissions`, above, says
+what each version does check). So while the durable does not exist (at the first
+apply, or after the hub loses it), a holder of `ossv-find-consumers` can create it as a push
+consumer and have every message a filter it names admits delivered to a subject of its choosing:
+to its own inbox, which it reads, or to another subject, where any subscriber reads it and, while
+a client subscribes it, any stream that captures that subject stores it, as the edge listener's
+consumer creates can (`EdgePermissions`, above). An existing pull durable cannot become a push
+consumer, but an update can set its inactive threshold, after which the server deletes it once no
+client has pulled from it for that long, so a holder can bring that absence about. So the
+deployment runs that kind only in the Job of its apply. Both grants name a consumer of the
+notification stream, which serves every project, so neither can be held to projects: each entry
+takes no machine id and `*` alone, and the broker refuses one with a machine id, with `-` or with
+a list of projects at its start, naming the entry. One account is named in one of the two entries:
+both are asked for by the user `service`, and two entries of one account for that user are
+refused at the broker's start, naming both. A broker older than this release refuses to start on
+either entry, as an entry of an unknown kind.
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

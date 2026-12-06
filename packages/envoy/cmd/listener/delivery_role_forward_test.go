@@ -6,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/session"
@@ -51,7 +52,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
-			forwardThrough := startRoleForward(harness.client)
+			forwardThrough := startRoleForward(harness.client, clock.Real())
 
 			for index, item := range tc.sends {
 				cfg := harness.config

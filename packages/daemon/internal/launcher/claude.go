@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
@@ -70,7 +71,7 @@ func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
 		return sessionDial{clientURL: clientURL}, nil
 	}
-	if file := strings.TrimSpace(envValue(env, ompsessions.DSNFileVariable)); file != "" {
+	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
 		return sessionDial{dsnFile: file}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
@@ -212,14 +213,14 @@ type keptState struct {
 // resume, which must be `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl` for the session's own id
 // (claudelaunch.ResumeSession), and a fresh one is found once Claude Code writes it (find).
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
-	session := envValue(env, claudelaunch.SessionVariable)
-	if session == "" || envValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
+	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("keep Claude Code session %s: "+format, append([]any{session}, args...)...)
 	}
-	configDir := envValue(env, "CLAUDE_CONFIG_DIR")
+	configDir := shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(configDir) {
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}

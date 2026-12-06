@@ -133,18 +133,23 @@ export const issueFields = {
    *  own project, else the project's default repository (`Project.default_repo`), else null.
    *  Legion records it when it first records the issue. */
   resolved_repo: z.string().nullable(),
+  /** The day the issue is due, `YYYY-MM-DD`; null when none is set. Absent from a Dispatch older
+   *  than due dates. */
+  due_date: z.string().nullable().optional(),
   /** Null for issues created before Dispatch recorded their creator. */
   created_by: ActorSchema.nullable(),
   created_at: z.string(),
   updated_at: z.string(),
   closed_at: z.string().nullable(),
   primary_artifact_id: z.string(),
-  /** The issue's Verification document, the one created as `verification.md`, its Plan, the one
-   *  created as `plan.md`, and its decisions document, the one created as `decisions.md`
-   *  (`Artifact.role`); `""` when the issue holds none. Absent from a Dispatch older than
-   *  document roles, and `decisions_artifact_id` from one older than the design gate's steps. */
+  /** The issue's Verification document, the one created as `verification.md`, and its Plan, the
+   *  one created as `plan.md` (`Artifact.role`); `""` when the issue holds none. Absent from a
+   *  Dispatch older than document roles. */
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
+  /** The id of the issue's decisions document while it stands, `""` once the decisions step
+   *  retires it. No reader of this build reads it; a page of the release before does. */
+  // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
 };
@@ -201,13 +206,13 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `components`, `advances`, `blocked_by` and `external_links`; for
-   *  `issue.created`, every field the new issue holds a value in. `resolved_priority` and
-   *  `priority_from` move with the priority the issue takes and the issue it takes it from, which
-   *  a write of its own priority or of its parent can move, together or either alone. A write that
-   *  moves them on the issues under the written one, in any project, also appends one
-   *  `issue.updated` on each of those issues whose `changed` names only those of the two that
-   *  moved; such an event is quiet, and wakes no session. */
+   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
+   *  `external_links`; for `issue.created`, every field the new issue holds a value in.
+   *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
+   *  it takes it from, which a write of its own priority or of its parent can move, together or
+   *  either alone. A write that moves them on the issues under the written one, in any project,
+   *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
+   *  the two that moved; such an event is quiet, and wakes no session. */
   changed: z.array(z.string()).optional(),
   /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
   ancestors: z.array(z.string()).optional(),
@@ -435,4 +440,25 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
+>;
+
+/** `issue.pull_request_closed`: Dispatch closed a pull request and posted the GitHub comment
+ *  named here. The event goes on the attributed issue. `status` is the issue's status at the
+ *  close; `since` is when the issue entered that status, or the pull request's GitHub update
+ *  time for the `idle` rule. */
+export const IssuePullRequestClosedEventPayloadSchema = z
+  .strictObject({
+    repo: z.string(),
+    number: z.number().int(),
+    url: z.string(),
+    rule: z.enum(["done", "backlog", "idle"]),
+    status: z.string(),
+    since: z.iso.datetime(),
+    comment_id: z.number().int(),
+    comment_url: z.string(),
+  })
+  .readonly();
+
+export type IssuePullRequestClosedEventPayload = z.output<
+  typeof IssuePullRequestClosedEventPayloadSchema
 >;

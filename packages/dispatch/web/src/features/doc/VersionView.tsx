@@ -1,7 +1,6 @@
-import type { DocumentJSON } from "@legion/proof-editor";
+import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Doc } from "yjs";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -9,6 +8,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
+import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { AskBlockCard } from "./AskBlockCard";
@@ -42,7 +42,7 @@ export interface VersionViewProps {
    *  document. */
   issueKey: string | null;
   /** The project document shown, for block asks with no issue to be referenced under. */
-  owner: { project: string; slug: string } | undefined;
+  owner: DocumentOwner | undefined;
   /** The server's read of the ask the block `blockId` shows (`ServedAsk`), which a block of a
    *  version whose own attributes do not record its answer (`recordsAnswerState`: no state, or an
    *  answered state without the options or the words, as this build writes it) is read from, as
@@ -142,7 +142,7 @@ export function VersionView({
       return;
     }
 
-    let ydoc: Doc | undefined;
+    let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
     let mounted = true;
     let disposeRefocus = () => {};
@@ -188,6 +188,10 @@ export function VersionView({
       } else if (tree !== undefined) {
         editor.setDocumentJSON(tree);
       }
+      // The editor's root is hidden from the moment it is created until this
+      // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,
+      // rather than as an empty editor that fills a task later.
+      editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       // Once the version's text is in: its references are drawn over what it reads now.
       setEditorHandle(editor);

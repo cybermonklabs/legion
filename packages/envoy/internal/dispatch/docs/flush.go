@@ -249,11 +249,6 @@ func (f *RoomFlush) appended(own []persistence.Version) []persistence.Version {
 	return appended
 }
 
-// heldThrough is the durable version the flushed instance holds every update through as the
-// flush's transaction sees it: the instance's cursor with the versions the transaction has
-// appended for it folded in (appended). The transaction's appends' gate reads it (appendingCursor,
-// and appendRoomTx for a room's own batch), and so does its fork read's judgment of the room
-// (roomBehindHead), each through transactionCursor where the transaction carries a ledger.
 func (f *RoomFlush) heldThrough() int64 {
 	return foldAppended(f.cursor.heldThrough(), f.appended(nil))
 }
@@ -431,8 +426,6 @@ func (l *Ledger) flushThrough(ctx context.Context, tx pgx.Tx, room string, throu
 	return l.service.flushThrough(ctx, tx, flush, through.seq)
 }
 
-// flushFor is the flush this transaction keeps for room, nil while it has flushed nothing of it
-// and for no transaction at all.
 func (l *Ledger) flushFor(room string) *RoomFlush {
 	if l == nil {
 		return nil
@@ -445,8 +438,6 @@ func (l *Ledger) flushFor(room string) *RoomFlush {
 	return nil
 }
 
-// errUnclassifiedRepair refuses to store a repair whose commit position in its room is unknown:
-// the room's update observer recorded no class for it (classifyDrained).
 var errUnclassifiedRepair = errors.New("the room recorded no class for a repair written into it")
 
 // storeRepair stores, in l's transaction, update, a repair a settlement wrote into the room

@@ -15,13 +15,29 @@ import (
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
-// for Publish to "<subject>"` (nats-server v2.10.29 client.go:4947-4951), which it reports on the
+// for Publish to "<subject>"` (nats-server v2.15.1 client.go:5906), which it reports on the
 // connection and never in the publish's own answer. The server writes the subject with %q, as it
 // writes the names of a refused subscription (subscriptionRefusal), so it is matched as a whole
 // Go-quoted string, escapes included, and unquoted before it is recorded: a subject holding a
 // double quote or a backslash reaches the text escaped, and is recorded under the name the
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
+
+// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
+// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
+// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
+// subject does not unquote is none.
+func RefusedPublishSubject(err error) (string, bool) {
+	match := publishRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return "", false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
+		return "", false
+	}
+	return subject, true
+}
 
 // publishDenialRetention is how long a recorded violation can still be read (deniedPublish). It
 // outlasts, with room to spare, every wait a publish of this package makes for the answer a denied
@@ -65,12 +81,8 @@ type publishViolation struct {
 // oldest of the subject's own, so a connection refused publishes to ever new subjects, or ever
 // more of one subject, cannot grow the record without bound.
 func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
-	match := publishRefusal.FindStringSubmatch(violation.Error())
-	if match == nil {
-		return false
-	}
-	subject, err := strconv.Unquote(match[1])
-	if err != nil {
+	subject, ok := RefusedPublishSubject(violation)
+	if !ok {
 		return false
 	}
 	at := time.Now()
@@ -219,8 +231,11 @@ func (c *Client) signalRefusal() {
 
 // clearPublishDenials drops every recorded violation, because they were the previous session's:
 // the grant the server applies to the session a reconnect opened is its own, and a publish on it
-// is answered by it. Its caller holds c.mu, where it learns of the reconnect (onReconnect) or
-// installs the constructor's connection (install), where the record is still empty.
+// is answered by it. Its caller holds c.mu: countConnectionEvent, where it learns of the reconnect
+// on nats.go's callback goroutine (queueReconnect), before the event's work (onReconnect) is
+// queued, or install, where it installs the constructor's connection and the record holds at most
+// what the stream's ensure on it left unread (recordPublishDenial records for the connection being
+// installed too).
 func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }

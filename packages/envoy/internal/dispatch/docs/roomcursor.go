@@ -253,7 +253,6 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	return instance
 }
 
-// instanceOf is live's bookkeeping, nil for a document no room load listed.
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
@@ -371,31 +370,24 @@ func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version
 	}
 }
 
-// heldThrough is the durable version the instance holds every update through.
 func (cursor *roomCursor) heldThrough() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through
 }
 
-// held is the cursor as of one moment: through, and a copy of the versions above it.
 func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through, slices.Clone(cursor.above)
 }
 
-// markReplaced records that the gate found the stored history replaced under the instance and
-// admitted a browser's append from it all the same (storedHistoryHolds).
 func (cursor *roomCursor) markReplaced() {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	cursor.replaced = true
 }
 
-// takeReplaced reports whether the instance was found on a replaced history (markReplaced) and no
-// caller has taken that yet: true once, to the append whose close of the instance it asks for
-// (Service.closeRoomOnReplacedHistory). A nil cursor answers false.
 func (cursor *roomCursor) takeReplaced() bool {
 	if cursor == nil {
 		return false
@@ -409,11 +401,6 @@ func (cursor *roomCursor) takeReplaced() bool {
 	return true
 }
 
-// transactionCursor is cursor, a room instance's, as the transaction ctx carries sees it: the
-// flush that transaction keeps for room when it flushed that very instance (Ledger.flushFor), whose
-// heldThrough folds in the versions the transaction has stored of the instance and not yet
-// committed, else cursor itself. Both a transaction's appends (appendingCursor) and its fork read
-// (roomBehindHead) compare this against the head they read under the document's lock.
 func transactionCursor(ctx context.Context, room string, cursor *roomCursor) documentCursor {
 	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == cursor {
 		return flush

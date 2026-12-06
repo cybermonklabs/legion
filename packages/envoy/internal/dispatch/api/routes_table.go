@@ -278,9 +278,12 @@ type routeDecl struct {
 	// no priority under a parent that reads P0 from a session that is not that parent's architect
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone
-	// (brokerTokenActor), except an approve-only token, which holds `person` and `approve` and
-	// calls only the routes that state ApproveOnly, and a Dispatch sign-in's token, which holds the
-	// ones of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
+	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
+	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
+	// holds `person` and `approve` (brokerSignInApproveScopes) and is refused 403
+	// BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
+	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
+	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
 	// shared token, a pod's service-account token, a project-scoped session's token and a
 	// broker-issued token that names a service and no person hold none of them.
 	//
@@ -328,6 +331,10 @@ type routeDecl struct {
 	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
 	// it do not carry it.
 	ResultsScope bool
+
+	// CreatesCredential marks a route that a box sign-in with approve cannot call
+	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
+	CreatesCredential bool
 
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never

@@ -278,10 +278,10 @@ func readScript(path string) (fakeScript, error) {
 type fakeHolds struct {
 	mu      sync.Mutex
 	changed *sync.Cond
-	left    int      // get_states still to hold
-	held    []string // the ids held and not answered, oldest first
-	taken   int      // how many get_states have been held
-	goes    int      // how many fake_go lines have been read
+	left    int
+	held    []string
+	taken   int
+	goes    int
 }
 
 // hold keeps the get_state id unanswered where the script holds one more, and reports whether it
@@ -1108,7 +1108,7 @@ func installedCheck(t *testing.T, tag string) string {
 func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		already string // what the shim's own environment names, "" for none
+		already string
 		want    func(dir string) string
 	}{
 		{"the environment names none, so the installed check is what the child is told", "",
@@ -2273,7 +2273,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
 	for _, tc := range []struct {
 		name string
-		cut  string // what the 80-rune cut of the arguments as written leaves of url
+		cut  string
 	}{
 		{"the cut inside the userinfo", "https://legion"},
 		{"the cut inside the query", "https://legion-reader@github.com/o/r.git?token=planted"},

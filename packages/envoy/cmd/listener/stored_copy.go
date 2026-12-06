@@ -31,9 +31,9 @@ import (
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithin for both routes in the listener, and a function of
-// the test's own where a test stands in for an answer of the stream's, as keptRolePublish is for
-// a keep.
+// acknowledgement: bus.Client.PublishAckWithin for the send route, bus.Client.PublishAckOn bound
+// to the transport the publish route decided for that route, and a function of the test's own
+// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
@@ -170,15 +170,15 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 // answerStored makes *item, the envelope a route built for its request, the answer of held, a
 // copy the stream or the role's kept lane holds under the request's message id, as sender may
 // read it (requestSender.answer). The record's line then names that copy's event_id, whatever the
-// answer carries, and, from the envelope built for the request (asked), who asked and with what
-// words. duplicate is whether held is another request's copy, which is when its event_id is not
-// the built envelope's.
+// answer carries, and the requesting envelope's source and source_session. duplicate reports
+// whether the held copy has a different event_id from the requesting envelope.
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
-	asked := *item
-	rec.asked = &asked
+	duplicate = held.EventID != item.EventID
+	rec.source, rec.sourceSession = item.Source, item.SourceSession
 	rec.held = held.EventID
-	*item = sender.answer(held, asked)
-	return held.EventID != asked.EventID
+	rec.item = nil
+	*item = sender.answer(held, *item)
+	return duplicate
 }
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a

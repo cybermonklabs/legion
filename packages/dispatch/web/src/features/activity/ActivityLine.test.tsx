@@ -68,6 +68,7 @@ const issue: IssueDetails = {
   created_at: "2026-09-15T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "OPS-52",
   labels: [],

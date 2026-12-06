@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  `legion merge-history-report --read-candidates` reads the merge candidates of each PARTIAL and
+  NONE issue and applies nothing: it writes neither the record nor an outbox row, and its reads
+  take the database's one merge read slot. It reads each issue's
+  links and results from Dispatch and each candidate pull request from GitHub, over the
+  configuration's Dispatch and GitHub Apps, and prints, for PARTIAL, NONE and their total, the
+  candidates, those answering, those completed and unread, and those unfinished, split into those
+  whose automatic retries go on and those that stopped; and the progress file's running totals,
+  across every run that resumed it, of GET attempts, retries, uncertain attempts, passes and token
+  requests. `--progress` names the private file (0600) the reads save their progress in and resume
+  from, and is required with `--read-candidates`; it holds a header of the project, the database
+  the postgres_dsn names (host, port and database name, no credential) and the repository
+  selection, and a resume refuses a file whose header differs. `--max-gets` bounds how many of the
+  candidate reads' GET attempts one run makes, at most one pass's eight, which is the default; a
+  run that stops short resumes from the progress file. A count, in `--max-gets` and in the GET
+  attempts printed, is one attempt: a links read against a Dispatch that does not serve the issue
+  row read sends up to three GETs for that one attempt. The token requests the command counts are
+  the leases the reads asked for, most served from the mint's cache, and the mint's own requests to
+  GitHub are counted nowhere.
+  `--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default, and a
+  root whose scheme is not https is refused, except on a loopback host. Without `--read-candidates`
+  the command counts the record alone.
+time: 2026-12-01T07:15:27Z
+custom:
+  Issue: pr6653

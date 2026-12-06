@@ -48,8 +48,8 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			}
 		}
 		// listed is row as AllPhases reads it: the columns the state route reads, the step's task and
-		// place among them, which with the entry pick a role's row now (PhaseRowOf), and the zero
-		// value in every other field.
+		// place among them, which with the entry pick a role's row now (PhaseRowOf) and with the claim
+		// name the worker on the role's step (WorkerClaim), and the zero value in every other field.
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,

@@ -44,9 +44,9 @@ func TestModelLimitStopsCheckerAndReportsRemainingChecks(t *testing.T) {
 	if calls != 1 || s.results.ExitCode() != 1 {
 		t.Fatalf("%d checker calls, rows: %v", calls, s.results.Rows)
 	}
-	configs, err := filepath.Glob(filepath.Join(s.work, "tlc-config-*.json"))
-	if err != nil || len(configs) != 0 {
-		t.Fatalf("TLC configs created after the deadline: %v (%v)", configs, err)
+	transpiled, err := filepath.Glob(filepath.Join(s.work, "tla-*"))
+	if err != nil || len(transpiled) != 0 {
+		t.Fatalf("TLA+ transpiled after the deadline: %v (%v)", transpiled, err)
 	}
 	var simulate int
 	for _, row := range s.results.Rows {
@@ -102,10 +102,12 @@ func TestModelLimitDuringTLCRunLeavesPropertyUndecided(t *testing.T) {
 	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
 	verified := false
 	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		switch c.Args[1] {
-		case "run":
+		switch {
+		case isTranspile(c):
+			return checker.Output{Text: transpiled}
+		case c.Args[1] == "run":
 			return checker.Output{Text: simOK}
-		case "verify":
+		case isTLC(c):
 			verified = true
 			if _, ok := ctx.Deadline(); !ok {
 				t.Fatal("TLC did not receive the model deadline")
@@ -165,7 +167,7 @@ func TestModelDeadlineReportsOnlyUsedQuintSeeds(t *testing.T) {
 				}
 				var err error
 				if stage.name == "simulate" {
-					_, err = s.quintSearch(ctx, selected(*m, "simulate"), depth, nil)
+					err = s.searchStages(ctx, selected(*m, "simulate"), depth)
 				} else {
 					err = s.quintTest(ctx, *m, depth)
 				}

@@ -25,29 +25,18 @@ import {
   seedOf,
 } from "../run-round";
 
-/**
- * The round runner over hand-written cases and a fake endpoint: nothing here reads a corpus, a
- * draw or Dispatch, and nothing makes a call. What it holds the runner to is the four rules the
- * plan and the handoff name - every arm sees the same case list, a resume asks only what has no
- * answered row, a judgement's seed decides its evidence order, and the deadline stops the run
- * cleanly - and the rule that no credential reaches a row, a summary or a printed line.
- */
-
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "run-round-"));
   made.push(directory);
   return directory;
 }
 
-/** One case, with only the fields the runner and the rendering read named. */
 function caseRow(caseId: string, kind: CaseKind = "approval"): CaseRow {
   return {
     caseId,
@@ -94,7 +83,6 @@ function caseRow(caseId: string, kind: CaseKind = "approval"): CaseRow {
   };
 }
 
-/** One document of a case, as `replayCase` hands it over. */
 function document(name: string, markdown: string, requestedVersion: number): ReplayedDocument {
   return {
     name,
@@ -111,7 +99,6 @@ function document(name: string, markdown: string, requestedVersion: number): Rep
   };
 }
 
-/** The evidence of one case: three documents and eight neighbours, built once by the runner. */
 function evidenceOf(scored: ScoredCase): CaseEvidence {
   const id = scored.row.caseId;
   return {
@@ -136,7 +123,6 @@ function evidenceOf(scored: ScoredCase): CaseEvidence {
   };
 }
 
-/** The two arms these tests score, one on each endpoint, neither needing a distillation. */
 const ARMS_UNDER_TEST: Arm[] = [
   { name: "bare-one", recipe: "bare", model: "fake-claude", endpoint: "claude", slices: ["fit"] },
   {
@@ -148,7 +134,6 @@ const ARMS_UNDER_TEST: Arm[] = [
   },
 ];
 
-/** Three cases of the fit slice, which is the list both arms see. */
 function cases(count = 3): ScoredCase[] {
   return Array.from({ length: count }, (_, at) => ({
     row: caseRow(`case-${at}`),
@@ -157,7 +142,6 @@ function cases(count = 3): ScoredCase[] {
   }));
 }
 
-/** One answer of a fake endpoint, as the round records it. */
 function answer(chosen: string[], fault: ModelAnswer["fault"] = null, detail = ""): ModelAnswer {
   return {
     chosen,
@@ -173,7 +157,6 @@ function answer(chosen: string[], fault: ModelAnswer["fault"] = null, detail = "
   };
 }
 
-/** What one fake run saw and said, so a test can read the prompts and the printed lines. */
 interface Fake extends RoundDeps {
   asks: { arm: string; model: string; system: string; user: string }[];
   lines: string[];
@@ -228,7 +211,6 @@ function fake(
   return deps;
 }
 
-/** The plan these tests run, over one scratch directory. */
 function planOf(out: string, over: Partial<RoundPlan> = {}): RoundPlan {
   return {
     out,
@@ -244,7 +226,6 @@ function planOf(out: string, over: Partial<RoundPlan> = {}): RoundPlan {
   };
 }
 
-/** The rows of a finished run, read back from the file the runner wrote. */
 async function rowsOf(out: string): Promise<JudgementRow[]> {
   const text = await readFile(join(out, "rows.jsonl"), "utf8");
   return text
@@ -253,7 +234,6 @@ async function rowsOf(out: string): Promise<JudgementRow[]> {
     .map((line) => JSON.parse(line) as JudgementRow);
 }
 
-/** The summary of a finished run, read back from `round.json`. */
 async function summaryOf(out: string): Promise<RoundSummary> {
   return JSON.parse(await readFile(join(out, "round.json"), "utf8")) as RoundSummary;
 }
@@ -507,7 +487,6 @@ describe("the round refuses a case whose rendering keeps the answer", () => {
 });
 
 describe("the rows file", () => {
-  /** One row of a judgement, with only the fields the store keys and reads named. */
   function judgementRow(caseId: string, judgement: number, fault: string | null): JudgementRow {
     return {
       arm: "bare-opus",
@@ -621,8 +600,6 @@ describe("the rows file", () => {
 });
 
 describe("an answer the round cannot tie to its arm's model", () => {
-  // A gateway arm whose answers come from another model, a Jev arm whose answers name none, and
-  // a gateway arm answered as asked, which is the one arm whose verdicts count.
   const arms: Arm[] = [
     ...ARMS_UNDER_TEST,
     {

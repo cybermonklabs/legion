@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// defaultEditNoticeQuiet is how long a document stays quiet after a person's last settled version
-// before its edit notice goes, when Deps.EditNoticeQuiet names none.
 const defaultEditNoticeQuiet = 30 * time.Second
 
 // openEditNotice opens a document's quiet window at a person's settled version, or moves on the
@@ -40,17 +38,6 @@ const openEditNotice = `
 		last_editor = excluded.last_editor,
 		due_at = excluded.due_at`
 
-// holdEditNotice records a person's version whose latest edit has no known person sender in the
-// document's window, without naming anyone: a new row starts at the version before this one with
-// no last editor and no due time, which the sweep never sends; an open window keeps its last
-// editor, gains this version and its people, and when it names someone it moves its due time as
-// any later person's version does; a held row stays held. The next version that names a person
-// (openEditNotice) keeps the row's from_version, so its notice covers this version too. A held
-// row is the one row the sweep never claims. A document whose issue closes while it is held keeps
-// it until a settlement writes a version while the issue is closed, which deletes it
-// (dropEditNotice), and one that never gets another named version keeps it until the
-// document is deleted, which takes it (on delete cascade). It is one row per document and nothing
-// reads it but the next version.
 const holdEditNotice = `
 	insert into document_edit_notices (artifact_id, from_version, to_version, editors, last_editor, due_at)
 	values ($1, $2 - 1, $2, $3, null, null)
@@ -283,11 +270,8 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	return sent, nil
 }
 
-// errEditNoticeUnclaimed is a claim of a due notice that did not delete the notice the sweep read
-// (sendEditNotice): nothing is sent for it, and the sweep reports no failure.
 var errEditNoticeUnclaimed = errors.New("the due edit notice is no longer the one read")
 
-// ignoreUnclaimed is err, nil when it is errEditNoticeUnclaimed.
 func ignoreUnclaimed(err error) error {
 	if errors.Is(err, errEditNoticeUnclaimed) {
 		return nil
@@ -351,8 +335,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		}
 		return nil
 	}
-	// drop claims the notice and sends nothing: a closed issue's, or a change only the server's
-	// own attributes made.
 	drop := func() (bool, error) {
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)

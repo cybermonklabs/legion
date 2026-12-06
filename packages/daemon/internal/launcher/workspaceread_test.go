@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +34,14 @@ func init() {
 }
 
 // workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
-// cover, the workspace, the budget and the scope the read is made in, and the root the image's own
-// paths are taken from, which the child must be told since it is a process of its own.
+// cover, whether the launcher told it the pod runs in a microVM (MicroVMFlag), the workspace, the
+// budget and the scope the read is made in, and the root the image's own paths are taken from,
+// which the child must be told since it is a process of its own.
 type workspaceReadHelperPlan struct {
 	Cover      RoleCover `json:"cover"`
+	MicroVM    bool      `json:"microVM,omitempty"`
 	Dir        string    `json:"dir"`
+	Issue      string    `json:"issue"`
 	BudgetMs   int64     `json:"budgetMs"`
 	AllHeads   bool      `json:"allHeads"`
 	SystemRoot string    `json:"systemRoot"`
@@ -53,8 +57,8 @@ func useContainedWorkspaceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, allHeads bool) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, Dir: dir, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, SystemRoot: roleSystemRoot})
+	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, SystemRoot: roleSystemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -79,7 +83,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		os.Exit(2)
 	}
 	roleSystemRoot = plan.SystemRoot
-	if err := WorkspaceRead(plan.Cover, plan.Dir, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
+	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -129,8 +133,8 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 		return got
 	}
 	launch := workspaceReadLaunch
-	workspaceReadLaunch = func(cover RoleCover, dir string, budget time.Duration, _ bool) ([]string, []string, error) {
-		return launch(cover, dir, budget, false)
+	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, _ bool) ([]string, []string, error) {
+		return launch(cover, microVM, dir, issue, budget, false)
 	}
 	refused := read("different-scope", true)
 	workspaceReadLaunch = launch
@@ -396,7 +400,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, home, time.Minute, false); err == nil {
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, "LEGION-208", home, time.Minute, false); err == nil {
 		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
 	}
 	control := reached("the in-launcher read")
@@ -405,5 +409,181 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	}
 	if _, err := os.Stat(planted); err != nil {
 		t.Fatalf("control: the in-launcher read's stand-in left no %s (%v), so this row could not see a write to the reviews directory", planted, err)
+	}
+}
+
+// A microVM pod's launcher (Config.MicroVM) makes its workspace read as it starts a microVM
+// role-init (roleNamespaceAttr): the read is cloned with no PID namespace of its own, is told
+// --microvm, and so checks that it runs in the one-uid user namespace the launcher's clone makes
+// rather than that it is PID 1 (requireLaunched), and keeps the container's /proc, as a microVM
+// role does, since the guest kernel would refuse it a procfs of its own and each jj's nested user
+// namespace is mapped through /proc (containWorkspaceRead). The case runs in a stage of its own PID
+// namespace (inMicroVMStage), the container's that the read shares, whose PID 1 stands for the
+// launcher. A clean workspace reads as its working copy and no work.
+//
+// Then the read's jj is a stand-in, which runs exactly where the read's jj runs. It tries to read a
+// role's launcher token, under the roles directory the read covers, by its path and through
+// /proc/1/root, the launcher's root, which its user namespace does not let it open
+// (cap_ptrace_access_check), and writes what it managed; it reaches neither. It also starts a
+// process in a session of its own and exits, which fails the read. With no PID namespace of the
+// read's own, nothing ends with the read: that process outlives the read's own process, and the
+// launcher's sweep of the read's user namespace (sweepUserNamespace) ends it before the read
+// answers, as the PID namespace's end does in a gVisor pod.
+func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
+	// Not parallel: it writes the package variable workspaceReadLaunch and sets PATH for the whole
+	// process.
+	if !inMicroVMStage(t) {
+		return
+	}
+	for _, tool := range []string{"git", "jj", "setsid"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
+		}
+	}
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
+	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
+	cover := coverUnder(t, filepath.Join(root, "cover"))
+	read := func() (string, bool, []string, error) {
+		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, cover, fixture.ws, "LEGION-208", time.Minute, false)
+	}
+	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
+		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)
+	}
+
+	token := filepath.Join(cover.RolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	if err := os.MkdirAll(filepath.Dir(token), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("launcher-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin, reach, started := filepath.Join(root, "bin"), filepath.Join(root, "reach"), filepath.Join(root, "started")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n{\n  echo \"uid $(id -u)\"\n" +
+		"  if cat '" + token + "' >/dev/null 2>&1; then echo 'read the token'; fi\n" +
+		"  if cat '/proc/1/root" + token + "' >/dev/null 2>&1; then echo 'read the token through /proc/1/root'; fi\n" +
+		"} >> '" + reach + "'\n" +
+		"setsid sleep 300 </dev/null >/dev/null 2>&1 &\necho $! > '" + started + "'\nexit 1\n"
+	if err := testexec.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, _, _, refused := read()
+	if refused == nil {
+		t.Fatal("the read whose jj is the stand-in answered, want it refused at jj's failure")
+	}
+	if strings.Contains(refused.Error(), "end the processes the workspace read left") {
+		t.Errorf("the read was refused at the sweep of its user namespace, want it refused at jj's failure alone: %v", refused)
+	}
+	reached, err := os.ReadFile(reach)
+	if err != nil {
+		t.Fatalf("the stand-in jj wrote nothing (%v), so this row read nothing", err)
+	}
+	if !strings.Contains(string(reached), "uid "+fmt.Sprint(roleUID)) {
+		t.Errorf("the stand-in ran as %q, want the role's own user %d", reached, roleUID)
+	}
+	if strings.Contains(string(reached), "read the token") {
+		t.Errorf("in a microVM pod's read the stand-in jj reached the launcher token:\n%s", reached)
+	}
+	body, err := os.ReadFile(started)
+	if err != nil {
+		t.Fatalf("the stand-in jj wrote no pid (%v), so this row started nothing to end", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil {
+		t.Fatalf("the stand-in jj wrote %q, want a pid: %v", body, err)
+	}
+	// The stage is PID 1 of the PID namespace the process was orphaned into and reaps nothing, so
+	// an ended process stays as a zombie.
+	if state, _, _, ok := statStateParentAndGroup("/proc", pid); ok && state != "Z" && state != "X" {
+		t.Errorf("the process %d the read's jj started is still %s after the read answered (%v), want it ended by the launcher's sweep of the read's user namespace", pid, state, refused)
+	}
+}
+
+// The launcher's read counts a file a task's agent edited in its task's working copy and no jj
+// command has recorded yet, as a role's shim's read does: a task's working copy is another jj
+// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and jj counts its
+// working copy (working_copies()) only as its last snapshot left it, so the read records each one
+// first (workspace.SnapshotTaskWorkingCopies). A pod no claim owns, or a left pod, whose task
+// holds such an edit is then not deleted. The clean read before the edit is the row's own check
+// that the task's working copy holds no work until the edit.
+//
+// The read runs in a task's working copy only after the guards the launcher runs on the issue's
+// own (workspace.GuardJJ): a legacy workspace configuration a role left in the task's working
+// copy, naming a signing program, is removed before jj runs there, so the snapshot signs nothing;
+// and a task's working copy whose .jj/repo names another repository than the shared clone is
+// refused, so the read is refused and the daemon keeps the pod.
+//
+// The fault it catches is a release that deletes a pod whose task's working copy holds an edit no
+// remote has (its control: the launcher's read without the recording of each task's working copy,
+// which reads the edit as no work).
+func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	for _, tool := range []string{"git", "jj"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
+		}
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// signed is the file the signing program leaves, which must never run.
+	signed, signer := filepath.Join(root, "sign-ran"), filepath.Join(root, "sign.sh")
+	if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+signed+"'\ncat >/dev/null\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	run, clone, ws := f.run, f.clone, f.ws
+	task := filepath.Join(filepath.Dir(ws), "legion-208.d")
+	run.Run(clone, "jj", "workspace", "add", task, "--name", "legion-208.d", "--revision", "main", "-R", clone)
+
+	g := newSessionRig(t, Config{Workspace: ws})
+	answer := func(id string) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		got, ok := g.roleConn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id {
+			t.Fatalf("the launcher answered %#v, want the result of %s", got, id)
+		}
+		if _, err := os.Stat(signed); err == nil {
+			t.Fatal("the launcher's read ran the signing program a task's working copy's configuration names")
+		}
+		return got
+	}
+
+	if clean := answer("clean"); !clean.OK || clean.Count != 0 || clean.Changed {
+		t.Fatalf("the read with a clean task working copy = %+v, want no work", clean)
+	}
+	// The task's agent edits a file and runs no jj after it, and a role leaves a legacy workspace
+	// configuration in the task's working copy that signs every commit with the signing program.
+	if err := os.WriteFile(filepath.Join(task, "task-edit.txt"), []byte("the task's edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(task, ".jj", "workspace-config.toml")
+	if err := os.WriteFile(legacy, []byte("[signing]\nbehavior = \"force\"\nbackend = \"gpg\"\nbackends.gpg.program = \""+signer+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edited := answer("edited")
+	if !edited.OK {
+		t.Fatalf("the launcher refused the read of a task's edit: %s", edited.Error)
+	}
+	head := run.Run(task, "jj", "log", "-R", task, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+	if edited.Changed || edited.Count != 1 || len(edited.Commits) != 1 || edited.Commits[0] != head {
+		t.Fatalf("the read answered %+v after an edit no jj recorded in the working copy of legion/LEGION-208.d, want that working copy's one commit %s counted and the issue's own unchanged", edited, head)
+	}
+	if _, err := os.Lstat(legacy); err == nil {
+		t.Fatalf("the legacy configuration file %s is still there after the read, want it removed before jj ran in the task's working copy", legacy)
+	}
+
+	// A task's working copy the guards refuse: its .jj/repo names another repository than the
+	// shared clone that the layout puts beside it.
+	if err := os.WriteFile(filepath.Join(task, ".jj", "repo"), []byte(filepath.Join(root, "another-repository")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if refused := answer("another-repository"); refused.OK || !strings.Contains(refused.Error, "refusing to run jj") {
+		t.Fatalf("the read with a task working copy whose .jj/repo names another repository = %+v, want it refused by the workspace guards", refused)
 	}
 }

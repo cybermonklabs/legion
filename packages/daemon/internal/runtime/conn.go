@@ -66,6 +66,19 @@ var ErrStartAtRefused = errors.New("runtime: the shim refused to start the worki
 // transport loss, it sends that operator to the wrong side of the daemon.
 var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity could not be minted")
 
+// ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
+// that its generation's start of the working copy at the branch ran (supervise's Deps.BranchStarted
+// and Deps.MarkBranchStarted): supervise's Machine.branchStarted and Machine.markBranchStarted wrap
+// it around the error each hook gave, and around nothing else. Like a lost frame it is charged
+// nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the mark is the daemon's own
+// record, read before the start and written after it, before the adoption and the prompt, so the
+// failure is no answer about this workspace or this agent — and the delivery waits for the next
+// hello, sweep, turn end or ready.
+//
+// It is a sentinel of its own for the reason ErrIdentityUnavailable is: reported as a transport
+// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
+var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
+
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests
@@ -139,9 +152,13 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
-	// AdoptWorkingCopy makes the agent's side set the author of its working copy, for a
-	// workspace the daemon cannot reach itself.
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, timeout time.Duration) error
+	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
+	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
+	// itself. The daemon sends the branch of the delivery's task (supervise.Delivery.Branch), and
+	// the shim adopts the issue's own working copy for "" and the issue's branch, makes or brings
+	// up to date the working copy of a task's own branch beside it and adopts there, and refuses a
+	// branch of another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
 	// StartAtBranch makes the agent's side start the working copy of its workspace at the
 	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).
 	StartAtBranch(ctx context.Context, at StartAt, timeout time.Duration) (StartedAt, error)

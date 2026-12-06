@@ -66,18 +66,21 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 }
 
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
-// GET /pulls: its number, state (open or closed), page, body, base branch, head branch and commit,
-// when it last changed, its nullable, lazily computed `mergeable`, which the list leaves out, and
-// `mergeable_state`, GitHub's own merge state for the head, which the list leaves out too. Merged
+// GET /pulls: its number, state (open or closed), page, body, base branch and the base commit the
+// answer names (`base.sha`, which the mergeability fact carries for the log of the read,
+// intake.PullRequestMergeability.BaseSHA), head branch and commit, when it last changed, its
+// nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
+// GitHub's own merge state for the head, which the list leaves out too. Merged
 // and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
 // merge-queue read applies as the merge (outbox's mergeQueueRead): GitHub answers a merged pull
-// request `closed`, so State alone cannot tell a merge from a close. The list leaves Merged out,
-// and only the read of one pull request names it. RequestedReviewers and RequestedTeams are the
-// review requests GitHub holds open on the pull request, each one person, App or team asked for a
-// review not given yet (reviewsRequested); a list GitHub left out or answered null decodes to nil.
-// batch is set only on a pull request a base's GraphQL batch answered (graphQLPull), which counts
-// the requests and reads the head's rollup in its own query, so neither is rebuilt into the REST
-// lists.
+// request `closed`, so State alone cannot tell a merge from a close. MergedAt is when it merged
+// (zero where GitHub sends null), which the merge read reads (outbox_merge_read's mergeAnswerOf).
+// The list leaves Merged out, and only the read of one pull request names it. RequestedReviewers
+// and RequestedTeams are the review requests GitHub holds open on the pull request, each one
+// person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
+// or answered null decodes to nil. batch is set only on a pull request a base's GraphQL batch
+// answered (graphQLPull), which counts the requests and reads the head's rollup in its own query,
+// so neither is rebuilt into the REST lists.
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -85,6 +88,7 @@ type githubPullRequest struct {
 	Body    string `json:"body"`
 	Base    struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
 	Head struct {
 		Ref string `json:"ref"`

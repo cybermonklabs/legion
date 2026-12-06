@@ -590,8 +590,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		name    string
 		blocks  []dispatch.DocumentBlock
 		bound   int
-		reasons int    // the reasons the answer holds
-		counts  []int  // what the reasons that count the rest of a kind count
+		reasons int
+		counts  []int
 		cut     string // the mark of a value quoted in part, which the sentence holds
 	}{
 		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
@@ -688,7 +688,7 @@ func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks []dispatch.DocumentBlock
-		task   string // the task of the reason that quotes the word
+		task   string
 		quote  string
 	}{
 		{"a need", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), plantedURL)}, "a", quote},

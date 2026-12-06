@@ -392,19 +392,19 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "Dispatch issue created",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.created",
 			file:    "dispatch/issue-created.json",
-			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{}},
+			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{}, PersonActor: "smoke"},
 		},
 		{
 			name:    "Dispatch issue updated",
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			file:    "dispatch/issue-updated.json",
-			want:    DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}},
+			want:    DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke"},
 		},
 		{
 			name:    "Dispatch issue closed",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
-			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}},
+			want:    DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion", Labels: []string{}, PersonActor: "smoke"},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -506,7 +506,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-updated-resolved-only.json",
 			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
-				Blockers: []string{}, ClaimKnown: true},
+				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice"},
 		},
 		{
 			name:    "pull request opened",
@@ -728,6 +728,39 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 	}
 }
 
+// The daemon records one pull request for each branch of an issue (record.Store.PutPullRequest
+// keys it by the issue and the branch), and the branch of a task of the issue's plan,
+// legion/<KEY>.<slug>, is the issue's (claim.BranchIssue): a pull request opened from it, or
+// pushed to, is a fact of the issue (decodePullRequest), recorded for the task whose branch it is
+// on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
+// request on the issue's own branch. The same events on the issue's own branch are the issue's
+// facts too.
+func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	issueBranch := []byte(`\"head_ref\":\"legion/LEGION-208\"`)
+	for _, file := range []string{"pr-opened.json", "pr-synchronized.json"} {
+		captured := capturedGitHubEnvelope(t, file)
+		if !bytes.Contains(captured, issueBranch) {
+			t.Fatalf("%s names no head_ref legion/LEGION-208 to replace", file)
+		}
+		onIssue, err := decodeMessage(subject, "CAPTURE", capturedRepositories, captured)
+		if err != nil || onIssue.Fact == nil {
+			t.Fatalf("%s on the issue's own branch decoded %#v, %v; want its fact, the row's own premise", file, onIssue.Fact, err)
+		}
+		for _, branch := range []string{"legion/LEGION-208.b", "legion/LEGION-208.b.2"} {
+			onTask := bytes.ReplaceAll(captured, issueBranch, []byte(`\"head_ref\":\"`+branch+`\"`))
+			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, onTask)
+			if err != nil {
+				t.Fatalf("decode %s from %s: %v", file, branch, err)
+			}
+			if got.Fact == nil {
+				t.Fatalf("%s from the task's branch %s decoded no fact, want the fact of LEGION-208 on that branch: its task's pull request would go unrecorded", file, branch)
+			}
+		}
+	}
+}
+
 // Dispatch sends an issue's blocked_by keys on every issue event, already ordered: the decoder
 // carries that order onto the fact, and an event retained from a Dispatch that sent no such field
 // decodes as an issue waiting on nothing does.
@@ -789,7 +822,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 	if err != nil {
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
-	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{}}
+	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{}, PersonActor: "smoke"}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)
 	}
@@ -1443,13 +1476,13 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 	}
 }
 
-// A push to a branch that is legion/ followed by an issue key (claim.BranchIssue) decodes to the
-// Push the workflow applies to the pull request it records there; a push to a branch of any other
-// shape decodes to the BasePush that says a pull request's base may have moved, since that is the
-// shape of a branch pull requests sit on. A push to a ref that is no branch at all decodes to
-// neither. GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no
-// head and decodes to no fact; the deletion of a base is still the BasePush that says the base
-// moved.
+// A push to an issue's own branch, legion/ followed by its key, or to a task's branch,
+// legion/<KEY>.<slug>, each of them the issue's (claim.BranchIssue), decodes to the Push the
+// workflow applies to the pull request it records there; a push to a branch of any other shape
+// decodes to the BasePush that says a pull request's base may have moved, since that is the shape
+// of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
+// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
+// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1464,6 +1497,8 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 	}{
 		{ref: "refs/heads/legion/LEGION-208", branch: "legion/LEGION-208"},
 		{ref: "refs/heads/legion/ACME-19", branch: "legion/ACME-19"},
+		{ref: "refs/heads/legion/LEGION-208.b", branch: "legion/LEGION-208.b"},
+		{ref: "refs/heads/legion/LEGION-208.Wip", base: "legion/LEGION-208.Wip"},
 		{ref: "refs/heads/main", base: "main"},
 		{ref: "refs/heads/legion/main", base: "legion/main"},
 		{ref: "refs/heads/legion/legion-208", base: "legion/legion-208"},

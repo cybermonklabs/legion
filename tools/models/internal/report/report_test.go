@@ -90,7 +90,7 @@ func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	bad := result("bad", "go-tests", verdict.Fail, nil)
 	badFault, goodFault := bad, good
 	badFault.Fault, goodFault.Fault = "break-bad", "break-good"
-	r.Rows = []Row{good, bad, badFault, goodFault} // Fault order differs from property order.
+	r.Rows = []Row{good, bad, badFault, goodFault}
 	var got []string
 	for _, e := range eventsFor(r) {
 		if e.Test == "" {
@@ -133,11 +133,38 @@ func TestFaultStatusCountsTowardPropertyEnd(t *testing.T) {
 	}
 }
 
+// A fault module's one call gives each fault of a property a row with the call's time.
+func TestPropertyEndCountsEachCheckerCallOnce(t *testing.T) {
+	hold, call, other := time.Second, 2*time.Second, 2*time.Second
+	for _, tc := range []struct {
+		name   string
+		faults []*time.Duration
+		end    float64
+	}{
+		{"one fault module call", []*time.Duration{&call, &call}, 3},
+		{"a patch each", []*time.Duration{&call, &other}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fixture()
+			r.Rows = []Row{result("mutex", "simulate", verdict.Pass, &hold)}
+			for i, elapsed := range tc.faults {
+				row := result("mutex", "simulate", verdict.Pass, elapsed)
+				row.Fault = []string{"no-guard", "skip-guard"}[i]
+				r.Rows = append(r.Rows, row)
+			}
+			e := propertyEvents(eventsFor(r), "mutex")
+			if end := e[len(e)-1]; end.Action != "pass" || end.Elapsed == nil || *end.Elapsed != tc.end {
+				t.Fatalf("end %s after %q, want pass after %.2fs", end.Action, e[len(e)-2].Output, tc.end)
+			}
+		})
+	}
+}
+
 func TestPassingPackageOutputIsNotAFrame(t *testing.T) {
 	r := fixture()
 	duration := 2*time.Second + 12_345_590*time.Nanosecond
 	r.Rows = []Row{result("good", "go-tests", verdict.Pass, &duration)}
-	r.Time("fixture", "go-tests", "", &duration)
+	r.Time("fixture", "go-tests", "", &duration, Usage{})
 	events := eventsFor(r)
 	if e := events[len(events)-2]; e.Output != "ok  \tmodels:fixture\t2.012s\n" || e.OutputType != "" {
 		t.Fatalf("final output: %+v", e)
@@ -157,7 +184,7 @@ func TestReportReaderFindsPropertyTimesOnTerminalEvents(t *testing.T) {
 		{"good", "go-tests", verdict.Pass, 2001800 * time.Microsecond}, {"bad", "go-tests", verdict.Fail, 757800 * time.Microsecond},
 	} {
 		r.Rows = append(r.Rows, result(tc.prop, tc.stage, tc.status, &tc.duration))
-		r.Time("fixture", tc.stage, "", &tc.duration)
+		r.Time("fixture", tc.stage, "", &tc.duration, Usage{})
 	}
 	events := eventsFor(r)
 	for _, tc := range []struct {

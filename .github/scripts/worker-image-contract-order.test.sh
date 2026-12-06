@@ -33,7 +33,6 @@ fail() {
   failures=$((failures + 1))
 }
 
-# The step's script exactly as the workflow holds it, so the test runs what CI runs.
 python3 - "$workflow" > "${scratch}/step.sh" <<'PY'
 import sys
 import yaml
@@ -54,7 +53,6 @@ mkdir -p "${origin}/packages/daemon/internal/api" "${origin}/scripts"
 version="${origin}/packages/daemon/internal/api/version.go"
 order="${origin}/scripts/daemon-contract-order.sh"
 
-# A head from before the cutover: one numbered constant, no order script.
 printf 'package api\n\nconst DaemonAPIVersion = 255\n' > "$version"
 git -C "$origin" add -A
 git -C "$origin" commit -q -m 'before the cutover'
@@ -68,13 +66,11 @@ git -C "$origin" add -A
 git -C "$origin" commit -q -m 'after the cutover'
 after=$(git -C "$origin" rev-parse HEAD)
 
-# A head after it whose order script prints no stamp.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$order"
 git -C "$origin" add -A
 git -C "$origin" commit -q -m 'an order script that prints nothing'
 silent=$(git -C "$origin" rev-parse HEAD)
 
-# A head after it that lacks the order script.
 git -C "$origin" rm -q scripts/daemon-contract-order.sh
 git -C "$origin" commit -q -m 'no order script'
 missing=$(git -C "$origin" rev-parse HEAD)

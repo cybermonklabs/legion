@@ -111,7 +111,7 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 		}, ""},
 		{"a test of runner bun is absent, and the reason names the runner", "the-page-shows-the-claim", Planned{
 			Test: "packages/web/src/claims.test.ts", Outcome: "absent",
-			Why: `the reporter reads go test reports only; this check's runner is bun`,
+			Why: `the reporter reads reports for go and models only; this check's runner is bun`,
 		}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -123,6 +123,61 @@ func TestEachCheckHasTheOutcomeOfItsTest(t *testing.T) {
 				t.Errorf("the output of %s holds no %q, so the fixture does not show the case", row.check, row.observed)
 			}
 		})
+	}
+}
+
+func TestPlanReportsUsesModelPropertyOutcomes(t *testing.T) {
+	t.Parallel()
+	const job = "formal-models"
+	report := `{"Package":"models:fixture","Action":"run","Test":"mutex"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"--- PASS: mutex (0.01s)\n"}
+{"Package":"models:fixture","Action":"pass","Test":"mutex"}
+{"Package":"models:fixture","Action":"run","Test":"agrees"}
+{"Package":"models:fixture","Action":"output","Test":"agrees","OutputType":"frame","Output":"--- FAIL: agrees (0.01s)\n"}
+{"Package":"models:fixture","Action":"fail","Test":"agrees"}
+{"Package":"models:fixture","Action":"fail"}
+`
+	ran, err := specgraph.ReadGoTestJSON(strings.NewReader(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := specgraph.Tree{Checks: []specgraph.Check{
+		{ID: "the-lock-excludes", Procedure: specgraph.ProcedureProgram,
+			Test: &specgraph.Test{Runner: "models", Selector: "fixture mutex", Job: job}},
+		{ID: "the-lock-agrees", Procedure: specgraph.ProcedureProgram,
+			Test: &specgraph.Test{Runner: "models", Selector: "fixture agrees", Job: job}},
+	}}
+	want := []Planned{
+		{Check: "the-lock-excludes", Test: "fixture mutex", Outcome: "pass", Observed: "--- PASS: mutex (0.01s)\n"},
+		{Check: "the-lock-agrees", Test: "fixture agrees", Outcome: "fail", Observed: "--- FAIL: agrees (0.01s)\n"},
+	}
+	if got := PlanReports(tree, job, ran); !slices.Equal(got, want) {
+		t.Errorf("PlanReports gives %+v\nwant %+v", got, want)
+	}
+}
+
+func TestPlanReportsExplainsAnUndecidedModelProperty(t *testing.T) {
+	t.Parallel()
+	const job = "formal-models"
+	const report = `{"Package":"models:fixture","Action":"run","Test":"mutex"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"=== RUN   mutex\n"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","Output":"NOTRUN fixture mutex exhaustive: temporal properties require exhaustive [backend=pipeline schema 1; bounds=none; seed=none; completed=no]\n"}
+`
+	ran, err := specgraph.ReadGoTestJSON(strings.NewReader(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := specgraph.Tree{Checks: []specgraph.Check{{
+		ID: "the-lock-excludes", Procedure: specgraph.ProcedureProgram,
+		Test: &specgraph.Test{Runner: "models", Selector: "fixture mutex", Job: job},
+	}}}
+	want := []Planned{{
+		Check: "the-lock-excludes", Test: "fixture mutex", Outcome: "could_not_run",
+		Observed: "=== RUN   mutex\nNOTRUN fixture mutex exhaustive: temporal properties require exhaustive [backend=pipeline schema 1; bounds=none; seed=none; completed=no]\n",
+		Why:      "the report gives the property no one end: the run did not decide it, or the report gives it two ends",
+	}}
+	if got := PlanReports(tree, job, ran); !slices.Equal(got, want) {
+		t.Errorf("PlanReports gives %+v\nwant %+v", got, want)
 	}
 }
 

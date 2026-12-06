@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,33 @@ const (
 	consumerInactiveThreshold = 7 * 24 * time.Hour
 )
 
+// consumerAckWaitBuild is a test build's ack wait for the listener's durable, as
+// time.ParseDuration reads it, which the tests that run the listener's binary set with
+// -ldflags "-X main.consumerAckWaitBuild=2h0m0s" (agent_subject_wake_test.go's
+// aloneListenerBinary, which new_durable_replay_test.go's rig builds too). Those rows hold a
+// message back for an agent wait of an hour and ask the server for its next delivery themselves,
+// so on a loaded machine a listener that held a delivery past consumerAckWait would have the
+// server deliver it again on its own, and that delivery would end the wait before the row moved
+// it. In such a build it is the durable's AckWait (listenerConsumerAckWait), which the create and
+// drift-correction paths stamp (applyListenerConsumerPolicy) and a deferral slot's expiry counts
+// (unplaceableDeferralExpiry). It is empty in every other build, whose durables take
+// consumerAckWait.
+var consumerAckWaitBuild string
+
+// listenerConsumerAckWait is the AckWait of the listener's durable: consumerAckWaitBuild when a
+// build set it, and consumerAckWait otherwise. A build that set it to anything but a positive
+// duration is a broken build, and stops.
+func listenerConsumerAckWait() time.Duration {
+	if consumerAckWaitBuild == "" {
+		return consumerAckWait
+	}
+	wait, err := time.ParseDuration(consumerAckWaitBuild)
+	if err != nil || wait <= 0 {
+		panic("main.consumerAckWaitBuild is " + strconv.Quote(consumerAckWaitBuild) + ", which is no positive duration")
+	}
+	return wait
+}
+
 // applyListenerConsumerPolicy stamps the canonical consumer policy onto
 // config. Shared by the create and drift-correction paths so the policy has
 // exactly one definition: the drift correction applies it to a copy of the
@@ -50,7 +78,7 @@ func applyListenerConsumerPolicy(config *nats.ConsumerConfig, subjects []string)
 	config.FilterSubject = ""
 	config.FilterSubjects = subjects
 	config.AckPolicy = nats.AckExplicitPolicy
-	config.AckWait = consumerAckWait
+	config.AckWait = listenerConsumerAckWait()
 	config.MaxAckPending = consumerMaxAckPending
 	config.MaxDeliver = consumerMaxDeliver
 	config.InactiveThreshold = consumerInactiveThreshold
@@ -210,6 +238,17 @@ const (
 	durableBindLogEvery = 30 * time.Second
 )
 
+// durableBindIntervalBuild is a test build's startup bind interval, as time.ParseDuration reads
+// it, which a test that runs the listener's binary sets with -ldflags
+// "-X main.durableBindIntervalBuild=100ms" (promptListenerBinary), so a bind refused at the start
+// is tried again within that interval rather than 2 s. It is empty in every other build. The
+// self-health rebind keeps its own pair (durableRebindInterval, durableRebindDeadline).
+var durableBindIntervalBuild string
+
+// listenerDurableBindInterval is durableBindIntervalBuild when a build set it, and
+// durableBindInterval otherwise. A build that set it to no positive duration stops at package init.
+var listenerDurableBindInterval = listenerBuildDuration("durableBindIntervalBuild", durableBindIntervalBuild, durableBindInterval)
+
 // durableBind is how many attempts a bind took and how long it waited, read on its clock.
 type durableBind struct {
 	attempts int
@@ -269,7 +308,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		// A reconnect during the wait re-subscribes the subscription the failed attempt registered
-		// (bus.Client.afterReconnect, off nats.go's callback goroutine and never under a hook run's
+		// (bus.Client.workThroughReconnects, off nats.go's callback goroutine and never under a hook run's
 		// context), which binds it once the durable is free. Another attempt would replace that
 		// handle with a bind racing the server's release of it, which can be refused with "consumer
 		// is already bound to a subscription".
@@ -288,8 +327,9 @@ var errDurableUnbound = errors.New("not bound to this listener's subscription")
 // durableUnbound reports whether consumer info describes a durable that is not delivering to
 // client's own subscription. PushBound alone is not enough: it says *some* subscriber is bound,
 // not this one. During a rolling deploy two tasks of one machine id bind the same durable by name
-// (cmd/listener/startup_test.go:142-166), so a durable deleted and recreated server-side and then
-// taken by the replacement reads PushBound == true on the task that is receiving nothing at all.
+// (TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine, cmd/listener/startup_test.go),
+// so a durable deleted and recreated server-side and then taken by the replacement reads
+// PushBound == true on the task that is receiving nothing at all.
 // The deliver subject is what tells the two apart: a recreated durable delivers to a fresh inbox,
 // while this listener's subscription still holds the old one.
 func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {

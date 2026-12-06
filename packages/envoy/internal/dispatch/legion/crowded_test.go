@@ -89,7 +89,9 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 	}) {
 		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
 	}
-	if holds := rig.logRecords(heldLine); len(holds) != slow {
+	// The window counts a held message from its delivery, and the intake logs heldLine only once
+	// its hand-back is made (deliver): the count can be in place a moment before the line is.
+	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {
 		t.Errorf("%d messages went back to the stream, want one for each slow project: %v", len(holds), holds)
 	}
 	for i, daemon := range daemons {
@@ -218,17 +220,20 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	for seq, past := range []string{"testing", "merging", "reviewing"} {
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
+	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1
+		return info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1 &&
+			len(rig.logRecords(heldLine)) > 0 && len(rig.logRecords(crowdedLine)) > 0
 	}, func() string {
-		return fmt.Sprintf("INFRA holds %+v and %d messages went back, want %d messages waiting on its runner and one held",
-			rig.consumerInfo(), len(rig.logRecords(heldLine)), stateMaxWaiting)
+		return fmt.Sprintf("INFRA holds %+v, with %d hand-backs and %d drops logged, want %d messages waiting on its runner and one held",
+			rig.consumerInfo(), len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine)), stateMaxWaiting)
 	})
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
 	}
-	if holds := rig.logRecords(heldLine); len(holds) != 1 || holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
+	// The window counted 31 from its delivery; heldLine follows its hand-back (deliver).
+	if holds := rig.awaitLogRecords(heldLine, 1); len(holds) != 1 || holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
 		t.Errorf("the messages sent back = %v, want the first message past the cap, at 31, once, holding the gap read", holds)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonGap}) || c.readHolder == nil || c.readHolds != 1 ||

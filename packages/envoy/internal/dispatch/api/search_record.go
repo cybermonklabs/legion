@@ -47,10 +47,11 @@ const (
 	searchStepEmbed = "embed"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
-	// searchStepKeywordFallback is the one keyword read, of at most searchTimeoutFallbackBudget, a
+	// searchStepKeywordFallback is the one keyword read, under the budget searchBounds gives it, a
 	// meaning statement its bound ended falls back to (runMeaningSearchWithFallback): a step of its
 	// own after that statement's, which ends timed_out, with the read's own outcome
-	// (searchKeywordFallbackOutcome) whatever it found.
+	// (searchKeywordFallbackOutcome) whatever it found. On a server that hedges
+	// (runHedgedMeaningSearch) it is the read the hedge started, from the meaning statement's end.
 	searchStepKeywordFallback = "keyword_fallback"
 	// searchStepRarestWords and searchStepBroadenedStatement are the broadened second run of a
 	// query that matched nothing (searchRarestWords, then the statement over those words).
@@ -398,8 +399,9 @@ func (t *searchTrace) noteVectorSet(identity string) {
 }
 
 // noteMeaningTimeout records that the meaning statement's bound ended it and the one keyword read
-// after it ran (runMeaningSearchWithFallback), whatever that read found: the search fell back to
-// keywords, for searchFallbackMeaningTimeout, and names no vector set, since no vector answered it.
+// after it ran (runMeaningSearchWithFallback, or beside it, runHedgedMeaningSearch), whatever that
+// read found: the search fell back to keywords, for searchFallbackMeaningTimeout, and names no
+// vector set, since no vector answered it.
 func (t *searchTrace) noteMeaningTimeout() {
 	if t != nil {
 		t.fallback, t.embedder, t.textVersion = searchFallbackMeaningTimeout, "", 0

@@ -38,11 +38,11 @@ const (
 type PassState string
 
 const (
-	// outcomeComplete is a pass that took up every unread head it set out to take up in this
-	// interval and ended of its own accord.
+	// outcomeComplete is a pass that took up every head it set out to take up in this interval
+	// and ended of its own accord.
 	outcomeComplete PassState = "complete"
 	// outcomeDeadline is a pass its own five-minute bound cut short, which leaves the heads it
-	// did not reach unread for the next pass.
+	// did not reach for the next pass.
 	outcomeDeadline PassState = "deadline"
 	// outcomeRateLimit is a pass a shared GitHub rate limit ended where it stood.
 	outcomeRateLimit PassState = "rate_limit"
@@ -217,9 +217,10 @@ type PassCounts struct {
 	RESTRequests int `json:"rest_requests"`
 	// Records is the CI records the pass changed, one per head however many objects it wrote.
 	Records int `json:"records"`
-	// Heads is the heads the pass read from GitHub whole, and HeadsKnown the open heads an event
-	// left unread for CI that the pass took up: each one it found recorded by the webhooks
-	// already, each one it read, and each one whose read failed.
+	// Heads is the heads the pass read from GitHub whole, and HeadsKnown the heads the pass took
+	// up: the open heads an event left unread for CI, and beside the older listener, where the
+	// process knows which listener ran in the last hour, every open head, stamped or not; each one
+	// it found recorded by the webhooks already, each one it read, and each one whose read failed.
 	Heads      int `json:"heads"`
 	HeadsKnown int `json:"heads_known"`
 }

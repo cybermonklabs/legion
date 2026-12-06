@@ -21,7 +21,6 @@ dispatch_identity_principal=system:serviceaccount:e2e:dispatch
 # Empty until dispatch_identity_start fills them, so a proof that runs no Dispatch adds nothing.
 dispatch_identity_listener_env=()
 dispatch_identity_dispatch_env=()
-# The issuer's pid once started; each proof's cleanup stops it beside its listener (stop_pid).
 dispatch_identity_issuer_pid=
 
 dispatch_identity_start() {

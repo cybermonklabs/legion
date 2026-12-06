@@ -7,6 +7,7 @@
 //
 // `e2e/api.ts` reads the same helpers, so the two clients cannot drift apart.
 import type { paths } from "@legion/contracts";
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 
 /** Every route pattern the document holds an `M` operation for ("get", "post", …). A pattern the
  *  document does not hold, or holds no `M` for, is no member, so naming one is an error. */
@@ -154,13 +155,14 @@ export function routeUrl(pattern: string, params: object, query?: object): strin
   return query === undefined ? path : pathWithQuery(path, query);
 }
 
-/** `owner/name` as the two path parameters every route that addresses a repository names it in.
- *  Anything else throws: a repository that is not exactly two non-empty segments would build a
- *  URL addressing another repository or none. */
+/** `owner/name` as the two path parameters every route that addresses a repository names it in,
+ *  read by the server's own rule (`parseGitHubRepository`): each half as the server stores it, in
+ *  lower case and the name with one trailing `.git` trimmed. Anything the server would refuse
+ *  throws, since it would build a URL addressing another repository or none. */
 export function repoParams(repo: string): { owner: string; repo: string } {
-  const [owner, name, ...rest] = repo.split("/");
-  if (owner === "" || name === "" || rest.length !== 0) {
+  const repository = parseGitHubRepository(repo);
+  if (repository === undefined) {
     throw new Error("repository must be formatted as owner/repo");
   }
-  return { owner, repo: name };
+  return { owner: repository.owner, repo: repository.name };
 }

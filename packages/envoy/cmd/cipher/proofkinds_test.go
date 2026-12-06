@@ -59,6 +59,7 @@ const roleEnrollment = "enrollment-of-the-role"
 // them. A connection is no HTTP request, so the HTTP-shaped proofs put to its check are the ones
 // the role signs to present the same token to a resource server.
 func TestARoleKeysProofsAreNotInterchangeable(t *testing.T) {
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
 	ctx := context.Background()
 

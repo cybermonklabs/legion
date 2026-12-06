@@ -9,6 +9,8 @@
 
 package main
 
+//ci:reads packages/contracts/fixtures/short-thumbprint.json TestTheSignInKeyPrintsInTheFixturesShortForm reads it through ../../../contracts/fixtures
+
 import (
 	"bytes"
 	"context"
@@ -24,16 +26,20 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // loginBroker is the token, enrollment and session endpoints `agent-secrets login` and the
@@ -70,7 +76,10 @@ type loginRefusal struct {
 	body   map[string]any
 }
 
-func newLoginBroker(t *testing.T) *loginBroker {
+// loginTrade is one answer in a script for the token endpoint.
+type loginTrade http.HandlerFunc
+
+func newLoginBroker(t *testing.T, script ...loginTrade) *loginBroker {
 	t.Helper()
 	b := &loginBroker{}
 	mux := http.NewServeMux()
@@ -79,6 +88,7 @@ func newLoginBroker(t *testing.T) *loginBroker {
 			t.Errorf("the trade's body did not parse: %v", err)
 		}
 		b.mu.Lock()
+		at := len(b.forms)
 		b.sessions = append(b.sessions, r.PostForm.Get("session"))
 		b.forms = append(b.forms, r.PostForm)
 		refusal := b.refusal
@@ -89,10 +99,14 @@ func newLoginBroker(t *testing.T) *loginBroker {
 			_ = json.NewEncoder(w).Encode(refusal.body)
 			return
 		}
-		writeLoginJSON(w, map[string]any{
-			"access_token": "access" + "-token", "token_type": "DPoP", "expires_in": 3600,
-			"credential_id": "credential-1", "credential_expires_at": "2099-01-01T00:00:00Z",
-		})
+		if len(script) == 0 {
+			loginTokenAnswer(nil)(w, r)
+		} else if at < len(script) {
+			script[at](w, r)
+		} else {
+			t.Errorf("unexpected trade %d after the script's %d answers", at+1, len(script))
+			http.Error(w, "unexpected trade", http.StatusBadRequest)
+		}
 	})
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
@@ -215,6 +229,20 @@ func (b *loginBroker) tradedSessions() []string {
 	return append([]string(nil), b.sessions...)
 }
 
+// loginTokenAnswer adds trade-specific fields to an otherwise ordinary token answer.
+func loginTokenAnswer(extra map[string]any) loginTrade {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		body := map[string]any{
+			"access_token": "access" + "-token", "token_type": "DPoP", "expires_in": 3600,
+			"credential_id": "credential-1", "credential_expires_at": "2099-01-01T00:00:00Z",
+		}
+		for key, value := range extra {
+			body[key] = value
+		}
+		writeLoginJSON(w, body)
+	}
+}
+
 func writeLoginJSON(w http.ResponseWriter, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
@@ -258,7 +286,7 @@ func forceMetadataMachine(t *testing.T) {
 // AGENT_SECRETS_SESSION — which is unset on most boxes, and on the rest is the name this machine
 // trades its own identity under.
 func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:272).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
 	for _, machineSession := range []string{"", "machine-of-this-box"} {
 		name := "with AGENT_SECRETS_SESSION unset"
@@ -276,7 +304,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 			forceMetadataMachine(t)
 
 			stderr := &approvingWriter{t: t, issuer: issuer}
-			if err := login(context.Background(), io.Discard, stderr); err != nil {
+			if err := login(context.Background(), io.Discard, stderr, false); err != nil {
 				t.Fatalf("login: %v", err)
 			}
 
@@ -303,7 +331,7 @@ func TestLoginTradesUnderThePersonsOwnSessionName(t *testing.T) {
 // on that person's own list. The box registers the session again under the same box key
 // instead, once, and writes the fresh id into the record it already has.
 func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:311).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -315,13 +343,11 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
 
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	first, err := store.Choose("")
 	if err != nil {
-		t.Fatalf("the sign-in login kept: %v", err)
+		t.Fatalf("the sign-in setup kept: %v", err)
 	}
 	broker.lapse()
 
@@ -355,6 +381,7 @@ func TestASignInWhoseLeaseLapsedRegistersItselfAgain(t *testing.T) {
 // stderr as it did for the first: two lines here, one for each enrollment, since the renewal
 // directory's place is taken by a file.
 func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -365,9 +392,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	store := cipherclient.SignIns(os.Getenv)
 	if err := os.WriteFile(store.RenewalDir(person), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -394,6 +419,7 @@ func TestASignInRegisteredAgainOnTheWaySaysItCannotBeKeptRenewed(t *testing.T) {
 // person's own session name, answered the credential's expiry. A machine told of no sign-in
 // client trades nothing and answers errSignInUnrenewable, which the renewer stops trading on.
 func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -402,9 +428,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +444,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 	}
 	want := cipherclient.SessionFor(record)
 	if traded := broker.tradedSessions(); len(traded) != 2 || traded[1] != want {
-		t.Fatalf("the broker was traded under %q; want login's trade and the renewer's, both under %q", traded, want)
+		t.Fatalf("the broker was traded under %q; want the registration's trade and the renewer's, with the latter under %q", traded, want)
 	}
 
 	t.Setenv(cipherclient.SignInClientIDVar, "")
@@ -439,6 +463,7 @@ func TestARenewersTradeIsTheRegistrationsTrade(t *testing.T) {
 // reads the file the command read and goes through, as the command's own did. Kept as it came,
 // the path names a file under / that is not there, and every trade of the renewer fails.
 func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
+	// Not parallel: it changes the working directory and environment of the whole process.
 	const person = "ada@example.com"
 	broker := newLoginBroker(t)
 	issuer := loginIssuer(t, person)
@@ -447,9 +472,7 @@ func TestARenewerTradesWithTheFilesItsCommandNamedRelatively(t *testing.T) {
 	t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
 	t.Setenv(cipherclient.SessionVar, "")
 	forceMetadataMachine(t)
-	if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-		t.Fatalf("login: %v", err)
-	}
+	signInForTest(t, issuer)
 	record, err := cipherclient.SignIns(os.Getenv).Choose("")
 	if err != nil {
 		t.Fatal(err)
@@ -494,6 +517,78 @@ func loginIssuer(t *testing.T, person string) *oidctest.Issuer {
 	return issuer
 }
 
+// signInForTest sets up a sign-in without waiting the device-code poll's minimum interval.
+// Tests of the login itself must call login instead.
+func signInForTest(t *testing.T, issuer *oidctest.Issuer) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	flow, err := cipherclient.SignInFlow(clientGetenv)
+	if err != nil {
+		t.Fatalf("read the sign-in client: %v", err)
+	}
+	if flow == nil || flow.Issuer != issuer.URL() {
+		t.Fatal("the sign-in client must be configured for the test issuer")
+	}
+	authorization, err := flow.Start(ctx)
+	if err != nil {
+		t.Fatalf("start the device sign-in: %v", err)
+	}
+	if err := issuer.ApproveDeviceCode(authorization.UserCode); err != nil {
+		t.Fatalf("approve the device sign-in: %v", err)
+	}
+
+	form := url.Values{
+		"grant_type":    {"urn:ietf:params:oauth:grant-type:device_code"},
+		"device_code":   {authorization.DeviceCode},
+		"client_id":     {flow.ClientID},
+		"client_secret": {flow.ClientSecret},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.URL()+"/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatalf("make the device token request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := flow.HTTP.Do(req)
+	if err != nil {
+		t.Fatalf("redeem the approved device code: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("redeem the approved device code: HTTP %d, want 200", resp.StatusCode)
+	}
+	var token struct {
+		IDToken      string `json:"id_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+		t.Fatalf("read the device token answer: %v", err)
+	}
+	if token.IDToken == "" || token.RefreshToken == "" {
+		t.Fatal("the device token answer must carry both an ID token and a refresh token")
+	}
+	person, err := cipherclient.PersonOf(token.IDToken)
+	if err != nil {
+		t.Fatalf("read the person from the ID token: %v", err)
+	}
+
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatalf("make the sign-in box key: %v", err)
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("read the sign-in box key's thumbprint: %v", err)
+	}
+	record := cipherclient.SignInRecord{
+		Person: person, Issuer: flow.Issuer, ClientID: flow.ClientID,
+		RefreshToken: token.RefreshToken, BoxKey: string(keyPEM(key)), Thumbprint: thumbprint,
+		SignedInAt: time.Now().UTC(),
+	}
+	if _, err := registerSignInSession(ctx, record, key); err != nil {
+		t.Fatalf("register the sign-in session: %v", err)
+	}
+}
+
 // writeLoginFile writes content into a file of the test's own directory and answers its path.
 func writeLoginFile(t *testing.T, name, content string) string {
 	t.Helper()
@@ -529,7 +624,7 @@ func TestLoginsSessionNameIsTheOneEveryLaterTradeAsks(t *testing.T) {
 // a new sign-in on the box makes a second box key and changes nothing; and a broker that answers
 // 503 names none either, since the next trade may be served.
 func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:555).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	const held = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 	for _, tc := range []struct {
 		name   string
@@ -558,9 +653,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 			t.Setenv(cipherclient.SessionVar, "")
 			forceMetadataMachine(t)
 			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
-			if err := login(context.Background(), io.Discard, &approvingWriter{t: t, issuer: issuer}); err != nil {
-				t.Fatalf("login: %v", err)
-			}
+			signInForTest(t, issuer)
 			broker.lapse()
 			broker.refuseTrades(tc.status, tc.body)
 
@@ -590,7 +683,7 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 // carries the metadata server's identity token as its actor. A broker that names no exchange
 // audience is refused naming that, since a sign-in has no machine to act on.
 func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at login_test.go:608); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (clientConfig set at login_test.go:614).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext); it sets a package variable the package's other tests read (clientConfig set in cleanup).
 	for _, row := range []struct {
 		name     string
 		audience string
@@ -635,5 +728,290 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 				t.Fatalf("the trades = %v; want one whose actor is the metadata server's identity token", forms)
 			}
 		})
+	}
+}
+
+// loginPromptObserver watches the lines as login prints them, before the approval wait.
+type loginPromptObserver func(string)
+
+func (observe loginPromptObserver) Write(p []byte) (int, error) {
+	observe(string(p))
+	return len(p), nil
+}
+
+// TestLoginWithApproveFollowsTheStateTable drives the CLI against an issuer and a scripted broker.
+func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
+	const (
+		person         = "person@example.com"
+		code           = "WXYZ-2345"
+		expiresAt      = "2099-01-02T03:04:05Z"
+		answerPage     = "https://broker.example/credentials/machine"
+		configuredPage = "https://dispatch.example"
+		revoked        = "This machine's sign-in was revoked. Sign in again with `agent-secrets login`."
+		sessions       = "Sessions started before this sign-in act under the sign-in they started with until they restart."
+	)
+	approved := loginTokenAnswer(map[string]any{
+		"scope": "person approve", "approve_request": map[string]any{"state": "approved"},
+	})
+	state := func(name string) loginTrade {
+		return loginTokenAnswer(map[string]any{"approve_request": map[string]any{"state": name}})
+	}
+	hang := loginTrade(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	for _, row := range []struct {
+		name                         string
+		polls                        []loginTrade
+		exit                         int
+		stdout, stderr               string
+		page                         string
+		approveOrigin, brokerCode    string
+		noVerificationURI            bool
+		wantDecisionDeadline         bool
+		ordinary, older, googleFails bool
+		earlier                      bool
+	}{
+		{
+			name: "opening", polls: []loginTrade{
+				loginTokenAnswer(map[string]any{
+					"scope": "person disapprove", "approve_request": map[string]any{"state": "pending"},
+				}), approved,
+			},
+			page: configuredPage + "/credentials/machine", approveOrigin: configuredPage + "///", brokerCode: code + "\nsecond line",
+		},
+		{name: "without the flag", ordinary: true},
+		{name: "confirmed", polls: []loginTrade{approved}, stdout: sessions, page: answerPage},
+		{name: "confirmed after a broker outage", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
+		}, approved}, stdout: sessions, page: answerPage},
+		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
+		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true},
+		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
+		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			writeLoginJSON(w, map[string]any{"error": "invalid_grant", "error_description": revoked})
+		}}, exit: 1, stderr: revoked, page: answerPage},
+		{name: "interrupted", polls: []loginTrade{func(w http.ResponseWriter, r *http.Request) {
+			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+				t.Errorf("interrupt login: %v", err)
+			}
+			hang(w, r)
+		}}, exit: 75, stderr: "the approve wait was interrupted.", page: answerPage, wantDecisionDeadline: true},
+		{name: "an older broker", older: true, exit: 1, stderr: "the broker opened no approve request. The sign-in holds person alone."},
+		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
+		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
+		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlier: true},
+		{name: "Google never approves", googleFails: true, exit: 1, stderr: "expired_token"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(cipherclient.SignInDirVar, filepath.Join(t.TempDir(), "signins"))
+			t.Setenv("AGENT_SECRETS_HELPER_SOCK", filepath.Join(t.TempDir(), "absent.sock"))
+			t.Setenv("AGENT_SECRETS_APPROVE_URL", row.approveOrigin)
+			t.Cleanup(func() { clientConfig = nil })
+			oldInterval, oldTimeout := approvePollInterval, signInTimeout
+			approvePollInterval, signInTimeout = time.Millisecond, 4*time.Second
+			t.Cleanup(func() { approvePollInterval, signInTimeout = oldInterval, oldTimeout })
+
+			verificationURI := answerPage
+			if row.noVerificationURI {
+				verificationURI = ""
+			}
+			brokerCode := row.brokerCode
+			if brokerCode == "" {
+				brokerCode = code
+			}
+			var script []loginTrade
+			switch {
+			case row.googleFails:
+			case row.ordinary, row.older:
+				script = []loginTrade{loginTokenAnswer(nil)}
+			default:
+				script = append([]loginTrade{loginTokenAnswer(map[string]any{
+					"approve_request": map[string]any{
+						"state": "pending", "code": brokerCode, "expires_at": expiresAt, "verification_uri": verificationURI,
+					},
+				})}, row.polls...)
+			}
+			broker := newLoginBroker(t, script...)
+			t.Setenv(cipherclient.BrokerURLVar, broker.server.URL)
+			forceMetadataMachine(t)
+			issuer := loginIssuer(t, person)
+
+			store := cipherclient.SignIns(os.Getenv)
+			var earlierKey string
+			if row.earlier {
+				key, err := proof.NewKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				earlierKey, err = proof.Thumbprint(&key.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Write(cipherclient.SignInRecord{
+					Person: person, RefreshToken: "not-a-secret-refresh-token", BoxKey: string(keyPEM(key)), Thumbprint: earlierKey,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := []string{"login", "--approve"}
+			if row.ordinary {
+				args = args[:1]
+			}
+			var stdout, stderr bytes.Buffer
+			var sawRecordAtPrompt bool
+			printedCode := brokerCode
+			if strings.Contains(brokerCode, "\n") {
+				printedCode = strconv.Quote(brokerCode)
+			}
+			observe := loginPromptObserver(func(text string) {
+				if strings.Contains(text, printedCode) {
+					record, err := store.Read(store.Path(person))
+					sawRecordAtPrompt = err == nil && record.EnrollmentID == "enrollment-1" && record.Thumbprint != earlierKey
+				}
+			})
+			var google io.Writer = &approvingWriter{t: t, issuer: issuer}
+			if row.googleFails {
+				google = loginPromptObserver(func(text string) {
+					if userCodeLine.MatchString(text) {
+						issuer.ExpireDeviceCodes()
+					}
+				})
+			}
+			if exit := run(args, &stdout, io.MultiWriter(&stderr, google, observe)); exit != row.exit {
+				t.Fatalf("login exit = %d, want %d (stderr %q)", exit, row.exit, stderr.String())
+			}
+
+			broker.mu.Lock()
+			forms := slices.Clone(broker.forms)
+			broker.mu.Unlock()
+			if len(forms) != len(script) {
+				t.Fatalf("login made %d trades, want %d (stderr %q)", len(forms), len(script), stderr.String())
+			}
+			if row.stderr != "" && !strings.Contains(stderr.String(), row.stderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), row.stderr)
+			}
+			if row.googleFails {
+				return
+			}
+			record, err := store.Read(store.Path(person))
+			if err != nil || record.EnrollmentID != "enrollment-1" || len(record.Thumbprint) != 43 {
+				t.Fatalf("login did not keep its sign-in and enrollment: %v", err)
+			}
+			for at, form := range forms {
+				var want []string
+				if at == 0 && !row.ordinary {
+					want = []string{"true"}
+				}
+				if got := form[oauthwire.FormApprove]; !slices.Equal(got, want) {
+					t.Errorf("trade %d sent approve=%q, want %q", at+1, got, want)
+				}
+				if form.Has("scope") || form.Get(oauthwire.FormSession) != cipherclient.SessionFor(record) {
+					t.Errorf("trade %d: scope=%q, session=%q, want no scope and the recorded sign-in's session", at+1, form["scope"], form.Get(oauthwire.FormSession))
+				}
+			}
+			if row.ordinary {
+				if want := person + " is signed in on this machine (enrollment enrollment-1)\n"; stdout.String() != want {
+					t.Errorf("stdout = %q, want %q", stdout.String(), want)
+				}
+				if text := stderr.String(); !userCodeLine.MatchString(text) || strings.Count(text, "\n") != 1 ||
+					strings.Contains(text, code) || strings.Contains(text, "key ") {
+					t.Errorf("stderr = %q, want only the Google sign-in prompt", text)
+				}
+				return
+			}
+			if row.older {
+				if strings.Contains(stderr.String(), "key ") || strings.Contains(stderr.String(), code) {
+					t.Errorf("stderr = %q, want no approval prompt without a request", stderr.String())
+				}
+				return
+			}
+			if !sawRecordAtPrompt {
+				t.Error("the approve code printed before the new sign-in and enrollment were recorded")
+			}
+			text := stderr.String()
+			for _, want := range []string{row.page, printedCode, "key " + record.Thumbprint[:12] + "…"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("stderr = %q, want %q", text, want)
+				}
+			}
+			if row.approveOrigin != "" && strings.Contains(text, answerPage) {
+				t.Errorf("stderr = %q, want only the configured approval page", text)
+			}
+			if printedCode != brokerCode && strings.Contains(text, brokerCode) {
+				t.Errorf("stderr = %q, want only the quoted code", text)
+			}
+			if row.exit == 0 {
+				for _, want := range []string{"The sign-in holds approve.", row.stdout} {
+					if !strings.Contains(stdout.String(), want) {
+						t.Errorf("stdout = %q, want %q", stdout.String(), want)
+					}
+				}
+			}
+			if row.exit == 75 || row.exit == 77 {
+				for _, want := range []string{"holds person alone", "stays live", "Dispatch's Settings", "agent-secrets login --approve", "new box key"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("stderr = %q, want %q", text, want)
+					}
+				}
+			}
+			if row.wantDecisionDeadline && !strings.Contains(text, "until "+expiresAt) {
+				t.Errorf("stderr = %q, want the decision deadline %s", text, expiresAt)
+			}
+			if row.earlier {
+				notice, _, _ := strings.Cut(text, row.page)
+				for _, want := range []string{"earlier sign-in", "key " + earlierKey[:12] + "…", "stays live", "Dispatch's Settings"} {
+					if !strings.Contains(notice, want) {
+						t.Errorf("stderr before the approval page = %q, want %q", notice, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestLoginWithApproveTakesNoArgument distinguishes a known boolean flag from an unknown flag.
+func TestLoginWithApproveTakesNoArgument(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(func() { clientConfig = nil })
+	var stderr bytes.Buffer
+	exit := run([]string{"login", "--approve", "x"}, io.Discard, &stderr)
+	if exit != 2 || stderr.String() != "agent-secrets login: "+unexpectedArgument+"\n" {
+		t.Fatalf("login --approve x = %d (stderr %q), want 2 and the positional argument refusal", exit, stderr.String())
+	}
+}
+
+// TestTheSignInKeyPrintsInTheFixturesShortForm holds the CLI to the key label Dispatch shows.
+func TestTheSignInKeyPrintsInTheFixturesShortForm(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "short-thumbprint.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct{ Thumbprint, Shown string }
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("the short-thumbprint fixture has no cases")
+	}
+	for _, item := range fixture.Cases {
+		t.Run(item.Thumbprint, func(t *testing.T) {
+			if got := shortKey(item.Thumbprint); got != item.Shown {
+				t.Errorf("shortKey(%q) = %q, want %q", item.Thumbprint, got, item.Shown)
+			}
+		})
+	}
+}
+
+// TestTheApproveWaitPollsEveryFiveSecondsByDefault pins the interval without sleeping.
+func TestTheApproveWaitPollsEveryFiveSecondsByDefault(t *testing.T) {
+	if approvePollInterval != 5*time.Second {
+		t.Fatalf("approvePollInterval = %v, want 5s", approvePollInterval)
 	}
 }

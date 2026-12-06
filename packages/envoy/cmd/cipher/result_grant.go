@@ -130,19 +130,27 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	// every AGENT_SECRETS_* variable but sessionIdentityVars, AGENT_SECRETS_MACHINE_IDENTITY
 	// among them, which would let an `agent-secrets` the command runs trade the run's token again,
 	// and GitHub's OIDC token request is dropped here (oidcRequestVars), with which the command could
-	// ask GitHub for the run's token itself. It is released no value, so the trust decided and
-	// written is its inherited environment's, as the exec form decides it
-	// (prepareProxyTrustForCommand).
+	// ask GitHub for the run's token itself. Its one name goes in its environment by the exec form's
+	// variable rule (releasedVariables), and it is released no value, so the trust decided and
+	// written is its inherited environment's with the placeholder in it, as the exec form decides it
+	// (prepareProxyTrustForCommand). Its git takes the run's proxy for the hosts the results name
+	// binds, as the exec form's does (gitProxyPairs), so a git call of the command to Dispatch goes
+	// through the proxy as its HTTPS_PROXY says.
 	environ := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		return slices.Contains(oidcRequestVars, name)
 	})
-	files, err := prepareProxyTrustForCommand(environ, nil, release, grant.GrantID, &grant.ExpiresAt, stderr)
+	released, err := releasedVariables(environ, nil, nil, release)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets result-grant: %s; nothing was run\n", redact.OneLine(err.Error()))
+		return 1
+	}
+	files, err := prepareProxyTrustForCommand(environ, released, release, grant.GrantID, &grant.ExpiresAt, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1
 	}
-	environment, err := buildChildEnv(environ, nil, release, files)
+	environment, err := buildChildEnv(environ, released, release, files)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return 1

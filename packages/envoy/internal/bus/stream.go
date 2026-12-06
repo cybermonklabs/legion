@@ -240,6 +240,10 @@ func ListenerDurable(machineID string) string {
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
+//
+// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
+// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
+// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -329,7 +333,10 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
+// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
+// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
+// is no second delivery design beside it.
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -397,11 +404,12 @@ func SessionReplies(sessionID string) string {
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
 // answers a message carrying this header done, when it carries a reply subject, before it decodes
 // anything, and takes nothing else from it: no frame, no envelope, no count. The plugins answer it
-// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts,
-// RelayHeader.probe); one older than the header answers the same bytes, which decode as no frame,
-// done too. A subscriber that is no session and holds the subject only through a wildcard -
-// natstail on notifications.>, an end-to-end capture of every notification - passes it over
-// unanswered and takes nothing from it either: an answer would speak for a session it is not.
+// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts, by
+// RelayHeader.probe of packages/envoy-client/src/relay-frame.ts); one older than the header
+// answers the same bytes, which decode as no frame, done too. A subscriber that is no session and
+// holds the subject only through a wildcard - natstail on notifications.>, an end-to-end capture
+// of every notification - passes it over unanswered and takes nothing from it either: an answer
+// would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
@@ -525,8 +533,8 @@ func listenerOwnLanePrefix(lane string) string {
 // and the listener's own lanes (listenerOwnStreamLanes).
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
 
-// privateStreamSubjects are the subjects of streamSubjects a topic under which ever carries one
-// agent session's private payload, read from the code that publishes it. A session may register
+// privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
+// one agent session's private payload, read from the code that publishes it. A session may register
 // no interest reaching one but its own agent subject and its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
@@ -1198,9 +1206,10 @@ const (
 // with no election held, drew no answer within its 5 s. A start that ended its wait on the new
 // leader's name lost its first publish too, while that leader had not yet applied its first entry
 // as leader (leaderNotServing). Its lines, the reconciliation's and those of its waits, go to
-// logger.
+// logger. The start's hang guard is startHangGuard unless ctx carries another, the client's own
+// (WithStartHangGuard, Client.ensureStream, withStartGuard).
 func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
-	ctx, cancel := hangGuard(ctx, startHangGuard)
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
@@ -1314,6 +1323,25 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+// startGuardKey is the context key of the start's hang guard a client's ensure of the stream arms
+// (withStartGuard).
+type startGuardKey struct{}
+
+// withStartGuard is ctx carrying guard as the start's hang guard ensureStreamWithConfig arms: the
+// client's own (WithStartHangGuard, Client.ensureStream), carried as its clock is (withWaitClock).
+func withStartGuard(ctx context.Context, guard time.Duration) context.Context {
+	return context.WithValue(ctx, startGuardKey{}, guard)
+}
+
+// startGuardOf is the start's hang guard ctx carries (withStartGuard), or startHangGuard when it
+// carries none or one of zero or less.
+func startGuardOf(ctx context.Context) time.Duration {
+	if guard, ok := ctx.Value(startGuardKey{}).(time.Duration); ok && guard > 0 {
+		return guard
+	}
+	return startHangGuard
 }
 
 // newerBuild reports whether info's stream carries the settings of a newer build, one that stamped
@@ -1469,10 +1497,11 @@ type streamUpdate struct {
 //     that does not is sent it again, for as long as ctx lasts, so an update the server dropped
 //     cannot fail the step at the caller's JetStream wait. Each send waits that MaxWait, a hang
 //     guard of one send, and the step ends on a server that never answers only when ctx does,
-//     which every caller bounds: a start's or a keeper pass's hang guard (startHangGuard), the
-//     session reaper's RequestTimeout. An update sent again while the one before it is still
-//     proposed is checked against that proposal (streamAssignmentOrInflight, v2.15.1), so a raise
-//     sent again stacks on the raise in flight rather than choosing another peer set;
+//     which every caller bounds: a start's or a keeper pass's hang guard (startHangGuard, unless
+//     WithStartHangGuard or withKeeperStepGuard set another), the session reaper's RequestTimeout.
+//     An update sent again while the one before it is still proposed is checked against that
+//     proposal (streamAssignmentOrInflight, v2.15.1), so a raise sent again stacks on the raise in
+//     flight rather than choosing another peer set;
 //   - a refusal of the update's subjects as overlapping an existing stream (overlapRefused), which
 //     every nats-server before v2.12.5 can give the later of two updates of one stream: the server
 //     reads the stream's assignment, releases its lock to check the new configuration, and then
@@ -1568,10 +1597,11 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-// unanswered reports whether err is a JetStream request's wait running out with no answer, rather
-// than the server's refusal.
+// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
+// with its connection (ErrRequestLostWithConnection).
 func unanswered(err error) bool {
-	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
 // refusedSettings is err, the server's answer to request, a create (deployed nil) or an update of

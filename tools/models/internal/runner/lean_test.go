@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -193,7 +194,10 @@ func TestSummaryWithoutFileFollowsResults(t *testing.T) {
 	r, m, stdout := leanFixture(t)
 	m.Stages = []string{"build"}
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
-	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !strings.Contains(stdout.String(), "\n## Formal models\n\n- `airlock`: 1.4s total checker time.\n  - build: 1.4s\n- `airlock` / `T1`: not decided by this run.") {
+	// The shape, not the numbers: a loaded runner can start the stage a second or more in, and
+	// the controlled-clock tests check the offsets themselves.
+	summary := regexp.MustCompile("\n## Formal models\n\n- `airlock`: 1\\.4s total checker time\\.\n  - stage build, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n  - build: 1\\.4s, \\+\\d+\\.\\ds to \\+\\d+\\.\\ds \\(\\d+\\.\\ds wall\\)\n- `airlock` / `T1`: not decided by this run\\.")
+	if !strings.HasPrefix(stdout.String(), "PASS airlock T1 build: ") || !summary.MatchString(stdout.String()) {
 		t.Fatal(stdout)
 	}
 	if _, err := os.Stat(filepath.Join(r.Root, "summary.md")); !os.IsNotExist(err) {
@@ -206,7 +210,7 @@ func TestSummaryCountsBuildWhenOnlyAxiomsSelected(t *testing.T) {
 	m.Stages = []string{"axioms"}
 	m.Properties = m.Properties[:1]
 	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-	if strings.Contains(stdout.String(), "PASS airlock T1 build:") || !strings.Contains(stdout.String(), "  - build: 1.4s\n") {
+	if strings.Contains(stdout.String(), "PASS airlock T1 build:") || !strings.Contains(stdout.String(), "  - stage build and axioms, +") || !strings.Contains(stdout.String(), "  - build: 1.4s, +") {
 		t.Fatal(stdout)
 	}
 }
@@ -272,7 +276,7 @@ func TestFuzzStageDecidesItsGoProperty(t *testing.T) {
 			}
 			o := Options{Depth: "ci", EnforceLimit: true, Report: filepath.Join(r.Root, "report.jsonl")}
 			run(t, r, []selection.Model{m}, o, test.status)
-			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-json", "-count=1", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
+			want := [][]string{{"lake", "build"}, {"go", "list", "-tags", "integration,lean", "-f", "{{.ImportPath}}", "."}, {"go", "env", "GOCACHE"}, {"go", "test", "-tags", "integration,lean", "-trimpath", "-count=1", "-json", "-run", pattern, "-fuzz", pattern, "-fuzztime", "3s", "-timeout=0", "."}}
 			if !slices.EqualFunc(calls, want, slices.Equal[[]string, string]) {
 				t.Fatalf("%v, want %v", calls, want)
 			}

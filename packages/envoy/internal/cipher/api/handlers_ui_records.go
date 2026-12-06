@@ -14,6 +14,7 @@
 // project hides a record from reads of it what they read of an id no record has. A service's
 // machine login, which only a broker before token logins opened, may only be denied: approving it
 // is 400 SERVICE_LOGS_IN_WITH_TOKEN.
+// A box-approve request uses these same decision routes, but only with the relayed browser flag.
 package api
 
 import (
@@ -81,11 +82,12 @@ func buildRecordResponse(detail requests.RecordDetail) recordResponse {
 // of them 400 INVALID_DECISION.
 // scopes are the Dispatch scopes a person approves for a Dispatch sign-in, carried by its approval
 // alone, the empty list included (machine.Service.ApplyDecision's decisionScopes).
+// A box-approve request uses the same body. Its approval must grant exactly ["approve"].
 type decideBody struct {
 	// The login of the person deciding, which the record's rule must admit: its approver, or
 	// anyone signed in for the denial of a service's machine login.
 	Approver string `json:"approver"`
-	// The machine login's confirmation code, typed again.
+	// The machine login's or box-approve request's confirmation code, typed again.
 	Code *string `json:"code"`
 	// The identity provider of the account the deciding person signed in to Dispatch as, as
 	// Dispatch spells it; given with approver_subject or not at all.
@@ -104,6 +106,7 @@ type decideBody struct {
 	// for, each consentable: required on a sign-in's approval (400 SCOPES_REQUIRED), the empty list
 	// for an approval of none; refused on a machine login's approval (400 SCOPE_NOT_ASKED) and on
 	// every denial (400 SCOPES_ON_DENIAL), since a denial grants nothing.
+	// A box-approve approval requires exactly ["approve"].
 	Scopes *[]string `json:"scopes,omitempty"`
 }
 
@@ -132,18 +135,26 @@ func (s *server) denyRecord(w http.ResponseWriter, r *http.Request, callerName s
 // makes one decidable here. Nothing is written for any of these refusals. A machine login's
 // decision is logged with the caller that relayed it and the approver it named, the record of who
 // acted, since that name is the caller's to state.
+// A box-approve request requires the browser flag before the handler reads the decision body.
 func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bool, callerName string) {
 	recordID, ok := pathRecordID(w, r, "record", "RECORD_ID_INPUT")
 	if !ok {
 		return
 	}
-	kind, err := s.deps.Machine.RecordKind(r.Context(), recordID)
+	kind, err := s.deps.Machine.RelayedRecordKind(r.Context(), recordID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeNoSuchRecord(w)
 		return
 	case err != nil:
 		writeInternal(w, "read credential request kind", err)
+		return
+	case kind == wire.KindPersonSignInApprove:
+		if !approverAtBrowser(r, callerName) {
+			writeBrowserSignInRequired(w)
+			return
+		}
+		s.decideSignInApprove(w, r, recordID, approve, callerName)
 		return
 	case kind != record.KindLauncherCredential:
 		s.refuseSecretRequestDecision(w, r, recordID)
@@ -307,6 +318,44 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		return
 	}
 	writeJSON(w, http.StatusOK, decisionResponse{CredentialID: strPtr(credentialID), State: "approved"})
+}
+
+// decideSignInApprove decides a box-approve request once, with no credential in its answer.
+func (s *server) decideSignInApprove(w http.ResponseWriter, r *http.Request, recordID string, approve bool, callerName string) {
+	var body decideBody
+	if !readJSON(w, r, &body, "INVALID_DECISION") {
+		return
+	}
+	if !requireApprover(w, body.Approver) {
+		return
+	}
+	if body.Code == nil || *body.Code == "" {
+		writeError(w, http.StatusBadRequest, "CODE_REQUIRED", "code is required to decide a box-approve request")
+		return
+	}
+	slog.Info("decision relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver,
+		"record", recordID, "approve", approve})...)
+	_, err := s.deps.MachineLogin.DecideSignInApprove(r.Context(), recordID, approve, body.Approver, *body.Code, body.Scopes)
+	switch {
+	case errors.Is(err, machine.ErrNotFound):
+		writeNoSuchRecord(w)
+	case errors.Is(err, machine.ErrCodeMismatch):
+		writeError(w, http.StatusForbidden, "CODE_MISMATCH", err.Error())
+	case errors.Is(err, record.ErrNotApprover):
+		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
+	case errors.Is(err, machine.ErrAlreadyDecided), errors.Is(err, machine.ErrLoginExpired), errors.Is(err, machine.ErrSignInEnded):
+		writeError(w, http.StatusConflict, "RECORD_TERMINAL", err.Error())
+	case errors.Is(err, machine.ErrScopesRequired):
+		writeError(w, http.StatusBadRequest, "SCOPES_REQUIRED", "a box-approve approval requires scopes: [\"approve\"]")
+	case errors.Is(err, machine.ErrDenialTakesNoScopes):
+		writeError(w, http.StatusBadRequest, "SCOPES_ON_DENIAL", err.Error())
+	case err != nil:
+		writeInternal(w, "decide box-approve request", err)
+	case approve:
+		writeJSON(w, http.StatusOK, decisionResponse{State: "approved", CredentialID: nil})
+	default:
+		writeJSON(w, http.StatusOK, stateResponse{State: "denied"})
+	}
 }
 
 // dismissBody is dismiss's request body, {"approver"}: the dismissing person's login, which

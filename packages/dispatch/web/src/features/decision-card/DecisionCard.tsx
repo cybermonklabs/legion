@@ -7,7 +7,6 @@ import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   decisionUnsureText,
   focusBorder,
@@ -96,8 +95,9 @@ export type CardPalette = keyof typeof TONES;
 export interface CardLink {
   /** The statement's block, which the caller's `paths.statement` opens. */
   readonly block_id: string;
-  /** When the statement last changed, where the read says. */
-  readonly changed_at?: string | null;
+  /** Whether the statement's text changed after the tie, as the decisions read answers it
+   *  (`changed_since_tie`), ordering the two writes by their events before their times. */
+  readonly changed_since_tie: boolean;
   /** When the decision was tied to the statement. */
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
@@ -170,8 +170,9 @@ export interface CardPaths {
   readonly ask: (id: string) => string;
   /** The decision's own place, which its heading links where the caller names one. */
   readonly decision?: string;
-  /** The address that opens the statement block `blockId`. */
-  readonly statement: (blockId: string) => string;
+  /** The address that opens the statement block a link names: its block, and its own address,
+   *  which names the document the block stands in. */
+  readonly statement: (link: Pick<CardLink, "block_id" | "ref">) => string;
 }
 
 /** Keep, as the caller makes it. */
@@ -286,7 +287,7 @@ function StatementLink({
       >
         {line === "" ? DECISION_LINK_WORDS.statement : line}
       </Link>
-      {link.changed_at != null && compareTimestamps(link.changed_at, link.created_at) > 0 ? (
+      {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.changed_since}
         </span>
@@ -373,8 +374,8 @@ export function DecisionCard({
   // left edge. In a card narrower than 32rem by its own box
   // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
   // the heading takes the whole line and each part of the end moves to a line of its own before
-  // it gives up width, as the ask body's first line does (`firstLineEnd` in
-  // `ask-body/AskBody.tsx`).
+  // it gives up width. The ask body's first line takes the row's width from its left under 32rem
+  // in the same way where nothing leads it (`UNLED` in `ask-body/AskHeader.tsx`).
   // The root is drawn as a block as wide as the box each caller gives the card, so the
   // inline-size containment a container takes - its own content no longer widens it - takes no
   // width from the card.
@@ -410,7 +411,8 @@ export function DecisionCard({
               <>
                 {dot}
                 {/* In a narrow card the author's name wraps onto a second line before it is
-                    cut, as the ask body's asker does (`askerName` in `ask-body/AskBody.tsx`). */}
+                    cut, as the ask body's asker does where it stands on a line of its own under
+                    the kind (`askerName` in `ask-body/AskHeader.tsx`). */}
                 <span
                   className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
                   {...authorMark}
@@ -453,7 +455,7 @@ export function DecisionCard({
                 link={link}
                 marks={marks}
                 palette={palette}
-                to={paths.statement(link.block_id)}
+                to={paths.statement(link)}
               />
             ))}
           </ul>

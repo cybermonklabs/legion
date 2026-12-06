@@ -773,7 +773,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // switches the underlying prepared statement from a per-execution custom plan (built for that
 // call's actual bound values) to a cached generic plan, which it automatically considers
 // starting on a statement's 6th execution. The open list picks the issue's asks by their node's
-// state (askNodeStateOf, R3), which no index of asks holds, so it reaches them through the
+// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
 // issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
 // and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
 // which this read no longer tests. The test's name is from when it read asks_open; what it holds
@@ -1063,7 +1063,7 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 	plain := create(body())
 	extended := body()
-	extended["due_date"] = "2026-11-01"
+	extended["deadline"] = "2026-11-01"
 	extended["reviewers"] = map[string]any{"required": 2}
 	withExtra := create(extended)
 	if !reflect.DeepEqual(withExtra, plain) {
@@ -1086,7 +1086,7 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "due_date": "2026-11-01",
+		"project": "CORE", "Title": "Ship the widgets", "reviewers": 2, "deadline": "2026-11-01",
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body.String())
@@ -1107,8 +1107,8 @@ func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 		}
 		found = append(found, record.Members...)
 	}
-	if !reflect.DeepEqual(found, []string{"due_date", "reviewers"}) {
-		t.Fatalf("ignored members logged = %v, want [due_date reviewers]; logs:\n%s", found, logs.String())
+	if !reflect.DeepEqual(found, []string{"deadline", "reviewers"}) {
+		t.Fatalf("ignored members logged = %v, want [deadline reviewers]; logs:\n%s", found, logs.String())
 	}
 }
 

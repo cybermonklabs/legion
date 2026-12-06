@@ -6,10 +6,6 @@ message from Dispatch's Agents page as that person's own turn.
 
 ## Architecture
 
-- `.mcp.json` launches the built bundle `dist/envoy-channel.js` (built from
-  `bin/envoy-channel.ts`; see "The bundle" below). It reaches the model through this plugin's
-  Claude Code mod (`hooks/mod.ts`); it also exposes the Envoy messaging
-  tools through that same MCP server.
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
   the plugin is enabled; it runs the built bundle `dist/dispatch.js`. Agents reach Dispatch
   through it (see "Dispatch" below).
@@ -69,9 +65,6 @@ message from Dispatch's Agents page as that person's own turn.
   answered. On every `UserPromptSubmit`, `dist/session-title-hook.js` records the name a person
   gave the session (below, "Session title"); its `timeout` is 5 s, and it is a bundle of its own
   because Claude Code holds the prompt until it returns.
-- The channel server subscribes one NATS subject, the session's relay subject; it receives from no
-  other subscription. It renders every envelope with the
-  shared `@legion/envoy-client/delivery` renderer and never exposes raw envelope bytes.
 - The session's messages come from a durable consumer the listener keeps for it on
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
@@ -767,7 +760,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=60000 tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -781,9 +774,16 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, which it builds
-with Go, so it runs only with `LEGION_E2E_ENVOY_STACK=1` and `go` on `PATH`.
-Locally:
+`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
+with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
+directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
+`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
+set as the job sets it: that script is the
+command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
+of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
+gets Bun's 5 s.
+
+To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"

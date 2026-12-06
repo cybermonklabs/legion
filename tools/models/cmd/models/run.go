@@ -83,6 +83,7 @@ func newRun(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags.IntVar(&filters.Jobs, "jobs", runner.DefaultJobs, "maximum concurrent planted faults")
 	flags.StringVar(&runNumber, "run-number", "", "deep run number for choosing a family shard")
 	flags.StringArrayVar(&filters.Stages, "stage", nil, "run only this stage (repeatable)")
+	flags.StringVar(&filters.Leg, "leg", "", "run this leg of the model's depth: its stages and the checks they decide")
 	flags.StringArrayVar(&filters.Properties, "property", nil, "select this property (repeatable)")
 	flags.StringVar(&changed, "changed-since", "", "compare this commit with HEAD")
 	flags.StringVar(&options.Report, "report", "", "write Go test JSON events to this file")

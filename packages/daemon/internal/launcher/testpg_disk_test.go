@@ -49,7 +49,7 @@ var pgDiskWait = testPGResetBound
 // so neither the launcher nor the script ever reaches the machine's shared server.
 type pgDiskRig struct {
 	cfg       Config
-	dir       string // the cluster's directory, testPGDir(cfg.RolesDir)
+	dir       string
 	dsn       string
 	port      int
 	superuser string

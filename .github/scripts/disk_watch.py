@@ -267,8 +267,6 @@ def start(path: str, state_path: str) -> int:
     memory = available_memory_kb()
     load = one_minute_load()
     state = {"path": path, "before_kb": before, "sampler_pid": sampler.pid}
-    # Every reading this step made is the worst there has been so far, and it was read now, so
-    # the report names a time beside each number from the start.
     keep_worst(state, "least_kb", before, when, greater=False)
     if memory is not None:
         keep_worst(state, "least_memory_kb", memory, when, greater=False)

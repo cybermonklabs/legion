@@ -45,8 +45,9 @@ func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string
 // TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken: a person's sign-in that asks for the
 // proxy placeholder is answered the placeholder of a fresh approve grant - no access token, the
 // placeholder type, N_A, at most 900 seconds, the grant's id and the proxy release naming the
-// capability's one host - and the placeholder is no token introspection reads as live. The grant
-// it wrote is live by that placeholder, holds the scope approve alone, the person, the session and
+// capability's one host, whose entry names no variables, since a capability's name keeps its own
+// variable alone - and the placeholder is no token introspection reads as live. The grant it
+// wrote is live by that placeholder, holds the scope approve alone, the person, the session and
 // the capability's entry digest, and the token the broker mints for it introspects as an
 // approve-only token: the project scope person and the scope approve, bound to the pod's key. Once
 // the sign-in's credential is revoked, the grant is no longer live.
@@ -68,6 +69,9 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
 	if release["proxy_password"] != held || name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
 		t.Errorf("the proxy release = %v; want the placeholder as the proxy password and DISPATCH_APPROVE_TOKEN's value", release)
+	}
+	if _, named := name["variables"]; named {
+		t.Errorf("DISPATCH_APPROVE_TOKEN's entry = %v; want no variables member, since a capability's name keeps its own variable alone", name)
 	}
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Fatalf("the trade stored %d access tokens; want none", after-before)

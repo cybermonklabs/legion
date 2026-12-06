@@ -233,7 +233,7 @@ database_created=1
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header")
 listener() { curl -fsS -H "@$work/envoy-auth-header" "$@"; }
-# Neither service inherits this shell (dispatch-user-turns.sh's reasoning): a HOME or XDG directory
+# Neither service inherits this shell: a HOME or XDG directory
 # holding legion/envoy.json would hand Dispatch a production configuration. Dispatch has an identity
 # of its own at the listener (lib/dispatch-identity.sh), as a deployment gives it. Each serves on a
 # port the kernel chose, held from that choice until it serves on it (lib/rig.sh's start_held), so
