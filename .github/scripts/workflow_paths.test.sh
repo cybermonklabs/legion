@@ -192,16 +192,24 @@ check "a backslash is kept" "$(is "$(unread_filter 'docs/a\b')" '')"
 check "a brace picomatch expands is refused" "$(is "$(unread_filter '{a,b}/**')" '{a,b}/**')"
 check "a closing brace alone is refused" "$(is "$(unread_filter 'docker/}')" 'docker/}')"
 
-echo "case: walk() lists every file of the tree, version control and dependencies apart"
+echo "case: walk() lists every file of the tree, version control, dependencies and CodeGraph's index apart"
+# No version control records a file of this tree, so each one stands for a file a change has not
+# snapshotted yet, and the walk lists it all the same. .codegraph is CodeGraph's index, whose
+# files (a warm-up's lock among them) come and go while it is built: nothing under it is listed,
+# its .gitignore neither, while packages/codegraph, the same name without the dot, is walked.
 root="$work/tree"
-mkdir -p "$root/packages/app/src" "$root/.git/objects" "$root/node_modules/dep" "$root/elsewhere"
+mkdir -p "$root/packages/app/src" "$root/.git/objects" "$root/node_modules/dep" "$root/elsewhere" \
+  "$root/.codegraph" "$root/packages/codegraph"
 echo '{}' > "$root/package.json"
 echo 'export {};' > "$root/packages/app/src/index.ts"
 echo 'object' > "$root/.git/objects/one"
 echo 'module.exports = {};' > "$root/node_modules/dep/index.js"
 echo 'linked' > "$root/elsewhere/file.txt"
+echo 'lock' > "$root/.codegraph/legion-warm.lock"
+printf '*\n!.gitignore\n' > "$root/.codegraph/.gitignore"
+echo 'export {};' > "$root/packages/codegraph/index.ts"
 ln -s ../../elsewhere "$root/packages/app/linked"
 check "every file, by its path from the working directory, with no skipped directory and no symlinked one" \
-  "$(is "$(cd "$root" && walked)" 'elsewhere/file.txt package.json packages/app/src/index.ts')"
+  "$(is "$(cd "$root" && walked)" 'elsewhere/file.txt package.json packages/app/src/index.ts packages/codegraph/index.ts')"
 
 summary "workflow_paths.py, the path model the CI path checks import"
