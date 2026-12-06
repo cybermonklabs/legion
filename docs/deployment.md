@@ -1434,15 +1434,25 @@ the head, a clone of the issue's repository that is the reviewer's own, at
 `<state_dir>/reviews/<owner>/<repo>/<issue, lowercased>`, and the reviewer's pane starts there
 (`workspace.ProvisionReviewClone`, `workspace.ReviewLocation`). It is a partial clone of the
 issue's shared clone over that clone's `file://` URL:
-`git clone --no-checkout --filter=blob:none --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
+`git clone --no-checkout --filter=tree:0 --upload-pack='git -c uploadpack.allowFilter=true upload-pack'`,
 with that upload-pack recorded as the clone's own `remote.origin.uploadpack`. Over `file://` git
 copies each object it reads through `upload-pack` and checks it against its name, so the review
 clone shares no object file with the shared clone, which every other role writes; a clone from a
-plain path would hard-link the object files and ignore `--filter`. The review clone holds the
-shared clone's commits and trees, and only the blobs the review reads, which git fetches from the
-shared clone at the first read. The head is the head of the issue's pull request that the daemon
+plain path would hard-link the object files and ignore `--filter`. The review clone holds every
+commit of the shared clone; the trees of the commits jj's reads of the review read, fetched from
+the shared clone in one transfer when the clone is made and at each refresh: the head's merge bases
+with the default branch, the commits from them to the head (the 1000 nearest the head, with a log
+line where there are more), the head, the default branch and each local branch with their parents,
+and the common ancestors jj merges for each merge among them; and only the blobs the review reads.
+git fetches any other tree or blob from the shared clone at its first read; jj fetches none. A
+clone of every commit and tree (`--filter=blob:none`) of a repository of 15 million objects peaked
+above 3.9 GB, and the pod's memory guard ended it; its commits alone are a fraction of that. The
+head is the head of the issue's pull request that the daemon
 records; a head the shared clone lacks is fetched from GitHub straight into a clone made for it,
-with the implement App's read token, and never through the shared clone's configuration. Where the
+with the implement App's read token, and never through the shared clone's configuration. That
+fetch takes `--filter=blob:limit=1g`, which leaves out no blob GitHub serves but keeps its pack a
+promisor pack, so git accepts the trees GitHub leaves out as those of commits the clone holds, and
+the provision fetches them from the shared clone after. Where the
 daemon records no pull request, the head is the issue's branch as the shared clone last fetched it,
 or else the default branch. The launch is refused, naming both commits, where `git rev-parse HEAD`
 in the clone is not that head. Every git command the reviewer runs reads no global or system

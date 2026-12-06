@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The reviewer's own clone takes the shared clone's commits alone (`git clone --filter=tree:0`), then fetches in one transfer only the trees that jj's reads of the review read: those of the head's merge bases with the default branch, of the commits from them to the head (the 1000 nearest the head, with a log line where there are more), of the head, the default branch and each local branch with their parents, and of the common ancestors jj merges for each merge among them. Before, the clone took every commit and tree of the shared clone (`--filter=blob:none`); for a repository of 15 million objects that clone peaked above 3.9 GB and the pod's memory guard ended it. `jj diff`, `jj show` and `jj log` read the review's commits as before, and git fetches any other tree or blob from the shared clone when it first reads it.
+    A head that only GitHub holds is fetched with `--recurse-submodules=no` and `--filter=blob:limit=1g`, so the fetch reads no tree the clone lacks and git keeps GitHub's pack as a promisor pack, whose connectivity check takes the trees GitHub leaves out; the provision then fetches those trees from the shared clone. GitHub refuses files over 100 MiB, so the filter leaves out no blob, and git records GitHub's URL as a promisor remote in the clone's configuration.
+time: 2026-12-06T01:00:00Z
+custom:
+    Issue: LINUX-2822
