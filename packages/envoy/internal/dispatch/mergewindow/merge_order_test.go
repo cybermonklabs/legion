@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -860,38 +861,78 @@ func TestMergeOrderCoverageReasonsEachHaveARow(t *testing.T) {
 	}
 }
 
-// receiptReasons is every reason the merge order gives a verdict, which the receipts map to
-// #6373's waits: each order hold's reason, the Unenforced list, and each reason a predecessor is
-// not complete.
-var receiptReasons = []string{
-	mergewindow.HoldOrderPending, mergewindow.HoldSeparateEntry, mergewindow.HoldUnenforceable,
-	"Unenforced",
-	mergewindow.CompletionStillMerging, mergewindow.CompletionNotMerged, mergewindow.CompletionClosedUnmerged, mergewindow.CompletionParked,
+// reasonPost is a post whose one subject, #2 of ACME-2 (merge_after ACME-1), the window gave
+// reason of kind for its predecessor ACME-1: a hold reason ("Hold") as the order holder of a Held
+// verdict under enforced coverage, "Unenforced" as the Unenforced list of a verdict whose head
+// keeps a queued pull request's success, and a completion reason ("Completion") as the reason
+// ACME-1 has not completed its merge where the coverage gate leaves the order Not judged.
+func reasonPost(kind, reason string) mergewindow.OrderPost {
+	pending := mergewindow.MergeCompletion{Known: true, Reason: mergewindow.CompletionNotMerged}
+	s := mergewindow.OrderSubject{IssueKey: "ACME-2", Order: mergewindow.MergeOrder{Known: true, After: []string{"ACME-1"}, Project: "ACME"},
+		Verdict: mergewindow.PullRequestVerdict{Number: 2}}
+	post := mergewindow.OrderPost{Repo: "o/r", Head: strings.Repeat("2", 40), CheckRunID: 7, Coverage: mergewindow.Coverage{Enforced: true}, Judged: true,
+		Predecessors: []mergewindow.OrderPredecessor{{IssueKey: "ACME-1", Completion: pending}}}
+	switch kind {
+	case "Hold":
+		s.Verdict.Kind, s.Verdict.Holders = mergewindow.Held, []mergewindow.Holder{{Number: 1, IssueKey: "ACME-1", Reason: reason}}
+	case "Unenforced":
+		s.Verdict.Kind, s.Verdict.Unenforced = mergewindow.Free, []string{"ACME-1"}
+	case "Completion":
+		s.Verdict.Kind, post.Coverage = mergewindow.NotJudged, mergewindow.Coverage{Reason: mergewindow.CoverageStale}
+		post.Predecessors[0].Completion.Reason = reason
+	}
+	post.Subjects = []mergewindow.OrderSubject{s}
+	return post
 }
 
 // Every hold reason (model.go's Hold* constants), the Unenforced list of PullRequestVerdict, and
-// every completion reason (model.go's Completion* constants) is in receiptReasons, the list the
-// receipts map.
-// Negative control: add a hold reason to model.go that receiptReasons does not list, and this test
-// names it.
+// every reason a predecessor has not completed its merge (model.go's Completion* constants) maps,
+// through the receipts of a post (delivery.MergeOrderReceipts, which the evaluator's post records
+// through Evaluator.Receipts), to one of #6373's five merge wait reasons for that predecessor, or
+// to a notice of #6373's outbox on it (closed_unmerged or parked; coverage_lost is the coverage
+// gate's own, whatever the reason). Each reason found in model.go is driven through the mapping
+// itself, so a reason added there that the mapping does not know fails here by name.
+// Negative control: delete the separate_entry entry of delivery's mergeOrderHoldWaits, and this
+// test names separate_entry.
 func TestMergeOrderReasonsMapToReceipts(t *testing.T) {
 	t.Parallel()
-	var found []string
-	for _, prefix := range []string{"Hold", "Completion"} {
-		for name, reason := range constValues(t, "model.go", prefix) {
-			found = append(found, reason)
-			if !slices.Contains(receiptReasons, reason) {
-				t.Errorf("%s (%q) is not in receiptReasons", name, reason)
-			}
+	waits := []string{delivery.MergeWaitOrderPending, delivery.MergeWaitOrderUnknown, delivery.MergeWaitSeparateEntry,
+		delivery.MergeWaitUnenforceable, delivery.MergeWaitQueuedAlias}
+	notices := []string{delivery.MergeOrderNoticeClosedUnmerged, delivery.MergeOrderNoticeParked}
+	if field, ok := reflect.TypeFor[mergewindow.PullRequestVerdict]().FieldByName("Unenforced"); !ok || field.Type != reflect.TypeFor[[]string]() {
+		t.Fatalf("PullRequestVerdict has no Unenforced []string")
+	}
+	reasons := map[string][]string{"Unenforced": {"Unenforced"}}
+	for _, kind := range []string{"Hold", "Completion"} {
+		for _, reason := range constValues(t, "model.go", kind) {
+			reasons[kind] = append(reasons[kind], reason)
 		}
 	}
-	if field, ok := reflect.TypeFor[mergewindow.PullRequestVerdict]().FieldByName("Unenforced"); !ok || field.Type != reflect.TypeFor[[]string]() {
-		t.Errorf("PullRequestVerdict has no Unenforced []string")
-	}
-	found = append(found, "Unenforced")
-	for _, reason := range receiptReasons {
-		if !slices.Contains(found, reason) {
-			t.Errorf("receiptReasons lists %q, which the window does not give", reason)
+	for kind, listed := range reasons {
+		for _, reason := range listed {
+			receipts, reserved, err := delivery.MergeOrderReceipts(reasonPost(kind, reason))
+			if err != nil {
+				t.Errorf("%s %q maps to no receipt: %v", kind, reason, err)
+				continue
+			}
+			var mapped []string
+			for _, receipt := range receipts {
+				for _, wait := range receipt.Waits {
+					if receipt.IssueKey == "ACME-2" && wait.Predecessor == "ACME-1" && slices.Contains(waits, wait.Reason) {
+						mapped = append(mapped, "wait "+wait.Reason)
+					}
+				}
+			}
+			for _, notice := range reserved {
+				if notice.Dependent == "ACME-2" && notice.Predecessor == "ACME-1" && slices.Contains(notices, notice.Reason) {
+					mapped = append(mapped, "notice "+notice.Reason)
+				}
+			}
+			if len(mapped) == 0 {
+				t.Errorf("%s %q maps to no merge wait of #6373's receipts and no notice of its outbox: receipts %+v, notices %+v", kind, reason, receipts, reserved)
+				continue
+			}
+			t.Logf("%s %q maps to %s", kind, reason, strings.Join(mapped, " and "))
 		}
 	}
 }

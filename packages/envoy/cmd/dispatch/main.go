@@ -1583,6 +1583,11 @@ func main() {
 				s.Coverage = mergewindow.CoverageAt(ctx, windowRules, windowRules, repo, now)
 				return s, nil
 			},
+			// Each post's receipts and notices of the merge order, in the transaction that records
+			// the post; the issue.merge_wait_changed events they append go out once it commits.
+			Receipts: func(ctx context.Context, tx pgx.Tx, post mergewindow.OrderPost) (func(), error) {
+				return delivery.RecordMergeOrderPost(ctx, tx, broker, post)
+			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)

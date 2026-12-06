@@ -70,6 +70,14 @@ type Evaluator struct {
 	// (fingerprintOf): buildversion.ConnectionBuild, the stamped commit, when empty, so a release
 	// judges every repository again once. A test sets it to stand for another release.
 	Build string
+	// Receipts, where set, records what a post says of the merge order (OrderPost) in tx, the
+	// transaction that records the posted verdict in merge_window_verdicts, so nothing is recorded
+	// of a verdict GitHub did not take, and answers what to call once tx commits, nil for nothing.
+	// cmd/dispatch sets it to call delivery.RecordMergeOrderPost, whose package imports this one.
+	// Its error fails that transaction, as any failure to record the post does. It is not called
+	// for the summary patch of a queue stay (planPosts), whose run keeps the verdict it was posted
+	// with.
+	Receipts func(ctx context.Context, tx pgx.Tx, post OrderPost) (committed func(), err error)
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -287,8 +295,12 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	cancel()
 	verdicts := w.evaluate(answers)
 	cost.heads = len(verdicts)
+	var orders map[string]OrderPost
+	if e.Receipts != nil {
+		orders = w.orderPosts(repo, fingerprint, verdicts)
+	}
 	var posted bool
-	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, queueStays(s), now, &cost, reads)
+	due, posted = e.post(ctx, lease, log, repo, owner, name, token, verdicts, orders, queueStays(s), now, &cost, reads)
 	complete = carried && asked && posted
 	return due
 }
@@ -665,10 +677,11 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 // post makes planPosts' plan of verdicts, within PostsPerMinute and PostsPerHour: it creates a
 // check run or patches its summary for each post, in the plan's order, and journals each. A
 // replacement is unconfirmed durably before HTTP, without losing the old run's identity; only a
-// successful response and journal commit confirm its replacement. A patch GitHub answers 404 or
-// 410 for forgets the run, so the head then has none, and a queue stay makes no new one in its
-// place.
-func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Logger, repo, owner, name, token string, verdicts []HeadVerdict, stays map[string][]int, now time.Time, cost *passCost, reads *publicationReadBudget) (time.Time, bool) {
+// successful response and journal commit confirm its replacement, and that commit records what
+// the post says of the merge order (orders, by head; Evaluator.Receipts), but for a queue stay's
+// patch. A patch GitHub answers 404 or 410 for forgets the run, so the head then has none, and a
+// queue stay makes no new one in its place.
+func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Logger, repo, owner, name, token string, verdicts []HeadVerdict, orders map[string]OrderPost, stays map[string][]int, now time.Time, cost *passCost, reads *publicationReadBudget) (time.Time, bool) {
 	rows, err := e.readVerdicts(ctx, lease, repo)
 	if err != nil {
 		log.Error("dispatch: merge window: read the posted verdicts", "error", err)
@@ -750,7 +763,12 @@ func (e *Evaluator) post(ctx context.Context, lease *pgxpool.Conn, log *slog.Log
 			}
 			continue
 		}
-		if err := confirmPublication(ctx, lease, reservation, repo, c.verdict, id, c.summary, at, c.create || c.row.confirmed); err != nil {
+		var record func(pgx.Tx) (func(), error)
+		if order, ok := orders[c.verdict.Head]; ok && len(stays[c.verdict.Head]) == 0 {
+			order.CheckRunID = id
+			record = func(tx pgx.Tx) (func(), error) { return e.Receipts(ctx, tx, order) }
+		}
+		if err := confirmPublication(ctx, lease, reservation, repo, c.verdict, id, c.summary, at, c.create || c.row.confirmed, record); err != nil {
 			// This may be a response from a session whose gate a successor now owns.
 			// Record only this attempt's receipt, never its old verdict or completion.
 			e.publicationReceipt(reservation, id)
@@ -803,4 +821,90 @@ func (e *Evaluator) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo 
 		return nil
 	})
 	return byHead, err
+}
+
+// OrderPost is one post of the evaluator as the merge order's receipts read it
+// (Evaluator.Receipts): the repository, the head and the check run posted there, the input
+// fingerprint of the pass that judged it, what that pass judged of the merge order of the head's
+// unit (orderAt), and each pull request at the head.
+type OrderPost struct {
+	Repo, Head  string
+	CheckRunID  int64
+	Fingerprint string
+	// Coverage is the repository's coverage the pass judged the head under (Snapshot.Coverage).
+	Coverage Coverage
+	// Judged is whether the pass judged the merge order of the head's unit: false where the
+	// order relation, an issue of the unit or an issue's order was not read (MergeOrderNotRead),
+	// or the repository was in a read gap (Snapshot.GiveWay), where no order applies.
+	Judged bool
+	// Predecessors is each predecessor the merge order of the head's unit puts first, in key
+	// order, with its completion as the pass read it.
+	Predecessors []OrderPredecessor
+	// Subjects is each pull request at the head, in number order.
+	Subjects []OrderSubject
+}
+
+// OrderPredecessor is one predecessor of a posted head's merge order: its issue, and whether it
+// has completed its merge as the pass read it.
+type OrderPredecessor struct {
+	IssueKey   string
+	Completion MergeCompletion
+}
+
+// OrderSubject is one pull request at a posted head: its verdict, its issue ("" where it has none
+// or its rank was not read), that issue's merge order as the pass read it, and each rank it counts
+// at along the merge order (window.sources) that is above its own, with the issue that lends it.
+type OrderSubject struct {
+	Verdict  PullRequestVerdict
+	IssueKey string
+	Order    MergeOrder
+	Lenders  []OrderLender
+}
+
+// OrderLender is one rank a pull request counts at along the merge order above its own: the rank
+// as the pull request's line prints it ("P1, ACME-9", rankText) and the issue that lends it.
+type OrderLender struct {
+	Rank, Issue string
+}
+
+// orderPosts is the OrderPost of each head of verdicts that pull requests are at, by head, its
+// CheckRunID left to the post that makes it. A merge group's commit, whose verdict names no pull
+// request, has none.
+func (w *window) orderPosts(repo, fingerprint string, verdicts []HeadVerdict) map[string]OrderPost {
+	posts := map[string]OrderPost{}
+	for _, v := range verdicts {
+		post := OrderPost{Repo: repo, Head: v.Head, Fingerprint: fingerprint, Coverage: w.s.Coverage, Judged: !w.s.GiveWay}
+		orders := w.s.MergeOrders
+		if o := w.order; o != nil {
+			orders = o.orders
+			u := o.unitAt[0][v.Head]
+			post.Judged = post.Judged && !o.notRead && u != nil && !u.unknown && !u.unread
+			if u != nil {
+				for _, x := range u.orders {
+					post.Predecessors = append(post.Predecessors, OrderPredecessor{IssueKey: x, Completion: o.completions[x]})
+				}
+			}
+		}
+		for _, pv := range v.PullRequests {
+			i := w.byNumber(pv.Number)
+			if i < 0 {
+				continue
+			}
+			p := w.prs[i]
+			subject := OrderSubject{Verdict: pv}
+			if p.Rank.Known && p.Rank.HasIssue {
+				subject.IssueKey, subject.Order = p.Rank.IssueKey, orders[p.Rank.IssueKey]
+			}
+			for _, m := range w.sources[i] {
+				if m.order && m.rank.HasIssue && above(m.rank, p.Rank) {
+					subject.Lenders = append(subject.Lenders, OrderLender{Rank: rankText(m.rank), Issue: m.rank.IssueKey})
+				}
+			}
+			post.Subjects = append(post.Subjects, subject)
+		}
+		if len(post.Subjects) > 0 {
+			posts[v.Head] = post
+		}
+	}
+	return posts
 }

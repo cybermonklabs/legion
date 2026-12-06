@@ -370,7 +370,8 @@ func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 }
 
 func replica(e *mergewindow.Evaluator) *mergewindow.Evaluator {
-	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build}
+	return &mergewindow.Evaluator{Pool: e.Pool, Load: e.Load, GitHub: e.GitHub, Worker: e.Worker, Repos: e.Repos, Clock: e.Clock, Log: e.Log, Build: e.Build,
+		Receipts: e.Receipts}
 }
 
 func TestCompleteSnapshotCannotHideStaleSuccess(t *testing.T) {

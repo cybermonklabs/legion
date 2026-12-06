@@ -208,7 +208,11 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 	return tx.Commit(ctx)
 }
 
-func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
+// confirmPublication records, in one transaction, check run id as head v.Head's posted verdict and
+// attempt as resolved, and, through receipts where it is not nil (Evaluator.Receipts), what the
+// post says of the merge order. Once that transaction commits, it calls what receipts answered.
+func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool,
+	receipts func(pgx.Tx) (func(), error)) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -225,7 +229,19 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	var committed func()
+	if receipts != nil {
+		if committed, err = receipts(tx); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	if committed != nil {
+		committed()
+	}
+	return nil
 }
 
 // A result from a lost session can record its own receipt and request observation, but cannot
