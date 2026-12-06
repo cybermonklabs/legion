@@ -17,9 +17,10 @@ func (s *Store) SecretStoreDatabase() secretstore.Database { return poolDatabase
 // poolDatabase is secretstore.Database over a Store's pool.
 type poolDatabase struct{ store *Store }
 
-// InTx runs fn in one transaction of the pool, committed when fn returns nil.
+// InTx runs fn in a read-committed transaction, committed when fn returns nil.
+// A count read after waiting for an advisory lock must see the preceding holder's commit.
 func (d poolDatabase) InTx(ctx context.Context, fn func(secretstore.Tx) error) error {
-	return pgx.BeginFunc(ctx, d.store.Pool, func(tx pgx.Tx) error { return fn(poolTx{tx}) })
+	return pgx.BeginTxFunc(ctx, d.store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error { return fn(poolTx{tx}) })
 }
 
 // poolTx is secretstore.Tx over one pgx transaction.
