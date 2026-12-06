@@ -19,17 +19,20 @@ import (
 )
 
 // ReadTimeout bounds each call the store makes on the bucket, a get or a put, on the store's clock
-// (WithClock, bound), and is the idle bound of a listing's scan, which kvwatch.ScanExistingKeys
-// times on the wall clock (list). The listener bounds a route's whole read with it too, on its own
-// clock (legionAgentReadContext in cmd/listener), as roleHolderReadTimeout bounds the session
-// bucket's, and a listing's scan takes that context, so a route answers inside the listener's 10 s
-// HTTP write timeout while NATS does not. A write is bounded call by call and never as a whole: a
-// batch (PutAll) reads each entry's session key, then claims each entry's key up to claimAttempts
-// times, reading it again before each claim after the first, and writes its two index keys, each
-// call under a ReadTimeout of its own.
+// (WithClock, bound), unless a test sets another bound (WithReadWait), and is the idle bound of a
+// listing's scan on the scan clock (WithScanClock; list). Production sets neither (the listener's
+// WithReadWait is zero in every deployed build), so there each call is bounded by ReadTimeout on
+// the listener's clock and each scan's idle bound is ReadTimeout on the real clock. The listener
+// bounds a route's whole read with it too, on its own clock (legionAgentReadContext in
+// cmd/listener), as roleHolderReadTimeout bounds the session bucket's, and a listing's scan takes
+// that context, so a route answers inside the listener's 10 s HTTP write timeout while NATS does
+// not. A write is bounded call by call and never as a whole: a batch (PutAll) reads each entry's
+// session key, then claims each entry's key up to claimAttempts times, reading it again before
+// each claim after the first, and writes its two index keys, each call under a bound of its own.
 const ReadTimeout = 2 * time.Second
 
-// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's.
+// openTimeout bounds the bucket's open, which creates it on a first start, as store.Open's, unless
+// a test sets another (WithOpenWait).
 const openTimeout = 10 * time.Second
 
 // Store reads and writes the registry. It keeps no cache: every read is a key read or a filtered
@@ -41,15 +44,25 @@ type Store struct {
 	// clk is the clock each call's bound runs on (bound) and recorded_at reads.
 	clk clock.Clock
 	log *slog.Logger
+	// scanClock is the clock a listing's scan idle bound runs on (WithScanClock); nil is the real
+	// clock (kvwatch.ScanExistingKeysOn).
+	scanClock clock.Clock
+	// readWait is the bound of each call the store makes on the bucket (WithReadWait, bound), and
+	// the JetStream MaxWait of the legacy context Open and Reopen look the bucket up under
+	// (openHandle).
+	readWait time.Duration
 }
 
 // Option configures a Store.
 type Option func(*options)
 
 type options struct {
-	replicas int
-	clk      clock.Clock
-	log      *slog.Logger
+	replicas  int
+	clk       clock.Clock
+	log       *slog.Logger
+	scanClock clock.Clock
+	readWait  time.Duration
+	openWait  time.Duration
 }
 
 // WithReplicas sets the bucket's replica count when Open creates it, the listener's NATS replicas.
@@ -59,11 +72,12 @@ func WithReplicas(n int) Option {
 }
 
 // WithClock sets the clock the store reads and waits on: the bound of each call it makes on the
-// bucket (ReadTimeout, bound) and the recorded_at of a session's first write. The default, and the
-// clock a nil c names, is clock.Real. The listener hands the store its own clock
-// (listenerDeps.clk), the one its routes' bounds run on; a test hands it a clocktest.Fake, which
-// moves only where the test moves it, so no call of the store ends because the machine is slow and
-// a recorded_at tells a first write from a rewrite.
+// bucket (ReadTimeout, or WithReadWait's; bound) and the recorded_at of a session's first write.
+// The default, and the clock a nil c names, is clock.Real. The listener hands the store its own
+// clock (listenerDeps.clk), the one its routes' bounds run on; a test hands it a clocktest.Fake,
+// which moves only where the test moves it, so no call of the store ends because the machine is
+// slow and a recorded_at tells a first write from a rewrite. A listing's scan idle bound does not
+// run on it, but on the scan clock (WithScanClock).
 func WithClock(c clock.Clock) Option {
 	return func(o *options) { o.clk = c }
 }
@@ -73,6 +87,34 @@ func WithClock(c clock.Clock) Option {
 // slog.Default().
 func WithLogger(log *slog.Logger) Option {
 	return func(o *options) { o.log = log }
+}
+
+// WithScanClock sets the clock the idle bound of a listing's scan runs on (ReadTimeout, list): a
+// listing whose watch delivers no key for ReadTimeout on c gives up as timed out. nil, or no
+// WithScanClock, is the real clock (kvwatch.ScanExistingKeysOn reads a nil clock as clock.Real()),
+// the clock production's listings run on, whatever clock WithClock set for the store's calls. A
+// test sets a clocktest.Fake it never moves, so each listing ends with its last key or its
+// caller's context however slowly the machine runs, never on the wall clock.
+func WithScanClock(c clock.Clock) Option {
+	return func(o *options) { o.scanClock = c }
+}
+
+// WithReadWait sets the bound of each get and put the store makes on the bucket, on the store's
+// clock (WithClock, bound), in place of ReadTimeout, and the JetStream MaxWait of the legacy
+// context Open and Reopen look the bucket up under (openHandle). Zero or less, or no
+// WithReadWait, is ReadTimeout, the bound production's calls take. A listing's scan idle bound
+// stays ReadTimeout (WithScanClock). A test whose rows need each call answered sets the time left
+// to its shared give-up (testwait.GiveUpAt).
+func WithReadWait(d time.Duration) Option {
+	return func(o *options) { o.readWait = d }
+}
+
+// WithOpenWait sets the JetStream MaxWait of the bucket's open (Open's create or raise of the
+// bucket, bus.EnsureKeyValue), openTimeout (10 s) unless a test sets it: a test whose rows need
+// each call answered sets the time left to its shared give-up, so an open the server answers late
+// is not ended at 10 s. A d of zero or less keeps openTimeout. No deployment sets it.
+func WithOpenWait(d time.Duration) Option {
+	return func(o *options) { o.openWait = d }
 }
 
 // Open opens the registry's bucket on conn, creating it when it does not exist: file storage, no
@@ -86,7 +128,13 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	if o.clk == nil {
 		o.clk = clock.Real()
 	}
-	js, err := conn.JetStream(nats.MaxWait(openTimeout))
+	if o.readWait <= 0 {
+		o.readWait = ReadTimeout
+	}
+	if o.openWait <= 0 {
+		o.openWait = openTimeout
+	}
+	js, err := conn.JetStream(nats.MaxWait(o.openWait))
 	if err != nil {
 		return nil, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
@@ -98,21 +146,22 @@ func Open(ctx context.Context, conn *nats.Conn, opts ...Option) (*Store, error) 
 	}); err != nil {
 		return nil, fmt.Errorf("open legion agent KV bucket: %w", err)
 	}
-	kv, err := openHandle(ctx, conn)
+	kv, err := openHandle(ctx, conn, o.readWait)
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, clk: o.clk, log: o.log}, nil
+	return &Store{kv: kv, clk: o.clk, log: o.log, scanClock: o.scanClock, readWait: o.readWait}, nil
 }
 
 // openHandle opens the bucket on conn. No call of the store goes through the bucket's legacy
 // handle: every get and put is made through its jetstream handle under the store's own bound on
-// its clock (bound), and a listing watches through that handle too. So the JetStream MaxWait of
-// the legacy context, ReadTimeout, bounds only the legacy lookup of the bucket, a STREAM.INFO that
-// takes no context, which bus.OpenKeyValue waits for until ctx ends and no longer; ctx bounds the
-// jetstream handle's open.
-func openHandle(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(ReadTimeout))
+// its clock (bound), and a listing watches through that handle too. So wait, the JetStream MaxWait
+// of the legacy context, bounds only the legacy lookup of the bucket, a STREAM.INFO that takes no
+// context, which bus.OpenKeyValue waits for until ctx ends and no longer; ctx bounds the jetstream
+// handle's open. Open and Reopen both pass the store's read wait, ReadTimeout unless WithReadWait
+// set another.
+func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.KeyValue, error) {
+	js, err := conn.JetStream(nats.MaxWait(wait))
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open legion agent registry JetStream: %w", err)
 	}
@@ -127,7 +176,7 @@ func openHandle(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
 // a closed connection the registry reads and writes on the new one; its requests are made under
 // ctx, the hook's run. A failure leaves the store on the connection it had.
 func (s *Store) Reopen(ctx context.Context, conn *nats.Conn) error {
-	kv, err := openHandle(ctx, conn)
+	kv, err := openHandle(ctx, conn, s.readWait)
 	if err != nil {
 		return err
 	}
@@ -143,12 +192,13 @@ func (s *Store) bucket() bus.KeyValue {
 	return s.kv
 }
 
-// bound is ctx under ReadTimeout on the store's clock, the bound of one call the store makes on
-// the bucket, shown to nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream
-// package bounds a call whose context reports none by a wait of its own on the wall clock, and a
-// clocktest.Fake's context keeps its deadline to itself.
+// bound is ctx under the store's read wait (ReadTimeout unless WithReadWait set another) on the
+// store's clock, the bound of one call the store makes on the bucket, shown to nats.go as a
+// deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call whose context
+// reports none by a wait of its own on the wall clock, and a clocktest.Fake's context keeps its
+// deadline to itself.
 func (s *Store) bound(ctx context.Context) (context.Context, context.CancelFunc) {
-	return clock.WithShownTimeout(s.clk, ctx, ReadTimeout)
+	return clock.WithShownTimeout(s.clk, ctx, s.readWait)
 }
 
 func sessionKey(id string) string { return "session." + id }
@@ -240,10 +290,11 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 }
 
 // list reads every key under prefix, an issue's or a role token's, from one watch filtered to it
-// (kvwatch.ScanExistingKeys, which fails a watch that did not deliver every key the filter held).
-// The scan takes ctx, so the whole of it -- the watch's consumer create and every wait for the
-// next key -- ends with the caller's read, and its idle bound is ReadTimeout, so a scan under a
-// context that cannot end gives up no later than one of the store's other calls would.
+// (kvwatch.ScanExistingKeysOn, which fails a watch that did not deliver every key the filter
+// held). The scan takes ctx, so the whole of it -- the watch's consumer create and every wait for
+// the next key -- ends with the caller's read, and its idle bound is ReadTimeout on the store's
+// scan clock (WithScanClock, the real one in production), so a scan under a context that cannot
+// end gives up no later than one of the store's other calls would.
 //
 // It answers only the entries of their keys: one stored under prefix and the session id it names,
 // which names what prefix names (of: the issue or the role token). The write stores each entry
@@ -256,7 +307,7 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 		return nil, err
 	}
 	var entries []Entry
-	_, err := kvwatch.ScanExistingKeys(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.log, func(found kvwatch.Entry) error {
+	_, err := kvwatch.ScanExistingKeysOn(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.scanClock, s.log, func(found kvwatch.Entry) error {
 		var entry Entry
 		if err := json.Unmarshal(found.Value, &entry); err != nil {
 			return fmt.Errorf("%w: key %s: %w", ErrMalformedRecord, found.Key, err)

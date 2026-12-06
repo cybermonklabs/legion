@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -496,11 +497,12 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 // lease, asked only when that fetch runs and removed after it, or a pod reviewer's own GitHub
 // credential helper. A clone already there is made again for it, with a log line, so the fetch
 // reads only a configuration the provision has just made, and the reviewer starts on the head. The
-// fetch reads nothing of the shared clone: its url.<base>.insteadOf (for GitHub, and for this
-// test's local origin), its http.proxy and its remote.origin.url, each another role's plant,
-// change nothing, and the shared clone is not written. Only a head origin does not hold either is
-// refused, naming it and the commit the shared clone records for the issue's branch; and an
-// origin URL that is neither GitHub over https nor a local repository is never fetched from.
+// fetch's own git reads no configuration of the shared clone's: its url.<base>.insteadOf (for
+// GitHub, and for this test's local origin), its http.proxy and its remote.origin.url, each another
+// role's plant, change nothing, and the shared clone is not written. Only a head origin does not
+// hold either is refused, naming it and the commit the shared clone records for the issue's
+// branch; and an origin URL that is neither GitHub over https nor a local repository is never
+// fetched from.
 func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -604,18 +606,7 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHelper(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	const token = "reviewer-helper-token"
-	github := newGitHubStandIn(t, false, token)
-	bin := t.TempDir()
-	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
-[ "$1 $2" = "git-credential get" ] || exit 0
-request=$(cat)
-printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
-printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
-printf 'username=x-access-token\npassword=%s\n' '`+token+`'
-`)
-	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
-	run := NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	run, github := f.podReviewerGitHub(t)
 
 	// The branch moves at GitHub, and the shared clone does not fetch it.
 	second := f.commit(t, "base\nfirst\nsecond\n")
@@ -631,7 +622,108 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
 		t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
 	}
-	github.tokensPresented(t, token)
+	github.tokensPresented(t, podReviewerToken)
+}
+
+// podReviewerToken is the one token a pod reviewer's GitHub stand-in takes (podReviewerGitHub).
+const podReviewerToken = "reviewer-helper-token"
+
+// podReviewerGitHub is a GitHub stand-in that takes podReviewerToken alone, and a runner whose git
+// reaches it and finds first on PATH a stand-in `legion`, which answers `git-credential get` as the
+// reviewer's gh bundle does: with that token, for github.com and acme/widgets alone.
+func (f reviewFixture) podReviewerGitHub(t *testing.T) (Runner, *gitHubStandIn) {
+	t.Helper()
+	github := newGitHubStandIn(t, false, podReviewerToken)
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
+[ "$1 $2" = "git-credential get" ] || exit 0
+request=$(cat)
+printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
+printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
+printf 'username=x-access-token\npassword=%s\n' '`+podReviewerToken+`'
+`)
+	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	return NewRunnerIn(procgroup.NoReaper, env, testTimeout, map[string]string{"git": f.git, "jj": f.jj}), github
+}
+
+// A reviewer whose issue's pull request merged, and whose branch GitHub then deleted, starts on the
+// head the daemon gives it: the pull request's last head, which GitHub keeps (refs/pull/<n>/head)
+// and the shared clone does not hold. The request is the one a pod reviewer's role-init makes
+// (ReviewRequestFor). The head changes one line of a file its parent holds; the review clone holds
+// that parent as a commit and a tree but, as a partial clone, not the file's blob, and GitHub sends
+// the head's version as a delta against the parent's (a thin pack). git reads that base from the
+// clone's promisor, the shared clone, over the file transport, while it takes the pack in. The
+// clone stands on the head with the head's file, and holds the base's blob, which only that delta
+// needed, while it still lacks the blob of an older version that nothing read: so the pack was a
+// thin one, and the clone fetched no blob of the history besides. Both are read with `rev-list
+// --missing=print`, which fetches nothing. A head GitHub does not hold either is refused, naming
+// it, and the clone already there stays on the head it stood on.
+func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	run, github := f.podReviewerGitHub(t)
+	branch := Bookmark("ACME-4")
+	var lines strings.Builder
+	for line := range 400 {
+		lines.WriteString("line " + strconv.Itoa(line) + " of a file big enough that git stores a change to it as a delta\n")
+	}
+	file := lines.String()
+	const changed = "line 200, which the pull request changed, "
+
+	// main takes the file, and the shared clone fetches main.
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
+	f.commit(t, file)
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+	base := f.setup.Run(f.origin, f.git, "rev-parse", "main:notes.txt")
+	older := f.setup.Run(f.origin, f.git, "rev-parse", f.base+":notes.txt")
+
+	// The branch, rebased on main, changes one line of the file, and only GitHub takes it.
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", branch, "main")
+	head := f.commit(t, strings.Replace(file, "line 200 ", changed, 1))
+	f.setup.Run(f.origin, f.git, "push", "--quiet", "--force", github.remote, "main:refs/heads/main", "HEAD:refs/heads/"+branch, "HEAD:refs/pull/7/head")
+
+	// The pull request merges as GitHub squashes it, and GitHub deletes the branch.
+	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "main")
+	f.setup.Run(f.origin, f.git, "merge", "--quiet", "--squash", branch)
+	f.setup.Run(f.origin, f.git, "commit", "--quiet", "--message", "the pull request (#7)")
+	f.setup.Run(f.origin, f.git, "branch", "--quiet", "--delete", "--force", branch)
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "main:refs/heads/main", ":refs/heads/"+branch)
+	if out, err := f.setup.Try(github.remote, f.git, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		t.Fatalf("GitHub still holds %s (%s), so this test reads no deleted branch", branch, out)
+	}
+
+	// The shared clone's fetch of the issue's branches prunes the branch, and takes no merge of main's.
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "--prune", "origin", "+refs/heads/"+branch+"*:refs/remotes/origin/"+branch+"*")
+	if _, err := f.setup.Try(f.request.Clone, f.git, "cat-file", "-e", head+"^{commit}"); err == nil {
+		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", head)
+	}
+
+	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ProvisionReviewClone(context.Background(), run, request); err != nil {
+		t.Fatalf("a provision at %s, the head of a merged pull request whose branch is gone, which GitHub holds: %v", head, err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != head {
+		t.Fatalf("the review clone stands on %s, want the head given %s", at, head)
+	}
+	if read, err := os.ReadFile(filepath.Join(f.request.Dir, "notes.txt")); err != nil || !strings.Contains(string(read), changed) {
+		t.Errorf("the review clone's notes.txt holds no line %q (%v), want the head's file", changed, err)
+	}
+	if lacking := f.lacking(t, f.request.Dir); slices.Contains(lacking, base) || !slices.Contains(lacking, older) {
+		t.Errorf("the review clone lacks %v: it must hold %s, the parent's version of the file, which only a delta of GitHub's pack against it needed, and lack %s, an older version nothing read; else this test met no thin pack", lacking, base, older)
+	}
+	github.tokensPresented(t, podReviewerToken)
+
+	gone := strings.Repeat("cd", 20)
+	request.Head = gone
+	if err := ProvisionReviewClone(context.Background(), run, request); err == nil || !strings.Contains(err.Error(), gone) {
+		t.Fatalf("a provision at %s, which GitHub does not hold either = %v, want a refusal naming it", gone, err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != head {
+		t.Fatalf("after the refused start the review clone stands on %s, want %s, where it stood", at, head)
+	}
 }
 
 // The request a pod reviewer's role-init makes fetches a head the shared clone lacks from GitHub
