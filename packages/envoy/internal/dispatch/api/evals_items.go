@@ -520,16 +520,23 @@ const readingsEntryQuery = `
 		where c.col is not null`
 
 // bucketedReadingsIn reads both ranges in one statement. It probes the series index for each
-// column (readingCols), then scans that column's standing readings within each range. M4 ranks the
-// rows inside each time bucket and group with one sort, in time and ID order, of only the columns
-// the ranks read, each column's series and col numbered as one line. Over each whole span it takes
-// the span's size and its lowest and highest value (for a band, also ci_low's lowest and ci_high's
-// highest); over the readings before each reading, its place, the gaps and their lowest and
-// highest. A role goes to the reading that holds the span's value where no reading before it does,
-// so minima, maxima, band edges and gaps go to the first reading in time and ID order in case of a
-// tie. min and max skip nulls and order float8 as a sort does, NaN above every number and -0 equal
-// to 0, so that reading is the one `order by value nulls last` (or `desc nulls last`) puts first
-// after the same tie-break. Only the kept readings are read back by id, in the same statement.
+// column (readingCols), then scans that column's standing readings within each range in time
+// order. A reading's bucket is the number of its range's bucket starts at or before it: bucket k
+// of n over a range of us microseconds starts ceil((k-1)*us/n) microseconds past the range's
+// start, so that number is floor(offset*n/us)+1 to the microsecond, as width_bucket's numeric form
+// answers it, with no numeric arithmetic a reading. M4 ranks the rows inside each time bucket and
+// group with one sort, in time and ID order, of only the columns the ranks read, each column's
+// series and col numbered as one line; where no two readings of a column share a time, the scan's
+// order is already the sort's, which it checks in one pass. Over each whole span it takes each
+// reading's place, the span's size and its lowest and highest value (for a band, also ci_low's
+// lowest and ci_high's highest). A role goes to the reading that holds the span's value where no
+// reading before it does, so minima, maxima, band edges and gaps go to the first reading in time
+// and ID order in case of a tie. Each reading that holds one of the span's values, or no value, or
+// is its first or last, can hold a role, and every reading before it that holds the same is such a
+// reading too, so the readings before each are counted among those alone, in the order the span
+// left them. min and max skip nulls and order float8 as a sort does, NaN above every number and -0
+// equal to 0, so that reading is the one `order by value nulls last` (or `desc nulls last`) puts
+// first after the same tie-break. Only the kept readings are read back by id, in the same statement.
 func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, series, bands []string, repos []string, ranges []evals.Range, request evalItemsRequest) ([][]bucketedReading, error) {
 	answer := make([][]bucketedReading, len(ranges))
 	if len(series) == 0 || len(ranges) == 0 {
@@ -558,52 +565,66 @@ func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, 
 	case charts.GroupRowGroup:
 		columns, partition = columns+", r.attributes ->> 'row_group' as group_key", partition+", group_key"
 	}
-	var bandEdges, bandRoles string
+	var bandEdges, bandHolders, bandBefore, bandRoles string
 	if len(bands) != 0 {
 		args = append(args, bands)
 		bandSeries := "$" + strconv.Itoa(len(args)) + "::text[]"
 		columns += ", r.series, r.ci_low, r.ci_high"
 		bandEdges = `,
 				min(ci_low) over span as lowest_low,
-				max(ci_high) over span as highest_high,
-				min(ci_low) over earlier as lowest_low_before,
-				max(ci_high) over earlier as highest_high_before`
+				max(ci_high) over span as highest_high`
+		bandHolders = ` or ci_low = lowest_low or ci_high = highest_high`
+		bandBefore = `,
+				count(*) filter (where ci_low = lowest_low) over earlier as lowest_lows_before,
+				count(*) filter (where ci_high = highest_high) over earlier as highest_highs_before`
 		bandRoles = `,
-				case when series = any(` + bandSeries + `) and ci_low = lowest_low and lowest_low_before is distinct from lowest_low then 'min_low' end,
-				case when series = any(` + bandSeries + `) and ci_high = highest_high and highest_high_before is distinct from highest_high then 'max_high' end`
+				case when series = any(` + bandSeries + `) and ci_low = lowest_low and lowest_lows_before = 0 then 'min_low' end,
+				case when series = any(` + bandSeries + `) and ci_high = highest_high and highest_highs_before = 0 then 'max_high' end`
 	}
+	// The ranges' bucket starts are worked out once a range, outside the scan (offset 0), so no
+	// reading's row builds them again.
 	query := `
 		with recursive ` + readingCols + `,
 		bucketed as (
-			select r.*, c.line, b.nth,
-				width_bucket(extract(epoch from r.measured_at - b.start_at), 0,
-					extract(epoch from b.end_at - b.start_at), $5::int) as bucket
+			select r.*, c.line, b.nth, width_bucket(r.measured_at, b.starts) as bucket
 			from (select series, col, dense_rank() over (order by series, col) as line from cols where col is not null) c
-			cross join unnest($3::timestamptz[], $4::timestamptz[]) with ordinality as b(start_at, end_at, nth)
+			cross join (
+				select u.start_at, u.end_at, u.nth, array(
+					select u.start_at + ((k * span.us + $5::int - 1) / $5::int)::float8 * interval '1 microsecond'
+					from generate_series(0::bigint, $5::int - 1) as k order by k) as starts
+				from unnest($3::timestamptz[], $4::timestamptz[]) with ordinality as u(start_at, end_at, nth)
+				cross join lateral (select (extract(epoch from u.end_at - u.start_at) * 1000000)::bigint as us) span
+				offset 0
+			) b
 			cross join lateral (
 				select ` + columns + ` from eval_readings r
 				where r.eval_id = $1 and r.series = c.series and r.col = c.col and r.superseded_at is null
 				  and r.measured_at >= b.start_at and r.measured_at < b.end_at` + filter + `
+				order by r.measured_at
 				offset 0
 			) r
-		), ranked as (
+		), spans as (
 			select r.*,
+				row_number() over span as place,
 				count(*) over span as span_size,
 				min(value) over span as lowest,
-				max(value) over span as highest,
-				row_number() over earlier as place,
-				count(*) filter (where value is null) over earlier as gaps_before,
-				min(value) over earlier as lowest_before,
-				max(value) over earlier as highest_before` + bandEdges + `
+				max(value) over span as highest` + bandEdges + `
 			from bucketed r
-			window span as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and unbounded following),
-				earlier as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and 1 preceding)
+			window span as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and unbounded following)
+		), ranked as (
+			select r.*,
+				count(*) filter (where value is null) over earlier as gaps_before,
+				count(*) filter (where value = lowest) over earlier as lowests_before,
+				count(*) filter (where value = highest) over earlier as highests_before` + bandBefore + `
+			from spans r
+			where place = 1 or place = span_size or value is null or value = lowest or value = highest` + bandHolders + `
+			window earlier as (partition by ` + partition + ` order by measured_at, id rows between unbounded preceding and 1 preceding)
 		), marked as (
 			select id as kept_id, nth, array_remove(array[
 				case when place = 1 then 'first' end,
 				case when place = span_size then 'last' end,
-				case when value = lowest and lowest_before is distinct from lowest then 'min' end,
-				case when value = highest and highest_before is distinct from highest then 'max' end,
+				case when value = lowest and lowests_before = 0 then 'min' end,
+				case when value = highest and highests_before = 0 then 'max' end,
 				case when value is null and gaps_before = 0 then 'no_value' end` + bandRoles + `
 			], null) as kept
 			from ranked
