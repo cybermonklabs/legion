@@ -1737,8 +1737,8 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
       const shown = proof.page
         .locator('[data-testid="agent-message-user"], [data-testid="agent-message-other"]')
         .filter({ has: proof.page.getByText(/^\/context$/u) });
-      // Since #7080 a live Send row carries its Dispatch id in data-dispatch-turn; a stored row
-      // rendered after the reload carries it in data-message-id and has no data-dispatch-turn.
+      // A live Send row carries its Dispatch id in data-dispatch-turn; a stored row rendered
+      // after the reload carries it in data-message-id and has no data-dispatch-turn.
       expect(
         (await shown.count()) === 1 &&
           ((await shown.getAttribute("data-dispatch-turn")) ??

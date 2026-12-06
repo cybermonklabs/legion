@@ -216,8 +216,9 @@ interface TransportBoundary {
 }
 
 let transportBoundary: TransportBoundary | undefined
-/** Hold one recovery result before the real ModLink can receive it. */
-let heldRecoveryResult:
+/** Records the id of one named call, and can hold that call's result before the real ModLink
+ *  receives it. */
+let heldCallResult:
   | {
       readonly call: "composer.finish" | "composer.run" | "command.run" | "session.withdraw-cancel"
       id?: string
@@ -233,7 +234,7 @@ async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpRespo
   const route = new URL(url).pathname
   let signal = nativeCancellation.getStore()
   let heldEvent = false
-  const heldResult = heldRecoveryResult
+  const heldResult = heldCallResult
   if (route === MOD_ROUTE_RESULTS && heldResult !== undefined) {
     const body = JSON.parse(init?.body ?? "{}") as ModResultsBody
     if (body.results.some(({ id }) => id === heldResult.id)) {
@@ -266,7 +267,7 @@ async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpRespo
     const response = await fetchOverSocket(url, init, signal)
     // The poll may already be on the socket when the test arms the boundary.
     if (route === MOD_ROUTE_REQUESTS) boundary = transportBoundary
-    const heldResult = heldRecoveryResult
+    const heldResult = heldCallResult
     if (route === MOD_ROUTE_REQUESTS && heldResult !== undefined) {
       const body = JSON.parse(response.text) as ModRequestsBody
       const request = body.requests.find(
@@ -1248,7 +1249,7 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
   const stored = appends.length
   const note = Promise.withResolvers<void>()
   holdNextAppend = note
-  const taken: NonNullable<typeof heldRecoveryResult> = {
+  const taken: NonNullable<typeof heldCallResult> = {
     call: "session.withdraw-cancel",
     reached: Promise.withResolvers<void>(),
     release: Promise.withResolvers<void>(),
@@ -1261,7 +1262,7 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
       async (e) => ({ text: e.answer }),
     )
     await waitUntil("the withdrawal note's append", () => holdNextAppend === undefined)
-    heldRecoveryResult = taken
+    heldCallResult = taken
     const cancel = server.request("session.withdraw-cancel", { token: turnId })
     await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
     note.resolve()
@@ -1276,7 +1277,7 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
     expect((await server.request("session.state", undefined)).unread).toEqual([])
   } finally {
     note.resolve()
-    heldRecoveryResult = undefined
+    heldCallResult = undefined
   }
 })
 
@@ -1769,7 +1770,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
     }
     draft = saved
     stoppedCommand = true
-    if (failure === "lost admission reply") heldRecoveryResult = held
+    if (failure === "lost admission reply") heldCallResult = held
     try {
       const delivery = await commandDelivery(
         async (marker) => {
@@ -1823,7 +1824,7 @@ test.each(["unprocessed marker", "lost admission reply"] as const)(
       expect(executed).toBe(0)
     } finally {
       held.release.resolve()
-      heldRecoveryResult = undefined
+      heldCallResult = undefined
       stoppedCommand = false
       engine.command.run = originalRun
     }
@@ -1842,7 +1843,7 @@ test.each(["ordinary", "recovered"] as const)(
       reached: Promise.withResolvers<void>(),
       release: Promise.withResolvers<void>(),
     }
-    heldRecoveryResult = held
+    heldCallResult = held
     engine.command.run = async (args) => {
       if (stoppedCommand) return await originalRun(args)
       expect("token" in args).toBe(false)
@@ -1900,7 +1901,7 @@ test.each(["ordinary", "recovered"] as const)(
     } finally {
       nativeOutput.resolve({})
       held.release.resolve()
-      heldRecoveryResult = undefined
+      heldCallResult = undefined
       stoppedCommand = false
       engine.command.run = originalRun
     }
