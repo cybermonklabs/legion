@@ -678,7 +678,9 @@ func (r *asOfRig) cutCaller(t *testing.T, cut asof.Cut) asOfReader {
 }
 
 // read sends target as caller, with a fresh proof, and keeps the answer. A counted read's
-// statements are the ones markedStatements records.
+// statements are the ones markedStatements records. A counted read returns only once the
+// server's detached work has ended (awaitBackgroundWrites), so the statements taken for it hold
+// a write the read left to that work, such as the search's record (storeSearchRecord).
 func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted bool) asOfAnswer {
 	t.Helper()
 	request := r.key.presenting(t, http.MethodGet, target, caller.token, nil)
@@ -686,6 +688,9 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 		request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
 	}
 	response := r.serve(request)
+	if counted {
+		awaitBackgroundWrites(t, r.served)
+	}
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
