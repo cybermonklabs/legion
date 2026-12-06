@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A one-copy stream that lost every message it held (L = 0) does not turn the messages a session's
@@ -36,16 +34,7 @@ import (
 func TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMessagesAgain(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
+	owner, consumers := cutClients(t, uri, nil)
 	ctx := context.Background()
 	const session = "ses_whole_loss"
 	// before is how many messages the stream holds when the consumer is created, and acked how
@@ -76,17 +65,10 @@ func TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMess
 	waitForAckFloor(t, consumers, session, before+acked)
 	waitForAckPending(t, consumers, session, 0)
 
+	ownerBefore, consumersBefore := reconnectsBeforeCut(owner, consumers)
 	srv.CutStream(t, Stream, func(int64) int64 { return 0 })
-
-	testwait.Until(t, "the stream's owner and the session consumers to reconnect", func() (string, bool) {
-		ownerUp, consumersUp := owner.Connected(), consumers.client.Connected()
-		return fmt.Sprintf("owner connected %t, session consumers connected %t", ownerUp, consumersUp), ownerUp && consumersUp
-	})
-	var state sessionStreamState
-	testwait.UntilPolling(t, 100*time.Millisecond, "the stream to answer a state read after the restart", func() (string, bool) {
-		state, err = consumers.streamState(ctx)
-		return fmt.Sprint(err), err == nil
-	})
+	awaitReconnectsAfterCut(t, owner, consumers, ownerBefore, consumersBefore)
+	state := streamStateAfterCut(t, consumers)
 	if state.lastSeq != 0 {
 		t.Fatalf("the stream's last sequence after the whole block was cut is %d, want 0", state.lastSeq)
 	}

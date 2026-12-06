@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -14,27 +15,60 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// formsOwed is every row of the forms queue as "kind id", in kind then id order.
+// formsOwed is every row of the forms queue as "kind id", in kind then id order (queuedRows).
 func formsOwed(t *testing.T, q Queryer) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `
-		select kind || ' ' || id::text from refs_forms_owed order by kind, id
-	`)
+	return queuedRows(t, q, RefsFormsOwed)
+}
+
+// decisionsFormsOwed is formsOwed of the decisions forms queue.
+func decisionsFormsOwed(t *testing.T, q Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsDecisionsFormsOwed)
+}
+
+// decisionsFormsSeedOwed is formsOwed of the decisions forms queue's bootstrap half.
+func decisionsFormsSeedOwed(t *testing.T, q Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsDecisionsFormsSeedOwed)
+}
+
+// queuedRows is every row of queue as "kind id", in kind then id order.
+func queuedRows(t *testing.T, q Queryer, queue OwedQueue) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
 	if err != nil {
-		t.Fatalf("read refs_forms_owed: %v", err)
+		t.Fatalf("read %s: %v", queue.table, err)
 	}
 	owed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("scan refs_forms_owed: %v", err)
+		t.Fatalf("scan %s: %v", queue.table, err)
 	}
 	return owed
 }
 
-// settleFormsQueue empties the forms queue, as this build's index of every text it holds would.
+// requireNoDecisionsFormsOwed fails if either half of the decisions forms queue holds a row. A
+// settle of the forms queue relays the rows it deletes to the live half (migration 20261126040100)
+// at the end of its statement, so a write of this build leaves it empty only by deleting the
+// relayed row in a statement of its own after that delete, and the bootstrap half goes with it.
+func requireNoDecisionsFormsOwed(t *testing.T, q Queryer, when string) {
+	t.Helper()
+	if owed := decisionsFormsOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the decisions forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
+	}
+	if owed := decisionsFormsSeedOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the decisions forms queue's bootstrap half holds %v %s, want it empty", owed, when)
+	}
+}
+
+// settleFormsQueue empties the forms queues, as this build's index of every text it holds would:
+// the delete of the first relays what it removes to the second, which is emptied after it.
 func settleFormsQueue(t *testing.T, q Execer) {
 	t.Helper()
-	if _, err := q.Exec(context.Background(), `delete from refs_forms_owed`); err != nil {
-		t.Fatalf("empty refs_forms_owed: %v", err)
+	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_decisions_forms_owed`} {
+		if _, err := q.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 }
 
@@ -95,11 +129,11 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 	`, document, number, markdown, versionAt); err != nil {
 		t.Fatalf("write version %d of %s: %v", number, document, err)
 	}
-	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, refsGrammarServer).Mentions(markdown)
-	if _, _, _, err := IndexBlocks(ctx, tx, document, number, versionAt, markdown, blocks, located, nil, refsGrammarServer); err != nil {
+	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
+	if _, _, _, err := IndexBlocks(ctx, tx, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
-	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, refsGrammarServer), true)
+	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
 }
 
 // replaceDocumentVersion reconciles a document version's references as docs' version write does
@@ -175,6 +209,7 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 // which is what an older build's re-index of the text is at the database, its scope drain's and
 // its block index's included - leaves the source owed.
 func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -191,7 +226,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 
 	write := func(body string) {
 		t.Helper()
-		indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, refsGrammarServer, time.Now())
+		indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, testOrigins, time.Now())
 	}
 	write("The plan: dispatch://CORE-1/plan.")
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, []string{"issue CORE-1"}) {
@@ -203,6 +238,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the queue holds %v after the write indexed its own text, want it empty", owed)
 	}
+	requireNoDecisionsFormsOwed(t, tx, "after the write indexed its own text")
 	write("Nothing cited now.")
 	if edges := edgesFrom(t, tx, "comment", comment); len(edges) != 0 {
 		t.Fatalf("the comment's edges are %v after an edit that cites nothing, want none", edges)
@@ -213,6 +249,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the queue holds %v after a write that deleted an edge and a block's edge, want it empty", owed)
 	}
+	requireNoDecisionsFormsOwed(t, tx, "after a write that deleted an edge and a block's edge")
 
 	// A document version is the same: its write indexes its blocks, then its references, deletes
 	// the edges its new text drops from both, and settles after both.
@@ -222,6 +259,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 		if owed := formsOwed(t, tx); len(owed) != 0 {
 			t.Fatalf("the queue holds %v after version %d indexed its own text, want it empty", owed, number+1)
 		}
+		requireNoDecisionsFormsOwed(t, tx, fmt.Sprintf("after version %d indexed its own text", number+1))
 	}
 	if edges := blockEdgesOf(t, tx, "block_refs", "artifact_id", document); len(edges) != 0 {
 		t.Fatalf("the document's blocks hold %v after a version that cites nothing, want none", edges)
@@ -237,6 +275,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if owed, want := formsOwed(t, tx), []string{"artifact " + document, "comment " + comment}; !slices.Equal(owed, want) {
 		t.Fatalf("after a bare delete the queue holds %v, want %v", owed, want)
 	}
+	requireNoDecisionsFormsOwed(t, tx, "after a bare delete of edges, which a trigger on refs owes the forms queue alone")
 }
 
 // A document version with no rendering to cut its blocks and excerpts from indexes its references
@@ -244,6 +283,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 // settles nothing of the forms queue: the document stays owed, by its version's own trigger, until
 // a write of this build that indexes its blocks too.
 func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -261,7 +301,7 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 	`, document, markdown, versionAt); err != nil {
 		t.Fatalf("write version 1: %v", err)
 	}
-	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, refsGrammarServer).Mentions(markdown)
+	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
 
 	replaceDocumentVersion(t, tx, document, 1, versionAt, located, nil, false)
 
@@ -281,12 +321,13 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 // anything, and the drain then indexes the question and both parts again. An edit of the options
 // alone owes the ask the same way.
 func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
+	t.Parallel()
 	tx := askPartFixture(t)
 	ctx := context.Background()
 	insertSecondIssue(t, tx)
 	ask := insertAsk(t, tx, "CORE-1", "Which tab holds it?",
 		model.AskOption{Label: "dispatch://CORE-2/plan"}, model.AskOption{Label: "Neither"})
-	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, askPartServer), ask, time.Now(), true)
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
 	cite := Target{Kind: "issue", ID: "CORE-2"}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite}) {
 		t.Fatalf("the ask's parts link %v, want the option's tab address", got)
@@ -308,7 +349,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the ask", listed, err)
 	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], askPartServer); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("drain the ask = %v (%v), want it indexed", indexed, err)
 	}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite, cite}) {
@@ -330,6 +371,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 // issue message and an ask for theirs. A delete that removes nothing owes nothing, and neither
 // does one that cascades from the owner's own delete: a gone owner owes no text.
 func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
+	t.Parallel()
 	tx := askPartFixture(t)
 	ctx := context.Background()
 	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
@@ -337,7 +379,7 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/plan.")
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "See dispatch://CORE-1/plan.")
 	ask := insertAsk(t, tx, "CORE-1", "Is dispatch://CORE-1/plan right?", model.AskOption{Label: "Yes"})
-	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, askPartServer), ask, time.Now(), true)
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the queue holds %v after this build indexed every owner, want it empty", owed)
 	}
@@ -389,12 +431,13 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 // block index of an ask left owed (IndexOwedItemBlocks) is the same, its question's edge written
 // back beside its parts.
 func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
+	t.Parallel()
 	tx := askPartFixture(t)
 	ctx := context.Background()
 	insertSecondIssue(t, tx)
 	ask := insertAsk(t, tx, "CORE-1", "Is dispatch://CORE-2/plan right?",
 		model.AskOption{Label: "dispatch://CORE-2/plan"}, model.AskOption{Label: "No"})
-	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, askPartServer), ask, time.Now(), true)
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the queue holds %v after the ask's first write, want it empty", owed)
 	}
@@ -402,7 +445,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 	// An edit that drops the option citing CORE-2: the question keeps its edge, the option's part
 	// loses its own.
 	writeAskOptions(t, tx, &ask, model.AskOption{Label: "No"})
-	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, askPartServer), ask, time.Now(), true)
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
 	cite := Target{Kind: "issue", ID: "CORE-2"}
 	if got := askPartTargets(t, tx, ask.ID); !slices.Equal(got, []Target{cite}) {
 		t.Fatalf("after the edit the ask's parts link %v, want the question's alone", got)
@@ -418,7 +461,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("the answer's row write owes %v, want the ask", owed)
 	}
-	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, askPartServer), ask, ask.Answer.At, false)
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, ask.Answer.At, false)
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
 		t.Fatalf("after the answer the ask's edges are %v, want its question's alone", edges)
 	}
@@ -440,7 +483,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, askPartServer); err != nil || !indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, tx, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -460,6 +503,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 // that transaction. A row a write moves between the listing and the re-index is left owed, with
 // nothing written for it.
 func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -483,7 +527,7 @@ func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
 		t.Fatalf("owed = %#v, want the comment alone, of the forms queue", listed)
 	}
 
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], refsGrammarServer); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("re-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 
@@ -507,7 +551,7 @@ func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
 	`, moved); err != nil {
 		t.Fatalf("move the comment's enqueued_at: %v", err)
 	}
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], refsGrammarServer); err != nil || indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || indexed {
 		t.Fatalf("re-index a comment a write moved = %v (%v), want it left owed", indexed, err)
 	}
 	if owed := formsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + moved}) {
@@ -521,6 +565,7 @@ func TestTheFormsQueueDrainReindexesWithThisBuildsGrammar(t *testing.T) {
 // ListOwedAfter walks the queue in its order from the row after a cursor, so a drain that leaves
 // a row owed lists the rows past it on its next pass rather than that row again.
 func TestTheFormsQueueListsPastACursor(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -561,6 +606,7 @@ func TestTheFormsQueueListsPastACursor(t *testing.T) {
 // which owes the forms queue the source again (migration 20261117025906): it is left owing
 // nothing.
 func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -584,7 +630,7 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("list what the forms queue owes = %#v (%v), want the gone comment", listed, err)
 	}
 
-	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], refsGrammarServer); err != nil || !indexed {
+	if indexed, err := ReindexOwed(ctx, database.Pool, listed[0], testOrigins); err != nil || !indexed {
 		t.Fatalf("drain the gone comment = %v (%v), want it drained", indexed, err)
 	}
 
@@ -594,11 +640,13 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 	if owed := formsOwed(t, database.Pool); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after the drain deleted a gone source's edges, want it empty", owed)
 	}
+	requireNoDecisionsFormsOwed(t, database.Pool, "after the drain deleted a gone source's edges")
 }
 
 // A document's removal deletes its edges and then what it owes every queue, so the delete's own
 // debt to the forms queue goes with it; the same delete, bare, leaves the document owed.
 func TestForgetDocumentLeavesNothingOwedInTheFormsQueue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -624,6 +672,7 @@ func TestForgetDocumentLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if owed := formsOwed(t, tx); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after the removal, want it empty", owed)
 	}
+	requireNoDecisionsFormsOwed(t, tx, "after the removal")
 	if owed := owedRows(t, tx); len(owed) != 0 {
 		t.Fatalf("the whole grammar's queue holds %v after the removal, want it empty", owed)
 	}
@@ -642,6 +691,7 @@ func TestForgetDocumentLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 // it after its whole text. The orphan sweep, whose delete owes the forms queue every gone source
 // it sweeps, settles those in its own transaction, so a gone source is left owing nothing.
 func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedRefsGrammarIssue(t, database)
@@ -662,8 +712,18 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
+	// The rows an older build relayed to the decisions queue before its sources went, and the
+	// seed's for a source removed since, are settled by the sweep too, and the comment's, whose
+	// source stands, is not.
+	for _, queue := range []string{"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into `+queue+` (kind, id) values ('comment', $1::uuid), ('comment', $2::uuid)
+		`, comment, gone); err != nil {
+			t.Fatalf("owe %s the comment and the gone source: %v", queue, err)
+		}
+	}
 
-	report, err := RebuildAll(ctx, database.Pool, refsGrammarServer)
+	report, err := RebuildAll(ctx, database.Pool, testOrigins)
 	if err != nil {
 		t.Fatalf("rebuild-refs: %v", err)
 	}
@@ -677,8 +737,14 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	if owed := formsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the forms queue holds %v after rebuild-refs, want the comment, whose blocks wait for the block index, and nothing gone", owed)
 	}
+	if owed := decisionsFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the decisions forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
+	}
+	if owed := decisionsFormsSeedOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the bootstrap decisions queue holds %v after rebuild-refs, want the comment alone, as the live one does", owed)
+	}
 
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, refsGrammarServer); err != nil || !indexed {
+	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := blockEdgesOf(t, database.Pool, "comment_block_refs", "comment_id", comment); len(edges) != 1 {
@@ -687,4 +753,5 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	if owed := formsOwed(t, database.Pool); len(owed) != 0 {
 		t.Fatalf("the forms queue holds %v after this build's block index of the comment, want it empty", owed)
 	}
+	requireNoDecisionsFormsOwed(t, database.Pool, "after this build's block index of the comment")
 }

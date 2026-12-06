@@ -25,7 +25,8 @@
 # secretmanager.secrets.create on the project) is no step's read, though either changes how the
 # secret is released, so the step's PASS and its release finding each say so (NOT_READ).
 step="admin tag of $SECRET"
-secret_slug="$(printf '%s' "$SECRET" | tr 'A-Z_' 'a-z-')"
+secret_slug="${SECRET,,}"
+secret_slug="${secret_slug//_/-}"
 secret_id="$SECRETS_PREFIX$secret_slug"
 NOT_READ="who can change the secret's annotations or create it (secretmanager.secrets.update on it, secretmanager.secrets.create on its project) is not read"
 if [ -z "$SECRETS_PREFIX" ]; then
@@ -33,11 +34,29 @@ if [ -z "$SECRETS_PREFIX" ]; then
 elif ! have gcloud; then
   unknown "$step" "gcloud is not on PATH"
 elif gcloud secrets describe "$secret_id" --format=json --quiet >"$WORK/secret.json" 2>"$WORK/secret.err"; then
-  if ! jq -e 'type == "object" and (.annotations // {} | type == "object")' "$WORK/secret.json" >/dev/null 2>&1; then
+  # One jq reads the answer's shape and both tags (its annotations admin and tier), each its own
+  # program's text. When the answer is not one value, or a tag would not print as one line that
+  # $(...) keeps whole (a string with a line break or a NUL, an array or an object), the three reads
+  # run alone, each printing its own error.
+  admin_st=0
+  { jq -r -s 'def one_line: type as $t | $t == "null" or $t == "boolean" or $t == "number"
+      or ($t == "string" and (index("\n") | not) and (index("\u0000") | not));
+    if length == 1 then .[0]
+      | if (type == "object") and (.annotations // {} | type == "object")
+          and (.annotations.admin | one_line) and (.annotations.tier | one_line) then
+          (.annotations.admin // ""), (.annotations.tier // ""), ("" | halt_error('"$MERGED_OK"'))
+        else empty end
+    else empty end' "$WORK/secret.json" >"$WORK/secret.out"; } 2>/dev/null || admin_st=$?
+  if [ "$admin_st" -ne "$MERGED_OK" ] &&
+    ! jq -e 'type == "object" and (.annotations // {} | type == "object")' "$WORK/secret.json" >/dev/null 2>&1; then
     unknown "$step" "gcloud secrets describe $secret_id printed no secret"
   else
-    admin="$(jq -r '.annotations.admin // ""' "$WORK/secret.json")"
-    tier="$(jq -r '.annotations.tier // ""' "$WORK/secret.json")"
+    if [ "$admin_st" -eq "$MERGED_OK" ]; then
+      { IFS= read -r admin || true; IFS= read -r tier || true; } <"$WORK/secret.out"
+    else
+      admin="$(jq -r '.annotations.admin // ""' "$WORK/secret.json")"
+      tier="$(jq -r '.annotations.tier // ""' "$WORK/secret.json")"
+    fi
     [ "$admin" = true ] || finding "secret:$SECRET" "admin is \"$admin\", not \"true\": without the administrator tag a model judge may decide its release" \
       admin "secret:$SECRET" "" ""
     [ "$tier" = human ] || finding "secret:$SECRET" "tier is \"$tier\", not \"human\"" tier "secret:$SECRET" "" ""

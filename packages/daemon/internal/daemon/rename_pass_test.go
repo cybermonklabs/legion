@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -262,8 +263,10 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	if left := renameLines(t, logged.String(), renameLeftLine); len(left) != 0 {
 		t.Errorf("lines of a pair left = %+v, want none: GitHub shows the transfer", left)
 	}
-	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 1},
-		"production_checks": {written: 1}, "repo_notes": {written: 2}}
+	// LEGION-2's deleted row was merged: the deletion keeps its clock and saves its merge, and the
+	// write moves both to the new name (record.RenameIssueRepository).
+	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 2},
+		"production_checks": {written: 1}, "repo_notes": {written: 2}, "merge_snapshot": {written: 1}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -272,7 +275,8 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	var again syncBuffer
 	renameBoot(t, cfg, &again)
-	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}}
+	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
+		"merge_snapshot": {}}
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the second boot = %+v, want nothing written and nothing left", got)
 	}
@@ -322,7 +326,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Errorf("failure lines = %+v, want one WARN line naming %s and the database's refusal", failed, refused)
 	}
 	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1},
-		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}}
+		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the first boot = %+v, want %+v", got, want)
 	}
@@ -338,7 +342,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 		t.Errorf("%s's stored names after the next boot = %v, want each on %s", refused, names, renameTo)
 	}
 	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
-		"repo_notes": {}}
+		"repo_notes": {}, "merge_snapshot": {}}
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the next boot = %+v, want %+v", got, want)
 	}
@@ -369,6 +373,8 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", rig.issue.Key, renameFrom); err != nil {
 		t.Fatal(err)
 	}
+	// The pod was built from the repository the record names, as a Sandbox pod is.
+	rig.podBuiltFrom(renameFrom)
 	var logged syncBuffer
 	rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
 	rig.w.repositories = transferredRepositories()
@@ -406,7 +412,7 @@ func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
 // not hold, and the end of that release's pod (outbox.releaseIssue, after its teardown) writes the
 // pair's `to` over it. The read of the live records the pass wakes (wakeLive,
 // refreshCacheRepositories) then caches the `to`, and the issue's next launch's spec
-// (specs.repository, workflowRuntime.launchRepository) names the `to` at the record's default
+// (specs.repository, workflowRuntime.issueLaunchRepository) names the `to` at the record's default
 // branch, which is where the next pod's workspace is made from: the release took the pod only
 // because no working copy or bookmark of its workspace held a commit origin does not hold, so no
 // such work is left to carry across the rename. Control: with the pass at that hook deleted (releaseIssue's endPods), the next launch's
@@ -419,6 +425,8 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
 		t.Fatal(err)
 	}
+	// The pod was built from the repository the record names, as a Sandbox pod is.
+	rig.podBuiltFrom(renameFrom)
 	rig.w.repositories = transferredRepositories()
 	rig.w.liveWake = make(chan struct{}, 1)
 	rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
@@ -462,7 +470,7 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, repository: rig.w.launchRepository}
+	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, repository: rig.w.issueLaunchRepository}
 	spec, err := launches.SpawnSpec(ctx, rig.machine.Claim())
 	if err != nil {
 		t.Fatalf("build the next launch of %s: %v", rig.token, err)
@@ -506,6 +514,8 @@ func TestAReleaseThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 			if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
 				t.Fatal(err)
 			}
+			// The pod was built from the repository the record names, as a Sandbox pod is.
+			rig.podBuiltFrom(renameFrom)
 			var logged syncBuffer
 			rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
 			rig.w.repositories = transferredRepositories()
@@ -558,7 +568,7 @@ type presenceRuntime struct {
 	unread map[string]bool
 }
 
-func (r presenceRuntime) IssuePodRunsConfiguredImage(string) bool { return true }
+func (r presenceRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r presenceRuntime) IssueSandbox(string) (string, bool) { return "", false }
 
@@ -698,7 +708,7 @@ func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authoriz
 	return err
 }
 
-func (r *closingRuntime) IssuePodRunsConfiguredImage(string) bool { return true }
+func (r *closingRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *closingRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-of-" + issue, true
@@ -1068,7 +1078,8 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	if left := renameLines(t, boot.String(), renameLeftLine); len(left) != 0 {
 		t.Errorf("the boot's lines of a pair left = %+v, want none: no row names %s", left, renameFrom)
 	}
-	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}}
+	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
+		"merge_snapshot": {}}
 	if got := renameTables(t, boot.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("the boot's table lines = %+v, want each table's, nothing written and nothing left", got)
 	}

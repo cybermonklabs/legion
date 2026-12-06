@@ -63,6 +63,7 @@
     "resource": "validatingadmissionpolicybindings"
   },
   { "step": "broker-fence.sh", "verb": "list", "apiGroup": "", "resource": "pods" },
+  { "step": "broker-uid.sh", "verb": "list", "apiGroup": "", "resource": "serviceaccounts" },
   { "step": "node-escape.sh", "verb": "list", "apiGroup": "", "resource": "pods" },
   {
     "step": "reviews.sh",

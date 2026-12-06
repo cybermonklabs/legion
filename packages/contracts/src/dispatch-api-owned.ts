@@ -14,12 +14,13 @@ import {
   ExternalLinkSchema,
 } from "./dispatch-api-core";
 import { AskApprovalDocumentSchema } from "./dispatch-api-documents";
+import { IssueRoleHolderRecordSchema } from "./dispatch-api-issues";
 import { ReplyBlockSchema } from "./dispatch-api-refs";
 
 /**
- * What holds the eleven shapes the split owns to the shapes the server's document declares.
+ * What holds the twelve shapes the split owns to the shapes the server's document declares.
  *
- * Those eleven are exported as `z.output` of a zod schema rather than as the generated alias,
+ * Those twelve are exported as `z.output` of a zod schema rather than as the generated alias,
  * because the two spellings are the same type. Before that, each name *was* the document's type
  * and could not drift from it; after it, the equality is a fact about today's two definitions.
  * A probe run once says nothing about the next regeneration: a field whose Go type changes is
@@ -51,6 +52,7 @@ const OWNED_SCHEMAS = {
   BlockPathEntry: BlockPathEntrySchema,
   ExternalLink: ExternalLinkSchema,
   InboxDocument: InboxDocumentSchema,
+  IssueRoleHolderRecord: IssueRoleHolderRecordSchema,
   ReplyBlock: ReplyBlockSchema,
   Suggestion: SuggestionSchema,
 } satisfies Record<SplitOwnedSchemaName, z.ZodType>;
@@ -64,7 +66,6 @@ type Mutual<Written, Declared> = [Written] extends [Declared]
     : false
   : false;
 
-/** Each owned name against the shape the document declares for it. */
 type OwnedAgreements = {
   [Name in SplitOwnedSchemaName]: Mutual<
     z.output<(typeof OWNED_SCHEMAS)[Name]>,
@@ -72,8 +73,6 @@ type OwnedAgreements = {
   >;
 };
 
-/** The assertion. A name whose two readings have drifted makes its property `false`, which this
- *  constraint refuses with the name in the error. */
 type EveryOwnedNameAgrees<Agreements extends Record<SplitOwnedSchemaName, true>> = Agreements;
 
 export type OwnedNamesAgreeWithTheDocument = EveryOwnedNameAgrees<OwnedAgreements>;

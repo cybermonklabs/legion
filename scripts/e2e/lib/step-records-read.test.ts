@@ -13,44 +13,57 @@ import { changed, fakeDispatchRead } from "./fake-dispatch-command";
 // `dispatch: <warning>` lines before its answer. The step answers below are the lines `dispatch
 // steps` prints (packages/envoy-client/src/dispatch-commands/steps.ts): a header; where the
 // records of the issue's newest run name an experiment, the line
-// `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then one
-// run per line. The plan answers are what `dispatch plans` (dispatch-commands/plans.ts) prints of
-// typed finished issues, rendered by that command itself, so a plan line the command prints and
-// the script cannot read fails here.
+// `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then the
+// line of each task of the issue's plan before that task's runs, and one run per line. Each run's
+// 16 words end in its set model and the models that answered it, and its commits and the check a
+// fix fixes may follow them. The plan answers are what `dispatch plans`
+// (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command itself,
+// so a plan line the command prints and the script cannot read fails here.
 const script = join(import.meta.dir, "..", "step-records-read.sh");
 const dir = temporaryDirectory("step-records-read-test");
 
 const project = "INFRA";
 const key = "INFRA-42";
 const defaultSteps = ["planner", "implementer", "tester", "reviewer", "acceptance:owner"];
+// counted ends the line of a run whose calls were all on its set model. It names that model, then
+// its calls and their share.
+const counted = "set anthropic/claude-opus-5 answered anthropic/claude-opus-5=3(100%)";
 const run = (step: string) =>
-  `default ${step} legion-infra-infra-42-${step.split(" ")[2]} anthropic/claude-opus-5 2026-11-20T09:00:00Z 2026-11-20T09:40:00Z passed`;
+  `default ${step} legion-infra-infra-42-${step.split(" ")[2]} anthropic/claude-opus-5 2026-11-20T09:00:00Z 2026-11-20T09:40:00Z passed ${counted}`;
 // A whole answer: steps 1 to 5, a review that failed and the runs it sent back, the retro and the
-// merge, each ended, each with an agent, each step with a model.
+// merge, each ended, each with an agent, each step with a model. Their set models and answers take
+// each form the command prints for a run that ended. That is one model's calls, two models' calls,
+// no set model with counts not known (a record of the release before), and no call.
 const whole = [
   `${key}: 10 steps in 1 tasks`,
   run("1 step planner planning attempt 1"),
   run("2 step implementer implementation attempt 1"),
   run("3 step tester testing attempt 1"),
-  "default 4 step reviewer review attempt 1 legion-infra-infra-42-reviewer openai/gpt-6.1-sol 2026-11-20T10:00:00Z 2026-11-20T10:30:00Z failed",
+  "default 4 step reviewer review attempt 1 legion-infra-infra-42-reviewer openai/gpt-6.1-sol 2026-11-20T10:00:00Z 2026-11-20T10:30:00Z failed set openai/gpt-6.1-sol answered openai/gpt-6.1-sol=41(93%),anthropic/claude-opus-5=3(7%)",
   run("2 step implementer implementation attempt 2"),
   run("3 step tester testing attempt 2"),
   run("4 step reviewer review attempt 2"),
   run("5 step acceptance review attempt 1"),
-  "default 0 retro implementer - attempt 1 legion-infra-infra-42-implementer anthropic/claude-opus-5 2026-11-20T11:00:00Z 2026-11-20T11:10:00Z passed",
-  "default 0 merge merger - attempt 1 legion-infra-infra-42-merger - 2026-11-20T11:11:00Z 2026-11-20T11:20:00Z passed",
+  "default 0 retro implementer - attempt 1 legion-infra-infra-42-implementer anthropic/claude-opus-5 2026-11-20T11:00:00Z 2026-11-20T11:10:00Z passed set - answered unknown",
+  "default 0 merge merger - attempt 1 legion-infra-infra-42-merger - 2026-11-20T11:11:00Z 2026-11-20T11:20:00Z passed set anthropic/claude-opus-5 answered none",
 ];
-// records is the answer of these runs alone, the header's count following.
+const unended = (line: string) =>
+  line.replace(/ \S+ \S+ set (\S+) answered \S+$/, " running running set $1 answered running");
+// The line `dispatch steps` prints before the runs of the plan's one task, and the line of the
+// issue's experiment, which it prints right after the header for an issue a draw put in a group.
+const taskLine =
+  "task default needs []: 1 planner passed, 2 implementer passed, 3 tester passed, 4 reviewer passed, 5 acceptance:owner passed";
+const variantLine = "Experiment planning: variant b.";
 function records(lines: string[]): string {
   return `${[`${key}: ${lines.length} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
-// without is the whole answer with the lines that match drop taken out.
 function without(drop: RegExp): string {
   return records(whole.slice(1).filter((line) => !drop.test(line)));
 }
 
 /** A finished issue of the project, closed at noon, whose newest run ran from a plan of these
- *  tasks' steps (the default task of the default steps when they are those), or from none. */
+ *  tasks' steps (the default task of the default steps when they are those), or from none. Each
+ *  task needs none, as this release's daemon writes a plan of one task. */
 function finished(issue: string, tasks: string[][] | null): FinishedIssue {
   const source = tasks?.length === 1 && tasks[0] === defaultSteps ? "default" : "owner";
   const plan: PlanRecord | null =
@@ -65,6 +78,7 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
           version: null,
           tasks: tasks.map((steps, place) => ({
             id: source === "default" ? "default" : `task-${place + 1}`,
+            needs: [],
             steps,
           })),
         };
@@ -78,20 +92,23 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
     ended_at: null,
     duration_seconds: null,
     failed_steps: 1,
+    set_model_steps: { on: 7, off: 1, unknown: 2 },
+    fixes: 0,
     experiment: null,
     variant: null,
   };
 }
 
-/** What `dispatch plans --project INFRA` prints of these finished issues: by default INFRA-42 on
- *  the default steps and INFRA-41, which the read passes over, on another plan. */
+/** What `dispatch plans --project INFRA --since 1970-01-01T00:00:00Z`, the read the script runs,
+ *  prints of these finished issues: by default INFRA-42 on the default steps and INFRA-41, which
+ *  the read passes over, on another plan. */
 async function plans(
   issues: FinishedIssue[] = [finished(key, [defaultSteps]), finished("INFRA-41", [["implementer"]])]
 ): Promise<string> {
   const answer: ProjectPlans = { project, issues };
   const rendered = await executeDispatchTool({
     tool: "dispatch_plans",
-    args: { project },
+    args: { project, since: "1970-01-01T00:00:00Z" },
     cwd: dir,
     host: "omp",
     sessionId: "session-1",
@@ -106,15 +123,11 @@ async function plans(
   return `${rendered.text}\n`;
 }
 
-// The plans answer of INFRA-42 on the default steps, rendered once.
 let planned = "";
 const readOf = fakeDispatchRead(script, dir, [key]);
 beforeAll(async () => {
   planned = await plans();
 });
-// read runs the script with args against the fake dispatch, which answers `dispatch steps` with
-// steps and `dispatch plans` with plan (by default INFRA-42 on the default steps), prints err on
-// stderr and exits exit, on path, which by default finds the fake first.
 const read = (
   steps: string,
   args?: string[],
@@ -127,9 +140,10 @@ const read = (
 describe("step-records-read.sh", () => {
   test("a whole answer passes, exit 0, read with dispatch steps --issue, then the plan with dispatch plans --project", () => {
     const { code, stdout, calls } = read(`${whole.join("\n")}\n`);
-    expect(calls).toBe(`steps --issue ${key}\nplans --project ${project}\n`);
+    expect(calls).toBe(
+      `steps --issue ${key}\nplans --project ${project} --since 1970-01-01T00:00:00Z\n`
+    );
     expect(stdout).toContain(whole[0]);
-    // The plan read prints the issue's own line alone, not the other finished issues.
     expect(stdout).toContain(
       `${key} closed 2026-11-20T12:00:00Z plan default (1 tasks: ${defaultSteps.join(" ")})`
     );
@@ -137,6 +151,15 @@ describe("step-records-read.sh", () => {
     expect(stdout).toContain(
       `PASS: ${key}: 10 records; steps 1 to 5 of its plan (${defaultSteps.join(" ")}), the retro and the merge each have one, each record ended, each step and retro with an agent, each step with a model`
     );
+    expect(code).toBe(0);
+  });
+
+  // `dispatch steps` prints the line of each task of the issue's plan before that task's runs; it
+  // is no run, and the read judges the runs alone. The control is the read that takes every line
+  // after the header for a run, which answers this whole read UNKNOWN.
+  test("the line of a task of the plan is no run, and a whole answer with it passes", () => {
+    const { code, stdout } = read(`${[whole[0], taskLine, ...whole.slice(1)].join("\n")}\n`);
+    expect(stdout).toContain(`PASS: ${key}: 10 records;`);
     expect(code).toBe(0);
   });
 
@@ -148,27 +171,95 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(0);
   });
 
+  test("a run's line that ends with its commits and the check a fix fixes is a run: the read passes", () => {
+    for (const tail of [
+      " at a1b2c3d4e5..b2c3d4e5f6",
+      " at a1b2c3d4e5..-",
+      " at -..b2c3d4e5f6",
+      " fix of k-ci",
+      " at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
+      ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+      ' fix of "the check \\"k-ci\\""',
+      ' fix of "k-ci\\nforged"',
+      ' fix of "k-ci\\u2028default 9 step reviewer"',
+      ' fix of "k-ci##\\u005bset-output]"',
+    ]) {
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, (line) => `${line}${tail}`)
+      );
+      expect(stdout, tail).toContain(`PASS: ${key}: 10 records;`);
+      expect(stdout, tail).not.toContain("UNKNOWN");
+      expect(code, tail).toBe(0);
+    }
+  });
+
+  test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2, naming it", () => {
+    for (const tail of [
+      " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
+      " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
+      " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
+      ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
+      " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
+    ]) {
+      const line = `${run("3 step tester testing attempt 2")}${tail}`;
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, () => line)
+      );
+      expect(stdout, tail).toContain(`UNKNOWN: the line is no run: ${line}\n`);
+      expect(stdout, tail).not.toContain("PASS");
+      expect(code, tail).toBe(2);
+    }
+  });
+
   test("the line of the issue's experiment right after the header is no fault: the read passes", () => {
-    const variant = "Experiment planning: variant b.";
-    const { code, stdout } = read(`${[whole[0], variant, ...whole.slice(1)].join("\n")}\n`);
-    expect(stdout).toContain(`${whole[0]}\n${variant}\n`);
+    const { code, stdout } = read(`${[whole[0], variantLine, ...whole.slice(1)].join("\n")}\n`);
+    expect(stdout).toContain(`${whole[0]}\n${variantLine}\n`);
     expect(stdout).toContain(`PASS: ${key}: 10 records`);
     expect(stdout).not.toContain("UNKNOWN");
     expect(code).toBe(0);
   });
 
   test("the same line anywhere but right after the header is no run: UNKNOWN, exit 2", () => {
-    const variant = "Experiment planning: variant b.";
     for (const lines of [
-      [...whole, variant],
-      [whole[0], whole[1], variant, ...whole.slice(2)],
-      [whole[0], variant, variant, ...whole.slice(1)],
+      [...whole, variantLine],
+      [whole[0], whole[1], variantLine, ...whole.slice(2)],
+      [whole[0], variantLine, variantLine, ...whole.slice(1)],
     ]) {
       const { code, stdout } = read(`${lines.join("\n")}\n`);
-      expect(stdout).toContain(`UNKNOWN: the line is no run: ${variant}`);
+      expect(stdout).toContain(`UNKNOWN: the line is no run: ${variantLine}`);
       expect(stdout).not.toContain("PASS");
       expect(code).toBe(2);
     }
+  });
+
+  // An issue a draw put in a group that runs a plan gets both lines, in the order `dispatch steps`
+  // prints them: the header, the Experiment line, then the task's line before its runs. The read
+  // passes over each. The control is the same answer with the two lines swapped: the Experiment
+  // line is read only right after the header, so the read answers UNKNOWN.
+  test("the Experiment line and then a task line, as dispatch steps prints them, pass", () => {
+    const printed = read(`${[whole[0], variantLine, taskLine, ...whole.slice(1)].join("\n")}\n`);
+    expect(printed.stdout).toContain(`${whole[0]}\n${variantLine}\n${taskLine}\n`);
+    expect(printed.stdout).toContain(`PASS: ${key}: 10 records;`);
+    expect(printed.stdout).not.toContain("UNKNOWN");
+    expect(printed.code).toBe(0);
+    const swapped = read(`${[whole[0], taskLine, variantLine, ...whole.slice(1)].join("\n")}\n`);
+    expect(swapped.stdout).toContain(`UNKNOWN: the line is no run: ${variantLine}`);
+    expect(swapped.stdout).not.toContain("PASS");
+    expect(swapped.code).toBe(2);
   });
 
   test("an answer with the merge record missing fails, exit 1, naming it", () => {
@@ -200,9 +291,6 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(1);
   });
 
-  // A plan in another order than the default steps runs only its own steps: `implementer reviewer`
-  // is two steps, and its read passes on steps 1 to 2; without step 1, or without step 2, its
-  // last, it fails, naming it.
   test("a plan of two steps passes on its steps 1 to 2, and fails without step 1 or its last", async () => {
     const plan = await plans([finished(key, [["implementer", "reviewer"]])]);
     const two = [
@@ -307,13 +395,9 @@ describe("step-records-read.sh", () => {
   });
 
   test("a record still running fails, exit 1, naming its line", () => {
-    const { code, stdout } = read(
-      changed(whole, / 5 step acceptance /, (line) =>
-        line.replace(/ \S+ passed$/, " running running")
-      )
-    );
+    const { code, stdout } = read(changed(whole, / 5 step acceptance /, unended));
     expect(stdout).toContain(
-      "FAIL: the record never ended: default 5 step acceptance review attempt 1"
+      "FAIL: the record never ended: default 5 step acceptance review attempt 1 legion-infra-infra-42-acceptance anthropic/claude-opus-5 2026-11-20T09:00:00Z running running set anthropic/claude-opus-5 answered running"
     );
     expect(code).toBe(1);
   });
@@ -324,7 +408,7 @@ describe("step-records-read.sh", () => {
     for (const end of ["-", "unknown"]) {
       const { code, stdout } = read(
         changed(whole, / 2 step implementer implementation attempt 2 /, (line) =>
-          line.replace(/ \S+ passed$/, ` ${end} passed`)
+          line.replace(/ \S+ passed set /, ` ${end} passed set `)
         )
       );
       expect(stdout).toContain(
@@ -370,9 +454,7 @@ describe("step-records-read.sh", () => {
   });
 
   test("a merge with an agent is checked as every record is: one never ended fails, exit 1", () => {
-    const { code, stdout } = read(
-      changed(whole, / merge merger /, (line) => line.replace(/ \S+ passed$/, " running running"))
-    );
+    const { code, stdout } = read(changed(whole, / merge merger /, unended));
     expect(stdout).toContain("FAIL: the record never ended: default 0 merge merger");
     expect(stdout).not.toContain("the merge has no agent");
     expect(code).toBe(1);
@@ -381,9 +463,7 @@ describe("step-records-read.sh", () => {
   test("a merge with no agent that never ended fails, exit 1: no agent waives no end", () => {
     const { code, stdout } = read(
       changed(whole, / merge merger /, (line) =>
-        line
-          .replace("legion-infra-infra-42-merger", "-")
-          .replace(/ \S+ passed$/, " running running")
+        unended(line.replace("legion-infra-infra-42-merger", "-"))
       )
     );
     expect(stdout).toContain(
@@ -454,6 +534,43 @@ describe("step-records-read.sh", () => {
     expect(stdout).toContain("UNKNOWN: the line is no run: warning: the server is slow");
     expect(stdout).not.toContain("PASS");
     expect(code).toBe(2);
+  });
+
+  test("an answer of the command before the set model, 12 words a line, is UNKNOWN, exit 2, naming the line", () => {
+    const old = whole.map((line) => line.replace(/ set \S+ answered \S+$/, ""));
+    const { code, stdout } = read(`${old.join("\n")}\n`);
+    expect(stdout).toContain(`UNKNOWN: the line is no run: ${old[1]}\n`);
+    expect(old[1]).toEndWith(" 2026-11-20T09:40:00Z passed");
+    expect(stdout).not.toContain("PASS");
+    expect(code).toBe(2);
+  });
+
+  // The last four words are `set`, the set model or `-`, `answered` and the answers, as steps.ts
+  // prints them. A model is printable ASCII with no space, 1 to 128 characters. The answers are
+  // `running`, `unknown`, `none`, or each model as `<model>=<calls>(<share>%)`, joined by `,`.
+  // A record holds at least one call of each model it names, and a share is at most 100.
+  test("a line whose set model or answers are not as the command prints them is no run: UNKNOWN, exit 2, naming it", () => {
+    const model = "anthropic/claude-opus-5";
+    for (const [why, end] of [
+      ["the word set misspelt", `set-model ${model} answered ${model}=3(100%)`],
+      ["the word answered misspelt", `set ${model} answers ${model}=3(100%)`],
+      ["the two in the other order", `answered ${model}=3(100%) set ${model}`],
+      ["a set model of 129 characters", `set ${"m".repeat(129)} answered ${model}=3(100%)`],
+      ["a set model outside printable ASCII", `set ${model}é answered ${model}=3(100%)`],
+      ["a model with no call", `set ${model} answered ${model}=0(0%)`],
+      ["a model with no share", `set ${model} answered ${model}=3`],
+      ["a share above 100", `set ${model} answered ${model}=3(101%)`],
+      ["a comma that ends the answers", `set ${model} answered ${model}=3(100%),`],
+      ["a word steps.ts never prints", `set ${model} answered stopped`],
+    ]) {
+      const line = run("3 step tester testing attempt 2").replace(counted, end);
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, () => line)
+      );
+      expect(stdout, why).toContain(`UNKNOWN: the line is no run: ${line}\n`);
+      expect(stdout, why).not.toContain("PASS");
+      expect(code, why).toBe(2);
+    }
   });
 
   test("no dispatch command on PATH is UNKNOWN, exit 2, naming what is missing", () => {

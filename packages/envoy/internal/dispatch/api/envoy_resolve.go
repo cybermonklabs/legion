@@ -192,8 +192,8 @@ func hasCapability(capabilities []string, value string) bool {
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
 
 // listenerUnreachablePrefix begins the failure deliveryErrorText records for a listener nothing
-// answered (dispatchenvoy.ErrUnreachable): a connection refused, reset or timed out, a 502, 503 or
-// 504.
+// answered (dispatchenvoy.ErrUnreachable): a connection refused, reset or timed out, or an outage
+// status (a 408, a 429, a 502, 503 or 504, any other 5xx but the listener's own 500).
 const listenerUnreachablePrefix = "envoy listener: "
 
 // noLiveSessionPrefix begins the failure a delivery records when the listener holds no live
@@ -253,18 +253,19 @@ const (
 )
 
 // retryableDeliveryFailure reports whether a failure a try recorded is one a later try can
-// outlast: a listener take-over's - the listener unreachable (listenerUnreachablePrefix - a
-// connection refused, reset or timed out, a 502, 503 or 504 - but never
-// listenerNotConfiguredText), a receipt timeout, a send whose store the listener could not confirm
-// (storeUnconfirmedText), or the listener holding no record of the session yet - "no live session",
-// as the registry read is recorded and as the send's own 404 words it - and an account token
-// Dispatch could not present (listenerAccountTokenPrefix), which the next try reads again. A
-// receipt timeout and an unconfirmed store are safe to repeat because the retry carries the same
-// idempotency key, which the listener recognises as a repeat (DELIVERY_DUPLICATE_WINDOW_MS in
-// packages/contracts). Anything else is the listener's answer - a session that does not take this
-// mode, a send it refused, a status it chose such as a 401 for a token it refuses
-// (listenerAnsweredPrefix) - which no successor answers differently, and the attempt settles with
-// it at once.
+// outlast: a listener take-over's or outage's - the listener unreachable
+// (listenerUnreachablePrefix: a connection refused, reset or timed out, or an outage status, a
+// 408, a 429 or a 5xx but 500, but never listenerNotConfiguredText), a receipt timeout, a send
+// whose store the listener could not confirm (storeUnconfirmedText), or the listener holding no
+// record of the session yet - "no live session", as the registry read is recorded and as the
+// send's own 404 words it - and an account token Dispatch could not present
+// (listenerAccountTokenPrefix), which the next try reads again. A receipt timeout and an
+// unconfirmed store are safe to repeat because the retry carries the same idempotency key, which
+// the listener recognises as a repeat (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
+// Anything else is the listener's answer - a session that does not take this mode, a send it
+// refused, a status it chose such as a 401 for a token it refuses or a 500 for a record it cannot
+// decode (listenerAnsweredPrefix) - which no successor answers differently, and the attempt
+// settles with it at once.
 //
 // It reads the recorded text rather than the error behind it because a resumed mention's first
 // try sends with the resolve error its row already holds (mentionResolutionFor), which survives
@@ -465,10 +466,10 @@ func receiptError(failure *string) string {
 // Only the sender the row's claim still names settles it or pays anything on it; the other
 // leaves the row as it found it.
 //
-// settle updates the pending row this sender claimed and returns it; pgx.ErrNoRows means it is
-// no longer that row, and answered reads what is there now: the row, whether the claim on it is
-// still this sender's, and the reply that settled it. Whether the attempt's receipt is still
-// owed is a property of that row rather than of which path it is: both reply handlers append
+// settle updates the pending row this sender claimed and returns it. When settle is nil or
+// returns pgx.ErrNoRows, answered reads the row, whether its claim is still this sender's, and
+// the reply that settled it. In that case receipt supplies only the owner to lock.
+// Whether the attempt's receipt is still owed is a property of the row: both reply handlers append
 // the attempt's own delivery receipt on their error branch and only *.answered on their body
 // branch, and only the body branch records a reply. So this transaction owes the receipt when
 // the row whose claim it still holds carries a reply_id, and answeredReceipt builds that
@@ -501,10 +502,16 @@ func settleDeliveryAttempt[T any](
 	if err := s.deps.Events.LockOwners(ctx, tx, receipt); err != nil {
 		return zero, err
 	}
-	attempt, err := settle(ctx, tx)
-	wrote := err == nil
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	var attempt T
+	wrote := false
+	if settle != nil {
+		attempt, err = settle(ctx, tx)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return zero, err
+		}
+		wrote = err == nil
+	}
+	if !wrote {
 		settled, mine, replyID, err := answered(ctx, tx)
 		if err != nil {
 			return zero, err
@@ -518,8 +525,6 @@ func settleDeliveryAttempt[T any](
 		// The owed receipt reports the same attempt of the same message or comment, so its
 		// owner is the one locked above.
 		attempt, receipt = settled, answeredReceipt(settled)
-	case err != nil:
-		return zero, err
 	}
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

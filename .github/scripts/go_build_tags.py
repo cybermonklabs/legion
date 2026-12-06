@@ -74,18 +74,17 @@ def platforms(module: Path) -> tuple:
     return frozenset(o for o, _ in pairs) | EXTRA_OS, frozenset(a for _, a in pairs) | EXTRA_ARCH
 
 
-def constraint_names(path: Path) -> set:
-    """The names a Go file's build constraint lines use, `//go:build` and `// +build` alike, read
-    from the file's header as go/build's parseFileHeader reads it: a byte-order mark aside, each
-    line trimmed, line comments and `/* */` comments passed over (a constraint line inside a
-    block comment is none), up to the first text that is no comment."""
-    names, in_block = set(), False
+def constraint_lines(path: Path) -> list:
+    """The build-constraint expressions in path's header, as go/build's parseFileHeader reads them:
+    a byte-order mark aside, each line trimmed, line comments and block comments passed over, and
+    the first text that is no comment ending the header."""
+    lines, in_block = [], False
     for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)
             if found:
-                names |= set(NAME.findall(found.group(1) or ""))
+                lines.append(found.group(1) or "")
         while line:
             if in_block:
                 end = line.find("*/")
@@ -97,14 +96,15 @@ def constraint_names(path: Path) -> set:
             elif line.startswith("/*"):
                 in_block, line = True, line[2:].strip()
             else:
-                return names
-    return names
+                return lines
+    return lines
+
+
+def constraint_names(path: Path) -> set:
+    return {name for line in constraint_lines(path) for name in NAME.findall(line)}
 
 
 def is_tag(name: str, known: tuple) -> bool:
-    """Whether a constraint name is a tag a vet chooses, given (every GOOS, every GOARCH): no
-    platform name, no architecture feature name (`<GOARCH>.<feature>`, as amd64.v1), none of
-    NOT_TAGS, and no release (go1.N) or GOEXPERIMENT name."""
     oses, arches = known
     return not (name in oses or name in arches or name in NOT_TAGS or NOT_TAG_PATTERN.fullmatch(name)
                 or ("." in name and name.split(".", 1)[0] in arches))
@@ -164,8 +164,6 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, **env
 
 
 def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    """The tag sets, as sorted lists, under which vets of every package of the module for
-    goos/goarch compile between them each file that platform builds under some choice of tags."""
     if not (module / "go.mod").is_file():
         raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
     known = platforms(module)

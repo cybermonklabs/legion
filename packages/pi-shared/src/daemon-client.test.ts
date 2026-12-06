@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -17,6 +17,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import * as ts from "typescript";
 import { z } from "zod";
 import {
+  callReadyWithRetry,
   createLegionDaemonClient,
   daemonUnreachable,
   LegionDaemonApiError,
@@ -63,8 +64,8 @@ function daemon(respond: (url: URL) => Response): {
   return { fetch: stub, requests };
 }
 
-/** The contract the build under test speaks. Every request states it, and the refusal cases
- * below set the contract the daemon states against it. */
+/** A contract the test's client states. Every request states it, and the refusal cases below
+ * set the contract the daemon states against it. */
 const CONTRACT = 60;
 
 /** A claim's secret, as the claim wire's requests below carry it. */
@@ -172,6 +173,76 @@ test("ready and exit post the claim wire's requests and accept only the empty 20
   await expect(talkative.ready(ready)).rejects.toBeInstanceOf(LegionDaemonContractError);
 });
 
+// The Legion boot's `claims/ready` retries say each failure on the host's own writer, and stop
+// with the host (R24 of dispatch://INFRA-3589): once its signal aborts, nothing more is said and
+// no attempt is sent again.
+test("a ready retried on a 5xx says its failures on the host's writer, and once the host's signal aborts it says nothing and sends no retry", async () => {
+  const busy = new LegionDaemonApiError(
+    "POST",
+    "/legion/v1/claims/ready",
+    503,
+    undefined,
+    "x",
+    true,
+    0
+  );
+  const consoleLines: unknown[][] = [];
+  const consoleError = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+    consoleLines.push(args);
+  });
+  try {
+    // The stop begins while the first attempt is on the wire.
+    const stoppedDuring = new AbortController();
+    const during: string[] = [];
+    let duringCalls = 0;
+    const refused = await callReadyWithRetry(
+      "claims/ready",
+      async () => {
+        duringCalls += 1;
+        stoppedDuring.abort();
+        throw busy;
+      },
+      { log: (line) => during.push(line), signal: stoppedDuring.signal }
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(refused).toBeInstanceOf(LegionDaemonApiError);
+    expect(duringCalls).toBe(1);
+    expect(during).toEqual([]);
+
+    // The stop begins while the boot waits to try again, just after the line that says so.
+    const stoppedWaiting = new AbortController();
+    const waiting: string[] = [];
+    let waitingCalls = 0;
+    const ended = await callReadyWithRetry(
+      "claims/ready",
+      async () => {
+        waitingCalls += 1;
+        throw busy;
+      },
+      {
+        log: (line) => {
+          waiting.push(line);
+          queueMicrotask(() => stoppedWaiting.abort());
+        },
+        signal: stoppedWaiting.signal,
+      }
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(ended).toBe(busy);
+    expect(waitingCalls).toBe(1);
+    expect(waiting).toEqual([
+      "claims/ready failed (attempt 1/3), retrying in 1 s: POST /legion/v1/claims/ready failed with 503: x",
+    ]);
+    expect(consoleLines).toEqual([]);
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
 test("activity posts the claim wire's report and accepts only the empty 204", async () => {
   const { fetch, requests } = daemon(() => new Response(null, { status: 204 }));
   const client = createLegionDaemonClient("http://daemon.test", {
@@ -199,6 +270,48 @@ test("activity posts the claim wire's report and accepts only the empty 204", as
     fetch: daemon(() => Response.json({})).fetch,
   });
   await expect(talkative.activity(report)).rejects.toBeInstanceOf(LegionDaemonContractError);
+});
+
+test("owed posts the claim's question and reads the daemon's answer through its contract", async () => {
+  const owed = daemonFixture("owed.json");
+  const { fetch, requests } = daemon(() => Response.json(owed));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-tester",
+    sessionId: "ses_tester_208",
+    secret: CLAIM_SECRET,
+  };
+
+  // The answer names the architect that owns the claim, which the architect notice goes to.
+  await expect(client.owed(question)).resolves.toEqual({
+    owes: true,
+    work: "the testing phase of LEGION-208",
+    architect: "legion-legion-legion-208-architect",
+  });
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/owed", body: question },
+  ]);
+
+  // An answer that owes work and names none, or names work and owes none, is not one the reminder
+  // can render: it is refused, and the reminder reads it as no answer.
+  for (const body of [
+    { owes: true, work: "" },
+    { owes: false, work: "the testing phase of LEGION-208" },
+    without(owed, "work"),
+  ]) {
+    const refused = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(body)).fetch,
+    });
+    await expect(refused.owed(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  }
+
+  // The request is the claim wire's own: a blank field is refused before it leaves the pane.
+  await expect(client.owed({ ...question, secret: "" })).rejects.toThrow();
+  expect(requests).toHaveLength(1);
 });
 
 test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
@@ -355,29 +468,6 @@ test("a state from a daemon a release ahead parses without its unknown top-level
   ).resolves.toEqual({ record });
 });
 
-test("a state read hands fetch its caller's signal, and an abort ends a read the daemon never answers", async () => {
-  const handed: (AbortSignal | null | undefined)[] = [];
-  const hung = (async (_input, init) => {
-    handed.push(init?.signal);
-    const { promise, reject } = Promise.withResolvers<Response>();
-    init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
-    return promise;
-  }) as typeof fetch;
-  const controller = new AbortController();
-  const late = new Error("the reader stopped waiting");
-
-  const read = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: hung,
-  }).state({
-    signal: controller.signal,
-  });
-  controller.abort(late);
-
-  await expect(read).rejects.toBe(late);
-  expect(handed).toEqual([controller.signal]);
-});
-
 test("posts every Stage 3 workflow request through its matching route", async () => {
   type WorkflowClient = {
     readonly grant: (body: object) => Promise<unknown>;
@@ -440,10 +530,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "handoff-complete.json",
     ],
+    // The controller's status write names the Dispatch last_seq of the reading it was decided
+    // on (entry 20261129202346 (status-writes-name-their-reading)).
     [
       "issueStatus",
       "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo" },
+      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
       "issue-status.json",
     ],
     [
@@ -653,6 +745,70 @@ test("a workflow refusal surfaces its stable code and message", async () => {
   });
 });
 
+// The defect routes: report_defect's and withdraw_defect's requests go on their own routes as the
+// contract shapes them, and each answer is read as the daemon wrote it. No plugin code reads the
+// answer, which the tool hands to its agent whole, so a state word a later daemon adds is read
+// rather than refused, and a body that leaves out a key it always writes is read too.
+test("reportDefect and withdrawDefect post the contract's requests to the defect routes and read the daemon's answers", async () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+    head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
+    check: "c-after",
+  };
+  const withdrawal = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    defect: "41",
+    reason: "The row the report names is the fixture's own, not the widget's.",
+  };
+  for (const [operation, route, body, answer] of [
+    [
+      "reportDefect",
+      "/legion/v1/defects/report",
+      report,
+      { defect: "41", state: "recorded", nextChange: 4 },
+    ],
+    ["reportDefect", "/legion/v1/defects/report", report, { defect: "41", state: "same" }],
+    ["reportDefect", "/legion/v1/defects/report", report, { defect: "41", state: "a_later_word" }],
+    [
+      "withdrawDefect",
+      "/legion/v1/defects/withdraw",
+      withdrawal,
+      { defect: "41", state: "withdrawn" },
+    ],
+  ] as const) {
+    const { fetch, requests } = daemon(() => Response.json(answer));
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    }) as unknown as Record<string, ((body: object) => Promise<unknown>) | undefined>;
+    const call = client[operation];
+    expect(call, `${operation} is available`).toBeDefined();
+    await expect(call?.(body)).resolves.toEqual(answer);
+    expect(requests).toEqual([{ method: "POST", url: `http://daemon.test${route}`, body }]);
+  }
+
+  // A request the contract refuses never leaves the pane: a report with no head, and a
+  // withdrawal with no reason. The client parses a request before it posts it, and that parse
+  // throws, so each call runs inside an async function that turns the throw into its rejection.
+  const unsent = daemon(() => Response.json({}));
+  const guarded = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: unsent.fetch,
+  }) as unknown as Record<string, ((body: object) => Promise<unknown>) | undefined>;
+  for (const [operation, body] of [
+    ["reportDefect", without(report, "head")],
+    ["withdrawDefect", without(withdrawal, "reason")],
+  ] as const) {
+    await expect((async () => guarded[operation]?.(body))(), operation).rejects.toBeInstanceOf(
+      z.ZodError
+    );
+  }
+  expect(unsent.requests).toEqual([]);
+});
+
 // A refused plan is answered 409 PLAN_REFUSED with every reason in its sentence, beside `reasons`
 // by task, which the refusal's schema strips: the agent reads each cause in the error.
 test("a refused plan surfaces its code and every reason in its sentence", async () => {
@@ -759,6 +915,21 @@ test("a give-up selection of both forms or neither, and a discard with no reason
   expect(() => client.intakeReplay(both as never)).toThrow();
   expect(() => client.intakeReplay({ grantId: "grant-208" } as never)).toThrow();
   expect(() => client.intakeDiscard({ grantId: "grant-208", giveUp: 41, reason: "" })).toThrow();
+  expect(requests).toEqual([]);
+});
+
+// A status write that names no expectedSequence, or one below 1, is refused before it leaves the
+// pane, as every request the schema does not describe is; the daemon would refuse it
+// (`400 MISSING_FIELD`).
+test("a status write with no expectedSequence, or one below 1, is refused before any request", () => {
+  const { fetch, requests } = daemon(() => Response.json(daemonFixture("issue-status.json")));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const write = { grantId: "grant-208", issue: "LEGION-208", status: "todo" } as const;
+  expect(() => client.issueStatus(write as never)).toThrow();
+  expect(() => client.issueStatus({ ...write, expectedSequence: 0 })).toThrow();
   expect(requests).toEqual([]);
 });
 
@@ -1068,6 +1239,185 @@ test("a 502 refusal keeps its stable code through a key no schema names, and is 
   expect(waits).toEqual([]);
 });
 
+/** A daemon behind a proxy whose first answer is the proxy's own page with `status`, which
+ *  carries no code, and every later one the daemon's coded refusal. */
+function behindAProxy(status: number): { client: LegionDaemonClient; attempts: () => number } {
+  let attempts = 0;
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_input, _init) => {
+      attempts += 1;
+      return attempts === 1
+        ? new Response(`<html>${status}</html>`, {
+            status,
+            headers: { "Content-Type": "text/html" },
+          })
+        : Response.json(
+            { code: "GATE_UNAPPROVED", error: "the gate is not approved" },
+            { status: 409 }
+          );
+    }) as typeof fetch,
+  });
+  return { client, attempts: () => attempts };
+}
+
+// An outage whose body is not the daemon's refusal shape (`@legion/contracts/http-status`), a
+// proxy's page, is no answer of the daemon's, so the restart retry waits it out. The daemon writes
+// no 429, so a proxy turned the request away before it forwarded anything: that attempt reached
+// nothing. After a 5xx or a 408 it may have (a proxy whose own timeout runs out after it forwarded
+// the request answers 408), so the daemon's refusal that follows says the earlier attempt may have
+// been applied.
+test.each([
+  [408, "dropped"],
+  [429, "refused"],
+  [500, "dropped"],
+  [502, "dropped"],
+  [503, "dropped"],
+  [504, "dropped"],
+] as const)(
+  "a proxy's page answering %i is an outage the restart retry waits out, %s",
+  async (status, reading) => {
+    const { client, attempts } = behindAProxy(status);
+    const first = await client.state().catch((error: unknown) => error);
+    expect(first).toMatchObject({ status, code: undefined, refusalShape: false });
+    expect(daemonUnreachable(first)).toBe(reading);
+
+    const proxied = behindAProxy(status);
+    let clock = 0;
+    const refused = (await retryWhileDaemonRestarts(
+      "handoff_complete",
+      () => proxied.client.state(),
+      {
+        now: () => clock,
+        sleep: async (ms: number) => {
+          clock += ms;
+        },
+      }
+    ).catch((error: unknown) => error)) as LegionDaemonApiError;
+    expect(attempts()).toBe(1);
+    expect(proxied.attempts()).toBe(2);
+    expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
+    expect(refused.message.includes("may have been applied")).toBe(reading === "dropped");
+  }
+);
+
+// The daemon's refusal shape is its own answer, whatever its status and with no code: a claim
+// route answers a failure of its own with a sentence alone (`refuse` in the daemon's
+// `internal/api/credentials.go`, as `claims.go` does for release records it keeps none of).
+// Asking again would hold the agent for the restart budget and then call a daemon that answered
+// unreachable, so the retry hands the refusal back at once.
+test.each([408, 429, 500, 502, 503, 504])(
+  "the daemon's own refusal answering %i with no code is its answer, handed back at once",
+  async (status) => {
+    const sentence = "the daemon keeps no release records";
+    let attempts = 0;
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: (async (_input, _init) => {
+        attempts += 1;
+        return Response.json({ error: sentence }, { status });
+      }) as typeof fetch,
+    });
+    const first = await client.state().catch((error: unknown) => error);
+    expect(first).toBeInstanceOf(LegionDaemonApiError);
+    expect(first).toMatchObject({ status, code: undefined, detail: sentence, refusalShape: true });
+    expect(daemonUnreachable(first)).toBeUndefined();
+
+    attempts = 0;
+    let clock = 0;
+    const waits: number[] = [];
+    const told: string[] = [];
+    const refused = await retryWhileDaemonRestarts("handoff_complete", () => client.state(), {
+      now: () => clock,
+      sleep: async (ms: number) => {
+        waits.push(ms);
+        clock += ms;
+      },
+      onRetrying: (message) => told.push(message),
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(LegionDaemonApiError);
+    expect(refused).toMatchObject({ status, code: undefined, detail: sentence });
+    expect((refused as Error).message).not.toContain("unreachable");
+    expect(attempts).toBe(1);
+    expect(waits).toEqual([]);
+    expect(told).toEqual([]);
+  }
+);
+
+test("a coded refusal of an outage's status and a 4xx with no code are the daemon's answer, and a page whose status is no outage is not retried", () => {
+  for (const [status, code, refusalShape] of [
+    [500, "STORE_FAILED", true],
+    [503, "PAUSE_UNAVAILABLE", true],
+    [429, "SOME_CODE", true],
+    [404, undefined, true],
+    [409, undefined, true],
+    [404, undefined, false],
+  ] as const) {
+    const refusal = new LegionDaemonApiError(
+      "POST",
+      "/legion/v1/x",
+      status,
+      code,
+      "refused",
+      refusalShape,
+      0
+    );
+    expect([status, refusalShape, daemonUnreachable(refusal)]).toEqual([
+      status,
+      refusalShape,
+      undefined,
+    ]);
+  }
+});
+
+/** The daemon's golden ready request, which these rows send. */
+const readyInput: ReadyInput = LegionReadyRequest.parse(daemonFixture("ready.json"));
+
+// A proxy's 429 or 503 can say how long to wait (`Retry-After`). The ready's retry waits that long
+// between its three attempts, never less than its own 1 s and never more than 30 s: a proxy that
+// asks for longer is asked again at 30 s, so the ready never waits past the daemon's registration
+// deadline (360 s by default) on a proxy's word.
+test.each([
+  ["5", [5_000, 5_000]],
+  ["120", [30_000, 30_000]],
+  ["0", [1_000, 1_000]],
+  [undefined, [1_000, 1_000]],
+] as const)(
+  "a ready answered 429 with Retry-After %p waits %p between its attempts",
+  async (asked, waited) => {
+    let attempts = 0;
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: (async (_input, _init) => {
+        attempts += 1;
+        if (attempts === 3) return new Response(null, { status: 204 });
+        return new Response("<html>429 Too Many Requests</html>", {
+          status: 429,
+          headers: asked === undefined ? {} : { "Retry-After": asked },
+        });
+      }) as typeof fetch,
+    });
+    const first = await client.ready(readyInput).catch((error: unknown) => error);
+    expect(first).toMatchObject({
+      status: 429,
+      retryAfterMs: asked === undefined ? 0 : Number(asked) * 1_000,
+    });
+
+    attempts = 0;
+    const waits: number[] = [];
+    await callReadyWithRetry(
+      "claims/ready",
+      () => client.ready(readyInput),
+      { log: () => undefined },
+      async (ms) => {
+        waits.push(ms);
+      }
+    );
+    expect(attempts).toBe(3);
+    expect(waits).toEqual([...waited]);
+  }
+);
+
 /** A daemon that answers `body` with `contract` in its `Legion-Daemon-Contract` header, and
  * states no contract where `contract` is undefined. */
 function stating(body: unknown, contract: number | undefined, status = 200): typeof fetch {
@@ -1120,6 +1470,12 @@ test("an answer whose field carries a type the contract does not describe is ref
   const refused = await client.state().catch((error: unknown) => error);
   expect(refused).toBeInstanceOf(LegionDaemonContractError);
   expect((refused as Error).message).toContain("issues.LEGION-208.phase");
+  // The phrase the refusal opens with, spelled here rather than taken from the client: a reader
+  // of a log learns from it that the daemon's answer, and not the request, is what this build
+  // cannot read.
+  expect((refused as Error).message).toContain(
+    "answered 200 with a body the daemon API contract does not describe"
+  );
 });
 
 /** The refusal a build at `CONTRACT` raises for a state body it cannot read, from a daemon
@@ -1193,8 +1549,9 @@ test("a non-success answer that is not the daemon's refusal names both contracts
     .state()
     .catch((error: unknown) => error);
   expect(behind).toBeInstanceOf(LegionDaemonApiError);
-  expect(behind).toMatchObject({ status: 503, code: undefined });
-  // Still a dropped attempt to the restart retry: the class, status and missing code are kept.
+  expect(behind).toMatchObject({ status: 503, code: undefined, refusalShape: false });
+  // Still a dropped attempt to the restart retry: the class, the status and a body that is not
+  // the daemon's refusal shape are kept.
   expect(daemonUnreachable(behind)).toBe("dropped");
   const detail = (behind as LegionDaemonApiError).detail;
   expect(detail).toContain(`This build speaks daemon API contract ${CONTRACT}.`);

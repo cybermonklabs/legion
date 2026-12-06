@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -53,7 +54,6 @@ type JobIntake struct {
 	pending map[runKey]*pendingRun
 }
 
-// runKey names one run of one repository.
 type runKey struct {
 	repo  string
 	runID int64
@@ -99,7 +99,7 @@ func (realJobClock) At(at time.Time, f func()) jobTimer { return time.AfterFunc(
 // newJobIntake builds a JobIntake on natsClient, a connected client StartIntakes opens for it alone,
 // scheduling its reads by clock, checking each job event against settings, and holding its
 // durable and taking it over under a hold and a lease it takes on leases, timed by tuning.
-func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases intakeLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache) *JobIntake {
+func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache) *JobIntake {
 	j := &JobIntake{
 		pool: pool, github: github, clock: clock, settings: settings,
 		ctx: context.Background(), pending: map[runKey]*pendingRun{},
@@ -115,14 +115,8 @@ func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool
 // holds no GitHub call).
 func jobKey(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "job", nil, true }
 
-// Run delivers job events from the durable job consumer while this process holds the durable's
-// hold, and stands by for the hold while another process holds it, until ctx is cancelled
-// (heldDurable). A standby tries every durableBindInterval for the life of the process, so one
-// that outlives the holder takes the durable over seconds after the holder releases its hold or
-// its hold lapses. When ctx ends it stops delivering, under the stop deadline armed then
-// (stopContext), and releases the hold, then stops every burst's timer.
 func (j *JobIntake) Run(ctx context.Context) {
-	j.ctx = ctx
+	j.ctx = githubrate.WithCaller(ctx, intakeCaller)
 	defer j.stopPending()
 	j.run(ctx)
 }
@@ -277,7 +271,6 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 	}
 }
 
-// stopPending stops every burst's timer once Run ends.
 func (j *JobIntake) stopPending() {
 	j.mu.Lock()
 	defer j.mu.Unlock()

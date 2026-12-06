@@ -1,0 +1,178 @@
+package api
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+)
+
+// The real-caller rule (realCallerSQL): GET /api/v1/search-records?real_callers=true keeps the
+// searches of the answerer, of people and of agent sessions, and leaves out every other caller's,
+// and each record's real_caller reads the same predicate.
+
+// The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
+// over one window of 24 hours of searches, each a full search and a keyword-only one: the
+// answerer's; a person's at the browser; a personal token's and the shared token's with
+// Bun/1.3.0, the client Bun's own fetch sends, which agents on an earlier release of the dispatch
+// command send; a personal token's with the dispatch command's client (dispatchCommandUserAgent
+// in packages/envoy-client/src/dispatch-cli.ts) and the shared token's with the client the command
+// sends from its source; the shared token's with each plugin's own client (pi-envoy, claude-envoy
+// and codex-envoy); and the shared token's with dispatch-client/1.4.0 (DISPATCH_CLIENT_USER_AGENT
+// in packages/envoy-client/src/dispatch-http.ts), the search quality probe's
+// dispatch-search-quality/1 and the Go and Python defaults. The day read with the filter lists the
+// answerer's, the person's and the seven agent clients' searches and no other, each real_caller
+// true and each with the status, the fallback reason, the time less the query embedding and that
+// embedding's time its record holds; read without it, the day lists every search, the last four
+// clients' real_caller false.
+//
+// The answerer's full search is a question's (goingSearch), asked by alice with Go's client, and
+// its keyword-only search is runSearch's under the origin of an answer run whose question names no
+// caller and was sent with Python's client: either is kept by its source alone.
+func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T) {
+	t.Parallel()
+	const question = "when is the lighthouse lit?"
+	answerer := &scriptedAnswerer{searches: map[string][]string{question: {"lighthouse keeper"}}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, answerer: answerer})
+	createInteractionIssue(t, handler, "CALLERS", "Lighthouse keeper roster", "The keeper lights the lamp at dusk.")
+	awaitBackgroundWrites(t, served)
+	personal := personalTokenHolding(t, database)
+	from := time.Now().UTC().Truncate(time.Second)
+
+	person := func(target string) *http.Request { return searchAs(target, "alice", "") }
+	bearer := func(token string) func(string) *http.Request {
+		return func(target string) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			request.Header.Set("Authorization", "Bearer "+token)
+			return request
+		}
+	}
+	personalToken, sharedToken := bearer(personal), bearer("agent-token")
+	type expected struct {
+		kind, client string
+		keywordsOnly bool
+		kept         bool
+	}
+	want := map[string]expected{}
+	for _, caller := range []struct {
+		kind, client string
+		send         func(string) *http.Request
+		kept         bool
+	}{
+		{accesslog.KindUser, "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", person, true},
+		{accesslog.KindToken, "Bun/1.3.0", personalToken, true},
+		{accesslog.KindSharedToken, "Bun/1.3.0", sharedToken, true},
+		{accesslog.KindToken, "dispatch/1.4.0 (example-plugin)", personalToken, true},
+		{accesslog.KindSharedToken, "dispatch/0.0.0-dev (source)", sharedToken, true},
+		{accesslog.KindSharedToken, "pi-envoy/1.4.0", sharedToken, true},
+		{accesslog.KindSharedToken, "claude-envoy/1.4.0", sharedToken, true},
+		{accesslog.KindSharedToken, "codex-envoy/1.4.0", sharedToken, true},
+		{accesslog.KindSharedToken, "dispatch-client/1.4.0", sharedToken, false},
+		{accesslog.KindSharedToken, "dispatch-search-quality/1", sharedToken, false},
+		{accesslog.KindSharedToken, "Go-http-client/1.1", sharedToken, false},
+		{accesslog.KindSharedToken, "Python-urllib/3.12", sharedToken, false},
+	} {
+		for _, keywordsOnly := range []bool{false, true} {
+			target := "/api/v1/search?" + url.Values{"q": {"lighthouse keeper"}}.Encode()
+			if keywordsOnly {
+				target += "&keywords_only=true"
+			}
+			request := caller.send(target)
+			request.Header.Set("User-Agent", caller.client)
+			id := searchIDOf(t, caller.kind+" "+caller.client+" at "+target, serveSearch(handler, request))
+			want[id] = expected{caller.kind, caller.client, keywordsOnly, caller.kept}
+		}
+	}
+	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
+	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
+	asking.Header.Set("User-Agent", "Python-urllib/3.12")
+	if _, err := served.runSearch(context.Background(), searchorigin.ForAnswerRun(asking), searchParameters{
+		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
+	}); err != nil {
+		t.Fatalf("the answerer's keyword-only search: %v", err)
+	}
+	served.detached.wait()
+	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
+	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
+	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
+	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
+
+	// The 24 hours from the moment the test began, the widest window the route reads, so no search
+	// of the test falls outside it, whatever UTC day it runs across.
+	to := from.Add(searchRecordsWindowMax)
+	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
+		t.Helper()
+		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
+		if realCallers {
+			query.Set("real_callers", "true")
+		}
+		answer := readSearchRecords(t, handler, "/api/v1/search-records?"+query.Encode(), "bob")
+		items := map[string]searchRecordAnswer{}
+		for _, item := range answer.Items {
+			items[item.ID] = item
+		}
+		if answer.Total == nil || *answer.Total != len(items) {
+			t.Errorf("real_callers=%t answered %d records and total %v, want the total to count them", realCallers, len(items), answer.Total)
+		}
+		return items
+	}
+
+	t.Run("real_callers=true", func(t *testing.T) {
+		items := read(t, true)
+		var kept []string
+		for id, expectation := range want {
+			if expectation.kept {
+				kept = append(kept, id)
+			}
+		}
+		if got := slices.Sorted(maps.Keys(items)); !slices.Equal(got, slices.Sorted(slices.Values(kept))) {
+			t.Fatalf("the day with real_callers=true lists %d records, want the %d searches of the answerer, the person and the seven agent clients", len(got), len(kept))
+		}
+		for id, item := range items {
+			expectation := want[id]
+			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
+			lessEmbed := stored.TotalUS
+			if stored.EmbedUS != nil {
+				lessEmbed -= *stored.EmbedUS
+			}
+			switch {
+			case item.CallerKind != expectation.kind || item.Client != expectation.client || item.KeywordsOnly != expectation.keywordsOnly:
+				t.Errorf("%s is listed as %s %q, keywords_only %t; want %s %q, %t", id, item.CallerKind, item.Client, item.KeywordsOnly,
+					expectation.kind, expectation.client, expectation.keywordsOnly)
+			case !item.RealCaller:
+				t.Errorf("%s (%s %q) is kept by real_callers=true and names real_caller false", id, item.CallerKind, item.Client)
+			case item.Status != stored.Status || !sameLegionValue(item.FallbackReason, stored.FallbackReason) ||
+				!sameLegionValue(item.EmbedUS, stored.EmbedUS) || item.LessEmbedUS != lessEmbed || item.TotalUS != stored.TotalUS:
+				t.Errorf("%s (%s %q) is listed with status %s, fallback %v, embed_us %v, less_embed_us %d of total_us %d; its record holds %s, %v, %v, %d of %d",
+					id, item.CallerKind, item.Client, item.Status, deref(item.FallbackReason), item.EmbedUS, item.LessEmbedUS, item.TotalUS,
+					stored.Status, deref(stored.FallbackReason), stored.EmbedUS, lessEmbed, stored.TotalUS)
+			case !expectation.keywordsOnly && (item.EmbedUS == nil || item.FallbackReason != nil):
+				t.Errorf("%s (%s %q), a full search on a server with an embedder, names embed_us %v and fallback %v, want the embedding's time and none",
+					id, item.CallerKind, item.Client, item.EmbedUS, deref(item.FallbackReason))
+			case expectation.keywordsOnly && item.EmbedUS != nil:
+				t.Errorf("%s (%s %q), a keyword-only search, names embed_us %d, want none", id, item.CallerKind, item.Client, *item.EmbedUS)
+			}
+		}
+	})
+
+	t.Run("every caller", func(t *testing.T) {
+		items := read(t, false)
+		if len(items) != len(want) {
+			t.Fatalf("the day lists %d records, want every one of the test's %d searches", len(items), len(want))
+		}
+		for id, expectation := range want {
+			if item, listed := items[id]; !listed || item.RealCaller != expectation.kept {
+				t.Errorf("%s (%s %q, keywords_only %t) is listed %t with real_caller %t, want listed with real_caller %t",
+					id, expectation.kind, expectation.client, expectation.keywordsOnly, listed, item.RealCaller, expectation.kept)
+			}
+		}
+	})
+}

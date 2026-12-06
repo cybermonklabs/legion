@@ -13,6 +13,7 @@ const targetOfServer = "https://dispatch.test"
 // TargetOf is the one place that is decided, so a write stores no edge to a party (refTargets)
 // and a read addresses none (api.parseReferencesQuery).
 func TestTargetOfStoresRecordsAndNeitherURLsNorParties(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		reference string
 		kind      string
@@ -39,7 +40,7 @@ func TestTargetOfStoresRecordsAndNeitherURLsNorParties(t *testing.T) {
 		{reference: "dispatch://CORE/component/dispatch-server", kind: "component", id: "CORE/dispatch-server"},
 	} {
 		t.Run(test.reference, func(t *testing.T) {
-			found := text.Extract(test.reference, targetOfServer)
+			found := text.Extract(test.reference, text.NewOrigins(targetOfServer))
 			if len(found) != 1 {
 				t.Fatalf("%s is %d references, want one", test.reference, len(found))
 			}

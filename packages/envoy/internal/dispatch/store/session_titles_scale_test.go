@@ -101,7 +101,8 @@ func TestSessionTitlesBootScale(t *testing.T) {
 	}
 	admin, err := url.Parse(server)
 	if err != nil {
-		t.Fatalf("parse %s: %v", sessionTitlesScaleURLEnv, err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse", sessionTitlesScaleURLEnv)
 	}
 	admin.Path = "/postgres"
 	for _, field := range strings.Fields(cmp.Or(os.Getenv(sessionTitlesScaleSessionsEnv), sessionTitlesScaleSessionsDefault)) {
@@ -133,7 +134,7 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	// 1. Every shipped migration but the four, in version order, as the runner applies them.
 	started := time.Now()
 	migrations := shippedMigrations(t)
-	if err := database.prepareVersionTable(ctx, migrations); err != nil {
+	if _, err := database.prepareVersionTable(ctx, migrations); err != nil {
 		t.Fatalf("prepare the version table: %v", err)
 	}
 	left := 0

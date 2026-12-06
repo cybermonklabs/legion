@@ -46,13 +46,15 @@ const (
 // takes both. Every answer carries `X-Content-Type-Options: nosniff` the same way, compressed or
 // not: these answers are JSON holding text people wrote, and a browser that reads one of them as
 // something other than the type it was given runs that text as a page of Dispatch's own origin.
-// The routes that serve an upload's own bytes set the same header for the same reason
-// (serveFileVersion, artifact_files.go).
+// It is set here for every row of the table, the rows that serve an upload's own bytes included
+// (serveFileVersion, artifact_files.go), so no handler of a row sets it again. The dispatch
+// command sets it around its whole root handler too (refuseContentSniffing), which is what
+// carries it to the answers written outside this table.
 func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if !AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding) {
 			// A caller that sends no Accept-Encoding, or none that names gzip, is written the
 			// bytes it was written before this existed, through a writer that adds one thing:
 			// the media type its handler may not have named. Without it the type would be
@@ -71,10 +73,11 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// acceptsGzip reads an Accept-Encoding header and reports whether the caller takes gzip: `gzip`
-// named with any weight above zero, or `*` with one where gzip is not named. `gzip;q=0` is a
-// refusal and outranks a `*` beside it (RFC 9110 §12.5.3).
-func acceptsGzip(header string) bool {
+// AcceptsEncoding reads an Accept-Encoding header and reports whether the caller takes coding:
+// coding named with any weight above zero, or `*` with one where coding is not named.
+// `coding;q=0` is a refusal and outranks a `*` beside it (RFC 9110 §12.5.3). This layer asks it
+// for gzip, and the static handler for br and gzip (routes.serveAsset).
+func AcceptsEncoding(header, coding string) bool {
 	if header == "" {
 		return false
 	}
@@ -85,7 +88,7 @@ func acceptsGzip(header string) bool {
 		name, parameters, _ := strings.Cut(field, ";")
 		name = strings.TrimSpace(name)
 		switch {
-		case strings.EqualFold(name, compressedEncoding):
+		case strings.EqualFold(name, coding):
 			return !refusedWeight(parameters)
 		case name == "*":
 			wildcard = !refusedWeight(parameters)

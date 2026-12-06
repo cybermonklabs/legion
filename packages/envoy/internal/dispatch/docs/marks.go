@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,6 +57,11 @@ var (
 	ErrAnchorMissing = errors.New("anchor mark is not in the document")
 	// ErrAnchorOrphaned reports a suggestion mark that no longer exists.
 	ErrAnchorOrphaned = errors.New("anchor mark no longer exists")
+	// ErrRetiredDocumentKeepsText answers RejectDeletedCommentSuggestion for a suggestion in a
+	// retired document (RetireDocument): a retired document takes no new text, so the suggestion
+	// can never apply there, and its mark, an insert's words with it, stays in the frozen text.
+	// The reject writes nothing.
+	ErrRetiredDocumentKeepsText = errors.New("a retired document keeps the suggestion in its text")
 )
 
 type skippedAnchorRefreshKey struct{}
@@ -237,6 +242,20 @@ func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
 	return timer.C, timer.Stop
 }
 
+// markTimerOn is the timer VerifyMark arms for a browser's update on a service whose Deps.Clock is
+// c (Service.markTimer): wallMarkTimer where c is nil, as in production, and where a test hands a
+// clock, a timer of d on c, and the function that stops it, so the test fires the wait by moving
+// c past d.
+func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bool) {
+	if c == nil {
+		return wallMarkTimer
+	}
+	return func(d time.Duration) (<-chan time.Time, func() bool) {
+		timer := c.NewTimer(d)
+		return timer.C(), timer.Stop
+	}
+}
+
 // anchorTree is the document a mark is verified against: the stored document for a comment's
 // anchor on a closed issue (VerifyMark says why), the live one every other read sees (docTree).
 func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool) (*pmdoc.Node, error) {
@@ -305,7 +324,20 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 // which this reject takes out again (rejectedInsert); a replace's and a delete's wrap document
 // text, which an accept would replace and a reject leaves. So only an insert's anchor quote, the
 // text its mark wrapped, is a copy of the comment's own text.
+//
+// A retired document (RetireDocument), read under its owner's lock as ProjectMark reads it
+// (retiredUnderOwnerLock), takes no new text, so its suggestion can never apply and stays in the
+// frozen text: the reject writes nothing and answers ErrRetiredDocumentKeepsText. A transaction
+// that holds its write to the document already read the document standing under that lock
+// (joinLiveWrite), so it reads nothing again.
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
+	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if retired {
+		return "", ErrRetiredDocumentKeepsText
+	}
 	return s.applySuggestion(context.WithValue(commentMarkOperation(ctx), skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
 }
 
@@ -387,7 +419,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		var replacement *pmdoc.Node
 		if code {
 			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget); err != nil {
+		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
@@ -504,8 +536,16 @@ func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
 
 // ProjectMark writes a comment or suggestion record for Proof's margin projection. Under
 // WithCommentMarks - a comment's own record, or its thread root's that a reply adds itself to -
-// it is written on a closed issue's document too.
+// it is written on a closed issue's document too. A document that is retired (RetireDocument),
+// read under its owner's lock (retiredUnderOwnerLock), is written nothing: a thread's resolve,
+// reopen, edit and reply change the thread's own rows, and the retired document, which takes no new
+// text, keeps the record it holds. A transaction that holds its write to the document already read
+// the document standing under that lock (joinLiveWrite), which no retirement passes before the
+// transaction ends, so it reads nothing again.
 func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error {
+	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
+		return err
+	}
 	plain, err := toPlain(record)
 	if err != nil {
 		return err
@@ -644,7 +684,7 @@ func (s *Service) recordedMarkRefs(ctx context.Context, artifactID string) (map[
 func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 	recordedRefs, err := s.recordedMarkRefs(context.Background(), room)
 	if err != nil {
-		slog.Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
+		s.log().Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
 		return
 	}
 	now := s.now()
@@ -709,7 +749,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		return
 	}
 	if err := s.unmarkExpired(room, expired); err != nil {
-		slog.Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
+		s.log().Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
 	}
 }
 

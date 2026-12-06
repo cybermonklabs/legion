@@ -2233,11 +2233,11 @@
       "state": "quiet: its PASS waits on live: RBAC's read of the broker's pod fence (fence_settle)"
     },
     {
-      "step": "step-code-iam.sh",
+      "step": "step-clusters.sh",
       "state": "reported"
     },
     {
-      "step": "step-clusters.sh",
+      "step": "step-code-iam.sh",
       "state": "reported"
     },
     {

@@ -10,7 +10,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/airlock-k7-inputs.XXXXXX")"
 approve_stand=""
 # One EXIT trap for the whole test: it stops the approval page's stand-in, where one was started,
 # by its PID and waits for it, then removes the work directory.
-trap '[[ -z "$approve_stand" ]] || { kill "$approve_stand" 2>/dev/null; wait "$approve_stand" 2>/dev/null || true; }; rm -rf "$work"' EXIT
+trap '[[ -z "$approve_stand" ]] || { kill "$approve_stand" 2>/dev/null || true; wait "$approve_stand" 2>/dev/null || true; }; rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 cat >"$work/bin/mktemp" <<'EOF'
 #!/usr/bin/env bash
@@ -480,7 +480,7 @@ approve_stand=$!
 for _ in $(seq 1 50); do [[ -s "$approve_dir/port" ]] && break; sleep 0.1; done
 definition="$(sed -n '/^approve_record() {/,/^}/p' "$script_dir/airlock-check.sh")"
 [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no approve_record()\n'; exit 1; }
-approve_once() { # <the helper's definition> <work dir>
+approve_once() {
   eval "$1"
   WORK_DIR="$2" AGENT_SECRETS_URL="http://127.0.0.1:$(cat "$approve_dir/port")" approve_record "$(printf 'ab%.0s' $(seq 1 32))"
   cat "$2/approve/decisions"
@@ -566,6 +566,40 @@ label="a TERM to k6's login steps ends them with 143 and still removes their dir
 output="status $status; left: $(ls -A "$login_dir/tmp")"
 check test "$output" = "status 143; left: "
 
+# --- This file's own EXIT trap, read out of it and run in a shell of its own under set -euo
+# pipefail, as this test runs: with a stand-in process to stop, still running or already exited,
+# the shell must end with the status its last command left - 0 after a pass, 1 after a failure -
+# must have stopped the stand-in, and must remove its work directory either way. A trap whose wait
+# on the killed stand-in ends the shell under set -e answers 143 and leaves the directory, which is
+# how CI read a test that passed as a failure; one whose kill of a stand-in that already exited
+# ends it answers 1; and one that stops nothing leaves the stand-in running after the shell ends.
+trap_line="$(grep -m1 '^trap .*approve_stand.* EXIT$' "${BASH_SOURCE[0]}")"
+[[ -n "$trap_line" ]] || { printf 'FAIL: this file has no EXIT trap that stops approve_stand\n'; exit 1; }
+for stand in running exited; do
+  for want in 0 1; do
+    trap_work="$(mktemp -d "$work/trap.XXXXXX")/work"
+    mkdir -p "$trap_work"
+    status=0
+    # The child writes its stand-in's PID beside the work directory, which the trap does not
+    # remove, so the test can ask after the child has exited whether that process still runs.
+    # shellcheck disable=SC2016 # the script is the child shell's, expanded there
+    bash -c 'set -euo pipefail; work="$1"; sleep 60 & approve_stand=$!; printf "%s\n" "$approve_stand" >"$1.pid"; if [[ "$4" == exited ]]; then kill "$approve_stand"; wait "$approve_stand" || true; fi; eval "$2"; exit "$3"' \
+      _ "$trap_work" "$trap_line" "$want" "$stand" >/dev/null 2>&1 || status=$?
+    stand_pid="$(cat "$trap_work.pid" 2>/dev/null || true)"
+    stopped=unknown
+    if [[ -n "$stand_pid" ]]; then
+      stopped=stopped
+      if kill -0 "$stand_pid" 2>/dev/null; then
+        stopped=running
+        kill "$stand_pid" 2>/dev/null || true
+      fi
+    fi
+    label="this file's EXIT trap, with a stand-in that is $stand, ends the shell with its own status $want, stops the stand-in and removes the work directory"
+    output="status $status; left: $([[ -e "$trap_work" ]] && echo "$trap_work" || echo nothing); stand-in: $stopped"
+    check test "$output" = "status $want; left: nothing; stand-in: stopped"
+  done
+done
+
 # --- k47's readers, read out of airlock-check.sh and run on fixtures of the shapes the stack writes:
 # the kind of dev-airlock.sh's profiles file, broker log lines, the Admin API stand's records, the
 # token exchange stand's records and lists, and the field reader every judgement of k47 goes
@@ -599,8 +633,6 @@ output="$(k47_kind <(printf '{"kinds": [], "profiles": []}'))"
 label="control: a file with no anthropic kind reads as nothing"
 check test -z "$output"
 
-# Broker lines: three carried calls naming the way mint, three refusals naming an allow rule, one
-# mint line with a hash, and lines of another secret and another host the reader must leave out.
 n=AIRLOCK_ANTHROPIC_NARROWED
 hash="$(printf '%s' 'sk-ant-oat01-fix-not-a-secret' | sha256sum | cut -d' ' -f1)"
 {
@@ -627,8 +659,6 @@ output="$lines"
 label="control: carried lines that name no way and a refusal that names no allow rule are not counted as such"
 check test "$(k47_field "$lines" allowed_mint) $(k47_field "$lines" refused_rule)" = "0 3"
 
-# The Admin API stand's records and the exchange's list: three allowed requests carrying one token
-# the exchange answered for svac_x, against a placeholder and a refused request reaching the stand.
 printf '[{"access_token":"sk-ant-oat01-fix-not-a-secret","expires_in":3600,"service_account_id":"svac_x"},{"access_token":"sk-ant-oat01-oth-not-a-secret","expires_in":3600,"service_account_id":"svac_y"}]\n' >"$k47/tokens.json"
 jq -n '[("GET /v1/organizations/workspaces"), ("POST /v1/organizations/workspaces"), ("DELETE /v1/organizations/workspaces/w1")]
   | map(split(" ") | {method: .[0], path: .[1], query: "", host: "api.anthropic.com", header: {Authorization: ["Bearer sk-ant-oat01-fix-not-a-secret"]}, body: ""})' >"$k47/api.json"
@@ -646,7 +676,6 @@ output="$api"
 label="control: a refused request that reached the stand with a placeholder is counted as both"
 check test "$(k47_field "$api" refused_reached) $(k47_field "$api" placeholders)" = "1 1"
 
-# The exchange's records against the iam stand's list.
 printf '[{"account":"a@p.iam.gserviceaccount.com","audience":"https://api.anthropic.com","token":"idt-1"}]\n' >"$k47/identities.json"
 jq -n '[{method: "POST", path: "/v1/oauth/token", body: ({grant_type: "g", assertion: "idt-1", organization_id: "org", federation_rule_id: "fdrl_r", service_account_id: "svac_x", workspace_id: "wrkspc_w"} | tojson)}]' >"$k47/exchange.json"
 exchanges="$(k47_exchanges "$k47/exchange.json" "$k47/identities.json" a@p.iam.gserviceaccount.com svac_x org fdrl_r wrkspc_w)"
@@ -658,7 +687,6 @@ output="$exchanges"
 label="control: an exchange that names another organization is not read as matching"
 check test "$(k47_field "$exchanges" matching)" = 0
 
-# The token search, and the list the rules test reads tags from.
 printf 'X=sk-ant-oat01-a\n' >"$k47/env-with.txt"
 printf 'X=agent-secrets-placeholder-a\n' >"$k47/env-without.txt"
 output="$(k47_hits "$k47/env-with.txt") / $(k47_hits "$k47/env-without.txt") / $(k47_hits "$k47/nothing-here")"
@@ -741,7 +769,7 @@ for function in pass fail unknown deferred report; do
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
 done
-verdict() { # <steps...>: runs them on fresh counters, answers report's last line and exit status
+verdict() {
   local step out
   EXPECTED=() OBSERVED=() CONTROL=() VERDICTS=() PASSED=0 TOTAL=0 NOT_JUDGED=0 CHECK_ID=kx
   for step in "$@"; do $step what slice seen; done

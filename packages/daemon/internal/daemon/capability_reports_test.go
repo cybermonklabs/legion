@@ -64,7 +64,17 @@ func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 // fed to them: deployment reads each machine's published claim.
 func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 	t.Helper()
+	return supervisorOn(t, supervise.Deps{}, claims...)
+}
+
+// supervisorOn is supervisorOf with the clock and the runtime of on, as the boot restores each
+// machine: a claim restored not yet ready arms its boot and registration timers on them, which a
+// machine with neither cannot.
+func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *supervisor {
+	t.Helper()
 	deps := supervise.Deps{
+		Clock:          on.Clock,
+		Runtime:        on.Runtime,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,

@@ -94,6 +94,18 @@
 // Observations, and every read capped at H, run on the primary. A hot standby refuses
 // pg_current_xact_id, and a standby that has not yet replayed a committed row would serve a read
 // at or below H without it.
+//
+// # A read at a past time
+//
+// A Horizon is machinery: it reads the event log as it stands now, also for a read at a past
+// time (asof), which bounds its page by H and by the newest event at its cut. So each statement
+// here names the log with its schema, public.events, as each deliberate read of the present log
+// at a cut does (asof.AsksWordingUnknownStatement, store.TextVersionsAt): the name shows that the
+// read is of the present. A shadow is a WITH member of the same name that the store puts in
+// front of a statement under a cut (asof.Bind), which a schema-qualified name does not read. The
+// caller of a read at a cut waits for H under no cut (asof.WithoutCut): where H observes through
+// the shared request pool, that pool binds each statement under a cut and refuses the begin of
+// an observation.
 package events
 
 import (
@@ -158,16 +170,16 @@ const (
 // value of the new one.
 const persistHorizonSQL = `
 	insert into event_horizon (id, safe, safe_at)
-	select 1, e.id, e.created_at from events e where e.id = $1 and e.created_at = $2
+	select 1, e.id, e.created_at from public.events e where e.id = $1 and e.created_at = $2
 	on conflict (id) do update set safe = excluded.safe, safe_at = excluded.safe_at, updated_at = now()
 	where event_horizon.safe < excluded.safe
-		or not exists (select 1 from events e where e.id = event_horizon.safe and e.created_at = event_horizon.safe_at)
+		or not exists (select 1 from public.events e where e.id = event_horizon.safe and e.created_at = event_horizon.safe_at)
 `
 
 // persistedHorizonSQL reads the persisted H when it is a value of the log as it stands now.
 const persistedHorizonSQL = `
 	select coalesce((select h.safe from event_horizon h
-		join events e on e.id = h.safe and e.created_at = h.safe_at
+		join public.events e on e.id = h.safe and e.created_at = h.safe_at
 		where h.id = 1), 0)
 `
 
@@ -186,7 +198,7 @@ const eventWritersSQL = `
 		where granted and pid <> pg_backend_pid() and (
 			locktype = 'transactionid' and mode = 'ExclusiveLock'
 			or locktype = 'relation' and database = (select oid from pg_database where datname = current_database())
-				and relation = 'events'::regclass
+				and relation = 'public.events'::regclass
 				and mode in ('RowExclusiveLock', 'ShareUpdateExclusiveLock', 'ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock'))
 	) l
 	where writes and locktype = 'transactionid'
@@ -491,6 +503,26 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	}
 }
 
+// SafeOrAwait is H as Safe reads it, or as Await takes it where Safe answers 0. A Safe of 0 is a
+// horizon that has proven nothing yet: a process's first pass reads it whenever the observation
+// Safe ran was not proven by its own read of the event writers (an event writer older than its
+// observer was still open when that read ran, see the package documentation's "Safe horizon"
+// section), however much the log holds. A pass that reads the events up to H takes one this way
+// rather than read no event at all.
+func (h *Horizon) SafeOrAwait(ctx context.Context) (int64, error) {
+	safe, err := h.Safe(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the event log's safe horizon: %w", err)
+	}
+	if safe > 0 {
+		return safe, nil
+	}
+	if safe, err = h.Await(ctx); err != nil {
+		return 0, fmt.Errorf("await the event log's safe horizon: %w", err)
+	}
+	return safe, nil
+}
+
 // Gap reports what a gap above H waits for, as the observations recorded so far leave it: none
 // when every observed id is at or below H, GapUnproven when only the newest observation is
 // unproven, GapHeld when an older one is too.
@@ -525,6 +557,27 @@ func (h *Horizon) Proven() int64 {
 	return h.safe
 }
 
+// HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
+// SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
+// while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
+// another pass a gap of its own away, because the end of those open writes need not wake it: an
+// event writer older than the observation holds H back until it ends, and one that ends
+// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
+// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
+// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
+// nothing new when it comes reads nothing and writes nothing.
+//
+// Two answers say an id stands above safe, and the reader needs both: an observation having seen
+// an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as
+// closed once another reader of the one Horizon - the event relay, the delivery hub - proves that
+// observation while this reader's pages run. Without the second, a reader whose held-back ids
+// another reader proved meanwhile would ask for nothing and leave those events to the next wake.
+func (h *Horizon) HeldBack(safe int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gapLocked() != GapNone || h.safe > safe
+}
+
 // Mark is one observation of the event log that a reader keeps for itself: Newest, the newest id
 // its snapshot saw, NewestAt, that event's created_at (zero for an empty log), and Xid, the
 // transaction id the observation took after that snapshot.
@@ -540,7 +593,7 @@ type Mark struct {
 const markSQL = `
 	select coalesce(newest.id, 0), newest.created_at, pg_current_xact_id()::text
 	from (select 1) one
-	left join lateral (select id, created_at from events order by id desc limit 1) newest on true
+	left join lateral (select id, created_at from public.events order by id desc limit 1) newest on true
 `
 
 // Mark takes one observation now and answers it, without recording it among the observations H is
@@ -719,7 +772,7 @@ func (h *Horizon) WriterFloor(ctx context.Context, marks ...Mark) (floor int64, 
 		}
 		if mark.Newest > 0 {
 			var stands bool
-			if err := h.db.QueryRow(ctx, `select exists (select 1 from events where id = $1 and created_at = $2)`, mark.Newest, mark.NewestAt).Scan(&stands); err != nil {
+			if err := h.db.QueryRow(ctx, `select exists (select 1 from public.events where id = $1 and created_at = $2)`, mark.Newest, mark.NewestAt).Scan(&stands); err != nil {
 				return 0, false, fmt.Errorf("check a mark's log against the event log: %w", err)
 			}
 			if !stands {

@@ -58,6 +58,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
+		newMergeHistoryReportCommand(stdout, own),
 		newProjectCommand(stdout, own),
 		group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
@@ -198,7 +199,7 @@ func movedForm(args []string) (string, bool) {
 		return `legion config-reference: config-reference is now "legion config reference"`, true
 	case "status":
 		if len(args) >= 3 && !strings.HasPrefix(args[1], "-") && !strings.HasPrefix(args[2], "-") {
-			return fmt.Sprintf(`legion status: setting an issue's status is now "legion issue status %s %s"`, args[1], args[2]), true
+			return fmt.Sprintf(`legion status: setting an issue's status is now "legion issue status %s %s --sequence <n>", where <n> is the last_seq of your newest reading of %s`, args[1], args[2], args[1]), true
 		}
 	}
 	return "", false

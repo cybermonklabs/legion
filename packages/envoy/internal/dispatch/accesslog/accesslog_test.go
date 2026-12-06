@@ -3,13 +3,18 @@ package accesslog
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -27,16 +32,19 @@ func capture(t *testing.T) *lockedBuffer {
 // line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
-	var lines []string
-	for _, l := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(l, `msg="`+Message+`"`) {
-			lines = append(lines, l)
-		}
-	}
+	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
+}
+
+// accesslogtest, which these tests read the line through, holds its own copy of Message, since
+// it cannot import this package: the two are one text.
+func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
+	if accesslogtest.Message != Message {
+		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
+	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -87,6 +95,164 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "aborted") {
 		t.Fatalf("access-log line %q is marked aborted", got)
+	}
+}
+
+// A request that waits on nothing writes its four timings as 0: they are on every line, right
+// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
+// next to each other.
+func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		_, _ = w.Write([]byte("hello"))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	got := line(t, logged)
+	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
+		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
+	}
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+}
+
+// The line writes what its request's Timing was given, from any goroutine of the request: each sum
+// is kept in nanoseconds and cut to milliseconds once, so eight adds of 1.5 ms write 12, where
+// eight cuts would write 8. A context that carries no line, the server's own or one Detached masks,
+// has no Timing, and an add to that nil Timing reaches no line.
+func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
+	logged := capture(t)
+	if TimingOf(context.Background()) != nil {
+		t.Fatal("a context no request made has a Timing")
+	}
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if TimingOf(Detached(r.Context())) != nil {
+			t.Error("a detached context has its request's Timing")
+		}
+		var adds sync.WaitGroup
+		for range 8 {
+			adds.Go(func() {
+				timing := TimingOf(r.Context())
+				timing.AddDatabase(1500*time.Microsecond, 2)
+				timing.AddPoolWait(1250 * time.Microsecond)
+				timing.AddRosterWait(750 * time.Microsecond)
+			})
+		}
+		adds.Wait()
+		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
+		TimingOf(context.Background()).AddRosterWait(time.Second)
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
+	}
+}
+
+// unwrapping is a writer layer that hands its writer on through Unwrap, as api's layers do.
+type unwrapping struct{ http.ResponseWriter }
+
+func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
+
+// hiding is a writer layer that hides what it wraps, as api.keyedAnswer does.
+type hiding struct{ http.ResponseWriter }
+
+// A request whose own context its client ended is marked closed through every layer that unwraps
+// to the recorder, and its line reads 499 in place of the 500 its handler answered, which the
+// client is still sent. A request whose context is live, or ended at a deadline rather than by
+// its client, and a writer that hides the recorder, are not marked, and their lines keep the 500.
+func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		end    func(ctx context.Context) context.Context
+		wrap   func(http.ResponseWriter) http.ResponseWriter
+		marked bool
+	}{
+		{name: "its client closed it, through a layer that unwraps", end: func(ctx context.Context) context.Context {
+			closed, closeClient := context.WithCancel(ctx)
+			closeClient()
+			return closed
+		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }, marked: true},
+		{name: "its context is live", end: func(ctx context.Context) context.Context { return ctx },
+			wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
+		{name: "its context reached a deadline", end: func(ctx context.Context) context.Context {
+			ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+			t.Cleanup(cancel)
+			return ended
+		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
+		{name: "its client closed it, behind a layer that hides the recorder", end: func(ctx context.Context) context.Context {
+			closed, closeClient := context.WithCancel(ctx)
+			closeClient()
+			return closed
+		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return hiding{w} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := capture(t)
+			marked := false
+			response := httptest.NewRecorder()
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				marked = MarkClosedByClient(test.wrap(w))
+				w.WriteHeader(http.StatusInternalServerError)
+			})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(test.end(context.Background())))
+			if marked != test.marked {
+				t.Errorf("MarkClosedByClient = %v, want %v", marked, test.marked)
+			}
+			want := "status=500 "
+			if test.marked {
+				want = "status=499 "
+			}
+			carries(t, line(t, logged), " "+want)
+			if response.Code != http.StatusInternalServerError {
+				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
+			}
+		})
+	}
+}
+
+// ClosedByClient takes a failure as the client's closing only when the failure is the request's
+// own cancel and the client ended the request: its line then reads 499 and one debug line stands
+// for it. Any other failure that reaches a request its client also ended - a dependency's answer
+// that landed with the close - keeps the status its handler writes, and no debug line.
+// MarkedClosedByClient reads that same mark off the request's context, so a reader beside the
+// line (a search's record) names the line's status: false before the mark, and after it exactly
+// what the line says; false too for a context no request made and one Detached masks.
+func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
+	if MarkedClosedByClient(context.Background()) {
+		t.Error("MarkedClosedByClient of a context no request made = true, want false")
+	}
+	for _, test := range []struct {
+		name   string
+		err    error
+		closed bool
+	}{
+		{"the request's own cancel", fmt.Errorf("read the store: %w", context.Canceled), true},
+		{"a dependency's failure", errors.New("the store answered 500"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged := &lockedBuffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ended, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			closed, before, after, detached := false, false, false, false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				before = MarkedClosedByClient(r.Context())
+				closed = ClosedByClient(w, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+				after, detached = MarkedClosedByClient(r.Context()), MarkedClosedByClient(Detached(r.Context()))
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+			want, debug := "status=502 ", 0
+			if test.closed {
+				want, debug = "status=499 ", 1
+			}
+			if closed != test.closed {
+				t.Errorf("ClosedByClient = %v, want %v", closed, test.closed)
+			}
+			if before || after != test.closed || detached {
+				t.Errorf("MarkedClosedByClient before the mark, after it and on a detached context = %v, %v, %v, want false, %v, false",
+					before, after, detached, test.closed)
+			}
+			carries(t, line(t, logged), " "+want)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, debug)
+			}
+		})
 	}
 }
 
@@ -175,6 +341,83 @@ func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) 
 	}
 }
 
+// The line names the Host the request was sent to as the client wrote it, its case and its port
+// kept, so an operator reads which of the server's addresses each caller uses, and a Host is the
+// caller's own text, so the line keeps at most fieldBytes of it.
+func TestTheLineNamesTheHostAsWritten(t *testing.T) {
+	long := strings.Repeat("h", 4*fieldBytes) + ".example.test"
+	for _, row := range []struct{ name, host, want string }{
+		{"a mixed-case host", "B.Example.Test", "B.Example.Test"},
+		{"a host with a port", "b.example.test:8443", "b.example.test:8443"},
+		{"a very long host", long, long[:fieldBytes]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+			request.Host = row.host
+			Handler("/api/v1/whoami", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, ` host=`+row.want+` `)
+		})
+	}
+}
+
+// A request refused before any route read it writes the line every request writes, under the
+// route RefusedRoute, with what its refusal answered, and with the connection's own address: the
+// X-Forwarded-For that would name another is the header the refusal is about.
+func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
+	logged := capture(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil)
+	request.Host = "B.Example.Test:8443"
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Set("X-Forwarded-For", "198.51.100.8")
+	request.Header.Set("User-Agent", "dispatch-cli/1.0")
+	response := httptest.NewRecorder()
+	Refused(response, request, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "refused")
+	})
+	if response.Code != http.StatusBadRequest || response.Body.String() != "refused" {
+		t.Fatalf("the refusal answered %d %q, want the 400 it wrote", response.Code, response.Body.String())
+	}
+	got := line(t, logged)
+	carries(t, got, `method=POST`, `route=`+RefusedRoute+` `, `path=/api/v1/issues `, `caller_kind=anonymous`, `host=B.Example.Test:8443 `,
+		`address=127.0.0.1 `, `peer=127.0.0.1 `, `user_agent=dispatch-cli/1.0`, `status=400`, `bytes=7`)
+	if strings.Contains(got, "198.51.100.8") {
+		t.Fatalf("a refused request's line %q names the address its X-Forwarded-For wrote", got)
+	}
+}
+
+// A search's line names the keyed hash and the shape it noted, the last noting winning, as a
+// broadened second run replaces the first run's shape; a search noted on a detached context names
+// nothing on the line.
+func TestASearchsLineNamesTheKeyAndShapeItNoted(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+		NoteSearch(r.Context(), "0123456789abcdef", "meaning-every+broadened")
+		NoteSearch(Detached(r.Context()), "fedcba9876543210", "keyword")
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search?q=hidden-query", nil))
+	got := line(t, logged)
+	carries(t, got, ` search_key=0123456789abcdef `, ` search_shape=meaning-every+broadened`)
+	for _, forbidden := range []string{"fedcba9876543210", "search_shape=keyword", "hidden-query"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("access-log line %q carries %q", got, forbidden)
+		}
+	}
+}
+
+// A request that notes no search carries neither search field.
+func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
+	logged := capture(t)
+	Handler("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	if got := line(t, logged); strings.Contains(got, "search_") {
+		t.Fatalf("access-log line %q carries a search field", got)
+	}
+}
+
 // A method is the caller's own text on a route mounted for every method, so it is clipped too.
 func TestAnUnknownMethodIsClipped(t *testing.T) {
 	logged := capture(t)
@@ -199,5 +442,106 @@ func TestANamedSessionIsClipped(t *testing.T) {
 	carries(t, got, `caller=`+strings.Repeat("s", fieldBytes)+" ")
 	if strings.Contains(got, strings.Repeat("s", fieldBytes+1)) {
 		t.Fatalf("access-log line keeps more than %d bytes of the named session", fieldBytes)
+	}
+}
+
+// Caller answers whom the authentication layer noted on the request, as the line names them, so
+// a search's record names the caller its request's line does: the last noting wins and a noting
+// on a detached context changes nothing. A request nothing was noted on, a context Detached masks
+// and one no request made answer KindAnonymous and "", which is what the line of a request nothing
+// was noted on names.
+func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
+	type caller struct{ kind, id string }
+	read := func(ctx context.Context) caller {
+		kind, id := Caller(ctx)
+		return caller{kind, id}
+	}
+	anonymous := caller{KindAnonymous, ""}
+	if got := read(context.Background()); got != anonymous {
+		t.Errorf("Caller of a context no request made = %+v, want %+v", got, anonymous)
+	}
+	logged := capture(t)
+	var before, noted, detached caller
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		before = read(r.Context())
+		Note(r.Context(), KindSharedToken, "")
+		Note(r.Context(), KindSession, "session-0123456789abcdef")
+		Note(Detached(r.Context()), KindUser, "nobody@example.com")
+		noted = read(r.Context())
+		detached = read(Detached(r.Context()))
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	if before != anonymous {
+		t.Errorf("Caller before the authentication layer noted anyone = %+v, want %+v", before, anonymous)
+	}
+	if want := (caller{KindSession, "session-0123456789abcdef"}); noted != want {
+		t.Errorf("Caller after the layer noted the shared token and then the session it named = %+v, want %+v", noted, want)
+	}
+	if detached != anonymous {
+		t.Errorf("Caller of the request's context Detached masks = %+v, want %+v", detached, anonymous)
+	}
+	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
+// Clip is the cut the line makes of the text a caller wrote, so a store that keeps that text
+// beside the line (a search's record: its client and its caller id) keeps what the line names. A
+// user agent and a named session of 300 bytes, a three-byte character across byte fieldBytes, are
+// each logged as Clip of the text sent: its first fieldBytes less the character the cut splits.
+func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
+	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
+	if len(sent) != 300 {
+		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+	}
+	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
+		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+	}
+	logged := capture(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+	request.Header.Set("User-Agent", sent)
+	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Note(r.Context(), KindSession, sent)
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	carries(t, line(t, logged), ` user_agent=`+Clip(sent)+` `, ` caller=`+Clip(sent)+` `)
+}
+
+// A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
+// socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
+// websocket), and the line writes it as web_build, after the timings. The header wins over the
+// parameter; the parameter is read only on the live socket's route, so another route's query is
+// never parsed for it; a request that names neither carries no field and no other query parameter;
+// and the value, the caller's own text, is clipped to fieldBytes.
+func TestTheLineNamesThePagesBuild(t *testing.T) {
+	long := strings.Repeat("b", 4*fieldBytes)
+	for _, row := range []struct {
+		name, route, target, header string
+		want                        []string
+		absent                      []string
+	}{
+		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
+			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
+			absent: []string{"web_build=", "index-b"}},
+		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
+			want: []string{` web_build=/assets/index-a.js`}, absent: []string{"other"}},
+		{name: "neither", route: "/r", target: "/r?q=hidden-query", absent: []string{"web_build=", "hidden-query"}},
+		{name: "a long header", route: "/r", target: "/r", header: long,
+			want: []string{` web_build=` + strings.Repeat("b", fieldBytes)}, absent: []string{strings.Repeat("b", fieldBytes+1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != "" {
+				request.Header.Set("Dispatch-Web-Build", row.header)
+			}
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+		})
 	}
 }

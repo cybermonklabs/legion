@@ -34,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -277,7 +278,7 @@ const legionArchitectReason = "An architect of an issue above writes done, backl
 // the challenge RFC 6750 gives a credential that lacks that scope.
 func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
-	requireRefused(t, response, http.StatusForbidden, codeLegionStatusScopeRequired)
+	requireRefused(t, response, http.StatusForbidden, apicode.LegionStatusScopeRequired.V1Name())
 	var refusal refusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	if !strings.Contains(refusal.Error, "legion-status") {
@@ -294,7 +295,7 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // answered fails unless response is what the server owes credential for its write of key, and
 // reports whether the server took the write. judged says whether R26 judges the write: the write
 // sets a Legion issue's status, removes the legion label, or moves a Legion issue out from under
-// every labelled issue.
+// every labelled issue. What the server owes (refuses):
 //
 //   - A check in front of the handler refuses a legionRefusedFirst credential, whatever the
 //     write.
@@ -304,13 +305,12 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // A refused write leaves key as before.
 func (rig *legionStatusRig) answered(t *testing.T, credential legionCredential, judged bool, key string, before guardedIssueState, response *httptest.ResponseRecorder) bool {
 	t.Helper()
-	switch {
-	case credential.verdict == legionRefusedFirst:
-		requireRefused(t, response, http.StatusForbidden, credential.code)
-		requireLegionIssueUnchanged(t, rig.database, key, before)
-		return false
-	case judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused:
-		requireLegionStatusRefusal(t, response)
+	if rig.refuses(credential, judged) {
+		if credential.verdict == legionRefusedFirst {
+			requireRefused(t, response, http.StatusForbidden, credential.code)
+		} else {
+			requireLegionStatusRefusal(t, response)
+		}
 		requireLegionIssueUnchanged(t, rig.database, key, before)
 		return false
 	}
@@ -368,14 +368,19 @@ type legionPatch struct {
 	written []legionCheck
 }
 
-// send sends write from credential and checks the answer (answered). For a taken write it checks
-// what the write left on its issue.
+// send makes write's issues and sends it from credential (sendPatch).
 func (rig *legionStatusRig) send(t *testing.T, credential legionCredential, write legionWrite) {
 	t.Helper()
-	patch := write.make(t, rig)
+	rig.sendPatch(t, credential, write.judged, write.make(t, rig))
+}
+
+// sendPatch sends patch from credential and checks the answer (answered). judged says whether R26
+// judges the write. For a taken write it checks what the write left on its issue.
+func (rig *legionStatusRig) sendPatch(t *testing.T, credential legionCredential, judged bool, patch legionPatch) {
+	t.Helper()
 	before := readLegionIssue(t, rig.database, patch.key)
 	response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+patch.key, patch.body)
-	if !rig.answered(t, credential, write.judged, patch.key, before, response) {
+	if !rig.answered(t, credential, judged, patch.key, before, response) {
 		return
 	}
 	after := readLegionIssue(t, rig.database, patch.key)
@@ -384,14 +389,36 @@ func (rig *legionStatusRig) send(t *testing.T, credential legionCredential, writ
 	}
 }
 
+// refuses reports whether the server refuses credential's write before it writes anything: a
+// check in front of the handler refuses a legionRefusedFirst credential, and R26, with the setting
+// on, a judged write from a legionRefused credential. It is the one place that rule is written;
+// answered and sendFromEach read it.
+func (rig *legionStatusRig) refuses(credential legionCredential, judged bool) bool {
+	return credential.verdict == legionRefusedFirst || judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused
+}
+
 // sendFromEach sends each write from each credential of the inventory, each pair in a subtest of
-// its own and on issues of its own.
+// its own. A credential whose write the server takes sends it on issues made for its pair alone.
+// The credentials whose write the server refuses (refuses) send it on one making of the write's
+// issues, made at the first of them: a refused write leaves its issue as it was, which each pair
+// checks (requireLegionIssueUnchanged), so each such credential meets the issue as it was made.
 func (rig *legionStatusRig) sendFromEach(t *testing.T, writes []legionWrite) {
 	t.Helper()
 	for _, write := range writes {
 		t.Run(write.name, func(t *testing.T) {
+			var refused *legionPatch
 			for _, credential := range rig.credentials {
-				t.Run(credential.name, func(t *testing.T) { rig.send(t, credential, write) })
+				t.Run(credential.name, func(t *testing.T) {
+					if !rig.refuses(credential, write.judged) {
+						rig.send(t, credential, write)
+						return
+					}
+					if refused == nil {
+						patch := write.make(t, rig)
+						refused = &patch
+					}
+					rig.sendPatch(t, credential, write.judged, *refused)
+				})
 			}
 		})
 	}
@@ -719,6 +746,7 @@ func legionStatusChanges() []legionStatusChange {
 // daemon's hand-over, a status with the label added, is taken from the daemon's broker token and
 // refused from the shared token, though its body names the daemon's session.
 func TestALegionIssueStatusNeedsThePersonOrLegionStatusScope(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	rig.sendFromEach(t, append(legionStatusWrites(), legionWrite{
 		name: "a status write on an issue under no labelled issue", judged: false,
@@ -740,6 +768,7 @@ func TestALegionIssueStatusNeedsThePersonOrLegionStatusScope(t *testing.T) {
 // holds one. A write that keeps the label is taken from every credential that reaches the
 // handler: Legion written again as legion, a change of another label, and labels_add of a label.
 func TestTakingTheLegionLabelOffNeedsTheScopeToo(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	labelsWrite := func(labels []string, body map[string]any, written ...string) func(*testing.T, *legionStatusRig) legionPatch {
 		return func(t *testing.T, rig *legionStatusRig) legionPatch {
@@ -762,6 +791,7 @@ func TestTakingTheLegionLabelOffNeedsTheScopeToo(t *testing.T) {
 // from every credential that holds neither scope, and nothing changes. The label added alone is
 // taken, and so is an issue made under a labelled issue.
 func TestACallIsJudgedByTheLabelsAndChainBeforeAndAfterIt(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	writes, labelled := legionBeforeAndAfterWrites(t, rig)
 	rig.sendFromEach(t, writes)
@@ -803,15 +833,18 @@ func TestACallIsJudgedByTheLabelsAndChainBeforeAndAfterIt(t *testing.T) {
 // parent: the legion walk climbs only within the issue's own project, so that label makes it no
 // Legion issue. A browser sign-in makes the same move.
 func TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	writes, fixture := legionParentMoves(t, rig)
 	rig.sendFromEach(t, writes)
 
 	t.Run("a move of a closed issue", func(t *testing.T) {
+		// Every move here is refused and leaves the issue as it was, which each checks, so one closed
+		// issue serves every credential and both of its moves.
+		key := rig.issue(t, nil, fixture.middle, "done")
 		for _, credential := range rig.credentials {
 			t.Run(credential.name, func(t *testing.T) {
 				for _, parent := range []any{fixture.unlabelled, nil} {
-					key := rig.issue(t, nil, fixture.middle, "done")
 					before := readLegionIssue(t, rig.database, key)
 					response := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": parent})
 					if credential.verdict == legionRefusedFirst {
@@ -826,12 +859,14 @@ func TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope(t *testing.T) {
 	})
 
 	t.Run("a status write after the refused move", func(t *testing.T) {
+		// Both writes of each credential are refused and leave the issue as it was, which each
+		// checks, so one issue serves every credential.
+		key := rig.issue(t, nil, fixture.middle, "backlog")
 		for _, credential := range rig.credentials {
 			if credential.verdict != legionRefused {
 				continue
 			}
 			t.Run(credential.name, func(t *testing.T) {
-				key := rig.issue(t, nil, fixture.middle, "backlog")
 				before := readLegionIssue(t, rig.database, key)
 				moved := credential.send(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": fixture.unlabelled})
 				rig.answered(t, credential, true, key, before, moved)
@@ -880,6 +915,7 @@ func TestAParentChangeThatLeavesNoLabelledAncestorNeedsTheScope(t *testing.T) {
 // refused from every credential that holds neither scope, and taken from every credential that
 // holds one.
 func TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	rig.sendFromEach(t, []legionWrite{legionLabelRemovalUnderALabelledParent(t, rig)})
 }
@@ -889,6 +925,7 @@ func TestTheLabelsRemovalNeedsTheScopeUnderALabelledParentToo(t *testing.T) {
 // under a labelled parent to no parent, or under an unlabelled root, and its labels and status
 // stay as they were.
 func TestALabelledIssueLeavesItsLabelledParentWithoutTheScope(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	shared := rig.credential(t, legionSharedToken)
 	parent := rig.issue(t, []string{"legion"}, "", "")
@@ -922,6 +959,7 @@ func TestALabelledIssueLeavesItsLabelledParentWithoutTheScope(t *testing.T) {
 // whose child is in work answers R26's code, not PARENT_STATUS_CONFLICT. A browser sign-in makes
 // the cascade over a labelled child in work.
 func TestACascadeThatWritesALegionIssueIsRefusedWhole(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	shared := rig.credential(t, legionSharedToken)
 	for _, change := range legionStatusChanges() {
@@ -977,6 +1015,7 @@ func TestACascadeThatWritesALegionIssueIsRefusedWhole(t *testing.T) {
 // The table's own check refuses a row that holds it, so a write that passes the API cannot store
 // one either.
 func TestNoMintHoldsLegionStatus(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	personal := personalTokenHolding(t, rig.database, model.ScopePerson, model.ScopeApprove)
 	signIn, personScoped := rig.credential(t, legionBrowserSignIn), rig.credential(t, legionPersonScopedToken)
@@ -987,11 +1026,11 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 		status int
 		code   string
 	}{
-		{signIn.name, signIn.send, http.StatusBadRequest, codeTokenScopesInput},
+		{signIn.name, signIn.send, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
 		{"a personal token holding person and approve", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
-		}, http.StatusBadRequest, codeTokenScopesInput},
-		{personScoped.name, personScoped.send, http.StatusForbidden, codeScopeRequired},
+		}, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{personScoped.name, personScoped.send, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name()},
 	}
 	tokens := func(t *testing.T) int64 {
 		t.Helper()
@@ -1058,6 +1097,7 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 // of the fix name the actor parent-status-rule. Before the fix, the shared token sends the same
 // unlink as a PATCH, and R26 refuses it. So the guard was on for the deps that the fix runs with.
 func TestTheFixIsNotRefusedWithBothSettingsOn(t *testing.T) {
+	t.Parallel()
 	// The rule is off for the setup, because a person cannot make a pair that breaks the rule
 	// while it is on.
 	rig := newLegionStatusRig(t, true)
@@ -1104,6 +1144,7 @@ func TestTheFixIsNotRefusedWithBothSettingsOn(t *testing.T) {
 // @legion/contracts' ActorActSchema holds an act's scopes to. A person-scoped broker token's act
 // still records person.
 func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	for _, c := range []struct {
 		name   string
@@ -1137,6 +1178,7 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 // project's: the shared token's status write on an issue whose only labelled ancestor is of
 // another project is taken.
 func TestAnIssueUnderALabelledIssueIsALegionIssue(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	shared := rig.credential(t, legionSharedToken)
 	writes, deepest := legionDeepStatusWrites(t, rig)
@@ -1177,6 +1219,7 @@ func TestAnIssueUnderALabelledIssueIsALegionIssue(t *testing.T) {
 // of legionStatusChanges that the shared token sends and that R26 refuses with the setting on, with
 // DISPATCH_PARENT_STATUS_RULE off too. The dry run among them is taken and writes nothing.
 func TestTheLegionStatusRefusalWaitsForItsSetting(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, false)
 	shared := rig.credential(t, legionSharedToken)
 	beforeAndAfter, _ := legionBeforeAndAfterWrites(t, rig)
@@ -1342,6 +1385,7 @@ func requireLegionCallRefused(t *testing.T, database *store.Store, issues []stri
 // taken. Each refusal says that an architect of an issue above writes done, backlog, icebox or
 // triage once its claim is ready (requireLegionStatusRefusal).
 func TestTheOwningArchitectsProvenSessionWritesAnIssueUnderIt(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, parent, architectOf("ses_parent_architect"), issueRoleHolder{Role: "planner", Session: "ses_parent_planner"})
@@ -1513,15 +1557,18 @@ func TestTheOwningArchitectsProvenSessionWritesAnIssueUnderIt(t *testing.T) {
 // too, and its done sent with the removal of the legion label; its label removal alone and its
 // move out alone. The same done alone is taken on each of those issues.
 func TestTheArchitectsWriteTakesOnlyTheFourStatuses(t *testing.T) {
+	t.Parallel()
 	rig := newLegionStatusRig(t, true)
 	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, parent, architectOf("ses_parent_architect"))
 	architect := rig.provenSession(t, "ses_parent_architect")
 
 	t.Run("a status in work", func(t *testing.T) {
+		// Each call here is refused and leaves the child as it was, which each checks, so one child
+		// serves every status.
+		child := rig.issue(t, nil, parent, "backlog")
 		for _, status := range []string{"todo", "in_progress", "testing", "needs_review", "retro"} {
 			t.Run(status, func(t *testing.T) {
-				child := rig.issue(t, nil, parent, "backlog")
 				for _, route := range legionStatusRoutes {
 					requireLegionCallRefused(t, rig.database, []string{child}, func() *httptest.ResponseRecorder {
 						return architect.send(t, route.method, route.path(child), map[string]any{"status": status})

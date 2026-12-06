@@ -8,8 +8,8 @@
 // changed none.
 //
 // Database is an empty database, as a URL a pgx pool opens (PoolBounded), and PlainDatabase the
-// same as a URL any other client reads. A test that needs the daemon's schema takes
-// internal/testpg's Clone or CloneStore instead, which copy a template that package migrated once.
+// same as a URL any other client reads. Template copies one initial schema into isolated
+// databases. internal/testpg's Clone and CloneStore use it with the daemon's migrations.
 //
 // This package imports no package of this module except internal/testwait, which imports none,
 // and nothing added here may import another: migrating the template needs internal/store, so
@@ -19,8 +19,7 @@
 //
 // DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
-// make them and what the check refuses. RandomName is exported for internal/testpg alone, which
-// names its template and each clone of it with it.
+// make them and what the check refuses.
 package testdb
 
 import (
@@ -43,25 +42,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/testpool"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Image is the Postgres server image a developer starts for the daemon's own tests: PostgreSQL 18
-// (tag 18, server 18.6-1.pgdg13+2), pinned by digest through the mirror. 18 is also the major
-// version of the Postgres service CI's daemon Go job runs (ci.yaml's `daemon-go` job), and
-// the version envoy-infra gives a new Cloud SQL instance.
-const Image = "mirror.gcr.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4"
-
 // SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN).
+// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
+// names the pgvector image CI's Postgres services run (.github/ci-images.yaml, its pgvector row):
+// PostgreSQL 18, the major version CI's daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml)
+// and the version envoy-infra gives a new Cloud SQL instance, with the vector extension that
+// Dispatch's migrations need, which the daemon tests that boot a scratch Dispatch run
+// (docs/testing.md, "The server LEGION_TEST_PG_DSN names").
 const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against. In a Legion pod, read skill://legion-worker/references/tools.md, \"The database your tests use\"; never the sessions database. Elsewhere, start one and set it:\n" +
-	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 " + Image + "\n" +
+	"  docker run -d --name legion-pg --cpus 2 --memory 2g -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11\n" +
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
 // Database is the URL of a new, empty database named <prefix>_<random>, dropped at the test's end,
 // for a pgx pool to open: store.Open, pgxpool, or a daemon's postgres_dsn. A pool opened on it
-// holds PoolConns connections unless LEGION_TEST_PG_DSN sets a size of its own, which it keeps
+// holds the pool_max_conns LEGION_TEST_PG_DSN sets, or testpool.PoolConns where it sets no size
 // (PoolBounded), so a test's pools do not grow with the machine's CPU count. A URL that libpq,
 // pgx.Connect, psql, a scratch Dispatch or another child process reads is PlainDatabase's, which
 // holds no pool key whatever LEGION_TEST_PG_DSN holds (poolKeys says why).
@@ -153,7 +152,7 @@ func create(dsn, prefix string) (string, func(context.Context) error, error) {
 // test's time would hold compilation that a Cloud SQL store never pays. The setting is the
 // database's, so it reaches every pool and process a test opens there, and it goes with the
 // database: no setting of the server changes. A clone does not copy its template's settings, so
-// every database here takes it when it is made (create, testpg's template and Clone; docs/testing.md,
+// every database here takes it when it is made (create and Template; docs/testing.md,
 // "A database a Go test creates").
 func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
@@ -183,7 +182,7 @@ type Execer interface {
 //
 // Both refusals are retried until ctx ends. A caller supplies the test binary's bound: a test's
 // cleanup takes testwait.TeardownContext(t), which stays before go test's alarm and is finite
-// under -timeout 0; testpg.Main uses testwait.TeardownDeadline after m.Run has returned. That
+// under -timeout 0; Template.Main uses testwait.TeardownDeadline after m.Run has returned. That
 // lets a correct teardown survive machine load but still ends a holder that never leaves, naming
 // its backends. Any error that is not either refusal is the caller's at once.
 //
@@ -268,8 +267,7 @@ func dropDeadlineError(cause, err error, attempts int, reason, name, backends st
 		err, name, attempts, reason, name, backends, cause)
 }
 
-// RandomName is prefix with a random suffix, so two databases of one prefix never collide. It is
-// exported for internal/testpg, which names its template and each clone with it.
+// RandomName is prefix with a random suffix, so two databases of one prefix never collide.
 func RandomName(prefix string) (string, error) {
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -281,8 +279,8 @@ func RandomName(prefix string) (string, error) {
 // DatabaseURL is the URL of database on the server dsn names: dsn with its path replaced and every
 // pool key taken out of its query (poolKeys), every other byte of the query kept. Its URL goes to
 // readers that are no pool, and PoolBounded puts the pool keys back for a pool. Every database a
-// test binary of this module names from LEGION_TEST_PG_DSN is named here — create above, and
-// internal/testpg's prepare and Clone — so one place reads each rewrite back, and no caller checks
+// test binary of this module names from LEGION_TEST_PG_DSN is named here — create above and
+// Template — so one place reads each rewrite back, and no caller checks
 // itself. The proxy URLs of Delayed and CommitFaults and PoolBounded's pool URL are the other
 // rewrites of a DSN this package makes, and they take the same check (rewriteDSN below). dsn is
 // what LEGION_TEST_PG_DSN holds, which every caller read from that variable, and a refusal names
@@ -318,15 +316,7 @@ func DatabaseURL(dsn, database string) (string, error) {
 // dsnName is the variable every DSN this package rewrites was read from, and it starts a refusal.
 const dsnName = "LEGION_TEST_PG_DSN"
 
-// PoolConns is the size PoolBounded gives a pool when LEGION_TEST_PG_DSN sets no size of its own
-// (pool_max_conns); a size the DSN sets is kept. A pool that is not told its size is sized by pgx
-// at the greater of 4 and the machine's CPU count (pgxpool.ParseConfig), so on a box with 288 CPUs
-// one test that runs 100 statements at once asks for 100 connections, which is all PostgreSQL's
-// default max_connections allows, and fails with "too many clients" there while it passes on a
-// small machine. 4 is pgx's own floor: the size every pool has on a machine with 4 CPUs or fewer.
-const PoolConns = 4
-
-// poolMaxConns is the key of a DSN's query that pgxpool reads as its pool's size.
+// poolMaxConns is the key of a DSN's query that pgxpool reads as its size.
 const poolMaxConns = "pool_max_conns"
 
 // poolKeys are the keys of a DSN's query that pgxpool reads and takes out before it connects
@@ -359,12 +349,12 @@ func splitPoolPairs(rawQuery string) (pool, rest []string) {
 
 // PoolBounded is dsn as a URL for a pgx pool, with the pool keys LEGION_TEST_PG_DSN sets (server,
 // as the caller read it from that variable) in place of any dsn holds, and pool_max_conns set to
-// PoolConns where server sets no size. dsn is a URL DatabaseURL made, which holds no pool key, or
-// server itself. Every other byte of dsn's query is kept, since pgx reads a query with its own
+// testpool.PoolConns where server sets no size. dsn is a URL DatabaseURL made, which holds no pool
+// key, or server itself. Every other byte of dsn's query is kept, since pgx reads it with its own
 // libpq-style parser (pgconn's parse_url.go), which decodes only %XX and keeps a `+`, where Go's
 // url.Values would write an encoded space back as `+` and drop a pair holding `;`. Only pgxpool
-// reads a pool key (poolKeys), so its URL goes only to pools: Database's, internal/testpg's Clone
-// and template's, and internal/daemon's and internal/store's testDSN. DatabaseURL's and
+// reads a pool key (poolKeys), so its URL goes only to pools: Database's, Template's,
+// internal/daemon's and internal/store's testDSN. DatabaseURL's and
 // PlainDatabase's, which an admin connection, psql and a scratch Dispatch are given, hold none.
 func PoolBounded(server, dsn string) (string, error) {
 	parsed, err := url.Parse(server)
@@ -383,8 +373,8 @@ func PoolBounded(server, dsn string) (string, error) {
 		}
 	}
 	if _, sized := read[poolMaxConns]; !sized {
-		pool = append(pool, poolMaxConns+"="+strconv.Itoa(PoolConns))
-		read[poolMaxConns] = strconv.Itoa(PoolConns)
+		pool = append(pool, poolMaxConns+"="+strconv.Itoa(testpool.PoolConns))
+		read[poolMaxConns] = strconv.Itoa(testpool.PoolConns)
 	}
 	return rewriteDSN(dsnName, dsn, rewrite{pools: true, pool: pool, poolRead: read})
 }
@@ -392,8 +382,8 @@ func PoolBounded(server, dsn string) (string, error) {
 // rewrite is what a caller of rewriteDSN changes about the DSN it was given: the database the
 // rewrite must name (DatabaseURL), the address it must send the connection to (Delayed,
 // CommitFaults, Outage), the pool keys of its query, and whether TLS is off. With pools set, the
-// rewrite takes every pool key out of the query and appends pool, the raw pairs pgx reads as
-// poolRead: none for DatabaseURL, the server's own or pool_max_conns=PoolConns for PoolBounded.
+// poolRead: none for DatabaseURL, the server's own or pool_max_conns=testpool.PoolConns for
+// PoolBounded.
 // With plain set, it appends sslmode=disable, which pgx reads over an sslmode the query already
 // holds since it keeps the last of a repeated key (pgconn's parse_url.go), so an attempt makes no
 // TLS connection and falls back to none (Outage). A field left empty is one the rewrite keeps.

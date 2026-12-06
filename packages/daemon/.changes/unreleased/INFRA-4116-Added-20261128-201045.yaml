@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    A plan may say whether its task merges. Legion still merges the work of a one-task plan,
+    even if the task says `merges="false"`.
+time: 2026-11-28T20:10:45Z
+custom:
+    Issue: INFRA-4116

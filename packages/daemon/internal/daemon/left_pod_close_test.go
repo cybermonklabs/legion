@@ -57,7 +57,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -385,6 +385,46 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	leftPodGone(rig)
 	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); len(queued) != 0 {
 		t.Fatalf("the passes after the close queued %v, want nothing: the runtime holds no pod of the issue", queued)
+	}
+}
+
+// The close pass reads the issue's Sandbox before its transaction (closeLeftPods), and a close of
+// the same pod that was still running on the lane at that read can finish before the transaction
+// reads the view. A close of a pod with no live claim stops no role and changes no claim, and once
+// its Sandbox suspension has run no row of it is left, so nothing in the view says the pod is
+// gone. The pass asks the runtime again under the transaction's lock, before it writes anything,
+// and passes over a pod whose Sandbox is gone, as it passes over one gone at its first read.
+//
+// The test queues the close of TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop,
+// then runs a second pass whose first read answers present and, before that answer reaches the
+// pass, runs the lane to the end of the close, after which the runtime answers the Sandbox it
+// deleted absent.
+func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newLeftPodRig(t, true)
+	if queued := rig.queuedBy(t, func() { rig.w.closeLeftPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		t.Fatalf("the pass queued %v, want the first close's workspace check", queued)
+	}
+
+	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
+		rig.drain(t)
+		leftPodGone(rig)
+		if left := rig.rows(t); len(left) != 0 {
+			t.Fatalf("rows after the first close's lane ran = %v, want none: that close finished between the pass's reads", left)
+		}
+	}}
+	rig.w.closeLeftPods(ctx)
+
+	if left := rig.rows(t); len(left) != 0 {
+		t.Fatalf("rows after the second pass = %v, want none: the pod is gone", left)
+	}
+	if holds := rig.records(t).Holds; len(holds) != 0 {
+		t.Fatalf("holds recorded = %+v, want none: a pod that is gone is no pod the close kept", holds)
+	}
+	rig.drain(t)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the first close's alone", asked)
 	}
 }
 

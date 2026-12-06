@@ -72,8 +72,8 @@ node_escape() {
     sa_record "$ns" "$name" >>"$WORK/node-principals.rec"
   done 3<"$WORK/node-pods.rec"
   [ "$accounts" -gt 0 ] || return 0
-  rights="$(with_rights "$5" "$NODE_TOKEN_RIGHTS")"
-  if ! review "$KUBE" "$(principals_json "$WORK/node-principals.rec")" "$rights"; then
+  join_rights rights "$5" "$NODE_TOKEN_RIGHTS"
+  if ! review "$KUBE" "$WORK/node-principals.rec" "$rights"; then
     unknown "$cstep" "$REVIEW_ERROR"
     return 0
   fi

@@ -36,7 +36,7 @@
 // tool reads it back through Dispatch's `/handoffs/<word>/latest`, and the daemon reads the
 // record a completion names through `/handoffs/<id>` and holds it to that session.
 //
-// The daemon is the whole daemon (run, through startDaemonWithin). What the proof reads is the
+// The daemon is the whole daemon (run, through startDaemonLogging). What the proof reads is the
 // tool's answer, the daemon's own line for each completion it answers (api's handoffComplete,
 // `api: handoff completion answered`, which names the record and the commit the call carried and
 // the status and code it was answered with), and GET /legion/v1/state. GitHub is the harness's
@@ -180,6 +180,7 @@ type lateAnswer struct {
 // approval moved the issue to accepting, each call made by the `legion` tool the panes load; then
 // judges the three late answers.
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newLateCompletionLive(t)
 	r.step("step1-the-implementer-pane-completes-implementing-through-the-real-tool-at-its-pushed-head", r.implementerCompletes)
@@ -278,7 +279,7 @@ func newLateCompletionLive(t *testing.T) *lateCompletionLive {
 
 	r.seed()
 	r.daemon = newRecordingLog(r.log())
-	r.d = startDaemonWithin(t, r.cfg, r.overrides(), slog.New(r.daemon), 2*time.Minute)
+	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s; daemon at dispatch_url %s, each pane told it as DISPATCH_URL",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.key, r.cfg.DispatchURL)
 	return r
@@ -318,13 +319,11 @@ func (r *lateCompletionLive) token(role claim.Role) claim.Token {
 // own (a bare git repository under work), with `legion/<issue>@origin` at that commit, so the jj a
 // pane's tool runs there finds `@-` on the branch at origin. That commit is the pull request's
 // head, which every record names. The origin takes the branch with a fetch of its own from the
-// workspace, and the workspace then fetches the origin, which leaves both where a push leaves
-// them: a pod's git runs its leak guard on every push (/opt/legion/bin/git), which needs the pod's
-// own environment, and a run's own origin under TMPDIR publishes nothing for it to guard. Every
-// command runs under fixturegit.Isolated of the panes' HOME: the panes are told that HOME and no
-// XDG_CONFIG_HOME (localRuntime's paneEnvironment), so their jj reads the repository
-// configuration under the same home as the driver's, and opens the same repository in the same
-// working directory.
+// workspace, and the workspace then fetches the origin: the two fetches leave both where a push
+// leaves them, and run no pre-push hook. Every command runs under fixturegit.Isolated of the
+// panes' HOME: the panes are told that HOME and no XDG_CONFIG_HOME (localRuntime's
+// paneEnvironment), so their jj reads the repository configuration under the same home as the
+// driver's, and opens the same repository in the same working directory.
 func (r *lateCompletionLive) initWorkspace(work string) {
 	t := r.t
 	t.Helper()
@@ -806,8 +805,8 @@ func (r *lateCompletionLive) serveGitHub() {
 		t: r.t, key: r.key, number: r.number, base: "main", sha: r.head, mergeState: "clean",
 		also: map[string]any{"/pulls": []any{map[string]any{
 			"number": r.number, "state": "open",
-			"base": map[string]string{"ref": "main"},
-			"head": map[string]string{"ref": branch, "sha": r.head},
+			"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+			"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
 		}}},
 	}
 	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.github.ServeHTTP})

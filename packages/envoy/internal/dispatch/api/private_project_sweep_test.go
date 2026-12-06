@@ -2,9 +2,9 @@ package api
 
 // The tests of INFRA-4799's R8 that walk Dispatch's whole route table. The cases of
 // private_project_writes_test.go name the write checks one by one. These walk every mutating route
-// that the table classes scopeProject (writeClasses), whichever object its path names (an issue, a
-// project, a document, an ask, a comment, a message or a check result), and send each as a broker
-// token that names one project:
+// whose declaration states the class scopeProject (routeDecl.WriteClass), whichever object its
+// path names (an issue, a project, a document, an ask, a comment, a message or a check result),
+// and send each as a broker token that names one project:
 //
 //   - at an object of another project that is public: the answer is never 403 PROJECT_SCOPE, which
 //     is what a credential that names no project gets at such an object too (R8's first sentence,
@@ -32,6 +32,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 // sweepObjects are the ids of the objects one project holds, as a route's path names them.
@@ -180,9 +182,9 @@ func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string
 // <pattern>".
 func projectWriteRoutes() []string {
 	var routes []string
-	for key, class := range writeClasses {
-		if class == scopeProject {
-			routes = append(routes, key)
+	for _, route := range routeRegistry {
+		if route.WriteClass == scopeProject {
+			routes = append(routes, route.Method+" "+route.Pattern)
 		}
 	}
 	sort.Strings(routes)
@@ -211,11 +213,11 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 		if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
 			continue
 		}
-		if absent.code != codeProjectScope {
-			t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, codeProjectScope)
+		if absent.code != apicode.ProjectScope.V1Name() {
+			t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
 		}
 		for _, path := range held {
-			if got := rig.sweepSend(t, scopedToken, method, path); got.code == codeProjectScope {
+			if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 				t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
 			}
 			reached++
@@ -263,7 +265,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			if got != absent {
 				t.Errorf("%s at %s: %d %s, and at an object that does not exist %d %s, want one answer", set.route, path, got.status, got.code, absent.status, absent.code)
 			}
-			if got.code == codeProjectScope {
+			if got.code == apicode.ProjectScope.V1Name() {
 				refused++
 			}
 		}
@@ -278,7 +280,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		method, pattern, _ := strings.Cut(route, " ")
 		held, _ := rig.sweepMake(t, privateTestProject).targets(pattern)
 		for _, path := range held {
-			if got := rig.sweepSend(t, namingToken, method, path); got.code == codeProjectScope {
+			if got := rig.sweepSend(t, namingToken, method, path); got.code == apicode.ProjectScope.V1Name() {
 				t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", route, path, got.status, got.code)
 			}
 		}

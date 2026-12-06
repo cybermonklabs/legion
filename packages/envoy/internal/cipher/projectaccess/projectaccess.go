@@ -31,7 +31,7 @@
 // gave, for at most KeptAnswerTTL (one hour) after Dispatch gave it: a person last kept as a full
 // member within the hour is served as one, and every other person, one kept restricted, one of
 // whom no kind is kept, one whose kept kind cannot be read, and one whose kept kind is older than
-// the hour (counted stale), is refused as before; and the hold gate answers from the hold Dispatch
+// the hour (counted stale), is refused; and the hold gate answers from the hold Dispatch
 // last gave (KeptHold). A demotion that Dispatch answers, during an outage or before it, is written
 // and refuses from then on; one it never answered takes effect when it answers again, or once the
 // hour has passed. An answer Dispatch gives always wins. It keeps each answer of the project route
@@ -40,8 +40,7 @@
 // KeptAnswerTTL after it was asked: a project last answered private and visible to the person shows
 // it to them, and so does one last answered public until an answer that it is private is kept for
 // anyone; a key last answered no project is no project again until an answer that it exists is
-// kept for anyone; and every other read, a kept answer older than the hour among them, is refused
-// as before.
+// kept for anyone; and every other read, a kept answer older than the hour among them, is refused.
 package projectaccess
 
 import (
@@ -58,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The member kinds Dispatch answers for a person.
@@ -84,11 +84,47 @@ const KeptAnswerTTL = time.Hour
 
 // RelayedReadBound is how long a member-kind read made for a route Dispatch's server relays may
 // run: Dispatch waits 5 seconds for the broker's whole answer (internal/dispatch/cipher's
-// defaultTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
+// CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
-// read with it (context.WithTimeout), and takes a read it cut short as one Dispatch did not answer.
+// read with a timeout of this length on its clock, and takes a read it cut short as one Dispatch
+// did not answer.
 const RelayedReadBound = 2 * time.Second
+
+// ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
+// internal/cipher/wire: ReleaseDeadline, RelayedDeadline, OAuthDeadline), when what the request
+// does after the read needs time of its own: the answer kept while Dispatch cannot be asked, and
+// the step that rests on it, a transaction most often. It ends limit after now, or reserve before
+// ctx's own deadline, whichever comes first (ReadDeadline): a zero limit ends it at the reserve
+// alone, and a ctx with no deadline gets the limit alone, or is answered as it is for a zero limit.
+// A ctx with no more time left than reserve is answered a context that has already ended, so the
+// read answers at once. A read it ends is one Dispatch did not answer (Unanswered), which a Client
+// given a Keeper answers from what it kept, as it does during an outage, and the request goes on
+// with reserve left. The caller calls the CancelFunc once the read returns. The token exchange's
+// reads run under it (internal/cipher/oauth's exchangeReadLimit and exchangeReadReserve, whose
+// doc says why their values fit its route's bound).
+func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline, ok := ReadDeadline(ctx, limit, reserve)
+	if !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+// ReadDeadline is when ReadContext's context for ctx, limit and reserve ends, and false for a ctx
+// with no deadline and a zero limit, which ReadContext answers as it is.
+func ReadDeadline(ctx context.Context, limit, reserve time.Duration) (time.Time, bool) {
+	var deadline time.Time
+	if limit > 0 {
+		deadline = time.Now().Add(limit)
+	}
+	if bound, ok := ctx.Deadline(); ok {
+		if last := bound.Add(-reserve); deadline.IsZero() || last.Before(deadline) {
+			deadline = last
+		}
+	}
+	return deadline, !deadline.IsZero()
+}
 
 // requestTimeout bounds one call to Dispatch, the dial included.
 const requestTimeout = 10 * time.Second
@@ -111,6 +147,10 @@ const (
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 
+// program is the name every call gives in its User-Agent, before the broker's build
+// (Client.Commit).
+const program = "envoy-broker-project-access"
+
 var (
 	// ErrProjectNotFound is a project Dispatch does not hold.
 	ErrProjectNotFound = errors.New("projectaccess: dispatch holds no such project")
@@ -132,18 +172,20 @@ var (
 	// is never kept, and each caller fails as it does when Dispatch cannot be asked.
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	// ErrUnchecked is ListAllowed's answer for an empty list whose person's member kind Dispatch
-	// could not be asked for: the list is allowed, as it is today, but unchecked, so the caller
-	// that goes on to mint or enroll logs that it did so. It wraps the failure it stands for.
+	// could not be asked for: the list is allowed, but unchecked, so the caller that goes on to
+	// mint or enroll logs that it did so. It wraps the failure it stands for.
 	ErrUnchecked = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
 	// ErrNoHeldField is Person's answer for a person whose answer from Dispatch has no held
 	// field: a Dispatch older than the hold of refused people. It is a failure to ask and never
 	// read as not held, since during a roll such a Dispatch cannot say whether a newer one holds
 	// the person.
 	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
-	// errUnavailable is a status that says Dispatch is not answering now (Unanswered): a 502, 503
-	// or 504 whose body names no code of Dispatch's, a gateway's or a load balancer's page in front
-	// of it, or one that names a code Dispatch answers for its own outage (outageCodes); and a 500
-	// whose body names no code or names internalCode.
+	// errUnavailable is a status that says Dispatch is not answering now (Unanswered): a 408 or a
+	// 429, whatever its body names (RFC 9110 section 15.5.9, RFC 6585 section 4: the request was
+	// not taken in time, or is to be made later); a 502, 503 or 504 whose body names no code of
+	// Dispatch's, a gateway's or a load balancer's page in front of it, or one that names a code
+	// Dispatch answers for its own outage (outageCodes); and a 500 whose body names no code or
+	// names internalCode.
 	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
 	// errStillAsking is a read's answer when a call of the person route for the same person has
 	// already run failureTTL with no answer: a Dispatch that hangs, where waiting the reader's own
@@ -177,11 +219,11 @@ const internalCode = "INTERNAL"
 // Unanswered reports whether err, a failed read of Dispatch, is Dispatch not answering: a failure
 // that clears by itself once Dispatch answers again. That is the read's deadline passing, its
 // caller's own bound (RelayedReadBound) included; the transport failing before Dispatch's whole
-// answer arrived (dispatchread.ErrNoAnswer); a 502, 503 or 504 whose body names no code of
-// Dispatch's, or one of the codes Dispatch answers for its own outage (outageCodes); a 500
-// whose body names no code or internalCode, the 500 Dispatch answers while its database fails; and
-// a call that has already run failureTTL with no answer, which a later read does not wait on
-// (errStillAsking).
+// answer arrived (dispatchread.ErrNoAnswer); a 408 or a 429, whatever its body names; a 502, 503
+// or 504 whose body names no code of Dispatch's, or one of the codes Dispatch answers for its own
+// outage (outageCodes); a 500 whose body names no code or internalCode, the 500 Dispatch answers
+// while its database fails; and a call that has already run failureTTL with no answer, which a
+// later read does not wait on (errStillAsking).
 // Every other failure is an answer, one that lasts until somebody fixes it: Dispatch refusing the
 // broker's own account (dispatchread.ErrBrokerRefused), answering a member kind this broker does
 // not know (ErrUnknownMemberKind), a 404 that answers nothing of the person or the project, a 500
@@ -340,11 +382,11 @@ type Answer struct {
 	// whether it is public.
 	Visible bool `json:"visible"`
 	// SlackChannels is every Slack channel id the project's owner named, sorted, and empty for a
-	// project that names none (dispatch://INFRA-3862's #t-a-31). SlackChannelsPresent says
-	// whether the answer carried the key at all: a Dispatch from before that task carries none,
-	// and the broker fails closed on it rather than reading it as "no limit" (requests'
-	// AirlockSecret.Limited), so the two deploy in either order safely. Decoded through a
-	// pointer, which is the one way a missing key and an empty list read differently.
+	// project that names none. SlackChannelsPresent says whether the answer carried the key at all:
+	// the broker fails closed on the answer of a Dispatch that does not send the key rather than
+	// reading it as "no limit" (requests' AirlockSecret.Limited), so the two deploy in either order
+	// safely. Decoded through a pointer, which is the one way a missing key and an empty list read
+	// differently.
 	SlackChannels []string `json:"-"`
 	// SlackChannelsPresent is whether the answer carried slack_channels.
 	SlackChannelsPresent bool `json:"-"`
@@ -386,6 +428,13 @@ type Access interface {
 
 // Client asks Dispatch's routes at one base URL, presenting the broker's own account token.
 type Client struct {
+	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
+	// call names in its User-Agent, `envoy-broker-project-access/<commit>`
+	// (dispatchread.Reader.Get), so Dispatch's access log tells this check's calls from
+	// other callers'; empty names `(devel)`, a build that holds none. It is set before the first
+	// call and never after.
+	Commit string
+
 	read dispatchread.Reader
 	now  func() time.Time
 
@@ -418,10 +467,18 @@ type cachedAnswer struct {
 // New is a client of Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL), presenting account
 // (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call, through the broker's one read of
 // Dispatch (dispatchread). A nil httpClient is http.DefaultClient; each call is bounded by its own
-// 10 s whatever the client.
+// 10 s on the real clock whatever the client.
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
+	return NewOn(nil, baseURL, account, httpClient)
+}
+
+// NewOn is New whose calls' requestTimeout is armed on clk, and a nil clk is the real clock
+// (dispatchread.NewOn). The clock is there for a test that keeps a hanging call in flight while
+// the row runs: it passes a clocktest.Fake it never moves, rather than letting the wall clock's
+// ten seconds settle the call. Production passes none: its clients come from New.
+func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return &Client{
-		read:     dispatchread.New(baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
+		read:     dispatchread.NewOn(clk, program, baseURL, account, httpClient, requestTimeout, maxAnswerBytes),
 		now:      time.Now,
 		answers:  map[accessKey]cachedAnswer{},
 		people:   map[string]cachedPerson{},
@@ -488,10 +545,10 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		query.Set("person", key.person)
 	}
 	asked := c.now()
-	// The answer's own fields, and slack_channels beside them through a pointer, in one decode: a
-	// Dispatch from before dispatch://INFRA-3862's #t-a-31 carries no such key, and "no key" must
-	// read differently from "an empty list", which a []string alone could not say. Answer's own
-	// SlackChannels is json:"-", so the key reaches this field and no other.
+	// The answer's own fields, and slack_channels beside them through a pointer, in one decode:
+	// "no key", the answer of a Dispatch that does not send the key, must read differently from
+	// "an empty list", which a []string alone could not say. Answer's own SlackChannels is
+	// json:"-", so the key reaches this field and no other.
 	var wire struct {
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
@@ -615,32 +672,34 @@ func (c *Client) sweepLocked() {
 // (dispatchread.Reader.Get), which a caller never mints through. A 404 is an answer, returned as
 // its status with no error, only when its body's code is PROJECT_NOT_FOUND, the code Dispatch's
 // project route answers a project it does not hold with; any other 404 (a Dispatch that does not
-// serve the route, a wrong path behind an ingress) is a failure naming its code. A 502, 503 or 504
-// whose body names no code, or one of outageCodes, and a 500 whose body names no code or
-// internalCode, are errUnavailable, Dispatch not answering now (Unanswered); one naming any other
-// code is Dispatch's answer. Every other status, a transport failure and a body it could not read
-// or decode are errors naming what failed and never the token.
+// serve the route, a wrong path behind an ingress) is a failure naming its code. A 408 or a 429,
+// a 502, 503 or 504 whose body names no code, or one of outageCodes, and a 500 whose body names no
+// code or internalCode, are errUnavailable, Dispatch not answering now (Unanswered); a 5xx naming
+// any other code is Dispatch's answer. Every other status, a transport failure and a body it
+// could not read or decode are errors naming what failed and never the token.
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) (int, error) {
-	answer, err := c.read.Get(ctx, path, query)
+	answer, err := c.read.Get(ctx, c.Commit, path, query)
 	if err != nil {
 		return 0, err
 	}
 	if answer.Status != http.StatusOK {
 		code := dispatchread.RefusalCode(answer.Body)
+		var unanswered bool
 		switch answer.Status {
 		case http.StatusNotFound:
 			if code == projectNotFoundCode {
 				return http.StatusNotFound, nil
 			}
 			return 0, fmt.Errorf("projectaccess: dispatch answered %s 404 with the code %q, which is no answer about a project", path, code)
+		case http.StatusRequestTimeout, http.StatusTooManyRequests:
+			unanswered = true
 		case http.StatusInternalServerError:
-			if code == "" || code == internalCode {
-				return 0, fmt.Errorf("%w: dispatch answered %s %d with the code %q", errUnavailable, path, answer.Status, code)
-			}
+			unanswered = code == "" || code == internalCode
 		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			if code == "" || slices.Contains(outageCodes, code) {
-				return 0, fmt.Errorf("%w: dispatch answered %s %d with the code %q", errUnavailable, path, answer.Status, code)
-			}
+			unanswered = code == "" || slices.Contains(outageCodes, code)
+		}
+		if unanswered {
+			return 0, fmt.Errorf("%w: dispatch answered %s %d with the code %q", errUnavailable, path, answer.Status, code)
 		}
 		return 0, fmt.Errorf("projectaccess: dispatch answered %s %d with the code %q", path, answer.Status, code)
 	}
@@ -740,7 +799,7 @@ func (c *Client) clock() time.Time { return c.now() }
 // (exchange.Set.Machine). A non-empty list must pass Visible. An empty list is refused with
 // ErrListRequired when MemberKind answers MemberRestricted, and with ErrUnknownMemberKind when it
 // answers a kind that is none of the three (restrictedKind); MemberFull and MemberNone answer nil,
-// so an entry whose person Dispatch has never seen mints as before. A MemberKind failure that is
+// so an entry whose person Dispatch has never seen mints. A MemberKind failure that is
 // dispatchread.ErrBrokerRefused or ErrUnknownMemberKind is returned as it is, and no caller mints
 // through either. Any other MemberKind failure answers an error that is ErrUnchecked and wraps it:
 // the entry's empty list is allowed while Dispatch cannot be reached, and the caller that goes on

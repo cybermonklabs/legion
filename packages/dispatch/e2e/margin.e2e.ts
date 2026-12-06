@@ -1,3 +1,4 @@
+/** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,
@@ -710,7 +711,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await alicePage.getByRole("tab", { name: "Spec" }).click();
     const aliceCard = marginCard(alicePage, ask.id);
     await expect(aliceCard).toContainText("brown");
-    await aliceCard.getByRole("button", { name: "Add a note or answer in your own words" }).click();
     await aliceCard.getByLabel("Your answer").fill("Because it is precise.");
     await aliceCard.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(() => getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
@@ -788,9 +788,7 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     await setSheet(page, testInfo.project.name, true);
     const card = needsYouCards(page).getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("severity table shape");
-    await expect(
-      card.getByRole("button", { name: "Add a note or answer in your own words" })
-    ).toBeVisible();
+    await expect(card.getByLabel("Your answer")).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`margin-long-options-${testInfo.project.name}.png`),
     });
@@ -907,8 +905,8 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
 
     await transport.release();
     // The provider waits a draw from [0, RECONNECT_SPREAD_MS) set at the previous open
-    // (`web/src/features/doc/connection.ts`) before it dials again; the close that armed it is
-    // already observed above, so one jump spends it.
+    // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) before it dials
+    // again; the close that armed it is already observed above, so one jump spends it.
     await page.clock.fastForward(RECONNECT_SPREAD_MS);
     await expect(connected).toHaveText("connected");
     await expect(documentEditor(page)).toHaveText("The quick red fox");

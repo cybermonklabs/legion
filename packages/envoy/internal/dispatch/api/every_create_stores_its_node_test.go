@@ -2,65 +2,67 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
 // without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST row of writeClasses -
-// read from the table, so the set is the server's own - on a server seeded with one object of
-// each kind, settles every document the calls left owing a settlement, then asks
-// graphcensus.ProjectComplete, the census's completeness read, which names any row left without
-// a node, with no project, or with another than its row's.
+// (the node a read limited to a project depends on). It calls every POST route whose declaration
+// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
+// server's own - on a server seeded with one object of each kind, settles every document the
+// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
+// read, which names any row left without a node, with no project, or with another than its row's.
 //
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
 // create an issue, a document, an ask or a message gets a body that makes one, which the test
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
 // a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
 // load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig settles a document an hour on, so the test settles every document the
-// calls left owing a settlement at once, and requires each new block's ask before it reads the
-// census. A named version writes no text and opens no ask, but it gets the body the route takes
-// too, and is held to a 2xx. Every other row gets the empty body, whose answer the test does not
-// read, since it can create nothing of these kinds. A POST row of the table postCalls does not
-// name fails the test by name: a create route added later is caught there and called once its
-// request is written down.
+// createAskBlock). The rig's own document service never settles a document of itself inside the
+// test, so the test settles every document the calls left owing a settlement at once, and
+// requires each new block's ask before it reads the census. A named version writes no text and
+// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
+// gets the empty body, whose answer the test does not read, since it can create nothing of these
+// kinds. A POST row of the table postCalls does not name fails the test by name: a create route
+// added later is caught there and called once its request is written down.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
 // ask the create left without a node.
 func TestEveryCreateStoresItsNode(t *testing.T) {
+	t.Parallel()
 	rig := newStoreWriterRig(t)
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
 	var posts []string
-	for name := range writeClasses {
-		if strings.HasPrefix(name, http.MethodPost+" ") {
-			posts = append(posts, name)
+	for _, route := range routeRegistry {
+		if route.Method == http.MethodPost && route.WriteClass != "" {
+			posts = append(posts, route.Method+" "+route.Pattern)
 		}
 	}
 	slices.Sort(posts)
 	if len(posts) == 0 {
-		t.Fatal("writeClasses holds no POST row, so the test calls nothing")
+		t.Fatal("no POST route declares a write class, so the test calls nothing")
 	}
 	var blocks []string
 	for _, name := range posts {
 		call, listed := postCalls[name]
 		if !listed {
-			t.Errorf("%s is a POST row of writeClasses that postCalls holds no request for: write down how to call it", name)
+			t.Errorf("%s is a POST route with a write class that postCalls holds no request for: write down how to call it", name)
 			continue
 		}
 		pattern := strings.TrimPrefix(name, http.MethodPost+" ")
@@ -82,7 +84,7 @@ func TestEveryCreateStoresItsNode(t *testing.T) {
 	if len(incomplete) != 0 {
 		t.Errorf("after every POST route, these rows have no node in their project: %v", incomplete)
 	}
-	t.Logf("called %d POST routes of writeClasses; the settlements opened the asks %v", len(posts), asks)
+	t.Logf("called %d POST routes that declare a write class; the settlements opened the asks %v", len(posts), asks)
 }
 
 // everyKindFixture is the object of each kind the routes address: the rig's issue and project
@@ -252,8 +254,10 @@ func askBlockEdit(block, question string) postCall {
 }
 
 // settledAskBlocks settles at once every document a write left owing its settlement, which the
-// rig's settle window would leave for an hour, and answers the ask each of blocks opened, by block
-// id, once every one of them has opened. A block whose ask never opens fails the test by name.
+// rig's own document service never settles of itself inside the test, and answers the ask each of
+// blocks opened, by block id, once every one of them has opened. Its wait for those asks has one
+// bound, the test binary's deadline (testwait.Until): a block whose ask never opens fails the test
+// by name, with the blocks still missing an ask at the last read.
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -273,7 +277,7 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		documents.SettleNow(document)
 	}
 	opened := make(map[string]string, len(blocks))
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, fmt.Sprintf("the settlements of the %d documents owing one %v to open an ask for each of the blocks %v (the blocks still missing an ask)", len(owed), owed, blocks), func() ([]string, bool) {
 		rows, err := rig.database.Pool.Query(ctx, `select block_id, id::text from asks where block_id = any($1)`, blocks)
 		if err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
@@ -285,25 +289,22 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 		}); err != nil {
 			t.Fatalf("read the asks of the new ask blocks: %v", err)
 		}
-		if len(opened) == len(blocks) {
-			return opened
-		}
-		if time.Now().After(deadline) {
-			var missing []string
-			for _, block := range blocks {
-				if _, open := opened[block]; !open {
-					missing = append(missing, block)
-				}
+		var missing []string
+		for _, block := range blocks {
+			if _, open := opened[block]; !open {
+				missing = append(missing, block)
 			}
-			t.Fatalf("settling the %d documents owing a settlement opened no ask for the blocks %v", len(owed), missing)
 		}
-	}
+		return missing, len(missing) == 0
+	})
+	return opened
 }
 
-// postCalls is how every POST row of writeClasses is called. The creates make one object each of
-// the kinds whose node names its project, the writes of a document's text one ask block each, and
-// the status change, whose include_children moves the fixture's child, a comment of Dispatch's
-// system actor on the child and one on the issue it names; every other row creates none.
+// postCalls is how every POST route that declares a write class is called. The creates make one
+// object each of the kinds whose node names its project, the writes of a document's text one ask
+// block each, and the status change, whose include_children moves the fixture's child, a comment
+// of Dispatch's system actor on the child and one on the issue it names; every other route
+// creates none.
 var postCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
@@ -342,6 +343,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/projects/{key}/architecture-sources/sync":                noObject,
 	"POST /api/v1/projects/{key}/architecture-source/sync":                 noObject,
 	"POST /api/v1/projects/{key}/related":                                  noObject,
+	"POST /api/v1/projects/{key}/results":                                  noObject,
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                   noObject,
 	"POST /api/v1/artifacts/{id}/reviews":                                  noObject,
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                noObject,

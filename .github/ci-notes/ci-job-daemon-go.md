@@ -4,6 +4,22 @@ The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, wh
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why tmux setup checks the runner first
+
+In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
+the tmux setup step lasted 74 min 15 s. The job hit its 75-minute limit while `apt-get update`
+was waiting for the Azure Ubuntu mirror, before any Go test ran.
+A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
+reported that tmux was already installed, spent 5 s in the old installer, and passed.
+
+The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
+Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+Race leg 4 still runs its separately bounded PostgreSQL setup.
+
+To measure this setup on a non-draft pull request whose changed paths select the daemon lane,
+add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
+pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
@@ -68,10 +84,11 @@ but the other leg then held every Postgres package, and internal/store took 407.
 leg 611 s of job (run 45737777272, jobs 139637308654 and 139637308512). So the plain step runs in
 three legs, a runner each: leg 1 is cmd/legion's with internal/leakguard, internal/record and
 internal/repocache; leg 2 is internal/store's with the small packages and the race-impossible
-tests, the forced-order tests and Stage 1; leg 3 is internal/workspace, internal/runtime/sandbox,
-internal/workflow, internal/admit, internal/api and the rest, about 874 s of package time over
-four cores, and the stamped shape gate, which reuses the test build of internal/api that leg 3's
-plain step compiled.
+tests, the session client's left-setting test (a step of its own, which runs that test of
+internal/ompsessions by name with -v so that its summary line reaches the log), the forced-order
+tests and Stage 1; leg 3 is internal/workspace, internal/runtime/sandbox, internal/workflow,
+internal/admit, internal/api and the rest, about 874 s of package time over four cores, and the
+stamped shape gate, which reuses the test build of internal/api that leg 3's plain step compiled.
 
 The rules the legs keep:
 
@@ -100,18 +117,14 @@ The rules the legs keep:
   is not daemon-go, and check-ci-filters.test.sh holds that.
 - **Each leg runs in its step's mode.** A kind's legs are one matrix job with one step text, so
   -race, -skip and -timeout are the step's and no leg's own.
-- **The old check-run names stay.** The jobs daemon-go and daemon-go-race wait for their kind's
-  legs and pass only when every leg passed, so `daemon-go / daemon-go` and
-  `daemon-go / daemon-go-race` mean what they meant to a person and to anything outside this run
-  that reads a check run by name. ci-ok does not need them: it reads the result of
-  `.github/workflows/ci.yaml#daemon-go`, which already combines every job of this file, legs
-  included. Each leg also ends with the ci-ok report, so a failing leg posts a merge group's failing
-  ci-ok without waiting for the others.
-  The two jobs' error says they restate their legs' result, in the words
-  `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds, and that script passes over
-  a check run carrying them: otherwise their own `exit code 1` would read every leg's runner
-  shutdown as a failure of the change, and post an early failing ci-ok for it. ci-ok.test.sh holds
-  both the reading and the two steps' words.
+- **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
+  whose result GitHub makes out of every job of this file, legs included, so no job here waits
+  for the legs only to pass their result on
+  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
+  ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
+  group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
+  that step, and a leg that fails while its group is behind the front posts nothing; in both cases
+  ci.yaml's ci-ok job carries the failing verdict at the end of the run.
 - **Rebalance from the legs' own times.** Each leg's log prints `ok <package> <seconds>s`. When
   a package's time moves, move packages between legs so no leg is longer than it has to be, and
   keep each leg's longest first.
@@ -122,14 +135,8 @@ What it costs:
   runner sits partly idle when one package sets its time, so a kind's legs use more runner
   minutes than one job did: 1,705 runner seconds (29 billed minutes) in merge group 45553934471,
   1,939 and 2,135 s (37 and 39 billed minutes) in this change's runs 45586895835 and 45601893438;
-- each of the two jobs that keep the old names is a second wait for a runner, after its kind's
-  last leg and before ci-ok can start: in run 45601893438 `daemon-go / daemon-go-race` waited 79 s
-  for a runner after the race legs ended at 11:23:39Z, then ran 6 s, and ci-ok started after it,
-  so that run's daemon jobs ended 86 s after its last leg. That wait is the price of keeping the
-  two names; dropping the two jobs and the restating marker would remove it and the names with it.
 
-Standard runners on this public repository bill no money; the cost is runner concurrency and that
-wait.
+Standard runners on this public repository bill no money; the cost is runner concurrency.
 
 ## Why internal/daemon's tests run in three legs
 
@@ -146,9 +153,10 @@ this job's Postgres service, its images and its command, and the merge group's p
   iowait 6.5%, steal 0 — with the 5-second intervals at a median of 66.8% and a 90th percentile
   of 82.2%, and 3 of 122 above 90%.
 - **Part of the wait was the service's disk.** The same commit and command with the service's
-  crash safety off (job 139190707452, `.github/scripts/pg-crash-safety-off.sh`) took **458.7 s**,
-  and iowait fell from 6.5% to 0.5%. That is #5515's change, now on main, and the 537 s this
-  package takes in go-legs.yaml is a median with it.
+  crash safety off (`fsync`, `full_page_writes` and `synchronous_commit`; job 139190707452) took
+  **458.7 s**, and iowait fell from 6.5% to 0.5%. That is #5515's change, which every Postgres
+  service now starts with on its `command:` line (.github/scripts/postgres-service-settings.sh),
+  and the 537 s this package takes in go-legs.yaml is a median with it.
 - **The rest is test slots.** The tests' own times sum to 2,189 s over a 612 s package, a mean
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s. More slots on the one runner did not help: at `-parallel 8` the package took 628.3 s
@@ -193,7 +201,11 @@ tests its leg runs, and the rules they keep are the legs' rules above, with two 
 Rebalance with `.github/scripts/go_legs_groups.py <module> <package> <groups> <parallel> <list>
 <source> <run>...`: it weighs each test by its measured time, or its time over the package's own
 `-parallel` where it runs beside others, and deals the tests longest first into the groups. It
-reads a `go test -json` stream, or the verbose lines of one where a wrapper printed them.
+reads a `go test -json` stream, or the verbose lines of one where a wrapper printed them. A test's
+measured time is its own `Elapsed`, or its longest subtest's where that is longer: Go stops a
+test's clock when its function returns, before the parallel subtests it started run, so a test
+whose work is in parallel subtests reads close to 0 s by its own clock while it holds its leg for
+as long as they take.
 
 No leg's own run can feed it: this step runs `go test` without `-json`, and prints a package's
 one `ok` line, not each test's time. A rebalance therefore needs a run made for it — a throwaway

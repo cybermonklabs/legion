@@ -50,7 +50,7 @@ func withoutMark(marks []Mark, markType string) []Mark {
 	return out
 }
 
-func nodeHasMark(node *Node, markType string) bool {
+func HasMark(node *Node, markType string) bool {
 	for _, mark := range node.Marks {
 		if mark.Type == markType {
 			return true
@@ -83,8 +83,6 @@ func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
 	return marks
 }
 
-// adjacentDelimiter is the delimiter character of the innermost of marks opened or closed beside a
-// text, the one written next to it, or 0 when that mark is not written with a delimiter run.
 func adjacentDelimiter(marks []Mark) byte {
 	if len(marks) == 0 {
 		return 0
@@ -92,8 +90,6 @@ func adjacentDelimiter(marks []Mark) byte {
 	return markDelimiter(marks[len(marks)-1])
 }
 
-// markDelimiter is the character a mark's delimiter run is written with, or 0 when the mark is not
-// written with one.
 func markDelimiter(mark Mark) byte {
 	switch mark.Type {
 	case "strong", "emphasis":

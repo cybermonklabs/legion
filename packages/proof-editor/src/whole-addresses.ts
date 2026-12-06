@@ -25,9 +25,6 @@
  */
 
 import { referenceSpans } from "@legion/contracts";
-import type { Root } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
-import type { Transformer } from "unified";
 import { markdownSource } from "./typed-block-drawing";
 
 type MdastNode = {
@@ -106,10 +103,10 @@ function keepWhole(node: MdastNode, source: string, shown: string[]): void {
 }
 
 /**
- * remark transformer: every parse seam registers it, right after remark-gfm; `stringify` never
- * runs it. It reads each link's opener from the markdown the processor is given as its file, as
- * the tree's offsets count into it (`markdownSource`). An empty document's file holds no markdown,
- * and a tree without one has nothing to read.
+ * remark transformer: every parse registers it, right after remark-gfm, through the parse list
+ * (./remark-plugins.ts); `stringify` never runs it. It reads each link's opener from the markdown
+ * the processor is given as its file, as the tree's offsets count into it (`markdownSource`). An
+ * empty document's file holds no markdown, and a tree without one has nothing to read.
  */
 export function remarkKeepAddressesWhole() {
   return (tree: MdastNode, file: { value?: unknown; toString(): string }) => {
@@ -124,8 +121,3 @@ export function remarkKeepAddressesWhole() {
     keepWhole(tree, markdownSource(file), []);
   };
 }
-
-export const libraryRemarkKeepAddressesWholePlugin = $remark(
-  "remarkKeepAddressesWhole",
-  () => remarkKeepAddressesWhole as () => Transformer<Root, Root>
-);

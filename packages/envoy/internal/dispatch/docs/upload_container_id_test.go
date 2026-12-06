@@ -34,6 +34,8 @@ const containerListItems = 1980
 // well, so the edit's blocks are read once indexed, whether the write indexed them or left them to
 // the reconciliation (deferBlockIndexBlocks).
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 	// A claim whose serves points at any block, so a pointer may name the list.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{{
 		Name: "serves", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList},
@@ -155,17 +157,27 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	}
 }
 
-// uploadDocumentVersion writes markdown as the document's next version as the upload route writes
-// one (api's storeArtifact): the document's text replaced by Docs.ReplaceText under the token of
-// the version it replaces, the version row, and the version's references indexed by
-// Docs.IndexDocumentReferences, whose store write the route appends under the event it records,
-// all in one transaction. This helper records no event, so the store write carries the store's
-// sentinel, as writeIndexedDocument's does. The document's settlement is cleared after it, as the
+// uploadDocumentVersion writes markdown as the document's next version (uploadDocumentVersionErr)
+// and fails the test where the write fails. The document's settlement is cleared after it, as the
 // version it wrote settles it.
 func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service, artifactID, markdown string) {
 	t.Helper()
+	if err := uploadDocumentVersionErr(service, artifactID, markdown); err != nil {
+		t.Fatalf("upload a version of %s: %v", artifactID, err)
+	}
+	settle(t, database, artifactID)
+}
+
+// uploadDocumentVersionErr writes markdown as the document's next version as the upload route
+// writes one (api's storeArtifact): the document's text replaced by Docs.ReplaceText under the
+// token of the version it replaces, the version row, and the version's references indexed by
+// Docs.IndexDocumentReferences, whose store write the route appends under the event it records,
+// all in one transaction. This helper records no event, so the store write carries the store's
+// sentinel, as writeIndexedDocument's does. It returns any error rather than failing the test, so
+// a goroutine may call it.
+func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if err := joinedWrite(service, func(ctx context.Context) error {
+	return joinedWrite(service, func(ctx context.Context) error {
 		precondition, err := replacementPrecondition(ctx, service, artifactID)
 		if err != nil {
 			return err
@@ -188,10 +200,7 @@ func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service
 			return err
 		}
 		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
-	}); err != nil {
-		t.Fatalf("upload a version of %s: %v", artifactID, err)
-	}
-	settle(t, database, artifactID)
+	})
 }
 
 // containerBlockRows is the document_blocks rows of one document: each block's parent block id,

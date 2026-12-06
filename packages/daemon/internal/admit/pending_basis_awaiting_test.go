@@ -182,8 +182,8 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		{
 			name: "a question of its own, then the person's approval of the ancestor's version", act: ancestorAct(intake.DispatchArtifactApproved, 60, ""),
 			by: record.AnsweredByApproval,
-			says: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 3: a person approved version 4 of " + ancestorDocument +
-				". No person approved your primary document at that version.", "The step stands open on that approval at version 3", workflow.DesignApprovedWake},
+			says: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 3: a person's approval of " + ancestorDocument +
+				" stands for its version 4. No person approved your primary document at that version.", "The step stands open on that approval at version 3", workflow.DesignApprovedWake},
 			not: []string{"was approved", "Do not request approval"},
 		},
 		{
@@ -222,7 +222,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 			}
 			admission.ReleaseCatchUp("LEGION-208")
 			tick(t, pool, admission, "tick-2")
-			resumes := architectResumes(t, pool)
+			resumes := architectResumes(t, pool, config.DesignGateRootIssues)
 			if len(resumes) != 1 {
 				t.Fatalf("architect starts = %q, want one resume", resumes)
 			}
@@ -275,13 +275,13 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 				}
 				admission.ReleaseCatchUp("LEGION-208")
 				tick(t, pool, admission, "tick-2")
-				resumes := architectResumes(t, pool)
+				resumes := architectResumes(t, pool, config.DesignGateRootIssues)
 				if len(resumes) != 1 {
 					t.Fatalf("architect starts = %q, want one resume", resumes)
 				}
 				for _, want := range []string{"Your ask", "was closed by a session of your tree",
-					"Your spec step stands open at version 3 on an ancestor's approval: a person approved version 4 of " + ancestorDocument +
-						". No person approved that version of your primary document.", workflow.DesignApprovedWake} {
+					"Your spec step stands open at version 3 on an ancestor's approval: a person's approval of " + ancestorDocument +
+						" stands for its version 4. No person approved that version of your primary document.", workflow.DesignApprovedWake} {
 					if !strings.Contains(resumes[0], want) {
 						t.Errorf("resume %q does not say %q", resumes[0], want)
 					}
@@ -295,7 +295,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 
 			// The resolve answers the wait as closed, and the pass that applied it resumes the
 			// root on the row it kept.
-			resumes := architectResumes(t, pool)
+			resumes := architectResumes(t, pool, config.DesignGateRootIssues)
 			if root := issue(t, pool, "LEGION-208"); root.Awaiting != nil || root.Phase != phase.Admitted || len(resumes) != 1 {
 				t.Fatalf("the root after its architect resolved its request = %s (awaiting %+v) with architect starts %q, want it resumed at admitted",
 					root.Phase, root.Awaiting, resumes)

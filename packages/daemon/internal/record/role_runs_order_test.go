@@ -107,7 +107,8 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 		must(t, tx.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue).Scan(&row))
 	})
 
-	// The writer's own pool, and the read's, which traces its statements.
+	// The writer's own pool, and the read's, which traces its statements. dsn came from Clone, so
+	// PoolBounded already gave both the pool_max_conns LEGION_TEST_PG_DSN names.
 	writer, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the writer's pool: %v", err)
@@ -125,7 +126,7 @@ func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *t
 	}
 	t.Cleanup(reader.Close)
 
-	key := RoleRunKey{Token: token, Issue: issue, Role: claim.RoleImplementer, Generation: 1}
+	key := RunKey(token, Issue{Key: issue, Tree: issue, Generation: 1}, claim.RoleImplementer)
 	tx, err := reader.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read's transaction: %v", err)

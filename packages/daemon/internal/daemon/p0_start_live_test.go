@@ -4,14 +4,14 @@
 // the operator or the controller sets to a number, sets to none or clears decides the next pass,
 // with no restart.
 //
-// It boots the whole daemon through this package's own whole-daemon harness (startDaemonWithin,
+// It boots the whole daemon through this package's own whole-daemon harness (startDaemonLogging,
 // which calls run as `legion start` does) on a real Postgres and JetStream, from the configuration
 // legion.yaml loads into with an admission cap of 1 and a P0 bound of 1, over liveProof's Dispatch
 // stand-in (liveDispatch), with no agent: every claim is launched by the package's fake runtime.
 // Nothing is seeded. Each root reaches the daemon as Dispatch's own issue.updated event of a person
 // handing it to Legion, in the shape a Dispatch that resolves priorities writes, as the hand-written
 // files of internal/intake/testdata/dispatch-resolved are: `resolved_priority` and `priority_from`
-// beside `priority`, and `changed`. The daemon applies the stand-in's detail read of a root it does
+// beside `priority`, and `changed`. The daemon applies the stand-in's read of the row of a root it does
 // not record yet in place of the event (prepareIssue), so the stand-in answers the same three keys
 // for it. Each change of the bound goes through the daemon's own routes: the operator's, which
 // `legion project set-p0-bound` and `clear-p0-bound` call under the operator's bearer, and the
@@ -21,7 +21,8 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// `.github/go-legs.yaml` runs this package in daemon-go / daemon-go-race, the job c-bound-boot names.
+// `.github/go-legs.yaml` runs this package in the race legs, daemon-go-race-legs of
+// .github/workflows/ci-job-daemon-go.yaml, whose check runs are `daemon-go / daemon-go-race (leg <n>)`.
 package daemon
 
 import (
@@ -131,7 +132,7 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
 	log := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.d = startDaemonWithin(t, r.cfg, o, log, 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, log)
 	r.note("booted: admission cap %d, legion.yaml's admission_p0_bound %d, no issue recorded; %s on Dispatch's board at its own P0",
 		p0StartCap, p0StartBound, p0StartAncestor)
 	return r

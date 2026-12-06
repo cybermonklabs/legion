@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -39,8 +40,9 @@ type Tmux struct {
 	// is set, every claim whose session file is found nowhere on this host starts a fresh agent,
 	// this host's own claims among them, since nothing tells the two apart. Without it, the tmux
 	// runtime refuses such a claim, and boot fails naming it and this key, and a missing session
-	// is a refusal again. The operator stops every process
-	// of the other runtime first: nothing else keeps two daemons from driving one store.
+	// is a refusal again. The store's hold makes a second daemon of the project on the same
+	// database wait for the first and then stop (store.ProjectLock), but an issue pod outlives its
+	// daemon outside that hold, so the operator still stops every process of the other runtime first.
 	TakeOver string
 }
 
@@ -50,9 +52,10 @@ const TakeOverKubernetes = "kubernetes"
 
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
 // `pi_config_files`, a list of overlay paths, and `take_over`, the runtime whose claims the daemon
-// takes over, each optional. A path holding the list separator `:` is refused, since
-// PI_CONFIG_FILES could not name it, and a take_over other than kubernetes, the one runtime whose
-// claims the tmux runtime can take over.
+// takes over, each optional. A path holding the list separator `:` is refused by its number, never
+// as written, since PI_CONFIG_FILES could not name it and it need not be a path at all, and a
+// take_over other than kubernetes, the one runtime whose claims the tmux runtime can take over,
+// is named as written only where it has a key's shape (shapelessWord).
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
@@ -74,9 +77,9 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 		if block.PiConfigFiles, err = readStrings(node, "runtime.tmux.pi_config_files"); err != nil {
 			return nil, err
 		}
-		for _, path := range block.PiConfigFiles {
+		for index, path := range block.PiConfigFiles {
 			if strings.Contains(path, ":") {
-				return nil, fmt.Errorf("runtime.tmux.pi_config_files entry %q holds `:`, which separates the overlays PI_CONFIG_FILES names", path)
+				return nil, fmt.Errorf("runtime.tmux.pi_config_files entry %d holds `:`, which separates the overlays PI_CONFIG_FILES names", index+1)
 			}
 		}
 	}
@@ -87,6 +90,9 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 		}
 		if takeOver != nil {
 			if *takeOver != TakeOverKubernetes {
+				if !keyShape(*takeOver) {
+					return nil, shapelessWord(lineOf("runtime.tmux.take_over", node), TakeOverKubernetes)
+				}
 				return nil, fmt.Errorf("runtime.tmux.take_over is %q: the one runtime whose claims the tmux runtime takes over is %s", *takeOver, TakeOverKubernetes)
 			}
 			block.TakeOver = *takeOver
@@ -100,6 +106,8 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 // scalar, and every variable runtime.PaneVariableRefusal refuses, named with its reason and never
 // its value. What only the runtime knows — the names it sets on every pane, the git identity, the
 // provider keys — tmux.New refuses at boot.
+// The session REST budget is refused here too, so `legion config check` catches overrides of
+// github_session_rest_budget before boot.
 //
 // One variable is read for its content and not its name alone: runtime.SpendAttributesVariable,
 // the operator's own resource attributes, which the runtime appends the launch's issue and role
@@ -122,6 +130,8 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, envNameRefusal(key, i/2+1)
 		case name == "PATH":
 			return nil, fmt.Errorf("%s names PATH, which the runtime composes for every pane (the daemon's own PATH behind its launcher directory)", key)
+		case name == ghconfig.SessionRESTBudgetVariable:
+			return nil, fmt.Errorf("%s entry %d: the daemon sets it from github_session_rest_budget on every pane itself", key, i/2+1)
 		case runtime.HoldsSecretValue(name):
 			return nil, fmt.Errorf("%s entry %d names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line", key, i/2+1)
 		}
@@ -136,7 +146,7 @@ func readPaneEnv(value *yaml.Node, key string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s entry %d: %s", key, i/2+1, why)
 		}
 		if name == runtime.SpendAttributesVariable {
-			if why := runtime.SpendAttributesRefusal(read); why != "" {
+			if why := spendAttributesRefusal(read); why != "" {
 				return nil, fmt.Errorf("%s names %s with %s: %s", key, name, spendAttributesRule, why)
 			}
 		}
