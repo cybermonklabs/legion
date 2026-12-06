@@ -40,8 +40,15 @@ type budgetRig struct {
 	titles, ids []string
 }
 
+// measuredList and measuredGet are the requests one List and one Get spent of the account's daily
+// limit, measured against the test vault with `op service-account ratelimit` before and after
+// each call (budget.go). The fake spends these, written here rather than taken from budget.go's
+// ListRequests and GetRequests, so a cost there that drifts from what 1Password spends makes the
+// count differ from the fake's requests, which TestOneDayStaysInTheBudget checks.
+const measuredList, measuredGet = 1, 1
+
 // newBudgetRig holds ten owned items under testPrefix and one outside it, each call of the fake
-// spending what budget.go's costs say.
+// spending what was measured (measuredList, measuredGet).
 func newBudgetRig(t *testing.T, limit int) *budgetRig {
 	t.Helper()
 	at := clocktest.New(time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
@@ -49,7 +56,7 @@ func newBudgetRig(t *testing.T, limit int) *budgetRig {
 	r := &budgetRig{
 		clock: at,
 		fake: &onepasswordtest.Fake{Now: at.Now, Cost: map[string]int{
-			onepasswordtest.CallList: onepassword.ListRequests, onepasswordtest.CallGet: onepassword.GetRequests(1),
+			onepasswordtest.CallList: measuredList, onepasswordtest.CallGet: measuredGet,
 		}},
 		db: st.SecretStoreDatabase(), pool: st.Pool, log: &logtest.Buffer{}, limit: limit,
 	}
