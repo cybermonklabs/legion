@@ -84,6 +84,8 @@ type HandoffCompleteRequest struct {
 	PlanRating *int    `json:"planRating,omitempty"`
 	PlanReason *string `json:"planReason,omitempty"`
 	ReturnTo   *int    `json:"returnTo,omitempty"`
+	// FailedTasks identifies each failed implementation input of an attesting step.
+	FailedTasks []string `json:"failedTasks,omitempty"`
 	// Ready is read only so that the body of a plugin below contract 86 is read: such a plugin
 	// sends `ready` on every call, and readBody refuses a member no field names. What each value
 	// means is the sentence of the field's row in requests.go's AcceptedByName.
@@ -205,6 +207,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// Only the request field chooses the check route. A check report reads nothing of the claim:
 	// its look id names its look (checkReport).
 	if req.CheckOpenedAt != nil {
+		if len(req.FailedTasks) > 0 {
+			s.writeFailure(w, r, http.StatusBadRequest, "FAILED_TASKS_UNEXPECTED", "a production check reports no failed implementation inputs; nothing was recorded")
+			return
+		}
 		s.checkReport(w, r, grant, position.check, req)
 		return
 	}
@@ -330,14 +336,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
-	// leaves none. The record a phase with a handoff ends with is read back and held to the
-	// completion before anything is recorded: always when the role works the issue's phase, and
-	// for a phase it left only when the completion names one. A completion of a left phase that
-	// names none is the engine's to decide (workflow's leftItsPhase), which answers
-	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
-	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
-	// phase that names one is refused.
 	of := phase.Of(role, issue.Phase)
 	if of == "" {
 		of = issue.Phase
@@ -356,16 +354,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
 	recordBacked := handoffPhase && writer == role && (of == issue.Phase || namesRecord)
-	switch {
-	case recordBacked:
-		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {
-			return
-		}
-	case !handoffPhase && namesRecord:
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
-			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
-		return
-	}
 	treeGeneration, pass := position.treeGeneration, position.pass
 	// One phase's completion is identified by where the issue stands — its generation, phase, and
 	// pass through that phase — with the role and what it reported: the handoff record a
@@ -426,6 +414,51 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
+	if len(req.FailedTasks) > 0 {
+		eventID += failedTasksKey(req.FailedTasks)
+	}
+	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+		return
+	}
+	if applied[eventID] {
+		s.completionAlreadyRecorded(w, r, role, position.task, issue.Phase, pass, received)
+		return
+	}
+	failedTasks, refusal := intake.AttestationReport(position.plan, position.task, position.at.Position, req.FailedTasks,
+		req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || completing.Decision != nil && completing.Decision.State == "changes_requested"))
+	if refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
+	if role == claim.RoleReviewer && len(req.FailedTasks) > 0 && completing.Decision != nil && completing.Decision.State == "approved" {
+		s.writeFailure(w, r, http.StatusConflict, "FAILED_TASKS_NEED_REJECTION", "the review approved this round but its completion names failed inputs; request changes before reporting failures; nothing was recorded")
+		return
+	}
+	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
+	// leaves none. The record a phase with a handoff ends with is read back and held to the
+	// completion before anything is recorded: always when the role works the issue's phase, and
+	// for a phase it left only when the completion names one. A completion of a left phase that
+	// names none is the engine's to decide (workflow's leftItsPhase), which answers
+	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
+	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
+	// phase that names one is refused.
+	switch {
+	case recordBacked:
+		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {
+			return
+		}
+	case !handoffPhase && namesRecord:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
+			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
+		return
+	}
+	proof, goesOn := s.readAttestation(w, r, position, req.Commit, entry, role)
+	if !goesOn {
+		return
+	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
 	// store would keep it (storetext.Text). The implementer's row is completing, read above. A
 	// completion the route could not read GitHub for says so on its fact
@@ -446,21 +479,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-		ReturnTo: returnTo, Entry: entry})
+		ReturnTo: returnTo, Entry: entry, FailedTasks: failedTasks, AttestationRead: proof})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 		return
 	}
 	if result.Duplicate {
-		// The pass is the completing task's own (completionPosition), so for an issue with plan
-		// rows the refusal names that task beside its phase; one with none names no task, as before.
-		phaseOf := string(issue.Phase)
-		if position.task != "" {
-			phaseOf += " of task " + position.task
-		}
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
-			"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
-			role, phaseOf, pass, received))
+		s.completionAlreadyRecorded(w, r, role, position.task, issue.Phase, pass, received)
 		return
 	}
 	if result.Refusal != nil {
@@ -475,6 +500,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Request, role claim.Role, task string, at phase.Phase, pass int, received string) {
+	phaseOf := string(at)
+	if task != "" {
+		phaseOf += " of task " + task
+	}
+	s.writeFailure(w, r, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", fmt.Sprintf(
+		"the %s completion of phase %s (pass %d through it) %s was already received; this call changed nothing",
+		role, phaseOf, pass, received))
 }
 
 // completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
@@ -1051,6 +1086,10 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
 // between, or its agent is another claim) leaves the event unspent.
 func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, req HandoffCompleteRequest) {
+	if len(req.FailedTasks) > 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "FAILED_TASKS_UNEXPECTED", "a retro reports no failed implementation inputs; nothing was recorded")
+		return
+	}
 	name := record.RetroName(issue, run)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
@@ -1168,6 +1207,9 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 // names them (intake.FinishedTask).
 func finishedTaskCompletion(role claim.Role, issue, task string, state record.TaskState) *intake.Refusal {
 	stands := "is done"
+	if state == record.TaskPassed {
+		stands = "passed its own steps and waits for attestation"
+	}
 	if state == record.TaskLeft {
 		stands = "left the workflow with its issue before it was done"
 	}

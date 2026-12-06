@@ -656,6 +656,7 @@ function toolSchema(pi: PiApi): unknown {
     plan_rating: phaseOp.plan_rating,
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
+    failed_tasks: phaseOp.failed_tasks,
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,

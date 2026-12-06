@@ -1262,7 +1262,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	if task.Place.Started() {
 		view.Phase = string(act.Phase)
-		if task.State == record.TaskDone || task.State == record.TaskLeft {
+		if task.State == record.TaskPassed || task.State == record.TaskDone || task.State == record.TaskLeft {
 			view.Phase = string(phase.Done)
 		}
 	}

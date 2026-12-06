@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -77,6 +78,9 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if !ok {
 		return intake.Result{}, nil
 	}
+	if fact.ReadAttestations {
+		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
+	}
 	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
 		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
@@ -90,6 +94,25 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)
 		return intake.Result{}, nil
+	}
+	if stored.TaskAttestations {
+		current, ready := stored.JoinInputs(fact.Task)
+		if !ready {
+			return intake.Result{}, e.waitAttestation(ctx, tx, before, passTrigger(before.walk), record.PhaseRow{})
+		}
+		if fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
+			// This operation read a source that changed before its fact acquired the lock.
+			// A new attempt joins the current passed SHAs; the old result starts nobody.
+			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
+		}
+		for id, head := range fact.Inputs {
+			if current[id] != head {
+				return intake.Result{}, nil
+			}
+		}
+		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, fact.Inputs); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if err := e.store.SetJoinResult(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts, fact.Unmerged); err != nil {
 		return intake.Result{}, err

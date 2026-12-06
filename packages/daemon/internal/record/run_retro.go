@@ -83,6 +83,7 @@ type RunRetro struct {
 	Outcome          RetroOutcome
 	EndedBy          RetroEndCause
 	RetroBesideMerge bool
+	TaskAttestations bool
 }
 
 // RetroHad is whether a retro step of the run has started: the fact the close reads to decide
@@ -117,7 +118,7 @@ func (r RunRetro) EndedHow() string {
 
 // runRetroColumns is every column of run_retros in the order scanRunRetro reads them.
 const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry,
-	ended_at, outcome, ended_by, retro_beside_merge`
+	ended_at, outcome, ended_by, retro_beside_merge, task_attestations`
 
 // MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 // earliest start the row already holds; a row that already holds that tree and a start no later
@@ -144,8 +145,8 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 // (StoredPlan.RetroBesideMerge), and it stands in that retro now, so the row keeps that line
 // (RunRetro.RetroBesideMerge false).
 func (s *Postgres) MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge)
-		values ($1, $2, $3, $4, $4, false)
+	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
+		values ($1, $2, $3, $4, $4, false, false)
 		on conflict (issue, generation) do update set retro_started_at = excluded.retro_started_at
 		where run_retros.retro_started_at is null`,
 		issue, int64(generation), tree, at); err != nil {
@@ -327,13 +328,15 @@ func (s *Postgres) RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree s
 // keeps the earlier start and the first retro start of the two, and the line of the one that
 // started first.
 func (s *Postgres) CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error {
-	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge)
-		select issue, $3, $4, started_at, retro_started_at, retro_beside_merge from run_retros where issue = $1 and generation = $2
+	if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, retro_beside_merge, task_attestations)
+		select issue, $3, $4, started_at, retro_started_at, retro_beside_merge, task_attestations from run_retros where issue = $1 and generation = $2
 		on conflict (issue, generation) do update set tree = excluded.tree,
 		started_at = least(run_retros.started_at, excluded.started_at),
 		retro_started_at = coalesce(run_retros.retro_started_at, excluded.retro_started_at),
 		retro_beside_merge = case when excluded.started_at < run_retros.started_at
-			then excluded.retro_beside_merge else run_retros.retro_beside_merge end`,
+			then excluded.retro_beside_merge else run_retros.retro_beside_merge end,
+		task_attestations = case when excluded.started_at < run_retros.started_at
+			then excluded.task_attestations else run_retros.task_attestations end`,
 		issue, int64(fromGen), int64(toGen), toTree); err != nil {
 		return fmt.Errorf("carry run %d of %s to run %d in %s: %w", fromGen, issue, toGen, toTree, err)
 	}
@@ -360,7 +363,7 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	var generation int64
 	var agent, outcome, endedBy string
 	if err := row.Scan(&r.Issue, &generation, &r.Tree, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
-		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge); err != nil {
+		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge, &r.TaskAttestations); err != nil {
 		return RunRetro{}, err
 	}
 	r.Generation, r.Agent, r.Outcome, r.EndedBy = uint64(generation), claim.Token(agent), RetroOutcome(outcome), RetroEndCause(endedBy)

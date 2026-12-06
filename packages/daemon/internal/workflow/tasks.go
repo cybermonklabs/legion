@@ -11,12 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each task that task needs is done in stored, the plan of its run. A need
-// the plan does not hold is never done: a later version that removes a task another needs is
-// refused (plan.Validate).
+// needsDone says whether each need finished its own steps. Runs admitted before attestation
+// retain the earlier rule, which requires final done.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {
+		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
 			return false
 		}
 	}

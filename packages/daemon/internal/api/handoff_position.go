@@ -73,6 +73,7 @@ type completionPosition struct {
 	// agentRole is the role of the running step the completing claim's agent works
 	// (record.Issue.StepOfClaimAgent), "" where it works none or the issue has no plan rows (stepRole).
 	agentRole claim.Role
+	plan      *record.StoredPlan
 }
 
 // roleRow is role's row where the task stands (roleRowFound). The routes read from it the phase
@@ -151,7 +152,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), branch: claim.IssueBranch(key),
-			rows: rows}
+			rows: rows, plan: stored}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, agentRole, ok := completingTask(*issue, stored, rows, completing)

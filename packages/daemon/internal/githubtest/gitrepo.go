@@ -311,7 +311,7 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 			g.refuse(w, http.StatusNotFound, "Base does not exist")
 			return
 		}
-		head, err := g.head(headName)
+		head, err := g.commitOf(headName)
 		if err != nil {
 			g.failed(w, "read the merge's head "+headName, err)
 			return

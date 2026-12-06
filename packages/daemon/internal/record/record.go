@@ -4371,6 +4371,11 @@ type Store interface {
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
 	SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error
+	// Attestation evidence survives phase clears and is keyed independently for each input.
+	SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) error
+	SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string, inputs map[string]string) error
+	PutAttestation(ctx context.Context, tx pgx.Tx, evidence Attestation) error
+	Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error)
 	// ReturnCounts is the counts of returns of task: on the task for a generation with plan rows,
 	// on the implementer's phases row for one with none.
 	ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (ReturnCounts, error)
@@ -4723,6 +4728,8 @@ type Store interface {
 	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
 	// not ended.
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
+	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
+	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

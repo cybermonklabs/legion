@@ -2557,6 +2557,11 @@ type TaskBranch struct {
 	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
 	// before the attempts queued, which serves no attempt and finishes without acting.
 	Attempt int `json:"attempt"`
+	// ReadAttestations only compares the task's head with its attested inputs. It neither
+	// moves a ref nor starts a step, and retries outside the fact lock until coverage exists.
+	ReadAttestations    bool  `json:"readAttestations,omitempty"`
+	AttestationPosition int   `json:"attestationPosition,omitempty"`
+	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }

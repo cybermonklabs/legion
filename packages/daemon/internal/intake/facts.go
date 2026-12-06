@@ -1602,6 +1602,10 @@ type HandoffComplete struct {
 	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
 	// neither.
 	Entry int64
+	// FailedTasks names failed implementation inputs; every other input passed this read.
+	FailedTasks []string
+	// AttestationRead is daemon-read ancestry evidence, never request metadata.
+	AttestationRead *AttestationRead
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -1870,9 +1874,26 @@ type TaskJoined struct {
 	Conflicts  []string
 	Unmerged   bool
 	Attempt    int
+	// Head and Inputs are the immutable snapshot the outbox merged, not moving branch names.
+	Head                string
+	Inputs              map[string]string
+	SourceHeads         map[string]string
+	ReadAttestations    bool
+	AttestationPosition int
+	AttestationEntry    int64
 }
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
+
+// AttestationRead is a route-time GitHub comparison fenced again under the fact lock.
+type AttestationRead struct {
+	Task     string
+	Position int
+	Entry    int64
+	Attempt  int
+	Head     string
+	Inputs   map[string]string
+}
 
 // ArchitectRequest is a fact an architect's request applies to one issue (Request). Its route
 // judged the requester and read the issue before the fact lock (api's architectForIssue,

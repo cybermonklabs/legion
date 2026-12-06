@@ -246,6 +246,13 @@ export const PhaseOpArguments = z.discriminatedUnion(
       plan_rating: planRating.optional(),
       plan_reason: planReason.optional(),
       return_to: returnTo.optional(),
+      failed_tasks: z
+        .array(requiredString("handoff_complete", "failed_tasks input"))
+        .min(1)
+        .refine((tasks) => new Set(tasks).size === tasks.length, {
+          error: "failed_tasks must name distinct implementation inputs",
+        })
+        .optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
       // (PLAN_RATING_INPUT, the contract's `legionPlanRatingLoneField`): one without the other is
@@ -347,7 +354,9 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
           })
           .optional();
       } else if (field instanceof z.ZodBoolean) fields[name] = api.boolean().optional();
-      else if (field instanceof z.ZodEnum) {
+      else if (field instanceof z.ZodArray && field.element instanceof z.ZodString) {
+        fields[name] = api.array(api.string(), { min: 1 }).optional();
+      } else if (field instanceof z.ZodEnum) {
         const [first, ...rest] = field.options.map(String);
         if (first === undefined) throw new Error(`phase op field ${name} has no values`);
         fields[name] = api.enum([first, ...rest]).optional();
@@ -446,6 +455,9 @@ export function legionToolDescription(host: {
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
     "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
+    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
+    "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
+    "(FAILED_TASKS_REQUIRED). Legion returns only those inputs to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record your session wrote of the phase your role works or, once the issue has moved on, of the phase it left, " +
@@ -1043,6 +1055,11 @@ async function completeHandoff(
         "handoff_complete's return_to names the step a failed step's task returns to; a report with check_opened_at names none"
       );
     }
+    if (args.failed_tasks !== undefined) {
+      throw new Error(
+        "failed_tasks identifies failed implementation inputs of a step, not a production check"
+      );
+    }
     if (args.wake_at !== undefined && args.verdict !== "pending") {
       throw new Error(
         "handoff_complete names wake_at and no look follows a pass or fail; send it again without a time"
@@ -1084,6 +1101,9 @@ async function completeHandoff(
     (record.phase === "held" && record.heldFrom === "merging" && record.holdReason !== "children");
   const reportsRetro = record.phase === "done" || (atMerge && claim.role === "implementer");
   if (reportsRetro && rating !== undefined && args.verdict === undefined) {
+    if (args.failed_tasks !== undefined) {
+      throw new Error("a retro report names no failed_tasks");
+    }
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
       summary: args.summary,
@@ -1101,5 +1121,6 @@ async function completeHandoff(
     ...report,
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),
+    ...(args.failed_tasks === undefined ? {} : { failedTasks: args.failed_tasks }),
   });
 }

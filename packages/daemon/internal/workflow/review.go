@@ -1729,8 +1729,18 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
+		if s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) {
+			ready, err := e.rejectedAttestation(ctx, tx, s, row)
+			if err != nil || !ready {
+				return false, err
+			}
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pr, row.Decision.Body)
 	case roundApproved:
+		ready, err := e.approveAttestation(ctx, tx, s, row)
+		if err != nil || !ready {
+			return false, err
+		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	case roundStuck:
 		if r.cause == stuckMergeState {
