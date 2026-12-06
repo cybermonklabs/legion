@@ -1,11 +1,15 @@
 package githubapp
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,86 +18,382 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A reader that pages by GitHub's Link header reads unconditionally: a 304 carries no Link, and the
-// Link of a kept answer can be out of date for a page whose body has not changed. Each row reads
-// twice from a GitHub that answers every GET an empty list under an ETag of its URL and a Link
-// header, and 304 to an If-None-Match naming that ETag, and neither read may carry If-None-Match.
-// Read, the control, pages by nothing, and its second read carries the ETag of its first answer.
-func TestAReadThatPagesByLinkIsNeverConditional(t *testing.T) {
+// A reader that pages by GitHub's Link header reads each page conditionally and still returns the
+// whole list. GitHub's ETag covers a page's body alone and its 304 carries no Link, so a page whose
+// body has not changed can since have gained a next page, and a full last page a page after it,
+// though the Link kept with its answer names neither. Each row but 9 and 10 reads twice from
+// linkGitHub with one of the three readers, and between the two readings the list grows, or in
+// the rows of 8 nothing changes. The second reading sends, for every page the first read, the ETag
+// of the first reading's answer as If-None-Match (linkRevalidated), and returns every item the
+// list then holds, each by its identity and in GitHub's order (linkRead). Where nothing changed,
+// GitHub answers every request of the second reading 304, with no body and no Link, and the
+// reading still reaches each page the first reached and returns what the first returned: the
+// kept bodies and the kept Links are what it read (linkReplayed). ReadConditionalWithin keeps its
+// callers' own validators (rows 9 and 10): it sends the one it is given and answers GitHub's 304
+// as it came, and with none it sends none and keeps nothing for a later automatic read.
+func TestALinkPagedReadIsConditionalAndComplete(t *testing.T) {
 	t.Parallel()
-	since := time.Now().Add(-time.Hour)
-	const pulls = "/repos/acme/widgets/pulls?per_page=100"
 	for _, row := range []struct {
-		name        string
-		read        func(ctx context.Context, client *Client, token string) error
-		conditional bool
+		name string
+		read linkReader
+		// seed fills the stand-in before the first reading, and grow changes it before the second;
+		// a nil grow changes nothing.
+		seed, grow func(*linkGitHub)
+		// first and then are the identities the first and the second reading return, in order.
+		first, then []string
+		// moved names each page of the first reading that the change moved, so that the second
+		// asks for it no more: a delivery listing's cursor names the attempt a page starts at, and
+		// a newer attempt moves every page but the newest along by one.
+		moved []string
 	}{
-		{name: "ListIssueCommentsSince", read: func(ctx context.Context, client *Client, token string) error {
-			_, err := client.ListIssueCommentsSince(ctx, token, "acme", "widgets", 7, since)
-			return err
-		}},
-		{name: "NewestIssueCloseEventSince", read: func(ctx context.Context, client *Client, token string) error {
-			_, _, err := client.NewestIssueCloseEventSince(ctx, token, "acme", "widgets", 7, since, func(IssueEvent) bool { return true })
-			return err
-		}},
-		{name: "Deliveries", read: func(ctx context.Context, client *Client, _ string) error {
-			_, err := client.Deliveries(ctx, since, nil)
-			return err
-		}},
-		{name: "ReadConditionalWithin with no etag", read: func(ctx context.Context, client *Client, token string) error {
-			_, status, _, err := client.ReadConditionalWithin(ctx, token, pulls, "", responseLimit)
-			if err == nil && status != http.StatusOK {
-				err = fmt.Errorf("status %d, want 200", status)
-			}
-			return err
-		}},
-		{name: "Read, the control", conditional: true, read: func(ctx context.Context, client *Client, token string) error {
-			_, status, _, err := client.Read(ctx, token, pulls)
-			if err == nil && status != http.StatusOK {
-				err = fmt.Errorf("status %d, want 200", status)
-			}
-			return err
-		}},
+		{
+			name:  "1 ListIssueCommentsSince, 100 comments then 101",
+			read:  linkComments,
+			seed:  func(f *linkGitHub) { f.addComments(100) },
+			grow:  func(f *linkGitHub) { f.addComments(1) },
+			first: linkIDs("comment", 1, 100),
+			then:  linkIDs("comment", 1, 101),
+		},
+		{
+			name:  "2 ListIssueCommentsSince, 200 comments then 201",
+			read:  linkComments,
+			seed:  func(f *linkGitHub) { f.addComments(200) },
+			grow:  func(f *linkGitHub) { f.addComments(1) },
+			first: linkIDs("comment", 1, 200),
+			then:  linkIDs("comment", 1, 201),
+		},
+		{
+			name:  "3 ListIssueCommentsSince, 150 comments then 201",
+			read:  linkComments,
+			seed:  func(f *linkGitHub) { f.addComments(150) },
+			grow:  func(f *linkGitHub) { f.addComments(51) },
+			first: linkIDs("comment", 1, 150),
+			then:  linkIDs("comment", 1, 201),
+		},
+		{
+			name:  "4 NewestIssueCloseEventSince, 100 events then a close after them",
+			read:  linkCloseEvent,
+			seed:  func(f *linkGitHub) { f.addEvents(100, 40) },
+			grow:  func(f *linkGitHub) { f.addEvents(1, 101) },
+			first: linkClose(40),
+			then:  linkClose(101),
+		},
+		{
+			name:  "5 NewestIssueCloseEventSince, 200 events then a close after them",
+			read:  linkCloseEvent,
+			seed:  func(f *linkGitHub) { f.addEvents(200, 150) },
+			grow:  func(f *linkGitHub) { f.addEvents(1, 201) },
+			first: linkClose(150),
+			then:  linkClose(201),
+		},
+		{
+			name:  "6 NewestIssueCloseEventSince, 150 events then 51 more ending in a close",
+			read:  linkCloseEvent,
+			seed:  func(f *linkGitHub) { f.addEvents(150, 120) },
+			grow:  func(f *linkGitHub) { f.addEvents(51, 201) },
+			first: linkClose(120),
+			then:  linkClose(201),
+		},
+		{
+			name:  "7 Deliveries, 150 attempts then a newer one",
+			read:  linkDeliveries,
+			seed:  func(f *linkGitHub) { f.addDeliveries(150) },
+			grow:  func(f *linkGitHub) { f.addDeliveries(1) },
+			first: linkIDs("delivery", 150, 1),
+			then:  linkIDs("delivery", 151, 1),
+			moved: []string{"deliveries cursor v1_50"},
+		},
+		{
+			name:  "8 ListIssueCommentsSince, 250 comments unchanged",
+			read:  linkComments,
+			seed:  func(f *linkGitHub) { f.addComments(250) },
+			first: linkIDs("comment", 1, 250),
+			then:  linkIDs("comment", 1, 250),
+		},
+		{
+			name:  "8 NewestIssueCloseEventSince, 250 events unchanged",
+			read:  linkCloseEvent,
+			seed:  func(f *linkGitHub) { f.addEvents(250, 180) },
+			first: linkClose(180),
+			then:  linkClose(180),
+		},
+		{
+			name:  "8 Deliveries, 150 attempts unchanged",
+			read:  linkDeliveries,
+			seed:  func(f *linkGitHub) { f.addDeliveries(150) },
+			first: linkIDs("delivery", 150, 1),
+			then:  linkIDs("delivery", 150, 1),
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client, github := newLinkGitHub(t)
-			token, err := client.Token(t.Context(), 1)
-			if err != nil {
-				t.Fatalf("mint a token: %v", err)
+			token := linkToken(t, client)
+			row.seed(github)
+			linkRead(t, "first", row.read, client, token, row.first)
+			first := github.take()
+			if len(first) == 0 {
+				t.Fatal("the first reading asked GitHub for no page")
 			}
-			for i := range 2 {
-				if err := row.read(t.Context(), client, token); err != nil {
-					t.Fatalf("read %d: %v", i+1, err)
-				}
+			if row.grow != nil {
+				row.grow(github)
 			}
-			sent := github.sent()
-			if len(sent) != 2 {
-				t.Fatalf("two reads sent GitHub %d requests, want 2: %+v", len(sent), sent)
-			}
-			want := ""
-			if row.conditional {
-				want = sent[0].etag
-			}
-			if sent[0].ifNoneMatch != "" || sent[1].ifNoneMatch != want {
-				t.Fatalf("the two reads sent If-None-Match %q and %q, want none and %q", sent[0].ifNoneMatch, sent[1].ifNoneMatch, want)
+			linkRead(t, "second", row.read, client, token, row.then)
+			second := github.take()
+			linkRevalidated(t, first, second, row.moved)
+			if row.grow == nil {
+				linkReplayed(t, first, second)
 			}
 		})
 	}
+
+	t.Run("9 ReadConditionalWithin sends its caller's validator and answers GitHub's 304 as it came", func(t *testing.T) {
+		t.Parallel()
+		client, github := newLinkGitHub(t)
+		token := linkToken(t, client)
+		github.addComments(150)
+		// The client's own automatic read of the page comes first, so a client that keeps answers
+		// holds one for this URL, which ReadConditionalWithin neither sends nor answers with.
+		body, status, header, err := client.Read(t.Context(), token, linkCommentsPage)
+		if err != nil || status != http.StatusOK || header.Get("Link") == "" {
+			t.Fatalf("read %s: status %d, Link %q, %v; want 200 with a Link", linkCommentsPage, status, header.Get("Link"), err)
+		}
+		current, link := header.Get("ETag"), header.Get("Link")
+		if read := github.take(); len(read) != 1 || read[0].etag != current {
+			t.Fatalf("the automatic read sent %+v, want one GET answered under the ETag %s it returned", read, current)
+		}
+		for _, row := range []struct {
+			name, validator string
+			status          int
+		}{
+			{name: "the ETag of the page's answer", validator: current, status: http.StatusNotModified},
+			{name: "the ETag of an answer since changed", validator: `"0000000000000000"`, status: http.StatusOK},
+		} {
+			got, status, header, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, row.validator, responseLimit)
+			sent := github.take()
+			if err != nil {
+				t.Errorf("ReadConditionalWithin with %s: %v", row.name, err)
+				continue
+			}
+			if len(sent) != 1 || sent[0].ifNoneMatch != row.validator {
+				t.Errorf("ReadConditionalWithin with %s sent %+v, want one GET with If-None-Match %s", row.name, sent, row.validator)
+			}
+			if row.status == http.StatusNotModified {
+				if status != http.StatusNotModified || len(got) != 0 || header.Get("Link") != "" {
+					t.Errorf("ReadConditionalWithin with %s answered status %d, %d bytes and Link %q, want GitHub's 304 as it came: no body and no Link", row.name, status, len(got), header.Get("Link"))
+				}
+			} else if status != http.StatusOK || string(got) != string(body) || header.Get("Link") != link {
+				t.Errorf("ReadConditionalWithin with %s answered status %d, %d bytes and Link %q, want GitHub's 200 with the page's %d bytes and Link %q", row.name, status, len(got), header.Get("Link"), len(body), link)
+			}
+		}
+	})
+
+	t.Run("10 ReadConditionalWithin with no validator sends none and keeps nothing", func(t *testing.T) {
+		t.Parallel()
+		client, github := newLinkGitHub(t)
+		token := linkToken(t, client)
+		github.addComments(150)
+		body, status, header, err := client.ReadConditionalWithin(t.Context(), token, linkCommentsPage, "", responseLimit)
+		sent := github.take()
+		if err != nil || status != http.StatusOK || len(sent) != 1 || sent[0].ifNoneMatch != "" {
+			t.Fatalf("ReadConditionalWithin with no validator: status %d, %v, sent %+v; want 200 to one GET with no If-None-Match", status, err, sent)
+		}
+		link := header.Get("Link")
+		// Two automatic reads of the page follow. The first finds nothing kept of
+		// ReadConditionalWithin's answer, so it sends no If-None-Match; the second sends the ETag of
+		// the first's answer, so the client does keep what its automatic reads are answered, and kept
+		// nothing of ReadConditionalWithin's.
+		for i, want := range []string{"", sent[0].etag} {
+			got, status, header, err := client.Read(t.Context(), token, linkCommentsPage)
+			asked := github.take()
+			if err != nil || status != http.StatusOK || string(got) != string(body) || header.Get("Link") != link {
+				t.Errorf("automatic read %d: status %d, %v, %d bytes and Link %q; want 200 with the page's %d bytes and Link %q", i+1, status, err, len(got), header.Get("Link"), len(body), link)
+			}
+			if len(asked) != 1 || asked[0].ifNoneMatch != want {
+				t.Errorf("automatic read %d sent %+v, want one GET with If-None-Match %q", i+1, asked, want)
+			}
+		}
+	})
 }
 
-// linkGitHub is a GitHub that mints a token for any installation and answers every other GET with
-// an empty list under an ETag of its URL and a Link header naming the page itself as the first,
-// which no reader follows, or 304 to an If-None-Match naming that ETag.
+// linkCloser is the actor of the close events the close event reader's match accepts.
+const linkCloser = "legion-implementer[bot]"
+
+// linkCommentsPage is the first page of the stand-in issue's comments, as ReadConditionalWithin's
+// callers name a path.
+const linkCommentsPage = "/repos/acme/widgets/issues/7/comments?per_page=100"
+
+// linkEpoch is the since of every reading; the nth item of each of the stand-in's lists is dated
+// n seconds after it (linkMoment).
+var linkEpoch = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+// linkMoment is the date of the nth item of a list, as GitHub writes a date.
+func linkMoment(n int) string {
+	return linkEpoch.Add(time.Duration(n) * time.Second).Format(time.RFC3339)
+}
+
+// linkReader is one of the readers that page by GitHub's Link header, reading the stand-in: the
+// identities of what it returned, in the order it returned them.
+type linkReader func(ctx context.Context, client *Client, token string) ([]string, error)
+
+// linkComments is ListIssueCommentsSince of the stand-in's issue: each comment by its ID.
+func linkComments(ctx context.Context, client *Client, token string) ([]string, error) {
+	comments, err := client.ListIssueCommentsSince(ctx, token, "acme", "widgets", 7, linkEpoch)
+	var ids []string
+	for _, comment := range comments {
+		ids = append(ids, "comment "+strconv.FormatInt(comment.ID, 10))
+	}
+	return ids, err
+}
+
+// linkCloseEvent is NewestIssueCloseEventSince of the stand-in's issue, for a close by linkCloser:
+// the event it found by its place on the issue's timeline (its date, linkMoment), its kind and its
+// actor, and nothing where it found none.
+func linkCloseEvent(ctx context.Context, client *Client, token string) ([]string, error) {
+	event, found, err := client.NewestIssueCloseEventSince(ctx, token, "acme", "widgets", 7, linkEpoch, func(event IssueEvent) bool {
+		return event.Actor.Login == linkCloser
+	})
+	if err != nil || !found {
+		return nil, err
+	}
+	return []string{fmt.Sprintf("event %d %s by %s", int(event.CreatedAt.Sub(linkEpoch)/time.Second), event.Event, event.Actor.Login)}, nil
+}
+
+// linkDeliveries is Deliveries of the App's webhook: each attempt by its ID.
+func linkDeliveries(ctx context.Context, client *Client, _ string) ([]string, error) {
+	deliveries, err := client.Deliveries(ctx, linkEpoch, nil)
+	var ids []string
+	for _, delivery := range deliveries {
+		ids = append(ids, "delivery "+strconv.FormatInt(delivery.ID, 10))
+	}
+	return ids, err
+}
+
+// linkIDs is the identities of kind numbered from from to to, counting down where to is below
+// from, as linkComments and linkDeliveries name them.
+func linkIDs(kind string, from, to int) []string {
+	step := 1
+	if to < from {
+		step = -1
+	}
+	var ids []string
+	for n := from; n != to+step; n += step {
+		ids = append(ids, kind+" "+strconv.Itoa(n))
+	}
+	return ids
+}
+
+// linkClose is the identity linkCloseEvent gives the nth event of the timeline, a close by
+// linkCloser.
+func linkClose(n int) []string {
+	return []string{fmt.Sprintf("event %d closed by %s", n, linkCloser)}
+}
+
+// linkToken is a token the client minted for installation 1, so each read with it carries that
+// installation's scope (TokenScope).
+func linkToken(t *testing.T, client *Client) string {
+	t.Helper()
+	token, err := client.Token(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("mint a token: %v", err)
+	}
+	return token
+}
+
+// linkRead reads with read and fails t unless it returns want, each identity in its place.
+func linkRead(t *testing.T, reading string, read linkReader, client *Client, token string, want []string) {
+	t.Helper()
+	got, err := read(t.Context(), client, token)
+	if err != nil {
+		t.Fatalf("the %s reading: %v", reading, err)
+	}
+	if !slices.Equal(got, want) {
+		at := 0
+		for at < len(got) && at < len(want) && got[at] == want[at] {
+			at++
+		}
+		t.Errorf("the %s reading returned %d items, want %d; the first that differs is item %d, %s where want %s", reading, len(got), len(want), at+1, linkItem(got, at), linkItem(want, at))
+	}
+}
+
+// linkItem is the identity at in list, or "none" past its end.
+func linkItem(list []string, at int) string {
+	if at < len(list) {
+		return list[at]
+	}
+	return "none"
+}
+
+// linkRevalidated fails t unless second, the requests of a reading, asked for each page that
+// first, the requests of the reading before it, was answered 200, other than those moved names,
+// at least once with the ETag of first's answer as its If-None-Match.
+func linkRevalidated(t *testing.T, first, second []linkRequest, moved []string) {
+	t.Helper()
+	for _, read := range first {
+		if read.status != http.StatusOK || slices.Contains(moved, read.page) {
+			continue
+		}
+		var sent []string
+		for _, again := range second {
+			if again.page == read.page {
+				sent = append(sent, again.ifNoneMatch)
+			}
+		}
+		if !slices.Contains(sent, read.etag) {
+			t.Errorf("the second reading asked for %s with If-None-Match %q, want the ETag of the first reading's answer, %s", read.page, sent, read.etag)
+		}
+	}
+}
+
+// linkReplayed fails t unless second, a reading of a list nothing changed in since first read it,
+// asked for the pages first asked for, and GitHub answered every one of them 304, with no body and
+// no Link, so the reading reached each page past the first by what the client kept.
+func linkReplayed(t *testing.T, first, second []linkRequest) {
+	t.Helper()
+	pages := func(requests []linkRequest) []string {
+		var pages []string
+		for _, request := range requests {
+			pages = append(pages, request.page)
+		}
+		slices.Sort(pages)
+		return pages
+	}
+	if got, want := pages(second), pages(first); !slices.Equal(got, want) {
+		t.Errorf("the second reading asked for %q, want the pages the first asked for, %q", got, want)
+	}
+	for _, again := range second {
+		if again.status != http.StatusNotModified {
+			t.Errorf("GitHub answered the second reading's request for %s %d to If-None-Match %q, want 304 to the ETag of the first reading's answer", again.page, again.status, again.ifNoneMatch)
+		}
+	}
+}
+
+// linkGitHub is a GitHub that mints a token for any installation and pages three lists, each
+// page of per_page items (30 where a request names none, as GitHub's default): the comments and
+// the events of acme/widgets#7 by page number, oldest first, and the App's webhook deliveries by
+// cursor, newest first. It answers each page under an ETag of the page's body alone, as GitHub's
+// ETag covers it, with a Link naming the pages around it that GitHub's would name; a repository's
+// pages are linked in the /repositories/{id} form GitHub links them in, which names the same pages
+// as the /repos/{owner}/{repo} form the readers start from. It answers 304, with no body and no
+// Link, to an If-None-Match naming the ETag it would answer the page under.
 type linkGitHub struct {
-	mu   sync.Mutex
+	mu sync.Mutex
+	// comments and deliveries are how many of each the stand-in holds, the nth with ID n.
+	comments, deliveries int
+	// events is the issue's timeline, oldest first.
+	events []linkEvent
+	// seen is every page the stand-in answered since the last take, in order.
 	seen []linkRequest
 }
 
-// linkRequest is one GET linkGitHub answered: the If-None-Match it carried and the ETag it was
-// answered under.
+// linkEvent is one event of the issue's timeline: its kind and its actor's login and type.
+type linkEvent struct{ kind, login, actorType string }
+
+// linkRequest is one page linkGitHub answered: the page (its list and its number, or its cursor),
+// the If-None-Match the request carried, the ETag of the page's body and the status answered.
 type linkRequest struct {
-	ifNoneMatch, etag string
+	page, ifNoneMatch, etag string
+	status                  int
 }
 
 // newLinkGitHub is the stand-in and an App client pointed at it.
@@ -109,19 +409,16 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 		fmt.Fprintf(w, `{"token":"ghs_link_%s","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`,
 			r.PathValue("id"), time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		digest := sha256.Sum256([]byte(r.URL.RequestURI()))
-		request := linkRequest{ifNoneMatch: r.Header.Get("If-None-Match"), etag: `"` + hex.EncodeToString(digest[:8]) + `"`}
-		f.mu.Lock()
-		f.seen = append(f.seen, request)
-		f.mu.Unlock()
-		w.Header().Set("ETag", request.etag)
-		w.Header().Set("Link", "<http://"+r.Host+r.URL.RequestURI()+`>; rel="first"`)
-		if request.ifNoneMatch == request.etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
+	for _, repository := range []string{"/repos/acme/widgets", "/repositories/42"} {
+		for _, list := range []string{"comments", "events"} {
+			mux.HandleFunc("GET "+repository+"/issues/7/"+list, func(w http.ResponseWriter, r *http.Request) {
+				f.numbered(w, r, list)
+			})
 		}
-		fmt.Fprint(w, "[]")
+	}
+	mux.HandleFunc("GET /app/hook/deliveries", f.cursored)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
 	})
 	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	_, pemText := testKeyPEM(t)
@@ -132,9 +429,144 @@ func newLinkGitHub(t *testing.T) (*Client, *linkGitHub) {
 	return client, f
 }
 
-// sent is every GET the stand-in answered but the token mint's, in order.
-func (f *linkGitHub) sent() []linkRequest {
+// addComments adds count comments to the issue.
+func (f *linkGitHub) addComments(count int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]linkRequest(nil), f.seen...)
+	f.comments += count
+}
+
+// addEvents adds count events to the issue's timeline. The nth event of the timeline is a close
+// by linkCloser where closes names n, else a close by someone else where n is a multiple of ten,
+// which the close event reader's match turns down, and else a label.
+func (f *linkGitHub) addEvents(count int, closes ...int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for range count {
+		n := len(f.events) + 1
+		switch {
+		case slices.Contains(closes, n):
+			f.events = append(f.events, linkEvent{kind: "closed", login: linkCloser, actorType: "Bot"})
+		case n%10 == 0:
+			f.events = append(f.events, linkEvent{kind: "closed", login: "someone", actorType: "User"})
+		default:
+			f.events = append(f.events, linkEvent{kind: "labeled", login: "someone", actorType: "User"})
+		}
+	}
+}
+
+// addDeliveries adds count attempts to the webhook's log, each newer than the last.
+func (f *linkGitHub) addDeliveries(count int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deliveries += count
+}
+
+// numbered answers the page of list, the issue's comments or its events, that r names by number
+// (1 where it names none), with GitHub's Link: the previous and the first page past the first,
+// and the next and the last page before the last.
+func (f *linkGitHub) numbered(w http.ResponseWriter, r *http.Request, list string) {
+	query := r.URL.Query()
+	page, pageErr := strconv.Atoi(cmp.Or(query.Get("page"), "1"))
+	perPage, perPageErr := strconv.Atoi(cmp.Or(query.Get("per_page"), "30"))
+	if pageErr != nil || perPageErr != nil || page < 1 || perPage < 1 || perPage > 100 {
+		http.Error(w, `{"message":"bad page"}`, http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := f.comments
+	item := func(n int) string {
+		return fmt.Sprintf(`{"id":%d,"body":"comment %d","created_at":%q}`, n, n, linkMoment(n))
+	}
+	if list == "events" {
+		count = len(f.events)
+		item = func(n int) string {
+			event := f.events[n-1]
+			return fmt.Sprintf(`{"event":%q,"actor":{"login":%q,"type":%q},"created_at":%q}`, event.kind, event.login, event.actorType, linkMoment(n))
+		}
+	}
+	var items []string
+	for n := (page-1)*perPage + 1; n <= min(count, page*perPage); n++ {
+		items = append(items, item(n))
+	}
+	last := max(1, (count+perPage-1)/perPage)
+	var links []string
+	link := func(to int, relation string) {
+		query.Set("page", strconv.Itoa(to))
+		links = append(links, fmt.Sprintf(`<http://%s/repositories/42/issues/7/%s?%s>; rel=%q`, r.Host, list, query.Encode(), relation))
+	}
+	if page > 1 {
+		link(page-1, "prev")
+		link(1, "first")
+	}
+	if page < last {
+		link(page+1, "next")
+		link(last, "last")
+	}
+	f.answer(w, r, list+" page "+strconv.Itoa(page), "["+strings.Join(items, ",")+"]", strings.Join(links, ", "))
+}
+
+// cursored answers the page of the webhook's deliveries that r names, newest first: from the
+// attempt its cursor names (v1_ and the attempt's ID, as GitHub's cursor reads), or from the
+// newest where it names none, with a Link naming the next page by its first attempt where an
+// older attempt follows.
+func (f *linkGitHub) cursored(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	perPage, err := strconv.Atoi(cmp.Or(query.Get("per_page"), "30"))
+	if err != nil || perPage < 1 || perPage > 100 {
+		http.Error(w, `{"message":"bad page"}`, http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	from, page := f.deliveries, "deliveries newest"
+	if cursor := query.Get("cursor"); cursor != "" {
+		id, err := strconv.Atoi(strings.TrimPrefix(cursor, "v1_"))
+		if err != nil || !strings.HasPrefix(cursor, "v1_") || id < 1 {
+			http.Error(w, `{"message":"bad cursor"}`, http.StatusBadRequest)
+			return
+		}
+		from, page = min(id, f.deliveries), "deliveries cursor "+cursor
+	}
+	var items []string
+	for id := from; id >= 1 && len(items) < perPage; id-- {
+		items = append(items, fmt.Sprintf(`{"id":%d,"guid":"guid-%d","delivered_at":%q,"redelivery":false,"status":"OK","status_code":200,"event":"issues","action":"opened","repository_id":42}`, id, id, linkMoment(id)))
+	}
+	link := ""
+	if next := from - len(items); next >= 1 {
+		query.Set("cursor", "v1_"+strconv.Itoa(next))
+		link = fmt.Sprintf(`<http://%s/app/hook/deliveries?%s>; rel="next"`, r.Host, query.Encode())
+	}
+	f.answer(w, r, page, "["+strings.Join(items, ",")+"]", link)
+}
+
+// answer answers page, whose items are body, under an ETag of body alone, with link as its Link,
+// or 304 with no body and no Link to an If-None-Match naming that ETag, and records it. f.mu is
+// held.
+func (f *linkGitHub) answer(w http.ResponseWriter, r *http.Request, page, body, link string) {
+	digest := sha256.Sum256([]byte(body))
+	request := linkRequest{page: page, ifNoneMatch: r.Header.Get("If-None-Match"), etag: `"` + hex.EncodeToString(digest[:8]) + `"`, status: http.StatusOK}
+	if request.ifNoneMatch == request.etag {
+		request.status = http.StatusNotModified
+	}
+	f.seen = append(f.seen, request)
+	w.Header().Set("ETag", request.etag)
+	if request.status == http.StatusNotModified {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if link != "" {
+		w.Header().Set("Link", link)
+	}
+	fmt.Fprint(w, body)
+}
+
+// take is every page the stand-in answered since the last take, in order.
+func (f *linkGitHub) take() []linkRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	taken := f.seen
+	f.seen = nil
+	return taken
 }
