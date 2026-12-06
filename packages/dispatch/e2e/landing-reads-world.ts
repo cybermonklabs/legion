@@ -13,6 +13,7 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
+  editArtifact,
   recordCheckResult,
   replyToMessageDelivery,
 } from "./api";
@@ -87,6 +88,9 @@ export interface InboxAsk {
 const INBOX_ASK_BLOCK = "count-waves";
 const INBOX_ASK_QUESTION = "Which waves does the Inbox count?";
 
+/** The block id of the outline reader's one decision (`OutlineIssue.decision`). */
+const OUTLINE_DECISION_BLOCK = "d-waves";
+
 /**
  * A thread one reader's Inbox opens on: one the reader wrote in, whose newest reply is somebody
  * else's and cites `World.issue` by its key, so the pane draws that key with the issue's title
@@ -157,9 +161,9 @@ export interface OutlineTab {
 
 /**
  * The outline reader's issue: one whose outline draws a plan, a Verification document and a
- * decisions document, and whose Dashboard cites references, so the waits of the new page on what
- * an issue holds are all on this page. Each address one of its texts cites is named by that text
- * alone, so a names read that went out without it would have to be asked again:
+ * decision, and whose Dashboard cites references, so the waits of the new page on what an issue
+ * holds are all on this page. Each address one of its texts cites is named by that text alone, so
+ * a names read that went out without it would have to be asked again:
  *
  * - its plan's first task cites three project documents, rollout.md, timing.md and budget.md, the
  *   last as a dashboard URL of this server (`OutlineIssue.budgetUrl`), which the page asks for in
@@ -169,7 +173,7 @@ export interface OutlineTab {
  *   its words;
  * - its Verification document's one check has one recorded result, whose observed words cite a
  *   comment of `World.issue` that only the result names;
- * - its decisions document holds one decision;
+ * - its spec's `## Decisions` part holds one decision, an agent's `decision` block;
  * - its Dashboard lists an open question waiting on the reader and three unread threads, a
  *   comment's, a message's and an ask's, and each of those four cites `World.issue` by its key.
  */
@@ -177,7 +181,9 @@ export interface OutlineIssue {
   readonly key: string;
   readonly plan: string;
   readonly verification: string;
-  readonly decisions: string;
+  /** The block id of the decision the spec's `## Decisions` part holds, which shapes the spec's
+   *  first requirement. */
+  readonly decision: string;
   /** The dashboard URL of budget.md the plan's first task writes. */
   readonly budgetUrl: string;
   /** The `dispatch://` reference of waves.md, which the plan's second task cites past its
@@ -269,16 +275,27 @@ export async function seedWorld(): Promise<World> {
     surface: "browser",
     verdict: "pass",
   });
-  // One decision, which shapes the spec's first requirement and so waits for the reader's review,
-  // and whose words cite the first issue's spec, which no other Dashboard text cites: Dashboard
-  // draws it once the decisions document's comments have answered.
-  const decisions = await createIssueArtifact(outline.key, {
-    content:
-      "## Count the waves on the outline reader's page\n\n" +
-      `Chosen as dispatch://${issue.key}/spec measures it. ` +
-      `Shapes dispatch://${outline.key}/spec#b-r1.\n`,
-    name: "decisions.md",
-  });
+  // One decision, the agent's, a `decision` block of the spec's `## Decisions` part, which shapes
+  // the spec's first requirement and so waits for the reader's review, and whose words cite the
+  // first issue's spec, which no other Dashboard text cites: Dashboard draws it once the comments
+  // of the spec, the document it stands in, have answered.
+  const shaped = `dispatch://${outline.key}/spec#b-r1`;
+  await editArtifact(
+    outline.primary_artifact_id ?? "",
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            `## Decisions\n\n:::decision{#${OUTLINE_DECISION_BLOCK} shaped="${shaped}"}\n` +
+            "### Count the waves on the outline reader's page\n\n" +
+            `Chosen as dispatch://${issue.key}/spec measures it. Shapes ${shaped}.\n:::`,
+          op: "insert",
+        },
+      ],
+    },
+    asSession()
+  );
   const comment = await seedCommentThread(
     outline.key,
     "Where are the waves counted?",
@@ -329,7 +346,7 @@ export async function seedWorld(): Promise<World> {
     issue: issue.key,
     issueStatus: issue.status,
     outline: {
-      decisions: decisions.artifact.id,
+      decision: OUTLINE_DECISION_BLOCK,
       items: [
         `dashboard-item-question-${question.id}`,
         `dashboard-item-thread-${comment}`,

@@ -69,15 +69,15 @@
   },
   {
     "href": "/issues/CORE-1/decisions",
-    "reference": "dispatch://CORE-1/artifact/decisions-md"
+    "reference": "dispatch://CORE-1"
   },
   {
     "href": "/issues/CORE-1/decisions?v=2",
-    "reference": "dispatch://CORE-1/artifact/decisions-md"
+    "reference": "dispatch://CORE-1"
   },
   {
     "href": "/issues/CORE-1/decisions#b-ship-it",
-    "reference": "dispatch://CORE-1/artifact/decisions-md"
+    "reference": "dispatch://CORE-1"
   },
   {
     "href": "/issues/CORE-1/spec?v=3",

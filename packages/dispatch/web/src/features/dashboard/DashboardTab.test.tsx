@@ -43,7 +43,7 @@ const LANDING: LandingResponse = {
         spec_artifact_id: specArtifact.id,
       },
       decision_changes: null,
-      decisions: { decisions: [], document: null, open_questions: [] },
+      decisions: { decisions: [], document: null, entries: [], open_questions: [] },
       document: null,
       document_blocks: [],
       handoffs: null,

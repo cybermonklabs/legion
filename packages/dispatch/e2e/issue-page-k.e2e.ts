@@ -1134,8 +1134,8 @@ test("the Plan view's steps are drawn as every row of the outline @phone", async
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     // A cold load reads every document's blocks inside its issue's landing - the spec's in its
-    // document part, the plan's, the Verification document's and the decisions document's beside
-    // it - which seeds each under the key the view reads (`seedIssuePage`,
+    // document part, the plan's and the Verification document's beside it - which seeds each
+    // under the key the view reads (`seedIssuePage`,
     // `web/src/api/queries.ts`), so the page would send none of the blocks reads that
     // `expectNothingBeforeTheBlocks` holds and `expectRetryAfterAFailedFirstRead` refuses. So the
     // landing answers them null, as a Dispatch that could not read them answers, and every load

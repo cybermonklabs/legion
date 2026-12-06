@@ -23,6 +23,7 @@ import { type FoldStore, storedFoldsByLogin } from "../features/inbox/folded-gro
 import { parseInboxSearch } from "../features/inbox/inbox-route";
 import { inboxWords } from "../features/inbox/inbox-search";
 import { EVERYONE_FILTER_VALUE } from "../features/inbox/sections";
+import { withEntries } from "../features/issue/decision-entries";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { agentsQuery } from "../features/refs/agent-registry";
 import {
@@ -62,6 +63,7 @@ import type {
   InboxRow,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueDecisions,
   IssueDetails,
   IssueReferenceSummary,
   LandingBoardPage,
@@ -245,19 +247,21 @@ export const issueCollaboratorsQuery = (key: string | undefined) =>
     },
   });
 
-/** The issue's decisions view (`GET /api/v1/issues/{key}/decisions`): its open questions and
- *  its decisions, each with the spec blocks it links. Every reader of an issue's decisions reads
- *  this one entry: the Decisions tab (`features/issue/DecisionsPanel.tsx`) and the spec's
+/** The issue's decisions view (`GET /api/v1/issues/{key}/decisions`) with its `entries`,
+ *  whichever release's server answered it (`withEntries`). Every reader of an issue's decisions
+ *  reads this one entry: the Decisions tab (`features/issue/DecisionsPanel.tsx`) and the spec's
  *  stale-block marks (`features/doc/spec-marks.ts`) of today's issue page, the margin's decision
- *  cards (`features/margin/useMarginItems.ts`), and the new issue page's outline
- *  (`useIssueTree.ts`, `outline-reads.ts`), properties row (`IssuePropertiesRow.tsx`), decision
- *  actions (`DecisionActions.tsx`) and Decisions view (`decisions-filter/decisions-entries.ts`),
- *  under `features/issue-page/`. The stale-block marks and the margin's cards hold it with their
- *  own `enabled` until they show what it answers. */
+ *  cards (`features/margin/useMarginItems.ts`), Dashboard (`features/dashboard/`), and the new
+ *  issue page's outline (`useIssueTree.ts`, `outline-reads.ts`), decision actions
+ *  (`DecisionActions.tsx`), Spec view (`spec-filter/SpecFilterBody.tsx`) and Decisions view
+ *  (`decisions-filter/decisions-entries.ts`), under `features/issue-page/`. The stale-block marks
+ *  and the margin's cards hold it with their own `enabled` until they show what it answers. */
 export const issueDecisionsQuery = (key: string) =>
   queryOptions({
     queryKey: ["decisions", key],
-    queryFn: () => api.getIssueDecisions(key),
+    queryFn: async (): Promise<IssueDecisions> =>
+      // kept for one release: compat-objects
+      withEntries(await api.getIssueDecisions(key), key),
   });
 
 /** Whose list a read names, where an issue and a project document each keep one of their own -
@@ -352,12 +356,12 @@ export const issueAskThreadsQuery = (key: string) =>
     queryFn: () => api.listIssueAskThreads(key, "all"),
   });
 
-/** The comments of the issue's decisions document `artifact`, which hold the Changes a person
- *  asked of its decisions: one document's comments, never the issue's whole list, read through
- *  the issue's route (`GET /api/v1/issues/{key}/comments?artifact=<id>`), since the document's
- *  own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the
- *  prefix `["comments", key]` reaches it. Dashboard's list and the new issue page's header count
- *  read it (`features/dashboard/useWaitingItems.ts`). */
+/** The comments of one document `artifact` a decision of the issue stands in, which hold the
+ *  Changes asked of it: one document's comments, never the issue's whole list, read through the
+ *  issue's route (`GET /api/v1/issues/{key}/comments?artifact=<id>`), since the document's own
+ *  refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's refresh of the prefix
+ *  `["comments", key]` reaches it. Dashboard's list and the new issue page's header count read
+ *  it for each document `changeDocumentIds` names (`features/dashboard/useWaitingItems.ts`). */
 export const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
@@ -1591,12 +1595,17 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   if (page.decisions !== null) {
     client.setQueryData(issueDecisionsQuery(key).queryKey, page.decisions);
   }
-  // The comments of the decisions document, which hold its Changes (`decisionChangesQuery`),
-  // under the document the answer names: Dashboard draws a decision that waits for review only
-  // once they have answered, so seeded, its names read is given that decision's words at once.
-  const changes = page.decision_changes;
-  if (changes !== null && changes.comments !== null) {
-    client.setQueryData(decisionChangesQuery(key, changes.artifact_id).queryKey, changes.comments);
+  // The comments of each document a Change of one of the decisions can be anchored in
+  // (`changeDocumentIds`), which hold the Changes, each under its document's key
+  // (`decisionChangesQuery`): Dashboard draws a decision that waits for review only once every
+  // one of them has answered, so seeded, its names read is given that decision's words at once.
+  for (const changes of page.decision_changes ?? []) {
+    if (changes.comments !== null) {
+      client.setQueryData(
+        decisionChangesQuery(key, changes.artifact_id).queryKey,
+        changes.comments
+      );
+    }
   }
   // The checks of the Verification document with their results (`issueResultsQuery`), which the
   // new page's outline waits on before its batched names read where the issue holds that document
@@ -1604,9 +1613,9 @@ function seedIssuePage(client: QueryClient, key: string, page: LandingIssuePage)
   // check's words and a result's cite. Null where GitHub did not answer within the landing's
   // bound, and the page then reads them from their route.
   if (page.results !== null) client.setQueryData(issueResultsQuery(key).queryKey, page.results);
-  // The blocks of the plan, Verification and decisions documents (`artifactBlocksQuery`), which
-  // the new page's outline waits on before its batched names read (`treeDocumentIds`), and from
-  // whose checks Dashboard names the checks its tiles draw.
+  // The blocks of the plan and Verification documents (`artifactBlocksQuery`), which the new
+  // page's outline waits on before its batched names read (`treeDocumentIds`), and from whose
+  // checks Dashboard names the checks its tiles draw.
   for (const blocks of page.document_blocks ?? []) {
     if (blocks.blocks !== null) {
       client.setQueryData(artifactBlocksQuery(blocks.artifact_id).queryKey, blocks.blocks);

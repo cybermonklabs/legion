@@ -24,6 +24,7 @@ import type {
   LandingResponse,
   ReferenceTarget,
 } from "../../api/types";
+import { decision, decisionRef } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { CitedPost } from "../refs/post-citation";
 import type { PostDeletion } from "../refs/post-marks";
@@ -35,6 +36,7 @@ import {
   useKnownEditedReferences,
   useKnownReferences,
 } from "../refs/reference-names";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
@@ -214,7 +216,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, open_questions: [] };
+      return { decisions: [], document: null, entries: [], open_questions: [] };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
@@ -464,13 +466,9 @@ function issueDocument(id: string, slug: string, extra: Partial<Artifact> = {}):
   };
 }
 
-/** The Verification and decisions documents the rows below give an issue, beside its plan and
- *  its spec. */
+/** The Verification document the rows below give an issue, beside its plan and its spec. */
 const verification = issueDocument("artifact-verification", VERIFICATION_SLUG, {
   role: "verification",
-});
-const decisionsDocument = issueDocument("artifact-decisions", "decisions-md", {
-  role: "decisions",
 });
 
 /** Every read the tree is built from, in the order the test holds each one open. */
@@ -714,7 +712,7 @@ test("what the batched read answered for a block's words is published as asked i
 /** The spec of the issue the cold landing below opens, its one document. */
 const spec = issueDocument("artifact-spec", "spec-md", { primary: true });
 
-/** That issue: a spec and no plan, Verification or decisions document. */
+/** That issue: a spec and no plan, Verification document or decision. */
 const specOnly: IssueDetails = {
   ...issue,
   artifacts: [spec],
@@ -743,7 +741,7 @@ const specOnlyLanding: LandingResponse = {
         spec_artifact_id: spec.id,
       },
       decision_changes: null,
-      decisions: { decisions: [], document: null, open_questions: [] },
+      decisions: { decisions: [], document: null, entries: [], open_questions: [] },
       document: {
         artifact: spec,
         blocks: [],
@@ -825,24 +823,23 @@ test("on a cold landing of an issue with no Verification document, the names are
   }
 });
 
-/** The issue the cold landing below opens: a spec, a plan, a Verification document and a
- *  decisions document. */
+/** The issue the cold landing below opens: a spec, a plan and a Verification document. */
 const whole: IssueDetails = {
   ...specOnly,
-  artifacts: [spec, plan, verification, decisionsDocument],
-  decisions_artifact_id: decisionsDocument.id,
+  artifacts: [spec, plan, verification],
   plan_artifact_id: plan.id,
   verification_artifact_id: verification.id,
 };
 
 // The outline reader's cold page of an issue whose outline draws a plan, a Verification document
-// and a decisions document: the landing carries each one's blocks and the results, whose result
-// cites an issue no other read of the page names. So the names read's wait on the results is met
-// at once, and the one batched names read goes out with the page's first reads, given the plan's
-// task, the check and what the result cites, and is not asked again: the row holds the page to
-// that one names read, which waits on no read of those blocks or of the results from their own
-// routes. Every read but the landing and the names is held unanswered.
-test("on a cold landing of an issue with a plan, a Verification and a decisions document, the names are read once with the page's first reads", async () => {
+// and a decision of its spec: the landing carries the plan's and the Verification document's
+// blocks, the decisions read with the decision's entry, and the results, whose result cites an
+// issue no other read of the page names. So the names read's wait on the results is met at once,
+// and the one batched names read goes out with the page's first reads, given the plan's task, the
+// check, the decision and what the result cites, and is not asked again: the row holds the page
+// to that one names read, which waits on no read of those blocks, of the decisions or of the
+// results from their own routes. Every read but the landing and the names is held unanswered.
+test("on a cold landing of an issue with a plan, a Verification document and a decision in its spec, the names are read once with the page's first reads", async () => {
   const cited = "dispatch://CORE-9";
   const checkRef = `dispatch://${KEY}/artifact/${VERIFICATION_SLUG}#b-c1`;
   const landed: LandingResponse = {
@@ -854,13 +851,13 @@ test("on a cold landing of an issue with a plan, a Verification and a decisions 
           ? null
           : {
               ...specOnlyLanding.page.issue,
+              decisions: decisionsRead([decision("d1")], spec),
               document_blocks: [
                 { artifact_id: plan.id, blocks: [task] },
                 {
                   artifact_id: verification.id,
                   blocks: [{ ...task, id: "c1", token: "c1", type: "check" }],
                 },
-                { artifact_id: decisionsDocument.id, blocks: [] },
               ],
               issue: whole,
               results: {
@@ -913,6 +910,7 @@ test("on a cold landing of an issue with a plan, a Verification and a decisions 
     expect(asked[0]).toContain(TASK_REF);
     expect(asked[0]).toContain(checkRef);
     expect(asked[0]).toContain(cited);
+    expect(asked[0]).toContain(decisionRef("d1"));
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -1808,21 +1806,23 @@ test("a failed one more read's kept answer stands over no name the first read no
 });
 
 // One block read for every document of the issue was 25 of a first load's 47
-// requests. The tree reads the blocks of the spec and of the plan, Verification and decisions
-// documents, whose typed blocks the page draws, and of no other document: each the one the issue
-// read names by its id, as the server answers which document plays which part.
-test("Only the spec and the plan, Verification and decisions documents have their blocks read", async () => {
+// requests. The tree reads the blocks of the spec and of the plan and Verification documents,
+// whose typed blocks the page draws, and of no other document: each the one the issue read names
+// by its id, as the server answers which document plays which part. A decision is a block of the
+// spec, so no decisions document plays a part: one an earlier release stored, which the issue
+// read still names while it stands, has its blocks read no more than any other document.
+test("Only the spec and the plan and Verification documents have their blocks read", async () => {
   const notes = issueDocument("artifact-notes", "notes-md");
+  const decisions = issueDocument("artifact-decisions", "decisions-md", { role: "decisions" });
   const read = [
     issueDocument("artifact-spec", "spec", { primary: true }),
     plan,
     issueDocument("artifact-verification", "verification-md", { role: "verification" }),
-    issueDocument("artifact-decisions", "decisions-md", { role: "decisions" }),
   ];
   const withDocuments: IssueDetails = {
     ...issue,
-    artifacts: [...read, notes],
-    decisions_artifact_id: "artifact-decisions",
+    artifacts: [...read, decisions, notes],
+    decisions_artifact_id: decisions.id,
     plan_artifact_id: plan.id,
     primary_artifact_id: "artifact-spec",
     verification_artifact_id: "artifact-verification",
@@ -1844,6 +1844,7 @@ test("Only the spec and the plan, Verification and decisions documents have thei
     for (const one of read) {
       expect(api.getArtifactBlocks).toHaveBeenCalledWith(one.id);
     }
+    expect(api.getArtifactBlocks).not.toHaveBeenCalledWith(decisions.id);
     expect(api.getArtifactBlocks).not.toHaveBeenCalledWith(notes.id);
     view.unmount();
   } finally {

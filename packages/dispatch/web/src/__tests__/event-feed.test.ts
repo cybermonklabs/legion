@@ -99,9 +99,8 @@ const READS = {
   comments: { key: ["comments", "CORE-1"] },
   components: { key: ["components", "CORE"] },
   conversationMessages: { key: ["issue-messages", "CORE-1"] },
-  // The issue's decisions: its Decisions view reads them under this key with a query of its own
-  // (`DecisionsPanel.tsx`), and its outline, the margin beside its spec and the spec's marks
-  // through `issueDecisionsQuery`.
+  // The issue's decisions: its Decisions view, its outline, the margin beside its spec and the
+  // spec's marks read them under this key through `issueDecisionsQuery`.
   decisions: { key: ["decisions", "CORE-1"] },
   detail: { key: issueQuery("CORE-1").queryKey },
   docAskPanel: {
@@ -1218,23 +1217,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary", "detail"],
     spares: ["projects", "inbox", "docSummary", "parentSummary"],
   },
-  "the first upload of an issue's decisions document refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", role: "decisions", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  // A server built before document roles sends the decisions document with no role, and names it
-  // by its slug alone.
-  "the first upload of a decisions document with no role refreshes the issue's decisions": {
-    event: event("artifact.created", {
-      artifact: { id: "artifact-4", name: "decisions.md", slug: "decisions-md" },
-    }),
-    refreshes: ["decisions", "summary", "detail"],
-    spares: ["projects", "inbox", "docSummary"],
-  },
-  "the upload of another document of the issue leaves the issue's decisions alone": {
+  "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
@@ -2214,6 +2197,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     artifact_id: "artifact-3",
     block_id: "b-1",
     changed_version: 2,
+  }),
+  "document.retired": event("document.retired", {
+    artifact_id: "artifact-3",
+    name: "decisions.md",
+    reason: "Converted to decision blocks.",
+    ref_key: "CORE-1/decisions-md",
+    role: "decisions",
+    superseded_approval: null,
+    versions_through: 2,
   }),
   "handoff.recorded": event("handoff.recorded", {
     handoff_id: "handoff-1",

@@ -297,12 +297,12 @@ func (c *landingCitations) issuePage(key string, page *landingIssuePage) {
 	}
 	if decisions := page.Decisions; decisions != nil {
 		c.askRows(decisions.OpenQuestions)
-		for _, decision := range decisions.Decisions {
-			c.cite(decision.Text)
+		for index := range decisions.Entries {
+			c.cite(decisions.Entries[index].Text)
 		}
 	}
-	if changes := page.DecisionChanges; changes != nil {
-		c.comments(changes.Comments)
+	for index := range page.DecisionChanges {
+		c.comments(page.DecisionChanges[index].Comments)
 	}
 	if results := page.Results; results != nil {
 		for _, check := range results.Checks {
@@ -430,13 +430,15 @@ func (cited *landingCitedParts) wait() *landingCited {
 //   - each typed block (pmdoc.IsTypedBlock) of the documents the outline draws, as the outline
 //     writes it, `dispatch://<key>/artifact/<slug>#b-<id>` with the id as text.EncodeBlockID
 //     writes it (refs.BlockRef; addDocumentBlocks in web/src/features/issue-page/tree-drafts.ts,
-//     whose blockFragment writes it through encodeBlockId): the spec, and the plan, Verification
-//     and decisions documents by the rule that picks the documents of document_blocks
+//     whose blockFragment writes it through encodeBlockId): the spec, and the plan and
+//     Verification documents by the rule that picks the documents of document_blocks
 //     (landingRoleDocuments), whose blocks the page carries; but a requirement of the spec, which
 //     the outline names by the address its coverage writes, and an ask's block, which it names by
 //     its ask's address;
-//   - the address each requirement of the coverage, each check of the results and each decision
-//     writes for its block (text.FormatBlockRef and refs.BlockRef), which the outline names it by;
+//   - the address each requirement of the coverage and each check of the results writes for its
+//     block (text.FormatBlockRef), which the outline names it by, and the address of each decision
+//     of the decisions read's entries, an agent's or an ask a person answered (isDecisionEntry in
+//     web/src/features/issue/decision-entries.ts), which the outline draws it under;
 //   - each ask, comment and message of the issue, by its own address,
 //     `dispatch://<key>/<kind>/<id>`: the id is a uuid, which the page's encodeURIComponent writes
 //     as it is.
@@ -515,8 +517,13 @@ func landingTreeAddresses(key string, page *landingIssuePage, citations *landing
 		}
 	}
 	if decisions := page.Decisions; decisions != nil {
-		for _, decision := range decisions.Decisions {
-			if !add(decision.Ref) {
+		for index := range decisions.Entries {
+			entry := &decisions.Entries[index]
+			answered := entry.AnswerState != nil && *entry.AnswerState == "answered"
+			if entry.Kind != "agent" && !answered {
+				continue
+			}
+			if !add(entry.Ref) {
 				return addresses
 			}
 		}

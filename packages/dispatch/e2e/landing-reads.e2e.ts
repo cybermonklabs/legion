@@ -49,11 +49,11 @@
  *   plan's tasks cite two project documents (`PlanTab`), and one opened on its Conversation tab,
  *   whose answered ask's answer cites an issue (`ConversationTab`);
  * - for a reader whose stored issue-page choice is `outline`, the new issue page, the issue page
- *   of an issue of its own that holds a plan, a Verification document with a result, a decisions
- *   document and Dashboard items that cite references (`OutlineIssue`), the same page with
- *   Dashboard's chunk held until after the landing has answered, and the issue page of another
- *   opened on its children rather than at its own address, whose plan's task cites an issue by
- *   its dashboard URL (`OutlineTab`).
+ *   of an issue of its own that holds a plan, a Verification document with a result, a decision
+ *   in its spec's `## Decisions` part and Dashboard items that cite references (`OutlineIssue`),
+ *   the same page with Dashboard's chunk held until after the landing has answered, and the issue
+ *   page of another opened on its children rather than at its own address, whose plan's task
+ *   cites an issue by its dashboard URL (`OutlineTab`).
  *
  * Each landing is a browser context of its own, so no query cache, no HTTP cache and no warmed
  * chunk of an earlier landing can answer a read this one should have sent. Each landing is
@@ -294,16 +294,16 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
 test("a cold landing draws each page from at most two waves of reads", async ({ browser }) => {
   const world = await seedWorld();
   // What the seed must hold for the pages that draw it: the outline reader's issue holds a plan, a
-  // Verification document with a result, a decisions document and Dashboard references, the
-  // words of the document page's Referenced by rows cite two project documents besides the
-  // page's own, and the reader's Inbox opens on an open question written as a decision block;
-  // each of the three other readers' Inbox opens on their thread, whose newest reply cites the
-  // first issue; one document holds an open ask that cites nothing and another a comment that
-  // cites the first issue; the Plan tab's plan has tasks citing two project documents, the
-  // Conversation tab's answered ask has an answer citing the first issue, and the outline
-  // reader's issue opened on its children has a child and a plan task citing the first issue by
-  // its dashboard URL. The row says what the seed holds before it measures, so a seed that lost
-  // one fails here rather than leaving its page measuring less than the row says.
+  // Verification document with a result, a decision in its spec's `## Decisions` part and
+  // Dashboard references, the words of the document page's Referenced by rows cite two project
+  // documents besides the page's own, and the reader's Inbox opens on an open question written as
+  // a decision block; each of the three other readers' Inbox opens on their thread, whose newest
+  // reply cites the first issue; one document holds an open ask that cites nothing and another a
+  // comment that cites the first issue; the Plan tab's plan has tasks citing two project
+  // documents, the Conversation tab's answered ask has an answer citing the first issue, and the
+  // outline reader's issue opened on its children has a child and a plan task citing the first
+  // issue by its dashboard URL. The row says what the seed holds before it measures, so a seed
+  // that lost one fails here rather than leaving its page measuring less than the row says.
   const seeds = await Promise.all([
     outlineSeed(world.outline),
     documentSeed(world.document),

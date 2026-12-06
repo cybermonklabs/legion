@@ -242,8 +242,12 @@ export const issuePage: LandingIssuePage = {
   asks: [],
   comments: [comment],
   coverage,
-  decision_changes: { artifact_id: "artifact-decisions", comments: [comment] },
-  decisions: { decisions: [], document: null, open_questions: [] },
+  // The comments of the two documents the issue's decisions stand in, the spec and choices.md.
+  decision_changes: [
+    { artifact_id: specArtifact.id, comments: [comment] },
+    { artifact_id: "artifact-choices", comments: [] },
+  ],
+  decisions: { decisions: [], document: null, entries: [], open_questions: [] },
   document: {
     artifact: specArtifact,
     blocks: [],
@@ -299,6 +303,7 @@ export function readsBehindTheLanding() {
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     getIssueCoverage: spyOn(api, "getIssueCoverage").mockResolvedValue({

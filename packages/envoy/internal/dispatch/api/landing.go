@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The four pages a landing answers, by the ?page= value that names each. A value that is none of
@@ -196,12 +197,13 @@ type landingIssuePage struct {
 	Subscribers []subscriber `json:"subscribers"`
 	// Decisions is GET /api/v1/issues/{key}/decisions.
 	Decisions *issueDecisions `json:"decisions"`
-	// DecisionChanges is GET /api/v1/issues/{key}/comments?artifact=<id> for the issue's decisions
-	// document: the comments anchored in it, which hold the Changes a person asked of its
-	// decisions. The new issue page draws no decision of that document as waiting until this list
-	// has answered, so with it in the landing Dashboard's names read waits on no other answer. It
-	// is null where the issue holds no decisions document, which reads no such list.
-	DecisionChanges *landingDecisionChanges `json:"decision_changes"`
+	// DecisionChanges is GET /api/v1/issues/{key}/comments?artifact=<id> for each document a
+	// Change of one of the issue's decisions can be anchored in (landingChangeDocumentIDs): the
+	// comments anchored in it, which hold the Changes a person asked of its decisions. The new
+	// issue page draws no decision as waiting until every one of these lists has answered, so with
+	// them in the landing Dashboard's names read waits on no other answer. It is null where no
+	// decision of the issue stands in such a document, which reads no such list.
+	DecisionChanges []landingDecisionChanges `json:"decision_changes"`
 	// Results is GET /api/v1/issues/{key}/results with no commit named: the checks of the issue's
 	// Verification document with their results. The new issue page's outline names every address
 	// its nodes cite in one batched read, and a check's words and a result's cite addresses no
@@ -231,12 +233,11 @@ type landingIssuePage struct {
 	// text cites from the text this part seeds, so with it in the landing those names wait on no
 	// other answer. It is null for every other tab, and for an issue that names no such document.
 	TabDocument *landingIssueDocument `json:"tab_document"`
-	// DocumentBlocks is GET /api/v1/artifacts/{id}/blocks of each of the issue's plan,
-	// Verification and decisions documents (plan_artifact_id, verification_artifact_id and
-	// decisions_artifact_id), once each and in that order, leaving out the primary document,
-	// whose blocks Document carries, and the tab's document, whose blocks TabDocument carries.
-	// The new issue page's outline holds its one batched read of the names its nodes cite until
-	// these blocks have answered (treeDocumentIds in
+	// DocumentBlocks is GET /api/v1/artifacts/{id}/blocks of each of the issue's plan and
+	// Verification documents (plan_artifact_id and verification_artifact_id), once each and in
+	// that order, leaving out the primary document, whose blocks Document carries, and the tab's
+	// document, whose blocks TabDocument carries. The new issue page's outline holds its one
+	// batched read of the names its nodes cite until these blocks have answered (treeDocumentIds in
 	// web/src/features/issue-page/useIssueTree.ts), so with them in the landing that read waits
 	// on no other answer. It is null for an issue that could not be read.
 	DocumentBlocks []landingDocumentBlocks `json:"document_blocks"`
@@ -267,14 +268,16 @@ type landingIssuePage struct {
 	ReferenceTargets []landingReferenceTargets `json:"reference_targets,omitzero"`
 }
 
-// landingDecisionChanges is the comments of the issue's decisions document, as the decisions
-// document's Changes are read.
+// landingDecisionChanges is the comments of one document a Change of the issue's decisions can be
+// anchored in, as Dashboard reads that document's Changes (decisionChangesQuery in
+// web/src/api/queries.ts).
 type landingDecisionChanges struct {
-	// ArtifactID is the decisions document: the artifact of the issue's own `artifacts` that the
-	// decisions part's `document` names, which is how the dashboard finds it
-	// (web/src/features/decision-card/change-anchor.ts, decisionsDocumentId).
+	// ArtifactID is the document: the one a decision an agent made stands in, as the decisions
+	// part's entry for that decision names it (changeDocumentIds in
+	// web/src/features/issue-page/decision-review.ts).
 	ArtifactID string `json:"artifact_id"`
-	// Comments is GET /api/v1/issues/{key}/comments?artifact=<artifact_id>.
+	// Comments is GET /api/v1/issues/{key}/comments?artifact=<artifact_id>; null where that read
+	// failed.
 	Comments []shapedComment `json:"comments"`
 }
 
@@ -418,7 +421,7 @@ type landingDocumentPage struct {
 	Comments []shapedComment `json:"comments"`
 	// References is GET /api/v1/references?to=<the document's address>, with no kind and no
 	// since: the Referenced by panel's read, at the address the page writes for the document
-	// (artifactReference).
+	// (refs.ArtifactRef).
 	References *graphReferencesRead `json:"references"`
 	// Cited is the summaries of what the page's texts cite (landingCited): its text, its asks,
 	// its comments and the excerpts of its Referenced by rows. Left out for a slug that is no
@@ -652,7 +655,7 @@ func (s *server) landingBoardPage(parts *landingDatabaseParts, caller model.Acto
 // cite only once that read has answered, so a page that read it for itself would read those
 // names a wave later. The panel reads the address the page writes for the document it draws
 // (buildDispatchReference(documentRoute(artifact)) in web/src/features/refs/routes.ts), which
-// artifactReference writes from the same row by the same rule (refs.ArtifactRef): a project
+// refs.ArtifactRef writes from the same row by the same rule: a project
 // document's `dispatch://<project>/artifact/<slug>`, the only kind of document a project's slug
 // names (loadArtifactByDocumentReference reads ref_key `<project>/<slug>`, or a project document
 // by its filename). The read is the references route's own (loadReferences) over a reader of its
@@ -694,7 +697,8 @@ func (s *server) landingDocumentPage(parts *landingDatabaseParts, caller model.A
 	// leaves the part null.
 	references := startLandingDatabasePart(parts, "document.references", func(ctx context.Context) (*graphReferencesRead, error) {
 		var references graphReferencesRead
-		query, ref, unknownKinds, err := referencesQueryFor(artifactReference(artifact), "", "", s.deps.Origins)
+		address := refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary)
+		query, ref, unknownKinds, err := referencesQueryFor(address, "", "", s.deps.Origins)
 		if err == nil {
 			references, err = s.loadReferences(ctx, caller, query, ref, unknownKinds, true, trees)
 		}

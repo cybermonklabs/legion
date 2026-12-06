@@ -591,7 +591,7 @@ func FormatBlockRef(ref Ref) (string, bool) {
 //
 //   - an issue, and every tab of it, `dispatch://<KEY>`;
 //   - an issue's spec on its Spec tab (`/issues/<KEY>/spec`) `dispatch://<KEY>/spec`, and any other
-//     document of it, its Decisions tab and the spec under its slug (`artifacts/spec`) among them,
+//     document of it, the spec under its slug (`artifacts/spec`) among them,
 //     `dispatch://<KEY>/artifact/<slug>`; a version of either (`?v=<N>`), the spec's included,
 //     `dispatch://<KEY>/artifact/<slug>@v<N>`;
 //   - a project's document `dispatch://<PROJECT>/artifact/<slug>`, `@v<N>` after the slug where its
@@ -605,9 +605,8 @@ func FormatBlockRef(ref Ref) (string, bool) {
 //     `#b-` and the block's id as EncodeBlockID writes it.
 //
 // A version is read as Extract reads the page it stands on: a version page names the document
-// whatever its fragment, and the Decisions tab names its document whatever its query. It is false
-// for a reference written as `dispatch://`, which the dashboard asks for as written, and for one
-// of any other kind.
+// whatever its fragment. It is false for a reference written as `dispatch://`, which the
+// dashboard asks for as written, and for one of any other kind.
 func DashboardReference(ref Ref, written string) (string, bool) {
 	if strings.HasPrefix(written, "dispatch://") {
 		return "", false
@@ -642,7 +641,7 @@ func DashboardReference(ref Ref, written string) (string, bool) {
 		case ref.IssueKey == "":
 			return "", false
 		}
-		if pinned := version("v"); pinned != "" && !onTab("decisions") {
+		if pinned := version("v"); pinned != "" {
 			return "dispatch://" + ref.IssueKey + "/artifact/" + ref.ID + pinned, true
 		}
 		if ref.ID == "spec" && onTab("spec") {
@@ -816,10 +815,6 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		// for an anchored comment or ask.
 		case len(parts) == 3 && parts[2] == "spec":
 			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, query, "v", value)
-		// The Decisions tab, a view of the issue's decisions.md: its page names that document,
-		// whatever its fragment, as the dashboard and the agent client read it.
-		case len(parts) == 3 && parts[2] == "decisions":
-			return Ref{Kind: "artifact", IssueKey: key, ID: "decisions-md"}, true
 		// A document of the issue by slug, under each segment the dashboard reads, `artifacts` and
 		// the singular `artifact` it opens as the same page, which the dashboard's pages file names
 		// (issueDocumentSegments).

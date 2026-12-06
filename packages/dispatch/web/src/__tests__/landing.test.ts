@@ -121,11 +121,13 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     // The issue's open asks, which the new page's Dashboard, its header count and its Details
     // read (`features/dashboard/useWaitingItems.ts`).
     expect(await client.fetchQuery(openAsksQuery("CORE-1"))).toEqual(openAsks);
-    // The comments of the decisions document the answer names, which hold its Changes: Dashboard
-    // draws a decision that waits for review once they have answered.
-    expect(await client.fetchQuery(decisionChangesQuery("CORE-1", "artifact-decisions"))).toEqual([
+    // The comments of each document the issue's decisions stand in, which hold their Changes,
+    // each under its own document: Dashboard draws a decision that waits for review once every
+    // one of them has answered.
+    expect(await client.fetchQuery(decisionChangesQuery("CORE-1", specArtifact.id))).toEqual([
       comment,
     ]);
+    expect(await client.fetchQuery(decisionChangesQuery("CORE-1", "artifact-choices"))).toEqual([]);
     // The checks with their results, which the new page's outline names in its first names read.
     expect(await client.fetchQuery(issueResultsQuery("CORE-1"))).toEqual(results);
     // The plan's blocks, which the new page's outline waits on before its names read.
@@ -137,6 +139,7 @@ test("an issue landing seeds every key the issue page reads, so the page reads n
     expect(await client.fetchQuery(issueDecisionsQuery("CORE-1"))).toEqual({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     });
     // What the Spec tab draws in each requirement's block (`SpecDocument` in

@@ -308,7 +308,7 @@ export async function outlineTabSeed(shape: OutlineTab, cited: string): Promise<
 }
 
 /** What the outline reader's issue holds, read back from its own routes: each of the four the
- *  row must drive - its plan, its Verification document with a result, its decisions document
+ *  row must drive - its plan, its Verification document with a result, the decision of its spec
  *  and the references its Dashboard cites - one line naming it, and a fault for each it lacks. */
 export async function outlineSeed(outline: OutlineIssue): Promise<SeedCheck> {
   const issue = await getIssue(outline.key);
@@ -324,17 +324,25 @@ export async function outlineSeed(outline: OutlineIssue): Promise<SeedCheck> {
   const waiting = (await listIssueAsks(outline.key)).filter(
     (ask) => ask.state === "open" && ask.waiting_on_person === "alice"
   );
-  // The decision's tie to the requirement it shapes is indexed a moment after the document is
-  // written, and only then does it wait for review.
+  // The decision is the entry of the decisions read for the spec's block `outline.decision`, tied
+  // to the spec's first requirement by its `shaped`. The tie is indexed a moment after the spec is
+  // written, and only then does the decision wait for review.
   await expect
     .poll(
       async () =>
-        ((await getIssueDecisions(outline.key)).decisions ?? []).filter(
-          (decision) => (decision.links ?? []).length > 0
+        ((await getIssueDecisions(outline.key)).entries ?? []).filter(
+          (entry) =>
+            entry.document?.artifact_id === issue.primary_artifact_id &&
+            entry.document?.block_id === outline.decision &&
+            (entry.shaped ?? []).some((link) => link.to.block_id === "r1")
         ).length,
       { message: "the outline reader's decision never shaped its requirement" }
     )
     .toBe(1);
+  const decision = ((await getIssueDecisions(outline.key)).entries ?? []).find(
+    (entry) => entry.document?.block_id === outline.decision
+  );
+  const tie = decision?.shaped?.find((link) => link.to.block_id === "r1");
   const recorded = (results.checks ?? []).flatMap((check) => check.results ?? []);
   const faults: string[] = [];
   if (issue.plan_artifact_id !== outline.plan)
@@ -342,8 +350,8 @@ export async function outlineSeed(outline: OutlineIssue): Promise<SeedCheck> {
   if (issue.verification_artifact_id !== outline.verification || recorded.length === 0) {
     faults.push("the outline reader's issue holds no Verification document with a result");
   }
-  if (issue.decisions_artifact_id !== outline.decisions) {
-    faults.push("the outline reader's issue holds no decisions document");
+  if (tie === undefined) {
+    faults.push("the outline reader's spec holds no decision tied to its first requirement");
   }
   if (waiting.length === 0 || outline.items.length < 4) {
     faults.push("the outline reader's Dashboard cites no references");
@@ -364,7 +372,7 @@ export async function outlineSeed(outline: OutlineIssue): Promise<SeedCheck> {
       `  a citation past the excerpt: ${outline.wavesRef}, ${pastExcerpt ?? "no"} runes into its task's words`,
       `  a citation written as a dashboard URL: ${outline.budgetUrl}`,
       `  Verification document ${issue.verification_artifact_id}, with ${recorded.length} result(s), whose words cite a comment only they name`,
-      `  decisions document ${issue.decisions_artifact_id}`,
+      `  decision ${decision?.ref ?? "none"}, the spec's block #${outline.decision}, which shapes ${tie?.to.ref ?? "nothing"}`,
       `  Dashboard references: ${waiting.length} open question(s) waiting on the reader and the items ${outline.items.join(", ")}, each citing the first issue`,
     ],
   };

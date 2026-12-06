@@ -25,9 +25,9 @@ const landingPartHold = 300 * time.Millisecond
 // A cold page's landing answers in about the time of its slowest group of database parts rather
 // than in their sum: its parts read beside each other, at most landingPartsAtOnce at once. The issue
 // here holds a spec that marks requirements, comments, an ask, a message, a handoff, a plan, a
-// Verification document and a decisions document with a Change asked of it, so its landing at
-// tab=conversation reads every database part an issue landing at that tab can, two dozen of them,
-// and leaves none of them null.
+// Verification document and a document holding a decision the agent made, with a Change asked of
+// it, so its landing at tab=conversation reads every database part an issue landing at that tab
+// can, two dozen of them, and leaves none of them null.
 //
 // The landing is read once as it is and once with each of its database parts held for
 // landingPartHold before it reads (the server's landingPartWatch, set between the two reads), and
@@ -58,10 +58,10 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nThe landing reads the plan.\n:::\n")
 	uploadDocument(t, handler, owner, "verification.md", twoChecks)
-	decisions := uploadDocument(t, handler, owner, "decisions.md", "## Read every document\n\nThe landing reads every document's blocks.\n")
+	choices := agentUploadDocument(t, handler, issue.Key, "choices.md", ":::decision{#c1}\nThe landing reads every document's blocks.\n:::\n")
 	createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":   "Change this decision.",
-		"anchor": map[string]any{"artifact": decisions.Artifact.Slug, "quote": "The landing reads every document's blocks."},
+		"anchor": map[string]any{"artifact": choices.Artifact.Slug, "quote": "The landing reads every document's blocks."},
 	}, "alice")
 	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message the landing carries"}, "alice")
 	recordedHandoff(t, handler, issue.Key, "plan", `{"summary": "a handoff the landing carries"}`)
@@ -142,11 +142,11 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 		t.Errorf("GET %s had %d database parts reading at once, want at most %d (landingPartsAtOnce)", target, most, landingPartsSpecBound)
 	}
 	// Every database part of this landing, each held once: the shell's, the issue page's at its
-	// Conversation, the issue's spec's three reads, its three role documents' blocks, its
-	// coverage, its project's sources, its decisions document's comments, the one unread comment
-	// thread's own read, the page's own issue's summary, which is all its texts cite, and the
-	// members its outline names. A part read past the watch is one the two checks above do not
-	// hold to the bound.
+	// Conversation, the issue's spec's three reads, its two role documents' blocks, its coverage,
+	// its project's sources, the comments of the one document its decisions stand in, the one
+	// unread comment thread's own read, the page's own issue's summary, which is all its texts
+	// cite, and the members its outline names. A part read past the watch is one the two checks
+	// above do not hold to the bound.
 	for _, name := range []string{
 		"shell.inbox", "shell.pinned_issues", "shell.projects", "shell.agent_states", "shell.unread_replies",
 		"shell.priority_summary",
@@ -154,7 +154,7 @@ func TestLandingReadsItsDatabasePartsBesideEachOtherAtMostFourAtOnce(t *testing.
 		"issue.open_asks", "issue.messages", "issue.threads",
 		"issue.coverage", "issue.architecture_sources", "issue.document.text", "issue.document.blocks",
 		"issue.document.read", "issue.document_blocks.plan", "issue.document_blocks.verification",
-		"issue.document_blocks.decisions", "issue.decision_changes",
+		"issue.decision_changes",
 		"issue.thread_reads.comment", "issue.cited.issue", "issue.reference_targets",
 	} {
 		if names[name] != 1 {

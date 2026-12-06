@@ -79,19 +79,30 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Fatalf("create ask: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	question := decodeBody[model.Ask](t, asked).ID
-	// The plan, Verification and decisions documents, each a part of its own blocks, with a result
-	// recorded against the Verification document's check and a Change asked of the decisions
-	// document's one decision, so the results part and the decision changes part each carry a row.
+	// The plan and Verification documents, each a part of its own blocks, with a result recorded
+	// against the Verification document's check, so the results part carries a row. The agent
+	// decides once in the spec and once in choices.md, and alice asks a Change of each, so the
+	// decision changes part carries the comments of both documents; alice decides in notes.md
+	// herself, and no Change is asked of what a person decided, so that part reads nothing of it.
 	owner := "/api/v1/issues/" + issue.Key
 	plan := uploadDocument(t, handler, owner, "plan.md", ":::plan_task{#t1}\nThe landing reads the plan.\n:::\n")
 	verification := uploadDocument(t, handler, owner, "verification.md", twoChecks)
 	if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	decisions := uploadDocument(t, handler, owner, "decisions.md", "## Read every document\n\nThe landing reads every document's blocks.\n")
+	const specChoice, choice = "The landing reads the spec's own decisions.", "The landing reads every document's blocks."
+	agentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
+		"op": "insert", "after": "end", "markdown": "## Decisions\n\n:::decision{#d1}\n" + specChoice + "\n:::\n",
+	})
+	choices := agentUploadDocument(t, handler, issue.Key, "choices.md", ":::decision{#c1}\n"+choice+"\n:::\n")
+	notes := uploadDocument(t, handler, owner, "notes.md", ":::decision{#n1}\nAlice decides the notes herself.\n:::\n")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body":   "Change this decision.",
+		"anchor": map[string]any{"artifact": "spec", "quote": specChoice},
+	}, "alice")
 	change := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body":   "Change this decision.",
-		"anchor": map[string]any{"artifact": decisions.Artifact.Slug, "quote": "The landing reads every document's blocks."},
+		"anchor": map[string]any{"artifact": choices.Artifact.Slug, "quote": choice},
 	}, "alice")
 	// A message on the issue, so the messages part carries a thread rather than the empty list.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message the landing carries"}, "alice")
@@ -205,8 +216,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Fatalf("the landing's page.issue.results = %s, want the check k1 and its one result", page["results"])
 	}
 
-	// The role documents' blocks: plan, Verification and decisions, in that order, each what
-	// its own blocks route answers.
+	// The role documents' blocks: plan and Verification, in that order, each what its own blocks
+	// route answers.
 	var roleBlocks []struct {
 		ArtifactID string          `json:"artifact_id"`
 		Blocks     json.RawMessage `json:"blocks"`
@@ -214,9 +225,9 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	if err := json.Unmarshal(page["document_blocks"], &roleBlocks); err != nil {
 		t.Fatalf("decode the landing's page.issue.document_blocks %s: %v", page["document_blocks"], err)
 	}
-	wantRoles := []string{plan.Artifact.ID, verification.Artifact.ID, decisions.Artifact.ID}
+	wantRoles := []string{plan.Artifact.ID, verification.Artifact.ID}
 	if len(roleBlocks) != len(wantRoles) {
-		t.Fatalf("the landing's page.issue.document_blocks = %s, want the plan's, the Verification document's and the decisions document's", page["document_blocks"])
+		t.Fatalf("the landing's page.issue.document_blocks = %s, want the plan's and the Verification document's", page["document_blocks"])
 	}
 	for index, id := range wantRoles {
 		if roleBlocks[index].ArtifactID != id {
@@ -226,22 +237,30 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 			getBody(t, handler, "/api/v1/artifacts/"+id+"/blocks"))
 	}
 
-	// The decisions document's comments, under the document the decisions part names.
-	var changes struct {
+	// The comments of each document a decision the agent made stands in, the spec and choices.md,
+	// each under its document and each what the comments route answers for that document; none of
+	// notes.md, whose one decision is alice's own.
+	var changes []struct {
 		ArtifactID string          `json:"artifact_id"`
 		Comments   json.RawMessage `json:"comments"`
 	}
 	if err := json.Unmarshal(page["decision_changes"], &changes); err != nil {
 		t.Fatalf("decode the landing's page.issue.decision_changes %s: %v", page["decision_changes"], err)
 	}
-	if changes.ArtifactID != decisions.Artifact.ID {
-		t.Errorf("page.issue.decision_changes names %q, want the decisions document %s", changes.ArtifactID, decisions.Artifact.ID)
+	changed := make([]string, len(changes))
+	for index, document := range changes {
+		changed[index] = document.ArtifactID
+		part := fmt.Sprintf("page.issue.decision_changes[%d].comments", index)
+		if string(document.Comments) == "[]" || string(document.Comments) == "null" {
+			t.Errorf("%s = %s, want the Change asked of the decision in %s", part, document.Comments, document.ArtifactID)
+		}
+		assertSameJSON(t, part, document.Comments,
+			getBody(t, handler, "/api/v1/issues/"+issue.Key+"/comments?artifact="+document.ArtifactID))
 	}
-	if string(changes.Comments) == "[]" || string(changes.Comments) == "null" {
-		t.Errorf("page.issue.decision_changes.comments = %s, want the Change asked of the decision", changes.Comments)
+	if want := []string{issue.PrimaryArtifactID, choices.Artifact.ID}; !slices.Equal(slices.Sorted(slices.Values(changed)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("page.issue.decision_changes names %v, want the spec %s and choices.md %s, the documents the agent's decisions stand in, and not notes.md %s",
+			changed, issue.PrimaryArtifactID, choices.Artifact.ID, notes.Artifact.ID)
 	}
-	assertSameJSON(t, "page.issue.decision_changes.comments", changes.Comments,
-		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/comments?artifact="+decisions.Artifact.ID))
 
 	// The caller's unread threads of the issue: every field but as_of, the database time of the
 	// snapshot each read took, which is a different moment on the two reads by design
@@ -303,7 +322,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 			listedIDs[index] = blocks.ArtifactID
 		}
 		if len(listedIDs) != len(wantRoles)-1 || slices.Contains(listedIDs, tab.document) {
-			t.Errorf("page.issue.document_blocks (tab=%s) lists %v, want the other two role documents and not %s, whose blocks tab_document carries",
+			t.Errorf("page.issue.document_blocks (tab=%s) lists %v, want the other role document and not %s, whose blocks tab_document carries",
 				tab.name, listedIDs, tab.document)
 		}
 		// The Conversation's parts are read for its own landing alone, and are null in every
@@ -356,8 +375,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// (page.inbox.opened_reads): each field what its route answers, each id the one that route's
 	// path names, and every field the row's column does not read null. Each row is opened by the
 	// address's item, among every person's rows: a question written as a decision block of the
-	// spec, which opens the spec; alice's comment anchored in the decisions document, which opens
-	// that document; her message on the issue; the thread of her ask on an issue bob holds; and
+	// spec, which opens the spec; alice's comment anchored in choices.md, which opens that
+	// document; her message on the issue; the thread of her ask on an issue bob holds; and
 	// her message to ses-1. Somebody else writes in each thread after the issue's landing above,
 	// which is what puts the thread in her Inbox. Her ask waits on bob, the issue's assignee, so
 	// her Inbox lists its thread as one of hers: an ask that waited on her would be listed as
@@ -406,7 +425,7 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Fatalf("ses-1 answers alice: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 	issueRoute, specRoute := "/api/v1/issues/"+issue.Key, "/api/v1/artifacts/"+issue.PrimaryArtifactID
-	decisionsRoute := "/api/v1/artifacts/" + decisions.Artifact.ID
+	choicesRoute := "/api/v1/artifacts/" + choices.Artifact.ID
 	for _, opened := range []struct {
 		name, item string
 		// keys are the ids the part names, and routes the route each field it reads stands in
@@ -420,9 +439,9 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 				"asks": issueRoute + "/asks?state=all",
 			}},
 		{"a comment thread anchored in a document", "reply:" + change.ID,
-			map[string]string{"issue_key": issue.Key, "artifact_id": decisions.Artifact.ID},
+			map[string]string{"issue_key": issue.Key, "artifact_id": choices.Artifact.ID},
 			map[string]string{
-				"issue": issueRoute, "artifact": decisionsRoute, "text": decisionsRoute + "/text", "blocks": decisionsRoute + "/blocks",
+				"issue": issueRoute, "artifact": choicesRoute, "text": choicesRoute + "/text", "blocks": choicesRoute + "/blocks",
 				"asks": issueRoute + "/asks?state=all", "comments": issueRoute + "/comments",
 			}},
 		{"a message thread", "reply:" + message.ID,
@@ -474,6 +493,21 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		t.Errorf("GET %s: opened=%s opened_reads=%s, want both null without column=1",
 			noColumn, noColumnInbox["opened"], noColumnInbox["opened_reads"])
 	}
+}
+
+// agentUploadDocument uploads content as the issue's new document name through the agent's
+// session, as agentUploadAs does, and answers what the upload made: a `decision` block the agent
+// writes is a decision a Change can be asked of (landingChangeDocumentIDs), which one a person
+// writes is not.
+func agentUploadDocument(t *testing.T, handler http.Handler, issueKey, name, content string) uploadedArtifact {
+	t.Helper()
+	path := "/api/v1/issues/" + issueKey + "/artifacts"
+	response := sessionRequest(t, handler, http.MethodPost, path, map[string]any{
+		"name": name, "content": content, "actor": sessionActor(),
+		"precondition": uploadBaseNamed(t, handler, path, name),
+	})
+	requireAgentWrite(t, "the agent's "+name, response, http.StatusCreated)
+	return decodeBody[uploadedArtifact](t, response)
 }
 
 // landingCitedEntry is one entry of a landing's cited part as a test reads it: the key or the
