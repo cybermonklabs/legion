@@ -391,6 +391,7 @@ func (m *Machine) reclaimCredit(credit *RefreshCredit) {
 		return
 	}
 	defer m.unlock()
+	m.section = "reclaimCredit"
 	if m.refreshCredit == credit {
 		if m.laneLaunchOwed() {
 			return
