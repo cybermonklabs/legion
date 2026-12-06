@@ -2980,7 +2980,7 @@
             { "name": "simulate", "stages": ["typecheck", "simulate"] },
             { "name": "exhaustive", "stages": ["typecheck", "exhaustive"] },
             { "name": "tests", "stages": ["typecheck", "test"] },
-            { "name": "go", "stages": ["typecheck", "go-tests"] }
+            { "name": "go", "stages": ["go-tests"] }
           ],
           "simulate": {
             "seed": "6540",
