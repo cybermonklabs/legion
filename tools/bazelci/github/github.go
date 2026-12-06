@@ -1,10 +1,7 @@
-// Package github is GitHub's REST API as the remote cache's two CI programs use it:
-// bazel-cache upload reads a ci.yaml run, one of its attempts, its artifacts and whether its head
-// commit is a commit of main, and bazel-sweep lists the upload workflow's runs, reads a source
-// run, its attempts and its artifacts, and dispatches the upload. Both hold a source run to the one
-// rule of what the upload refuses whole (Client.Source). The artifact metadata and name/time
-// helpers are shared with readers such as bazel-replay, which reads each artifact's size and
-// retention from the lists gh api prints.
+// Package github reads and dispatches repository workflows through GitHub's REST API.
+// It provides workflow runs, attempts, artifacts, downloads and commit comparisons, with shared
+// artifact metadata and name/time helpers for CI tools. Client.Source applies the shared rule
+// for refusing a source run or attempt before an upload.
 // tools/bazelci/testdata/github holds GitHub's own answers.
 package github
 

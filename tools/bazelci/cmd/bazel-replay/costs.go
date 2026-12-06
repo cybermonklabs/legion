@@ -1,8 +1,8 @@
 package main
 
 // The cost reading: what the cache cost over a window, from what the jobs recorded, printed per
-// merged change beside the replay's estimate, and GitHub's storage of the jobs' artifacts over the
-// same window, from the runs' artifact lists.
+// merged change beside the replay's estimate, and GitHub artifact storage accrued inside that
+// window. Artifact window accrual is separate from the replay's lifetime forecast.
 //
 //	bazel-replay costs --since <start> --until <end> --merged <n> --jobs <file> \
 //	  --start-listing <file> --end-listing <file> --artifact-lists <file> \
@@ -23,27 +23,35 @@ package main
 // lifecycle configuration (--lifecycle, as get-bucket-lifecycle-configuration answers it;
 // tools/bazelci/bytehours/lifecycle.json by default).
 //
-// --artifact-lists lists every ci.yaml run of the window, one a line: the run's id and the file
-// of its artifact list, relative to the list's own directory, as
+// --artifact-lists lists ci.yaml runs, one a line: the run's id and the file of its artifact list,
+// relative to the list's own directory. Include prior runs: query every UTC day from since minus
+// 90 days through until, including both endpoint days, for all events. For each day, read:
+//
+//	gh api --paginate 'repos/<owner/name>/actions/workflows/ci.yaml/runs?created=<day start>..<next day start>&per_page=100' --jq '.workflow_runs[].id'
+//
+// Use UTC midnights for the day bounds. GitHub lists at most 1,000 runs per created filter.
+// Count the raw printed ids. If a query returns 1,000 ids, split it into shorter intervals.
+// Then deduplicate ids at inclusive query boundaries for the final input. The 90-day lookback
+// bounds run discovery; artifacts of older runs not supplied, including later reruns, remain
+// unmeasured. Run ids alone cannot prove coverage.
+// At or after until, save each run's artifact list with:
 //
 //	gh api --paginate 'repos/<owner/name>/actions/runs/<run id>/artifacts?per_page=100' > <file>
 //
-// prints it after the window's end. GitHub lists at most 1,000 runs for one created filter, so read
-// the window's run ids a day at a time:
-//
-//	gh api --paginate 'repos/<owner/name>/actions/workflows/ci.yaml/runs?created=<day>..<day end>&per_page=100' --jq '.workflow_runs[].id'
-//
-// It takes the bazel-results-* and bazel-cache-* artifacts (artifacts.go) and counts each one's
-// size_in_bytes over the hours of the window from its created_at to its expires_at, so an
-// artifact kept only outside the window costs nothing. A run listed from before the window counts
-// only its artifacts' hours inside it. A page saved twice counts once. A run whose file is gone,
-// does not read as GitHub's list, lists another run's artifact, gives one artifact id two sizes,
-// creations, expiries, names or runs, lists fewer artifacts than its total_count, or holds a
-// member with no size, creation or expiry prints as `UNKNOWN run <id>` with the reason, and the
-// sums leave it out; a list read with no member is a run that kept nothing. An artifact deleted
-// before its list was read is not in it, and counts nothing. --repo, cybermonklabs/legion by
-// default, sets the price: $0 for that public repository, and unknown for any other. The
-// artifacts' downloads are not measured, and print at $0 (artifacts.go says why).
+// The reading counts each bazel-results-* and bazel-cache-* artifact's size_in_bytes only over
+// [max(created_at, since), min(expires_at, until)). It counts no hours after until, even when the
+// artifact's retention extends beyond it. GB-hours are divided by the full hours of each UTC
+// calendar month, not a fixed 30-day month. A page saved twice counts once.
+// A missing or invalid list, another run's artifact, conflicting metadata for one artifact id,
+// an artifact count other than total_count, or a member missing size, creation or expiry makes
+// that run UNKNOWN, with its reason. The sums exclude it, not as a measured zero.
+// GitHub's artifact lists have no deletion timestamps and cannot reconstruct artifacts deleted
+// before the listing was captured. Lists captured at or after until establish a lower bound:
+// the listed artifacts' overlapping kept hours. Deleted artifacts' hours and omitted runs remain
+// unmeasured; an empty list does not establish zero historical accrual. Earlier lists cannot
+// establish survival to until. No deletion field is inferred or added to the API's schema.
+// --repo, cybermonklabs/legion by default, sets the price: $0 for that public repository, and
+// unknown for any other. Downloads are not measured and print at $0 (artifacts.go says why).
 
 import (
 	"bufio"
@@ -79,7 +87,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	o := &costsOptions{}
 	cmd := &cobra.Command{
 		Use:   "costs",
-		Short: "Read what the cache cost over a window from the jobs' S3 request records and the bucket's listings, beside the replay's estimate, and GitHub's storage of the jobs' artifacts from the runs' artifact lists",
+		Short: "Read the cache's window cost from S3 records and listings, beside the replay estimate, and GitHub artifact window accrual with its supported bounds",
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return o.run(stdout)
@@ -95,7 +103,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.lifecycle, "lifecycle", "", "the bucket's lifecycle configuration, as get-bucket-lifecycle-configuration answers it (default: tools/bazelci/bytehours/lifecycle.json)")
 	f.StringVar(&o.estimate, "estimate", "", "the replay's cost per merged change, the file its --cost-out wrote, printed beside the reading")
 	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility sets the price of its artifact storage")
-	f.StringVar(&o.artifactLists, "artifact-lists", "", "the runs whose artifacts the window kept, one a line: <run id> <file of the run's artifact list as gh api --paginate prints it>, the file relative to this file's")
+	f.StringVar(&o.artifactLists, "artifact-lists", "", "all ci.yaml runs from --since minus 90 days through --until, all events; one line: <run id> <artifact-list file>, relative to this file; capture lists at or after --until (deleted history remains unmeasured)")
 	return cmd
 }
 

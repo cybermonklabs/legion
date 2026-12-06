@@ -2,10 +2,11 @@ package main
 
 // GitHub's storage of the jobs' artifacts. Each job attempt of ci.yaml keeps two artifacts
 // (tools/bazelci/github, ParseMember): bazel-results-<job>-<attempt> for 90 days and
-// bazel-cache-<job>-<attempt> for 30 (ci.yaml's retention-days). The replay forecasts their
-// storage from the artifact sizes of the change's own full run (--prototype-run); the cost reading
-// takes it from the artifact lists of the window's runs (costs --artifact-lists). Each prints it
-// apart from the bucket's cost, since GitHub prices it, not AWS.
+// bazel-cache-<job>-<attempt> for 30 (ci.yaml's retention-days). The replay makes a lifetime forecast
+// from the artifact sizes of the change's own full run (--prototype-run), whose newest artifacts'
+// metadata must show that nominal retention. The cost reading measures window accrual from the
+// listed artifacts of current and prior runs (costs --artifact-lists), with its coverage and
+// deletion-history bounds. Each prints that storage apart from the bucket's cost, since GitHub prices it, not AWS.
 //
 // GitHub bills artifact storage in GB-months: a GB is 2^30 bytes, and the GB-hours of a month
 // are divided by the hours of that month (bytehours.Months does the same). It bills that storage
@@ -33,6 +34,10 @@ import (
 )
 
 const (
+	// resultsRetentionDays is the results family's nominal retention and the run-discovery lookback.
+	resultsRetentionDays = 90
+	// browserReportProducer is the static producer outside the shard plan's matrices.
+	browserReportProducer = "browser-report"
 	// githubRead is the day GitHub's billing page and publicRepository's visibility were read.
 	githubRead = "2026-12-06"
 	// githubBilling is GitHub's page of what Actions bills: its "Storage measurement units" and
@@ -44,16 +49,38 @@ const (
 	publicRepository = "cybermonklabs/legion"
 )
 
-// artifactFamily is one artifact family of a ci.yaml job, and the days GitHub keeps each of its
-// artifacts: the retention-days of its upload in ci.yaml.
+// artifactFamily is one artifact family of a ci.yaml job, and days, the nominal retention of each
+// of its artifacts: the retention-days of its upload in ci.yaml.
 type artifactFamily struct {
 	prefix string
 	days   int
 }
 
-var artifactFamilies = [2]artifactFamily{{github.ResultsPrefix, 90}, {github.CachePrefix, 30}}
+var artifactFamilies = [2]artifactFamily{{github.ResultsPrefix, resultsRetentionDays}, {github.CachePrefix, 30}}
 
-func (f artifactFamily) String() string { return fmt.Sprintf("%s* (%d days)", f.prefix, f.days) }
+// String is the family's label: its prefix and a wildcard (bazel-results-*).
+func (f artifactFamily) String() string { return f.prefix + "*" }
+
+// stampAllowance is the symmetric allowance for recognizing nominal retention from independently
+// stamped creation and expiry in the cutover producer contract. One hour allows one producer-job
+// window. It is not a measured bound on clock skew or retries.
+const stampAllowance = time.Hour
+
+// showsRetention says a's metadata shows f's nominal retention: a's expires_at, stamped apart
+// from its created_at, is its created_at plus f.days, to within stampAllowance.
+func (f artifactFamily) showsRetention(a github.Artifact) bool {
+	return a.ExpiresAt.Sub(a.CreatedAt.AddDate(0, 0, f.days)).Abs() <= stampAllowance
+}
+
+// daysText writes d, a positive duration, as whole days and the rest: 30 days, 89 days 23h59m57s.
+func daysText(d time.Duration) string {
+	const day = 24 * time.Hour
+	text := fmt.Sprintf("%d days", int64(d/day))
+	if rest := d % day; rest != 0 {
+		text += " " + rest.String()
+	}
+	return text
+}
 
 // familyOf is the index in artifactFamilies of the family a is a member of, or -1.
 func familyOf(a github.Artifact) int {
@@ -82,8 +109,9 @@ type artifactsPage struct {
 	Artifacts  []listedArtifact `json:"artifacts"`
 }
 
-// listedArtifact is one artifact as GitHub's list gives it. Each field is a pointer, so a field
-// the list lacks is refused rather than read as zero.
+// listedArtifact is one artifact as GitHub's list gives it. Each field but Expired is a pointer, so
+// a field the list lacks reads as nil, not as zero: artifact refuses an artifact with no id, name
+// or workflow_run.id, and a member of a family with no size, creation or expiry.
 type listedArtifact struct {
 	ID          *int64     `json:"id"`
 	Name        *string    `json:"name"`
@@ -134,8 +162,8 @@ func (e listedArtifact) artifact() (github.Artifact, error) {
 // of GitHub's list-artifacts answer ({"total_count": n, "artifacts": [...]}), one after another.
 // It keeps each artifact once, by its id, so a page saved twice counts once. An artifact never
 // changes what it is billed for, so it refuses an id listed twice with another name, size,
-// creation, expiry or run, and it refuses a list whose count of artifacts is not GitHub's
-// total_count, since such a list misses some.
+// creation, expiry or run, and it refuses a list whose count of artifacts is other than GitHub's
+// total_count, more or fewer, since such a list is not the list GitHub counted.
 func readArtifactPages(r io.Reader) ([]github.Artifact, error) {
 	dec := json.NewDecoder(r)
 	total := -1
@@ -261,43 +289,42 @@ func producers(jobs []Job) []string {
 	for _, j := range jobs {
 		out = append(out, j.Artifact)
 	}
-	return append(out, "browser-report")
+	return append(out, browserReportProducer)
 }
 
-// newPrototype reads arts, the artifacts of the run id, as a full run of the jobs that expected
-// names. It takes each job's newest attempt over both families, and that attempt must hold the
-// job's bazel-results-* and bazel-cache-* artifacts: an earlier attempt's artifact never stands in
-// for one it lacks. Each job of expected with no such pair, and each job of the run that expected
-// does not name, refuses the run, named, since the forecast would count a missing job as no bytes.
+// newPrototype reads arts as a full run of the jobs that expected names. Each job's newest
+// attempt over both families must hold both artifacts, whose metadata must show their families'
+// nominal retention. An earlier attempt never supplies a missing artifact or proves retention.
+// Missing and unexpected jobs refuse the run, named, rather than count as no bytes.
 func newPrototype(run int64, arts []github.Artifact, expected []string) (artifactPrototype, error) {
 	p := artifactPrototype{run: run}
-	// pairs holds each job's attempts, each with its member of each family.
-	pairs := map[string]map[int]*[2]*github.Member{}
+	type jobAttempt struct {
+		job     string
+		attempt int
+	}
+	pairs := map[jobAttempt][2]*github.Artifact{}
 	newest := map[string]int{}
-	for _, a := range arts {
+	for ai := range arts {
+		a := &arts[ai]
 		for i, f := range artifactFamilies {
-			m, ok := github.ParseMember(a, f.prefix)
+			m, ok := github.ParseMember(*a, f.prefix)
 			if !ok {
 				continue
 			}
-			attempts := pairs[m.Job]
-			if attempts == nil {
-				attempts = map[int]*[2]*github.Member{}
-				pairs[m.Job] = attempts
-			}
-			pair := attempts[m.Attempt]
-			if pair == nil {
-				pair = &[2]*github.Member{}
-				attempts[m.Attempt] = pair
-			}
+			key := jobAttempt{m.Job, m.Attempt}
+			pair := pairs[key]
 			if pair[i] != nil {
 				return p, fmt.Errorf("run %d holds two artifacts named %s (%d and %d)", run, a.Name, pair[i].ID, a.ID)
 			}
-			pair[i] = &m
+			pair[i] = a
+			pairs[key] = pair
 			newest[m.Job] = max(newest[m.Job], m.Attempt)
+			// Count every member now; subtract the selected members below.
+			p.older++
+			break
 		}
 	}
-	var gaps []string
+	var gaps, retention []string
 	want := map[string]bool{}
 	for _, job := range expected {
 		if want[job] {
@@ -309,14 +336,23 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 			gaps = append(gaps, job+": no artifact")
 			continue
 		}
-		pair := pairs[job][attempt]
+		pair := pairs[jobAttempt{job, attempt}]
 		for i, f := range artifactFamilies {
-			if pair[i] == nil {
-				gaps = append(gaps, fmt.Sprintf("%s attempt %d: no %s* artifact", job, attempt, f.prefix))
+			a := pair[i]
+			if a == nil {
+				gaps = append(gaps, fmt.Sprintf("%s attempt %d: no %s artifact", job, attempt, f))
+				continue
 			}
+			if !f.showsRetention(*a) {
+				retention = append(retention, fmt.Sprintf("job %s artifact %s (%d): created_at %s and expires_at %s give %s; metadata cannot establish the required %d days (stamp allowance %s)",
+					job, a.Name, a.ID, github.Stamp(a.CreatedAt), github.Stamp(a.ExpiresAt), daysText(a.ExpiresAt.Sub(a.CreatedAt)), f.days, stampAllowance))
+			}
+			p.bytes[i] += a.SizeInBytes
+			p.artifacts[i]++
+			p.older--
 		}
 	}
-	for _, job := range slices.Sorted(maps.Keys(pairs)) {
+	for _, job := range slices.Sorted(maps.Keys(newest)) {
 		if !want[job] {
 			gaps = append(gaps, job+": no job of the shard plan")
 		}
@@ -324,21 +360,10 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 	if len(gaps) > 0 {
 		return p, fmt.Errorf("run %d is no complete full run of the jobs: %s", run, strings.Join(gaps, "; "))
 	}
-	p.jobs = len(want)
-	for job, attempts := range pairs {
-		for attempt, pair := range attempts {
-			for i, m := range pair {
-				switch {
-				case m == nil:
-				case attempt != newest[job]:
-					p.older++
-				default:
-					p.bytes[i] += m.SizeInBytes
-					p.artifacts[i]++
-				}
-			}
-		}
+	if len(retention) > 0 {
+		return p, fmt.Errorf("run %d cannot establish prototype retention: %s", run, strings.Join(retention, "; "))
 	}
+	p.jobs = len(want)
 	return p, nil
 }
 
@@ -398,8 +423,8 @@ func forecastArtifacts(p artifactPrototype, runs []Run) [2]artifactUsage {
 	return use
 }
 
-// printArtifactForecast writes the replay's forecast of GitHub's storage of the runs' artifacts
-// per merged change, with the assumptions it takes.
+// printArtifactForecast writes the lifetime forecast of GitHub's storage of the runs' artifacts
+// per merged change, with the assumptions it takes. Retention may extend past the replay window.
 func printArtifactForecast(w io.Writer, repo string, p artifactPrototype, runs []Run, merged int) {
 	cancelled, forks := 0, 0
 	for i := range runs {
@@ -410,12 +435,18 @@ func printArtifactForecast(w io.Writer, repo string, p artifactPrototype, runs [
 			forks++
 		}
 	}
-	results, cache := artifactFamilies[0].prefix, artifactFamilies[1].prefix
-	fmt.Fprintf(w, "GitHub's storage of the jobs' artifacts per merged change (over %d merged changes), a forecast apart from the bucket's cost:\n", merged)
-	fmt.Fprintf(w, "  assumed: each of the window's %d pull-request runs and merge-group builds (%d of them cancelled, %d from forks) stores what run %d, the change's own full run, stored for its %d jobs (changes, each entry of the shard plan, browser-report), each job's newest attempt with both its artifacts: %s* %d artifacts, %d bytes in all; %s* %d artifacts, %d bytes in all (%d artifacts of a job's earlier attempts left out)\n",
-		len(runs), cancelled, forks, p.run, p.jobs, results, p.artifacts[0], p.bytes[0], cache, p.artifacts[1], p.bytes[1], p.older)
-	fmt.Fprintf(w, "  assumed: GitHub keeps each artifact from its run's start for its family's retention-days in ci.yaml, %s* %d days and %s* %d days; the window's scheduled and dispatched runs are not counted\n",
-		results, artifactFamilies[0].days, cache, artifactFamilies[1].days)
+	fmt.Fprintf(w, "GitHub's storage of the jobs' artifacts per merged change (over %d merged changes), a lifetime forecast apart from the bucket's cost:\n", merged)
+	fmt.Fprintf(w, "  assumed: each of the window's %d pull-request runs and merge-group builds (%d of them cancelled, %d from forks) stores what run %d, the change's own full run, stored for its %d jobs (changes, each entry of the shard plan, browser-report), each job's newest attempt with both its artifacts:",
+		len(runs), cancelled, forks, p.run, p.jobs)
+	for i, f := range artifactFamilies {
+		fmt.Fprintf(w, " %s %d artifacts, %d bytes in all;", f, p.artifacts[i], p.bytes[i])
+	}
+	fmt.Fprintf(w, " %d artifacts of a job's earlier attempts left out\n", p.older)
+	fmt.Fprint(w, "  assumed: GitHub keeps each artifact from its run's start for its family's retention-days in ci.yaml:")
+	for _, f := range artifactFamilies {
+		fmt.Fprintf(w, " %s %d days;", f, f.days)
+	}
+	fmt.Fprintf(w, " the selected prototype artifacts' independently stamped created_at and expires_at show those nominal retentions within %s (one producer-job window); the window's scheduled and dispatched runs are not counted\n", stampAllowance)
 	printArtifactRows(w, repo, forecastArtifacts(p, runs), merged)
 }
 
@@ -453,9 +484,11 @@ func readRunArtifacts(run artifactRun) ([]github.Artifact, error) {
 	return runArtifacts(data, run.file, run.id)
 }
 
-// artifactReading is GitHub's storage, inside a window, of the artifacts of the runs listed.
+// artifactReading is the window accrual of the listed artifacts that survive in captured lists.
+// Missing runs and deletion history prevent it from establishing the whole window's consumption.
 type artifactReading struct {
-	use [2]artifactUsage
+	use          [2]artifactUsage
+	since, until time.Time
 	// read counts the runs whose lists were read; unknown holds a line for each run whose list
 	// was not, which the sums leave out.
 	read    int
@@ -466,11 +499,12 @@ type artifactReading struct {
 	strays         []string
 }
 
-// readArtifactStorage reads the runs' artifact lists and counts each member's bytes over the
-// hours of [since, until) from its created_at to its expires_at. A run whose list it cannot read
-// is UNKNOWN, with the reason; a list read with no member is a run that kept nothing.
+// readArtifactStorage counts each listed member's bytes over the overlap of [since, until) with
+// [created_at, expires_at). It schedules no future consumption. A run whose metadata cannot be
+// read is UNKNOWN, with the reason. Empty lists prove no listed accrual, not zero historical use:
+// GitHub's artifact lists provide no deletion timestamps and omit artifacts deleted before capture.
 func readArtifactStorage(runs []artifactRun, since, until time.Time) artifactReading {
-	var r artifactReading
+	r := artifactReading{since: since.UTC(), until: until.UTC()}
 	for _, run := range runs {
 		arts, err := readRunArtifacts(run)
 		if err != nil {
@@ -506,16 +540,28 @@ func readArtifactStorage(runs []artifactRun, since, until time.Time) artifactRea
 	return r
 }
 
-// print writes the reading per merged change, apart from the bucket's cost.
+// print writes window accrual per merged change, its calendar-month divisors and supported bounds.
 func (r artifactReading) print(w io.Writer, repo string, merged int) {
-	results, cache := artifactFamilies[0].prefix, artifactFamilies[1].prefix
-	fmt.Fprintln(w, "GitHub's storage of the jobs' artifacts inside the window, from the runs' artifact lists, apart from the bucket's cost:")
+	fmt.Fprintf(w, "GitHub's storage of the jobs' artifacts: window accrual [%s, %s), from the runs' artifact lists, apart from the bucket's cost:\n",
+		github.Stamp(r.since), github.Stamp(r.until))
+	fmt.Fprintf(w, "  required input coverage: all ci.yaml runs created from %s through %s (%d-day lookback, all events); run IDs alone cannot verify that coverage\n",
+		github.Stamp(r.since.AddDate(0, 0, -resultsRetentionDays)), github.Stamp(r.until), resultsRetentionDays)
+	fmt.Fprintln(w, "  supported lower bound: kept hours of artifacts in lists captured at or after the window's end; an earlier capture cannot establish survival to that end")
+	fmt.Fprintln(w, "  UNMEASURED: artifacts deleted before capture, their kept hours and any omitted runs; the lists provide no deletion timestamps, so empty lists do not establish zero historical accrual")
 	fmt.Fprintf(w, "runs: %d listed, %d read, %d UNKNOWN (the sums leave them out)\n", r.read+len(r.unknown), r.read, len(r.unknown))
 	for _, line := range r.unknown {
 		fmt.Fprintln(w, line)
 	}
-	fmt.Fprintf(w, "  each %s* and %s* artifact counts from its created_at to its expires_at, inside the window: %d and %d artifacts; %d kept only outside the window and %d of other names, not charged\n",
-		results, cache, r.use[0].Artifacts, r.use[1].Artifacts, r.outside, r.other)
+	fmt.Fprintln(w, "  GB-month conversion: divide each month's GB-hours by its full UTC calendar-month hours (1 GB = 2^30 bytes):")
+	fmt.Fprintf(w, "  %-7s %18s\n", "month", "hours per GB-month")
+	month := time.Date(r.since.Year(), r.since.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for month.Before(r.until) {
+		next := month.AddDate(0, 1, 0)
+		fmt.Fprintf(w, "  %-7s %18.0f\n", month.Format("2006-01"), next.Sub(month).Hours())
+		month = next
+	}
+	fmt.Fprintf(w, "  each %s and %s artifact counts only from max(created_at, since) to min(expires_at, until): %d and %d artifacts; %d listed members with no window overlap and %d of other names, excluded\n",
+		artifactFamilies[0], artifactFamilies[1], r.use[0].Artifacts, r.use[1].Artifacts, r.outside, r.other)
 	for _, s := range r.strays {
 		fmt.Fprintf(w, "  not charged: %s takes a family's prefix but has no <job>-<attempt> suffix\n", s)
 	}

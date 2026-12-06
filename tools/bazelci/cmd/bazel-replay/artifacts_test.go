@@ -7,6 +7,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,7 @@ func TestGitHubArtifactPrototypePairsEachJobsNewestAttempt(t *testing.T) {
 		{"newest results and no cache", "shard-x86-64-1 attempt 2: no bazel-cache-* artifact", read(results(3, 2, gib))},
 		{"newest cache beside earlier results", "shard-x86-64-1 attempt 2: no bazel-results-* artifact", read(results(1, 1, gib), cache(2, 1, gib), cache(4, 2, gib))},
 		{"one name twice", "two artifacts named bazel-results-shard-x86-64-1-1", read(results(1, 1, gib), results(5, 1, gib), cache(2, 1, gib))},
+		{"one superseded name twice", "two artifacts named bazel-results-shard-x86-64-1-1", read(results(1, 1, gib), results(5, 1, gib), cache(2, 1, gib), results(3, 2, gib), cache(4, 2, gib))},
 	} {
 		if p, err := newPrototype(5, tc.arts, job); err == nil || !strings.Contains(err.Error(), tc.gap) {
 			t.Errorf("%s: prototype %+v, error %v; want it refused naming %q", tc.name, p, err, tc.gap)
@@ -134,6 +136,104 @@ func TestGitHubArtifactPrototypePairsEachJobsNewestAttempt(t *testing.T) {
 	p, err := newPrototype(5, read(results(1, 1, 7*gib), cache(2, 1, 7*gib), results(3, 2, gib), cache(4, 2, gib/2)), job)
 	if err != nil || p.jobs != 1 || p.bytes != [2]int64{gib, gib / 2} || p.artifacts != [2]int{1, 1} || p.older != 2 {
 		t.Errorf("prototype %+v, error %v; want attempt 2's pair of 1 GiB and 0.5 GiB, attempt 1's 2 artifacts left out", p, err)
+	}
+}
+
+func TestGitHubArtifactPrototypeRequiresNominalRetention(t *testing.T) {
+	made := time.Date(2027, 2, 1, 10, 0, 0, 0, time.UTC)
+	arts, err := readArtifactPages(strings.NewReader(pageJSON(2,
+		listedJSON(1, 5, "bazel-results-shard-x86-64-1-1", gib, made, made.AddDate(0, 0, 90)),
+		listedJSON(2, 5, "bazel-cache-shard-x86-64-1-1", gib/2, made, made.AddDate(0, 0, 30)))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		family  int
+		shift   time.Duration
+		refused string
+	}{
+		{name: "exact"},
+		{name: "results three seconds early", shift: -3 * time.Second},
+		{name: "cache three seconds early", family: 1, shift: -3 * time.Second},
+		{name: "results hour early", shift: -time.Hour},
+		{name: "results hour late", shift: time.Hour},
+		{name: "cache hour early", family: 1, shift: -time.Hour},
+		{name: "cache hour late", family: 1, shift: time.Hour},
+		{name: "results beyond early hour", shift: -time.Hour - time.Second, refused: "89 days 22h59m59s"},
+		{name: "results beyond late hour", shift: time.Hour + time.Second, refused: "90 days 1h0m1s"},
+		{name: "cache beyond early hour", family: 1, shift: -time.Hour - time.Second, refused: "29 days 22h59m59s"},
+		{name: "cache beyond late hour", family: 1, shift: time.Hour + time.Second, refused: "30 days 1h0m1s"},
+		{name: "results one day short", shift: -24 * time.Hour, refused: "89 days"},
+		{name: "results one day long", shift: 24 * time.Hour, refused: "91 days"},
+		{name: "cache one day short", family: 1, shift: -24 * time.Hour, refused: "29 days"},
+		{name: "cache one day long", family: 1, shift: 24 * time.Hour, refused: "31 days"},
+		{name: "results kept only thirty days", shift: -60 * 24 * time.Hour, refused: "30 days"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listed := slices.Clone(arts)
+			a := &listed[tc.family]
+			a.ExpiresAt = a.ExpiresAt.Add(tc.shift)
+			p, err := newPrototype(5, listed, []string{"shard-x86-64-1"})
+			if tc.refused == "" {
+				if err != nil || p.jobs != 1 || p.bytes != [2]int64{gib, gib / 2} || p.artifacts != [2]int{1, 1} {
+					t.Fatalf("nominal retention refused or miscounted: prototype %+v, error %v", p, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("unestablished retention accepted: prototype %+v", p)
+			}
+			required := "required 90 days"
+			if tc.family == 1 {
+				required = "required 30 days"
+			}
+			for _, want := range []string{"job shard-x86-64-1", a.Name, "give " + tc.refused, required} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("refusal %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubArtifactPrototypeChecksOnlySelectedRetention(t *testing.T) {
+	made := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	arts, err := readArtifactPages(strings.NewReader(pageJSON(5,
+		// Attempt 3 is the selected pair. Superseded attempts have different retention,
+		// and attempt 2 is incomplete: neither affects the selected pair's proof.
+		listedJSON(5, 5, "bazel-results-shard-x86-64-1-3", gib, made, made.AddDate(0, 0, 90)),
+		listedJSON(6, 5, "bazel-cache-shard-x86-64-1-3", gib/2, made, made.AddDate(0, 0, 30)),
+		listedJSON(1, 5, "bazel-results-shard-x86-64-1-1", 7*gib, made, made.AddDate(0, 0, 30)),
+		listedJSON(2, 5, "bazel-cache-shard-x86-64-1-1", 7*gib, made, made.AddDate(0, 0, 90)),
+		listedJSON(3, 5, "bazel-results-shard-x86-64-1-2", 7*gib, made, made.AddDate(0, 0, 1)))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, order := range []string{"newest first", "newest last"} {
+		t.Run(order, func(t *testing.T) {
+			p, err := newPrototype(5, arts, []string{"shard-x86-64-1"})
+			if err != nil || p.jobs != 1 || p.bytes != [2]int64{gib, gib / 2} || p.artifacts != [2]int{1, 1} || p.older != 3 {
+				t.Fatalf("prototype %+v, error %v; want attempt 3's pair only, 3 superseded members left out", p, err)
+			}
+		})
+		slices.Reverse(arts)
+	}
+}
+
+func TestGitHubArtifactReadingUsesMetadataWithoutForecastRetentionRule(t *testing.T) {
+	made := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "5.json")
+	writeFile(t, path, pageJSON(2,
+		listedJSON(1, 5, "bazel-results-shard-x86-64-1-1", gib, made, made.AddDate(0, 0, 2)),
+		listedJSON(2, 5, "bazel-cache-shard-x86-64-1-1", gib/2, made, made.AddDate(0, 0, 5))))
+	r := readArtifactStorage([]artifactRun{{5, path}}, made, made.AddDate(0, 0, 7))
+	want := [2]artifactUsage{
+		{Artifacts: 1, Bytes: gib, ByteHours: float64(gib) * 48, GBMonths: 48.0 / 672},
+		{Artifacts: 1, Bytes: gib / 2, ByteHours: float64(gib/2) * 120, GBMonths: 0.5 * 120 / 672},
+	}
+	if r.read != 1 || len(r.unknown) != 0 || !sameUsage(r.use[0], want[0]) || !sameUsage(r.use[1], want[1]) {
+		t.Fatalf("nonstandard retention must still be read from metadata: %+v, want %+v", r, want)
 	}
 }
 
@@ -208,7 +308,7 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 	inside := time.Date(2027, 2, 26, 0, 0, 0, 0, time.UTC)
 	before := time.Date(2027, 1, 27, 12, 0, 0, 0, time.UTC)
 	gone := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	page := pageJSON(6,
+	page := pageJSON(7,
 		// Made inside the window and kept past it: 1 GiB from February 26, 72 hours of February
 		// and 72 of March.
 		listedJSON(1, 10, "bazel-results-shard-x86-64-1-1", gib, inside, inside.AddDate(0, 0, 90)),
@@ -218,6 +318,8 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 		// A re-run's artifact made at the window's end, and one that expired before it began.
 		listedJSON(3, 10, "bazel-cache-shard-x86-64-1-2", gib, until, until.AddDate(0, 0, 30)),
 		listedJSON(4, 10, "bazel-results-lint-lint-1", gib, gone, gone.AddDate(0, 0, 90)),
+		// Created strictly after until: none of its future retention accrues in this window.
+		listedJSON(7, 10, "bazel-results-lint-lint-2", gib, until.Add(24*time.Hour), until.AddDate(0, 0, 91)),
 		// Of no family, and a family's prefix with no attempt.
 		listedJSON(5, 10, "go-test-events-145863328812", 5*gib, inside, inside.AddDate(0, 0, 90)),
 		listedJSON(6, 10, "bazel-results-lint", gib, inside, inside.AddDate(0, 0, 90)),
@@ -225,7 +327,8 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 	dir := t.TempDir()
 	// The page saved twice: each artifact counts once.
 	writeFile(t, filepath.Join(dir, "10.json"), page+"\n"+page+"\n")
-	// A run that kept no artifact is a genuine zero.
+	// No surviving artifact is listed for run 11. Its measured contribution is zero,
+	// but a later list cannot establish whether deleted artifacts once accrued storage.
 	writeFile(t, filepath.Join(dir, "11.json"), pageJSON(0))
 	runs := []artifactRun{{10, filepath.Join(dir, "10.json")}, {11, filepath.Join(dir, "11.json")}}
 	r := readArtifactStorage(runs, since, until)
@@ -238,8 +341,64 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 			t.Errorf("%s: %+v, want %+v", f, r.use[i], want[i])
 		}
 	}
-	if r.read != 2 || len(r.unknown) != 0 || r.outside != 2 || r.other != 1 || len(r.strays) != 1 {
-		t.Errorf("read %d, unknown %q, outside %d, other %d, strays %q; want 2 read, 2 outside, 1 other and 1 stray", r.read, r.unknown, r.outside, r.other, r.strays)
+	if r.read != 2 || len(r.unknown) != 0 || r.outside != 3 || r.other != 1 || len(r.strays) != 1 {
+		t.Errorf("read %d, unknown %q, outside %d, other %d, strays %q; want 2 read, 3 outside, 1 other and 1 stray", r.read, r.unknown, r.outside, r.other, r.strays)
+	}
+	// Exercise the quantities consumers receive, including the divisor, both calendar-month
+	// lengths and an unread run alongside the known lists. No forecast helper supplies expectations.
+	writeFile(t, filepath.Join(dir, "artifact-lists.txt"), "10 10.json\n11 11.json\n12 missing.json\n")
+	writeFile(t, filepath.Join(dir, "jobs.txt"), "101 missing-records\n")
+	writeFile(t, filepath.Join(dir, "start.json"), `{}`)
+	writeFile(t, filepath.Join(dir, "end.json"), `{}`)
+	var stdout, stderr bytes.Buffer
+	code := execute(t.Context(), []string{"bazel-replay", "costs",
+		"--since", since.Format(time.RFC3339), "--until", until.Format(time.RFC3339), "--merged", "2",
+		"--jobs", filepath.Join(dir, "jobs.txt"), "--start-listing", filepath.Join(dir, "start.json"), "--end-listing", filepath.Join(dir, "end.json"),
+		"--artifact-lists", filepath.Join(dir, "artifact-lists.txt")}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d; stderr: %s\nstdout:\n%s", code, stderr.String(), stdout.String())
+	}
+	wantRows := map[string][4]float64{
+		// artifacts, bytes, byte-hours and GB-months, each over two merged changes.
+		"bazel-results-*": {0.5, float64(gib) / 2, float64(gib) * 144 / 2, (72.0/672 + 72.0/744) / 2},
+		"bazel-cache-*":   {0.5, float64(gib), float64(2*gib) * 36 / 2, (2 * 36.0 / 672) / 2},
+	}
+	wantMonths := map[string]int{"2027-02": 672, "2027-03": 744}
+	seenRows, seenMonths := map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if hours, month := wantMonths[fields[0]]; month {
+			if seenMonths[fields[0]] || len(fields) != 2 {
+				t.Fatalf("ambiguous billing-month row %q", line)
+			}
+			seenMonths[fields[0]] = true
+			got, err := strconv.Atoi(fields[1])
+			if err != nil || got != hours {
+				t.Errorf("%s: billing divisor %q, error %v; want %d hours", fields[0], fields[1], err, hours)
+			}
+		}
+		if row, family := wantRows[fields[0]]; family {
+			if seenRows[fields[0]] || len(fields) != 7 {
+				t.Fatalf("ambiguous artifact-family row %q", line)
+			}
+			seenRows[fields[0]] = true
+			for column, want := range row {
+				tolerance := 0.5 // Byte counts and byte-hours print with no fractional digits.
+				if column == 0 || column == 3 {
+					tolerance = 0.0000005
+				}
+				got, err := strconv.ParseFloat(fields[column+1], 64)
+				if err != nil || !(math.Abs(got-want) <= tolerance) {
+					t.Errorf("%s column %d: %q, error %v; want %v", fields[0], column, fields[column+1], err, want)
+				}
+			}
+		}
+	}
+	if len(seenRows) != len(wantRows) || len(seenMonths) != len(wantMonths) {
+		t.Errorf("missing artifact quantity or monthly divisor:\n%s", stdout.String())
 	}
 }
 
