@@ -90,6 +90,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   test:
     if: inputs.job == 'test'
@@ -107,18 +108,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 74 s
         with:
           persist-credentials: false
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 12 s
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
       - uses: ./.github/actions/install-changie
+        timeout-minutes: 14 # 760 s + 1.5 × 24 s
 
       # The three harnesses that stay steps of their own, run before the pool below queues any.
       # gh-read.test.sh's last case reads this job's own Runner.Worker among its parents, which a
@@ -261,6 +266,14 @@ jobs:
       - name: Test the workflow file check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_workflow_files_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-workflow-files.test.sh .github/scripts/check-workflow-files.test.sh
+
+      - name: Test the step limits inventory and reading
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"step_limits_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/step-limits.test.sh .github/scripts/step-limits.test.sh
+
+      - name: Test the setup fetches
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"setup_fetch_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/setup-fetch.test.sh .github/scripts/setup-fetch.test.sh
 
       - name: Test the Postgres service settings and their read-back
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"postgres_service_settings_test"')
@@ -504,6 +517,7 @@ jobs:
       # three modules that a job without one of its own reads.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 31 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -523,6 +537,7 @@ jobs:
       - name: Fetch the filters the changes job selected this run's jobs by
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_ci_filters_test"') || contains(inputs.matched-filters, '"ci_router_outputs_test"')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 6 s
         with:
           name: ci-filters
           path: ${{ runner.temp }}/ci-filters
@@ -617,6 +632,7 @@ jobs:
       # than after them.
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
+        timeout-minutes: 2 # 1.5 × 62 s
         run: .github/scripts/check-go-work-sum.sh
 
       # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
@@ -708,14 +724,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 67 s
         with:
           persist-credentials: false
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        timeout-minutes: 10 # 190 s + 1.5 × 250 s
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # The very command release.yaml's claude_envoy_build runs, so a pull request whose source
       # that job would refuse fails this job, and with it the required ci-ok, instead of merging
@@ -733,6 +752,7 @@ jobs:
 
       # The step below renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
+        timeout-minutes: 13 # 760 s + 1.5 × 5 s
 
       # Nothing renders a changelog fragment between the merge and the release that first ships
       # it, so a fragment changie refuses would fail that release's build job, and every run
@@ -740,6 +760,9 @@ jobs:
       # instead, inside a required check. It runs in this job rather than beside fold-orphans in
       # lint because this job installs changie.
       - name: Check every changelog fragment renders
+        timeout-minutes: 4 # 1.5 × 127 s
+        env:
+          STEP_TIMEOUT_MINUTES: 4
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
           .github/scripts/release-push.sh fold-check $(<.github/changelog-packages)

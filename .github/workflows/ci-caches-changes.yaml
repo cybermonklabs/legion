@@ -24,6 +24,7 @@ concurrency:
 permissions:
   contents: read
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # On ubuntu-24.04-arm, the changes job's runner: go list answers for the machine's own platform,
   # and the keys carry the architecture. changes-git is kept under refs/ci-cache/main, a ref
@@ -37,6 +38,7 @@ jobs:
       changes-git: ${{ steps.saved.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 38 s
         with:
           persist-credentials: false
       - run: git update-ref refs/ci-cache/main HEAD
@@ -52,17 +54,21 @@ jobs:
         run: echo "sha=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
       - id: ci-filters
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 1 s
         with:
           path: ${{ runner.temp }}/ci-filters-base
           key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
           lookup-only: true
       - if: steps.ci-filters.outputs.cache-hit != 'true'
-        timeout-minutes: 3
+        timeout-minutes: 6 # 320 s + 1.5 × 6 s
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-bun
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 4 s
+      - name: Run bun install --frozen-lockfile
+        if: steps.ci-filters.outputs.cache-hit != 'true'
+        timeout-minutes: 4 # 2 × (95 + 5) + 10 = 210 s
+        run: .github/scripts/install-frozen-bun.sh 95
       - if: steps.ci-filters.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/ci-filters-base"
@@ -94,6 +100,7 @@ jobs:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 8 s
         with:
           sparse-checkout: .github
           persist-credentials: false

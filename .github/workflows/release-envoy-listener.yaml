@@ -67,6 +67,7 @@ env:
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
@@ -95,6 +96,7 @@ jobs:
       envoy_image: ${{ steps.read.outputs.envoy_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 31 s
         with:
           persist-credentials: false
       - id: read
@@ -111,6 +113,9 @@ jobs:
             echo "envoy_image=$image"
           } >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   build:
@@ -126,11 +131,16 @@ jobs:
         arch: ${{ fromJSON(needs.targets.outputs.envoy) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 5 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 21 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -159,6 +169,9 @@ jobs:
           name: legion-envoy-${{ matrix.arch }}
           path: packages/envoy/legion-envoy-${{ matrix.arch }}.tar.gz
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # One leg per platform, on a runner of its architecture; each builds and smoke-tests its image and
@@ -192,10 +205,12 @@ jobs:
     steps:
       - &image_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 32 s
         with:
           persist-credentials: false
       - &image_buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 4 # 1.5 × 157 s
         with:
           # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
           # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
@@ -204,6 +219,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 26 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -212,7 +228,10 @@ jobs:
           # about 0.5–1 GB against INFRA-490's target of an Actions cache under 9 GB.
           cache: ${{ matrix.arch == 'amd64' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 7 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (100 + 5) + 10 = 220 s
+        run: .github/scripts/install-frozen-bun.sh 100
       - name: Generate Go contracts
         run: bun run gen:go
         working-directory: packages/contracts
@@ -294,6 +313,9 @@ jobs:
           if-no-files-found: error
       - &image_credential_tripwire
         name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 2 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # Pushes each leg's archive by its digest, with no tag, on main alone: the legs that built it ran
@@ -324,10 +346,12 @@ jobs:
       IMAGE_ARTIFACT: envoy-image-digest
     steps: &push_steps
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 5 s
         with:
           name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 15 s
         with:
           name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/oci
@@ -341,6 +365,7 @@ jobs:
       # recorded, and refuses a digest the archive's manifest does not have; the registry's copy is
       # then read back and hashed.
       - name: Push the archive by its digest
+        timeout-minutes: 4 # 120 s + 1.5 × 59 s
         env:
           ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
         run: |
@@ -360,14 +385,20 @@ jobs:
             fi
             sleep "$attempt"
           done
-          for attempt in 1 2 3; do
-            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
+          started=$(date +%s); wait=5
+          while :; do
+            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
               break
             fi
-            if [ "$attempt" -eq 3 ]; then
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            if grep -q -i -E 'name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b' "$RUNNER_TEMP/inspect.err"; then
               exit 1
             fi
-            sleep "$attempt"
+            if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
+              exit 1
+            fi
+            sleep "$wait"
+            wait=$((wait < 40 ? wait * 2 : 40))
           done
           pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
           if [ "${pushed%% *}" != "$hex" ]; then
@@ -445,6 +476,7 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     steps: &index_steps
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 5 # 1.5 × 181 s
         with:
           pattern: ${{ env.IMAGE_ARTIFACT }}-*
           merge-multiple: true
@@ -453,6 +485,7 @@ jobs:
       # Read the resulting digest from imagetools, not from a tag another run can move.
       - name: Create the image index
         id: index
+        timeout-minutes: 4 # 120 s + 1.5 × 76 s
         run: |
           shopt -s nullglob
           files=("$RUNNER_TEMP"/digests/*)
@@ -477,7 +510,21 @@ jobs:
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+          started=$(date +%s); wait=5
+          while :; do
+            if docker buildx imagetools inspect "$IMAGE@$digest" 2> "$RUNNER_TEMP/inspect.err"; then
+              break
+            fi
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            if grep -q -i -E 'name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b' "$RUNNER_TEMP/inspect.err"; then
+              exit 1
+            fi
+            if [ $(($(date +%s) - started + wait)) -ge 120 ]; then
+              exit 1
+            fi
+            sleep "$wait"
+            wait=$((wait < 40 ? wait * 2 : 40))
+          done
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -547,6 +594,7 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 231 s
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -554,17 +602,25 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version legion-envoy-v $LEGION_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 9 # 536 s + 1.5 × 1 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 64 # 4 ladders × (64 + 10 + 60 s) = 536 s, so with its run it fits the job's 10 min less 1
       # This release's own changelog entries, for the GitHub release's body.
       # why: .github/ci-notes/release-envoy-listener.md#which-changelog-entries-the-release-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 66 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
@@ -579,6 +635,7 @@ jobs:
           if-no-files-found: error
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 34 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -638,6 +695,9 @@ jobs:
           path: agent-secrets-assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # The private-name check of the changelog entries release_publish writes into the release body.
@@ -655,11 +715,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.release_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 6 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
         if: needs.release_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           artifact: envoy-release-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -704,6 +766,7 @@ jobs:
       # For release-push.sh and the tag, with every tag. No credential is left in the checkout: the
       # deploy key reaches the "Tag release" step alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 8 # 1.5 × 285 s
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -711,20 +774,22 @@ jobs:
 
       - name: Determine latest
         id: latest
+        timeout-minutes: 3 # 120 s + 1.5 × 23 s
         env:
+          STEP_TIMEOUT_MINUTES: 3
           # targets' image: this job holds contents: write and the deploy key, so it runs no script
           # to derive it (.github/scripts/check-release-credentials.sh).
           IMAGE: ${{ needs.targets.outputs.envoy_image }}
           OWN_DIGEST: ${{ needs.image_index.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch origin main --tags
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" git-fetch origin main --tags
 
           image_digest() {
             local sha=$1
             local error_file
             error_file=$(mktemp)
-            if IMAGE_DIGEST=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$sha" 2>"$error_file"); then
+            if IMAGE_DIGEST=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$sha" 2>"$error_file"); then
               rm -f "$error_file"
               return 0
             fi
@@ -748,7 +813,7 @@ jobs:
             if image_digest latest; then
               latest_exists=true
               latest_digest="$IMAGE_DIGEST"
-              if ! latest_manifest=$(docker buildx imagetools inspect --raw "$IMAGE:latest"); then
+              if ! latest_manifest=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --raw "$IMAGE:latest"); then
                 echo "::error title=Cannot establish latest provenance::Unable to read latest's manifest."
                 exit 1
               fi
@@ -856,7 +921,9 @@ jobs:
       - name: Confirm the version
         id: confirm
         if: needs.release_build.result == 'success' && needs.release_build.outputs.skip != 'true' && needs.release_names.result == 'success'
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           LOST_RACES: ${{ inputs.lost_races || 0 }}
@@ -873,6 +940,7 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: steps.confirm.outputs.release == 'true'
+        timeout-minutes: 2 # 1.5 × 4 s
         with:
           # legion-envoy-* alone: the *.dockerbuild build record hung in Azure blob downloads and
           # failed releases #607 and #608, and DOCKER_BUILD_SUMMARY=false no longer uploads it. The
@@ -882,6 +950,7 @@ jobs:
           path: assets
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: steps.confirm.outputs.release == 'true'
+        timeout-minutes: 2 # 1.5 × 8 s
         with:
           name: agent-secrets-assets
           path: assets
@@ -891,7 +960,9 @@ jobs:
       - name: Check the hand-over and write SHA256SUMS
         id: assets
         if: steps.confirm.outputs.release == 'true'
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.release_build.outputs.version }}
         run: |
           archives=()
@@ -926,7 +997,9 @@ jobs:
       # A lightweight tag has no tagger, so no git user is configured.
       - name: Tag release
         if: steps.confirm.outputs.release == 'true'
+        timeout-minutes: 5 # 250 s + 1.5 × 20 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.release_build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -952,7 +1025,9 @@ jobs:
       - name: Create or update GitHub release
         id: release
         if: steps.confirm.outputs.release == 'true'
+        timeout-minutes: 5 # 250 s + 1.5 × 12 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
           FILES: ${{ steps.assets.outputs.files }}
@@ -971,6 +1046,7 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         id: notes
         if: steps.release.outcome == 'success' && needs.release_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 3 s
         with:
           name: envoy-release-notes
           path: ${{ runner.temp }}/release-notes
@@ -978,7 +1054,9 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#how-the-changelog-is-written-into-the-release-body
       - name: Write the changelog into the release body
         if: steps.notes.outcome == 'success'
+        timeout-minutes: 5 # 250 s + 1.5 × 3 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.assets.outputs.tag }}
         run: |

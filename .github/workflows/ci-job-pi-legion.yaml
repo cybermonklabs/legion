@@ -47,6 +47,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   pi-legion:
     if: inputs.job == 'pi-legion'
@@ -102,21 +103,26 @@ jobs:
         ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 44 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 16 s
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 23 # 1330 s + 1.5 × 8 s
       # extensions/legion-phase-stall-omp.test.ts and controller-start-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp).
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 10 s
       # scripts/skill-scenarios/rig.test.ts runs rig.sh judge-omp's container with the runner's own
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 58 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -125,13 +131,16 @@ jobs:
       # go-daemon, shared with typecheck, daemon-go, plugin-pack and step-models-chain.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 7 # 1.5 × 271 s
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts
@@ -183,10 +192,14 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 70 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 32 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for pi-legion
         run: bun run build
         working-directory: packages/contracts

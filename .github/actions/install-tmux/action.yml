@@ -1,13 +1,11 @@
 name: Install tmux
-description: Installs tmux with apt only if the runner's tmux cannot report its version.
+description: >-
+  Uses the runner's tmux if it can report its version. Otherwise installs Ubuntu 24.04's tmux
+  packages for the runner's architecture (amd64 or arm64), held to the sha256 pins of
+  .github/scripts/install-noble-packages.sh, which reads no apt index.
 runs:
   using: composite
   steps:
     - name: Install tmux
       shell: bash
-      run: |
-        if ! tmux -V 2>/dev/null; then
-          sudo apt-get update &&
-            sudo apt-get install -y --no-install-recommends tmux &&
-            tmux -V
-        fi
+      run: '"$GITHUB_ACTION_PATH/../../scripts/install-noble-packages.sh" tmux'

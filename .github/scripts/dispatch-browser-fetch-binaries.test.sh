@@ -75,7 +75,7 @@ old_digest = "sha256:" + hashlib.sha256(old).hexdigest()
 served = blob if mode != "corrupt" else blob[:100] + bytes([blob[100] ^ 0xFF]) + blob[101:]
 STALL_AT = 65_536
 blob_reads = 0
-
+list_started = [None]
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -97,6 +97,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.note("list")
             asked = urllib.parse.parse_qs(url.query).get("name")
             self.write_log(f"query name={','.join(asked) if asked else 'none'}")
+            if mode == "list-404":
+                return self.send_error(404)
+            if mode == "list-500-60s":
+                now = time.monotonic()
+                if list_started[0] is None:
+                    list_started[0] = now
+                if now - list_started[0] < 60:
+                    return self.send_error(500)
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
             # The other caller's binaries and dashboard, and this caller's other artifact, whose
@@ -110,9 +118,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     for id_, other in ((2001, "dispatch-browser-binaries"), (2002, "dispatch-browser-dashboard"),
                                        (2003, f"dispatch-browser-pr-{other_kind}"))]
             def this(id_, at, path, expired=False):
+                # archive-unreachable: an address nothing listens at, so each archive attempt gets
+                # no HTTP answer at all (curl's 000).
+                host = "127.0.0.1:1" if mode == "archive-unreachable" else f"127.0.0.1:{port}"
                 artifact = {"id": id_, "name": name, "expired": expired, "created_at": at,
                             "size_in_bytes": len(blob) if path == "/zip" else len(old),
-                            "archive_download_url": f"http://127.0.0.1:{port}{path}"}
+                            "archive_download_url": f"http://{host}{path}"}
                 if mode != "nodigest":
                     artifact["digest"] = digest if path == "/zip" else old_digest
                 return artifact
@@ -139,6 +150,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)
         if self.path in ("/zip", "/old-zip"):
             self.note(self.path[1:])
+            if mode == "archive-404":
+                return self.send_error(404)
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
             self.send_response(302)
@@ -275,17 +288,14 @@ cases() {
     "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=bytes=65536-')"
   stop
 
-  echo "The $kind: a blob whose bytes are not the artifact's digest: refused, and read again from byte 0"
+  echo "The $kind: a blob whose bytes are not the artifact's digest: refused without downloading again"
   start "$kind" corrupt
   fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=2
   check "exits 1 ($status)" "$(is "$status" 1)"
   check "says the sha256 is not the artifact's" "$(contains "$output" 'their sha256 is not the artifact')"
-  check "says the artifact was not read whole, and that no row failed" \
-    "$(contains "$output" 'was not read whole in 2 attempts.*not a failed browser row')"
-  check "starts the second attempt from byte 0" "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=none')"
+  check "makes only one attempt and does not download again" "$(is "$(grep -c '^blob' "$log")" 1)"
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
   stop
-
   echo "The $kind: a run that holds this caller's other artifact and the other caller's, but not this one: refused, naming it"
   start "$kind" missing
   fetch_as_step 30
@@ -378,5 +388,60 @@ status=0
 output=$("$fetch" "$work/unused" 2>&1) || status=$?
 check "exits 1 ($status)" "$(is "$status" 1)"
 check "says what it takes" "$(contains "$output" "takes the directory to unzip into and the artifact's exact name")"
+
+kind=binaries
+artifact=dispatch-browser-pr-binaries
+
+echo "case: the artifacts list makes one request on a 404"
+start binaries list-404
+fetch_as_step 30
+check "exits non-zero ($status)" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "sends exactly one list request" "$(is "$(grep -c '^list ' "$log")" 1)"
+stop
+
+echo "case: an archive answered 404 ends the attempts after one"
+start binaries archive-404
+fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=4
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "ends after one attempt (not all 4)" "$(is "$(grep -c '^zip ' "$log")" 1)"
+check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+stop
+
+echo "case: a wrong digest is not downloaded again"
+start binaries corrupt
+fetch_as_step 30 DISPATCH_BROWSER_FETCH_ATTEMPTS=4
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "downloads the blob only once" "$(is "$(grep -c '^blob ' "$log")" 1)"
+check "says the sha256 is not the artifact's" "$(contains "$output" 'their sha256 is not the artifact')"
+stop
+
+echo "case: an archive that gets no HTTP answer waits as a 5xx does, and stops when its 120 s are spent"
+# The stand-in clock is a sleep this case exports as a function, which the script, a bash, takes
+# in place of the command: it records each wait and moves the script's SECONDS on by it, so the
+# window is spent after the waits alone, 5, 10, 20, 40 and 40 s, and the sixth attempt is the last.
+start binaries archive-unreachable
+: > "$work/slept"
+status=0
+output=$(sleep() { printf '%s\n' "$1" >> "$FETCH_TEST_SLEPT"; SECONDS=$((SECONDS + $1)); }
+  export -f sleep
+  fetch_as_step 30 FETCH_TEST_SLEPT="$work/slept"
+  printf '%s\n' "$output"
+  exit "$status") || status=$?
+check "exits 1 ($status)" "$(is "$status" 1)"
+check "makes 6 attempts, each answered by no HTTP status" \
+  "$(is "$(grep -c '^attempt [0-9]*: curl exit [0-9]*, HTTP 000,' <<<"$output")" 6)"
+check "waits 5, 10, 20, 40 and 40 s between them" "$(is "$(tr '\n' ' ' < "$work/slept")" '5 10 20 40 40 ')"
+check "and stops on the last answer once the window is spent" \
+  "$(contains "$output" 'was not read whole in 6 attempts (0 of [0-9]* bytes, the last answered HTTP 000;')"
+stop
+
+echo "case: the artifacts list outlasts 500 for 60 s"
+start binaries list-500-60s
+fetch_as_step 150
+check "exits 0 ($status)" "$(is "$status" 0)"
+check "unzips the artifact whole after the 60-s outage" "$(same_tree)"
+check "sent multiple list requests across the outage" \
+  "$([ "$(grep -c '^list ' "$log")" -ge 6 ] && echo true || echo false)"
+stop
 
 summary "dispatch-browser-fetch-artifact.sh"

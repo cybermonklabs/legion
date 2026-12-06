@@ -44,6 +44,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   envoy-go-build:
     # ubuntu-24.04, the runner release-envoy-listener.yaml builds the release's listener archives
@@ -68,6 +69,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 14 # 1.5 × 639 s
         with:
           persist-credentials: false
       # The composite action other repositories call, run over this repository's own
@@ -85,6 +87,7 @@ jobs:
       - id: architecture-notes
         name: Check this repository's architecture notes with the composite action
         uses: ./.github/actions/architecture-check
+        timeout-minutes: 8 # 1.5 × 302 s
       # A caller reads the count through env, never inside run:, and so does this step. It runs
       # only when the action succeeded, which without allow-empty means a valid set of one note or
       # more, so a count that is missing or not a positive whole number is the action's fault.
@@ -106,6 +109,7 @@ jobs:
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
+        timeout-minutes: 2 # 1.5 × 29 s
         with:
           allow-empty: 'true'
       # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
@@ -120,9 +124,13 @@ jobs:
           fi
           echo "The spec-check action read $COUNT statements."
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 9 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 4 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -130,8 +138,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 14 # 744 s + 1.5 × 63 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 116 # 4 ladders × (116 + 10 + 60 s) = 744 s, so with its run it fits the job's 15 min less 1
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 21 s
         with:
           path: |
             ~/go/pkg/mod
@@ -238,7 +250,9 @@ jobs:
       # check that could not be taken, into an exit 1.
       - name: Check that no migration a database may have run is edited without its replaces line
         id: edited-migrations
+        timeout-minutes: 2 # 1.5 × 65 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(../../.github/scripts/edited-migrations-base.sh)
@@ -275,6 +289,7 @@ jobs:
       # 550 pull request runs. Kept out of go-envoy, whose entry every envoy job downloads.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 80 s
         with:
           path: ${{ runner.temp }}/go-build-darwin
           key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}

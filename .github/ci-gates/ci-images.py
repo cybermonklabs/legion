@@ -6,6 +6,7 @@ GATE = gate("ci_images", "ci-images", reads=reads(
     (".github/ci-images.yaml", f"{at('ci-images', COPY_STEP)} copies the rows it holds, and "
                                f"{at('ci-images', PACKAGE_STEP)} reads each row's digest"),
     (".github/scripts/mirror-ci-images.sh", f"{at('ci-images', COPY_STEP)} runs it"),
+    (".github/scripts/gh-read.sh", "`.github/scripts/mirror-ci-images.sh#gh-read.sh` sources it for registry_read"),
     (".github/scripts/check-ci-images.sh", f"{at('ci-images', PACKAGE_STEP)} runs it"),
     (".github/scripts/ci_images.py", "every reader of a row goes through it, the recipe hash "
                                      "rule 10 compares among them"),

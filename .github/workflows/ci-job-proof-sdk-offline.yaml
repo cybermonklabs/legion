@@ -45,6 +45,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   proof-sdk-offline:
     runs-on: ubuntu-24.04-arm
@@ -57,9 +58,11 @@ jobs:
       FAULT_HOSTS: api.github.com,codeload.github.com,objects.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 43 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 28 s
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
       # `--port 0` takes a free port from the kernel and `--port-file` is written, whole and by
@@ -135,7 +138,8 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # The same install again, over the cache and the node_modules the step above left: the
       # requirement is that no install reaches those hosts, warm or cold.
@@ -144,7 +148,8 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # The verdict, read off the proxy's log: every refusal it wrote while the two installs
       # ran. In `--mode fail` the proxy refuses a faulted host and every subdomain of one and

@@ -41,6 +41,7 @@ env:
   DISPATCH_TEST_SIGN_OUT: test:web --timeout 410000 web/src/app-sign-out.test.tsx
   DISPATCH_TEST_HARNESS: test:harness e2e/__tests__
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   dispatch-ui:
     runs-on: ubuntu-24.04-arm
@@ -49,10 +50,14 @@ jobs:
       JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 94 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 14 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -138,15 +143,21 @@ jobs:
     # plus saved successful jobs from other runs. The 863 s job spent 34 s in Zsh, leaving 829 s.
     # This measurement does not guarantee future run times.
     # https://github.com/cybermonklabs/legion/actions/runs/46490968302/job/142112855767
-    timeout-minutes: 15 # 829 s + 60 s for Zsh = 889 s < 900 s.
+    # Zsh's step limit is 3 minutes now, not 60 s, and the job's 15 did not rise for it
+    # (.github/ci-notes/step-limits.md#the-reading): it no longer holds the remainder and that limit.
+    timeout-minutes: 15 # 829 s + 180 s for Zsh = 1,009 s > 900 s.
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 70 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 5 # 190 s + 1.5 × 51 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       # The suites below read some of contracts' values through plain Node resolution rather than
       # through the workspace's "bun" export condition: e2e/__tests__/row-configurations.test.ts
       # spawns Playwright, whose own resolution reads contracts' built dist/. Without this step
@@ -199,7 +210,7 @@ jobs:
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        timeout-minutes: 1
+        timeout-minutes: 3 # 44 s + 1.5 × 68 s
         uses: ./.github/actions/install-zsh
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it

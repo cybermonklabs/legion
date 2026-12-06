@@ -348,13 +348,16 @@ def setup_bun(job, workflow=""):
     )
 
 
-def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
-    """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
-    packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
-    install runs at the repository root, and Bun reads bunfig.toml from the working directory.
-    Pass the step's name if its run text is not the bare install command."""
+def bun_job(job, workflow="", *, install_step="Run bun install --frozen-lockfile"):
+    """setup_bun and a frozen `bun install`, which every Bun job runs through
+    .github/scripts/install-frozen-bun.sh, in bounded attempts. No .npmrc anywhere, and one Bun
+    configuration file, packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no
+    install: an install runs at the repository root, and Bun reads bunfig.toml from the working
+    directory. The install step is cited by its name: the one GitHub gives the unnamed step, which
+    each such step writes out, unless the job names it otherwise (pass that name)."""
     install = at(job, install_step, workflow)
     return setup_bun(job, workflow) + reads(
+        (".github/scripts/install-frozen-bun.sh", f"{install} runs it, which makes the frozen install in bounded attempts"),
         ("package.json", f"{install} reads the root manifest, `package.json#workspaces` and `package.json#patchedDependencies`"),
         ("bun.lock", f"{install} reads the lockfile to install the versions it records"),
         ("patches/**", f"{install} applies the patches `package.json#patchedDependencies` names"),
@@ -408,9 +411,31 @@ def install_jj(job, workflow=""):
 def install_omp(job, workflow=""):
     return reads(
         (".github/actions/install-omp/**", at(job, "./.github/actions/install-omp", workflow)),
-        (".omp-pin", "`.github/actions/install-omp/action.yml#pin=$(<.omp-pin)`"),
-        (f"{DAEMON}/docker/worker.Dockerfile", "`.github/actions/install-omp/action.yml#s/^ARG OMP_SHA256=//p` reads ARG OMP_SHA256, the "
+        (".github/scripts/install-omp.sh", "`.github/actions/install-omp/action.yml#install-omp.sh` runs it"),
+        (".github/scripts/ci-tools.sh", "`.github/scripts/install-omp.sh#ci-tools.sh` sources it for ci_tools_curl and ci_tools_github_url"),
+        (".omp-pin", "`.github/scripts/install-omp.sh#pin=$(<.omp-pin)`"),
+        (f"{DAEMON}/docker/worker.Dockerfile", "`.github/scripts/install-omp.sh#s/^ARG OMP_SHA256=//p` reads ARG OMP_SHA256, the "
                                                "sha256 the release archive is held to"),
+    )
+
+
+def pull_test_images(where):
+    """The reads of a step that uses .github/actions/pull-test-images: the action, and the script
+    its one step runs."""
+    return reads(
+        (".github/actions/pull-test-images/**", where),
+        (".github/scripts/pull-test-images.sh", "`.github/actions/pull-test-images/action.yml#pull-test-images.sh` runs it"),
+    )
+
+
+def install_noble_packages(tool, where):
+    """The reads of a step that uses .github/actions/install-zsh or install-tmux (`tool` names
+    which): the action, the script it runs, and ci-tools.sh, which that script fetches through."""
+    return reads(
+        (f".github/actions/install-{tool}/**", where),
+        (".github/scripts/install-noble-packages.sh", f".github/actions/install-{tool} runs it for {where}"),
+        (".github/scripts/ci-tools.sh", "`.github/scripts/install-noble-packages.sh#ci-tools.sh` sources it for ci_tools_curl and "
+                                        "ci_tools__seamed_url"),
     )
 
 
@@ -796,6 +821,7 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+TWO_BUILDS_HISTORY_STEP = "Fetch main's history and the release tags, without their files"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -895,20 +921,22 @@ def ceiling_reads(job, workflow=""):
 # .github/scripts/postgres-service-settings.sh prints and reads the settings back with that script
 # in its SERVICE_SETTINGS_STEP, before its tests (.github/scripts/check-workflow-files.sh refuses a
 # service or a job that does not). The check reads the step's run: line, not what the script runs,
-# so each such gate declares the script, and FETCH_DEPTH_IF_SHALLOW, through which the script
-# fetches a workflow revision the checkout lacks.
+# so each such gate declares the script, FETCH_DEPTH_IF_SHALLOW, through which the script fetches
+# a workflow revision the checkout lacks, and GH_READ, whose gh_read that fetch goes through.
 SERVICE_SETTINGS = ".github/scripts/postgres-service-settings.sh"
 SERVICE_SETTINGS_STEP = "Read the service's settings back"
 FETCH_DEPTH_IF_SHALLOW = ".github/scripts/fetch-depth-if-shallow.sh"
+GH_READ = ".github/scripts/gh-read.sh"
 
 
 def service_settings_reads(job, workflow="", step=SERVICE_SETTINGS_STEP):
-    """postgres-service-settings.sh itself, which `job`'s read-back step runs, and the script it
-    fetches a workflow revision through."""
+    """postgres-service-settings.sh itself, which `job`'s read-back step runs, the script it
+    fetches a workflow revision through, and the gh_read that fetch goes through."""
     where = at(job, step, workflow)
     return reads((SERVICE_SETTINGS, f"{where} runs it"),
                  (FETCH_DEPTH_IF_SHALLOW, f"postgres-service-settings.sh, which {where} runs, fetches a "
-                                          "workflow revision through it"))
+                                          "workflow revision through it"),
+                 (GH_READ, f"fetch-depth-if-shallow.sh, which {where} reaches, fetches through its gh_read"))
 
 
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
@@ -993,8 +1021,8 @@ def two_builds_same_step():
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
-    test runs this tree's dispatch command with."""
+    runs against, the gh_read its history step fetches main through, the checks of the Postgres it
+    runs on, and the Go and the Bun install its CLI test runs this tree's dispatch command with."""
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
@@ -1008,6 +1036,14 @@ def two_builds_go_reads():
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
+        (".github/scripts/install-frozen-bun.sh",
+         "`packages/envoy/scripts/build-dispatch-build.sh#install-frozen-bun.sh` runs it in the archive of each build "
+         f"{at(TWO_BUILDS_JOB, 'Build the previous build')} and "
+         f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} make"),
+        (GH_READ,
+         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_HISTORY_STEP)} and "
+         f"{at(TWO_BUILDS_SAME_JOB, TWO_BUILDS_HISTORY_STEP, job_file(TWO_BUILDS_JOB))} source it and fetch "
+         "main's history through its gh_read"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 
@@ -2752,6 +2788,9 @@ BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
 BROWSER_FETCH_STEP = "Download the binaries again, after a first attempt that did not complete"
 BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first attempt that did not complete"
+# The guards before those second reads, each by one name in every job that holds it.
+BROWSER_BINARIES_CUT_STEP = "Read whether the binaries' first read was cut at its limit"
+BROWSER_DASHBOARD_CUT_STEP = "Read whether the dashboard's first read was cut at its limit"
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
@@ -2770,6 +2809,14 @@ BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
 )
+# The steps that pull the stacks' Postgres image and the pinned Playwright copy through
+# .github/actions/pull-test-images, before the browser steps whose budgets would pay for the pulls.
+BROWSER_PULL_STEPS = ", ".join(at_browser(step, job) for step, job in (
+    ("Pull the multiprocess stack's Postgres image", BROWSER_MP),
+    ("Pull the embedder stack's Postgres image", BROWSER_EMBEDDER),
+    ("Pull the pinned Playwright copy", BROWSER_VISUAL),
+    ("Pull the stack's Postgres image", BROWSER_VISUAL),
+))
 STALL = "envoy-session-stall"
 STALL_CLIENT = "Stall test of envoy-client's NATS connection options"
 CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch"
@@ -3038,7 +3085,13 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_FETCH_STEP)} and {at_browser(BROWSER_FETCH_STEP, BROWSER_ALONE)} retry the binaries; "
          + ", ".join(at_browser(BROWSER_DASHBOARD_FETCH_STEP, job) for job in
                      (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
-         + " retry the dashboard when the first download did not complete"),
+         + " retry the dashboard when its first download's limit cut it"),
+        (".github/scripts/first-try-cut.sh",
+         f"{at_browser(BROWSER_BINARIES_CUT_STEP)} and {at_browser(BROWSER_BINARIES_CUT_STEP, BROWSER_ALONE)} read "
+         "whether the binaries' first download was cut at its limit, and "
+         + ", ".join(at_browser(BROWSER_DASHBOARD_CUT_STEP, job) for job in
+                     (BROWSER_SHARD, BROWSER_ALONE, BROWSER_MP, BROWSER_EMBEDDER, BROWSER_VISUAL))
+         + " the dashboard's, from the runner's trace of the job"),
         (".github/scripts/dispatch-browser-run-reads.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs its jobs mode over this run's "
          f"own attempt's jobs, and {at_browser(BROWSER_BLOBS_REFUSED_STEP, BROWSER_MERGE)} its "
@@ -3107,6 +3160,7 @@ def browser_gate(filter, job):
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
+      + pull_test_images(BROWSER_PULL_STEPS)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,
     # beyond what the gate's reads above select: both callers' filters keep them, each tree's

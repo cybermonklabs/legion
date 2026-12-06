@@ -42,6 +42,7 @@ on:
 permissions:
   contents: read
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
@@ -76,11 +77,13 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 22 s
         with:
           persist-credentials: false
       # The Go the envoy module names, which builds spec-check and the tests.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 8 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -90,6 +93,7 @@ jobs:
       # only: no step of this file saves a cache (rule 27 (c)).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 2 # 1.5 × 36 s
         with:
           path: |
             ~/go/pkg/mod
@@ -99,10 +103,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array. With none, every later step is
       # skipped: no test and no artifact.

@@ -2113,6 +2113,11 @@ ENV_ALLOWED = frozenset({
     # and they hold no secret, and this check reads every step of a called file beside the go
     # commands its other job runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
+    # A step's own timeout-minutes, which .github/scripts/gh-read.sh's wait stays within: every
+    # step with a limit of its own that reaches gh-read.sh sets it in its env
+    # (check-workflow-files.sh's rule 6), the read-back step of each job with a Postgres service
+    # among them, and around_job reads the env of every step of a job. go reads it nowhere.
+    "STEP_TIMEOUT_MINUTES",
     # The workflow revision every step "Read the service's settings back" sets in its own env:,
     # which .github/scripts/postgres-service-settings.sh reads at run time to choose the settings
     # list it holds the job's Postgres service to (check-workflow-files.sh's rule 7 requires both).

@@ -49,6 +49,8 @@ on:
       - '.github/scripts/check-private-names.sh'
       - '.github/scripts/ci-tools.sh'
       - '.github/scripts/fetch-depth-if-shallow.sh'
+      - '.github/scripts/gh-read.sh'
+      - '.github/scripts/install-frozen-bun.sh'
       - '.github/scripts/postgres-service-settings.sh'
       - '.github/scripts/repo-paths.sh'
       - '.github/workflows/ci.yaml'
@@ -363,6 +365,7 @@ concurrency:
 permissions:
   contents: read
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # The shared build, plus the two steps only main needs: the Pages artifact the deploy job
   # below publishes, and the save of the go-docs cache entry.
@@ -417,10 +420,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 5 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 8 s
         with:
           name: docs-site-dist
           path: docs/site/dist

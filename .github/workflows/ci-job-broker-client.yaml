@@ -23,6 +23,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   broker-client:
     runs-on: ubuntu-24.04-arm
@@ -31,10 +32,14 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 84 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 5 # 190 s + 1.5 × 57 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Typecheck the broker client
         run: bun run typecheck
         working-directory: packages/cipher-client

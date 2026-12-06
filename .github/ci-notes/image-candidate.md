@@ -64,16 +64,19 @@ row's artifact and a hyphen, the pattern its download reads, the leg writes to t
 the run held no archive of that artifact, skips the download, the login and the push, and ends
 `success`. The skip hides no lost loadtest archive of a branch that holds the legs: they run on
 every run, with no `if:`, and the upload of each leg's archive sets `if-no-files-found: error`, so
-a run of such a branch that ended `success` holds both archives. A run that holds some of the row's
-archives but not `legs` of them is downloaded as before and still fails at the push's count. No
-listener row carries the mark: skipping any leg that finds no archive would hide a run that lost
-its envoy archive.
+a run of such a branch that ended `success` holds both archives.
+The download sets `merge-multiple`, so a leg's archives land in one directory however many the run holds: v8.0.1's src/download-artifact.ts, at the pinned 3e5f45b2, writes into `path` when `merge-multiple` is set or when `artifacts.length === 1`, and into a directory named for each artifact otherwise ([the blob report's download](dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in) reads both layouts).
+Each leg's archive is `<archive>-<arch>.oci.tar`, so no leg's file overwrites another's.
+A run that holds some of the row's archives but not `legs` of them downloads them into that directory and fails at the push's count, which names how many archives it found.
+Before dispatch://INFRA-7846 the download merged nothing and the count read only the directories named for each artifact, so the leg of a run that held one of the row's two archives found 0 of them (Image Candidate run 47569596022, its `listener candidate (loadtest)` job).
+No listener row carries the mark: skipping any leg that finds no archive would hide a run that lost its envoy archive.
 
 ## What the push checks
 
 The run's head commit must be a full SHA, since it becomes the tag.
 The run must supply one archive per platform for each image whose leg pushes (both listener images, and the loadtest image when the run built it), and each archive's `index.json` must name one manifest with a SHA-256 digest.
-The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back with up to two retries.
+The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back.
+Skopeo can report `manifest unknown` immediately after a successful copy ([the main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) says so), so that read, which follows the job's own write, reads again on `manifest unknown`, a `not found` or a 404 as on a 5xx, a timeout or a dropped connection, after 5, 10, 20 and 40 s and then 40 s again, until 120 s have passed since its first read; a denial, an unauthorized answer or a refused credential stops the job at its first read.
 A failed manifest read does not cause a second copy.
 It refuses a digest that does not match the read-back bytes.
 The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.

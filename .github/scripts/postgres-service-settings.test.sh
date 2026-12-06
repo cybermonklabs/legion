@@ -38,8 +38,9 @@
 # The revision cases run on real git repositories in the test's scratch directory, with git's
 # global and system config left out. A bare repository at server/cybermonklabs/legion stands for
 # GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
-# whose .github/scripts/postgres-service-settings.sh and .github/scripts/fetch-depth-if-shallow.sh,
-# which the script fetches through, are the files beside this file verbatim, and then B, whose
+# whose .github/scripts/postgres-service-settings.sh, .github/scripts/fetch-depth-if-shallow.sh,
+# which the script fetches through, and .github/scripts/gh-read.sh, whose gh_read that fetch goes
+# through, are the files beside this file verbatim, and then B, whose
 # copy of the script adds log_error_verbosity=verbose to the settings array; C, an empty commit
 # on A, is on another branch, and each revision whose list the read-back cannot read is a commit
 # on A on a branch of its own, its copy of the script deleted or replaced by one that exits 3 or
@@ -254,7 +255,9 @@ mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
 cp "$script" "$copy_in_source"
 cp "$script_dir/fetch-depth-if-shallow.sh" "$source_repo/.github/scripts/fetch-depth-if-shallow.sh"
-fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh
+cp "$script_dir/gh-read.sh" "$source_repo/.github/scripts/gh-read.sh"
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh .github/scripts/fetch-depth-if-shallow.sh \
+  .github/scripts/gh-read.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
 sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"

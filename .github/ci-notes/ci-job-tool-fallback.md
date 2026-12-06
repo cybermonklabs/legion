@@ -35,8 +35,8 @@ steps that read the package and the manifest, and `stage`, which fetches about 3
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
 requests are bounded at 15 s each (1), the one case that keeps the ladder, the head's own
-`install-crane`, which measured 64 s and which `--retry-max-time 60` bounds at a minute in
-which a new attempt may start plus one last attempt of the row's `max_time` of 60 s (2),
+`install-crane`, which measured 64 s and which `--retry-max-time 120` bounds at two minutes in
+which a new attempt may start plus one last attempt of the row's `max_time` of 60 s (3),
 the other steps whose primary the fault or a dead port holds, each now about a second
 because the stand-in shortens them: job 129874475871 made 65 fetches through the stand-in,
 and 29 of them were shortened — 19 of github.com, 9 of the dead address and 1 of
@@ -47,14 +47,14 @@ which took more than a second (1), the bytes the installs and the twenty cases m
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
 among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
 report (1).
-That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
-limit carries ten minutes over the sum.
+That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+limit carries nine minutes over the sum (22 minutes, unchanged).
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
 and cost about 64 s, so the old allowance was about twice what two thirds of them could
-cost. What one ladder costs, and how it is derived, is in the comment above ci_tools_curl
-of .github/scripts/ci-tools.sh.
+cost. What one ladder costs, and how it was measured, is at
+`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`.
 What the change did: job 129743677408 ran 1,994 s and job 129885098900 ran 284 s, and the
 one case that still drives the real ladder measured 63 s inside it.
 
@@ -80,25 +80,31 @@ second, as the other shortened fetches of that item do.
 The gotestsum row adds a faulted install, a timed install with nowhere to go and two
 corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
+use the shortened ladder. The extra work fits the same budget: 13 minutes plus 9
 minutes of headroom, for a 22-minute limit.
 
-EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
-and the twenty-nine installs whose control accepts a failure are timed as well, against
-the seconds .github/scripts/ci-tools-proof.sh holds every timed install to: a step the
-runner ends at its own bound leaves `outcome=failure` behind it, which those controls
-accept, so the wall time is the only reading that tells a hang from the refusal the case
-expects.
-The eleven minutes is derived from the installs as they ran before the ladders stopped
-sleeping: over the green runs of these two jobs between 2026-11-09T19:38Z and
-2026-11-10T10:51Z, 2422 install steps — the sixteen-install shape this job carried for
-part of that window counted as well as the thirty-two-install shape it carried for the
-rest; it carries thirty-nine now — gave a median of
-64 s, a 99th percentile of 128 s and a maximum of 326 s, which is `install-jj` on five
-slow runs. Eleven minutes is twice that maximum, rounded up to the minute the key takes,
-so no step that would have finished is ended by it. Since the ladders stopped sleeping
-every install sits under that 99th percentile: the slowest in job 130289341628 is the
-head's own `install-crane`, the one kept ladder, at 65 s.
+Every install step of this job and of tool-fallback-arm has a `timeout-minutes` of its own.
+`.github/scripts/step-limits.py` sizes it from the install's ladders (`.github/ci-notes/step-limits.md#the-reading`).
+Each ladder has 130 s of new attempts and one last attempt of the row's `max_time`, currently 60 s.
+A `ghcr-mirror` second source has three such ladders: token, blob and redirected store.
+Every other source has one.
+An install under the planted fault leaves the job's log an error even where it recovers, so its limit uses its ladders alone.
+The 28 such steps take 4 minutes for `setup-bun` (190 s, 3 steps), 13 for a primary plus ghcr-mirror install (760 s, 14), 7 for other two-source installs (380 s, 9), and 21 for `install-jj` (seven ladders under a 110-s window, 1,260 s, 2).
+The head's installs and the arm job's installs add 1.5 times their own longest run.
+The head's jj-primary and healthy jj installs have 109-s and 67-s windows, 1,253 s and 959 s, to fit their 21-minute limits with their other work.
+The twenty-nine installs whose control accepts a failure are timed as well: a step the runner
+ends at its own limit leaves `outcome=failure` behind it, which those controls accept, so the
+wall time is the only reading that tells a hang from the refusal the case expects.
+Each is held to its own limit less 60 s (`.github/scripts/ci-tools-proof.sh#install_bound`): a
+step held to its limit runs for the whole limit, and the runner ends it about 12 s late, so a
+bound 60 s under it is under the fastest a held step can be. The bound follows each step's limit:
+each report step passes its install's `timeout-minutes` as `--limit-minutes`, the control step of
+the nine installs with nowhere to go passes each as `<NAME>_LIMIT_MINUTES`, and
+`python3 .github/scripts/step-limits.py pairs` fails on a reader whose number is not its install
+step's own limit, so a limit the reading changes moves its case's bound with it.
+Over the 7 days before 2026-12-04T17:00:00Z the slowest timed install that refused as arranged was `jj-second-source`, 197 s (job 142023077773).
+Its former 10-minute limit allowed 540 s under this control; its corrected 21-minute limit allows 1,200 s.
+The setup-bun cases' slowest were `bun-second-source`'s 45 s and `base-bun`'s 42 s, under 180 s; every other case took 7 s or less.
 THE BOUND WOULD HAVE CHANGED NOTHING IN THE INCIDENT THAT ASKED FOR IT, because a bound
 the runner enforces needs a runner that is alive. It is here for the other failure: a
 command that hangs while the runner answers, where without it the job's own ceiling is

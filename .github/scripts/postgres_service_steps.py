@@ -10,7 +10,7 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     off, max_connections, max_prepared_transactions); that script's header says what each setting
     costs or buys;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
-    check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
+    workflow_paths.py's COMMAND_PLACE counts as a run, with that service's container id
     (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as
     its first argument on the same line: the id in a comment, an echo or another command reads
     nothing, and neither does the `--command` form. The step reads the settings back from the

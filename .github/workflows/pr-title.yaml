@@ -91,6 +91,7 @@ concurrency:
 # (`pull-requests: read`), and its issue comments (`issues: read`); it writes nothing.
 permissions: {}
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   pr-title:
     runs-on: ubuntu-24.04-arm
@@ -106,6 +107,7 @@ jobs:
       # `pr-title` job does, so a pull request that changes the script is checked by its own
       # version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3 # 1.5 × 89 s
         with:
           persist-credentials: false
 
@@ -124,7 +126,9 @@ jobs:
       # check-pr-text.sh runs by the checkout's own path, and runs check-private-names.sh from its own
       # directory.
       - name: Check the title, body, branch name, commits, comments and reviews
+        timeout-minutes: 2 # 1.5 × 65 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

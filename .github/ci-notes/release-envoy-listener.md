@@ -190,10 +190,13 @@ The credential check permits the runner's Skopeo but does not allow `./.github/a
 Skopeo refuses an archive whose manifest does not match the destination digest.
 The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
 The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
-Skopeo can report `manifest unknown` immediately after a successful copy, so the shell retries the read separately without copying again.
-The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
+Skopeo can report `manifest unknown` immediately after a successful copy, so the job reads the manifest back in a loop of its own, without copying again.
+That read follows the job's own write, so `manifest unknown`, a `not found` and a 404 are read as a copy the registry does not show yet, as a 5xx, a timeout or a dropped connection are: the job reads again after 5, 10, 20 and 40 s, then 40 s again, until 120 s have passed since its first read.
+A denial, an unauthorized answer and a refused credential (a 400, 401 or 403) stop the job at its first read.
+The job then refuses bytes whose hash differs from the expected digest, after the one read that returned them.
 On a digest mismatch, the log says `the registry holds sha256:<actual hash> at <image>@sha256:<expected hash>`.
-Both operations remain within the ten-minute job limit.
+The copy's three attempts and the read's two minutes remain within the ten-minute job limit.
+Every read of a registry that follows a write of the same step reads again on those answers the same way (`.github/scripts/gh-read.sh#registry_read` with --after-write, and the loops of the jobs that hold a credential), and a read before any write stops at once on `manifest unknown`.
 The index job adds the tag only after the push and the digest check succeed.
 
 ## Why the digest artifact is not named legion-envoy
@@ -216,6 +219,7 @@ Each needs its image's push job, so it runs on main alone, once both legs are in
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
 It checks the index digest the same way before passing it to the attestation job.
+It then reads the index it wrote back with `docker buildx imagetools inspect`, which reads again on `not found` as the push job's read does on `manifest unknown`, within the same two minutes, and stops at once on a denial.
 The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder, and they restore no cache (`cache-mode: none`), as every job that holds a credential.
 
 ## What the image attestation proves, and why attest stays in this file

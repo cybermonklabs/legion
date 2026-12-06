@@ -20,6 +20,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   merge-window-image:
     runs-on: ubuntu-24.04
@@ -29,6 +30,7 @@ jobs:
       MERGE_WINDOW_IMAGE: legion-merge-window:${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 45 s
         with:
           persist-credentials: false
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from

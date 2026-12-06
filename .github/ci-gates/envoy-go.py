@@ -120,7 +120,6 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
         (ENVOY, ["./cmd/listener/"], "go test -tags natslive ./cmd/listener/", {"tags": "natslive"}),
     ], workflow=ENVOY_GO_FILE),
 ], reads=reads(
-    (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
     (".github/scripts/postgres-service-address.sh", f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}"),
@@ -145,7 +144,8 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
   + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + [read for job in (ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
-     for read in install_gotestsum(job, ENVOY_GO_FILE) + go_test_events(job, ENVOY_GO_FILE)])
+     for read in install_gotestsum(job, ENVOY_GO_FILE) + go_test_events(job, ENVOY_GO_FILE)]
+  + pull_test_images(at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)))
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go held packages/envoy/** by hand before the filters were computed: it selected 728 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

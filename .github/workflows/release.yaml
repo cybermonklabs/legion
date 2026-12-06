@@ -3,6 +3,7 @@ name: Release Packages
 on:
   push:
     branches: [main]
+    # why: .github/ci-notes/release.md#the-push-paths-beside-the-packages
     paths:
       - "package.json"
       - "bun.lock"
@@ -32,19 +33,13 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
       - "scripts/pi-plugin-prepack.sh"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
       - ".omp-pin"
       - ".bun-version"
       - ".dockerignore"
@@ -129,6 +124,7 @@ env:
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
@@ -145,14 +141,10 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
     permissions:
       contents: read
     outputs:
@@ -163,18 +155,25 @@ jobs:
       pi_envoy_version: ${{ steps.plugin_versions.outputs.pi_envoy_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 237 s
         with:
           fetch-depth: 0
           persist-credentials: false
       # why: .github/ci-notes/release.md#why-legion_build-reads-the-tags-before-setup-go
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2086 # $LEGION_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/release.md#why-legion_build-resolves-the-plugin-pair-before-setup-go
       - name: Resolve plugin versions for the smoke test and worker image
         id: plugin_versions
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-plugin-versions.sh
       # why: .github/ci-notes/release.md#how-legion_build-stamps-the-contract-order
       - name: Read the contract entries' merge order
@@ -186,16 +185,16 @@ jobs:
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 55 s
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 5 # 1.5 × 182 s
         with:
           path: |
             ~/go/pkg/mod
@@ -232,7 +231,6 @@ jobs:
           last=$(jq -e max packages/contracts/fixtures/daemon-api/released-contracts.json)
           want=$(printf '%s\n' "$LEGION_CONTRACT_ORDER" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')
           test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$want"
-      # The archives, exactly as built and smoke-tested, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -242,18 +240,20 @@ jobs:
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 13 # 760 s + 1.5 × 2 s
 
       # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 27 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/daemon legion-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -261,6 +261,9 @@ jobs:
           path: ${{ runner.temp }}/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # why: .github/ci-notes/release.md#what-legion_names-checks
@@ -277,11 +280,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.legion_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 5 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
         if: needs.legion_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 3 s
         with:
           artifact: legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -293,8 +298,6 @@ jobs:
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
     permissions:
       contents: read
     outputs:
@@ -303,6 +306,7 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 222 s
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -310,24 +314,31 @@ jobs:
       # why: .github/ci-notes/release.md#why-pi_envoy_build-reads-the-tags-before-setup-bun-and-what-a-re-run-releases
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2086 # $PI_ENVOY_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version pi-envoy-v $PI_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 9 # 536 s + 1.5 × 2 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 64 # 4 ladders × (64 + 10 + 60 s) = 536 s, so with its run it fits the job's 10 min less 1
 
       # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 9 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/pi-envoy pi-envoy-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -337,10 +348,12 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 190 s + 1.5 × 4 s
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -351,14 +364,10 @@ jobs:
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
 
+      # why: .github/ci-notes/release.md#why-the-envoy-plugins-manifest-names-the-packed-bundle
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
@@ -372,19 +381,14 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-envoy
 
+      # why: .github/ci-notes/release.md#why-the-packed-tarballs-repository-is-read-back
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # Read repository.url back out of the tarball the publish job will hand npm, not out of
-          # the working tree the step above wrote: npm refuses a publish with provenance whose url
-          # is not the publishing repository's, so this is the check that catches a regression at
-          # the moment it would refuse the publish, here in the build job rather than in the job
-          # holding the credentials.
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-envoy/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -393,10 +397,12 @@ jobs:
           if-no-files-found: error
 
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_envoy_build rendered, as legion_names says;
-  # publish's pi-envoy steps run only when it succeeded.
+  # why: .github/ci-notes/release.md#what-legion_names-checks
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
@@ -410,24 +416,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.pi_envoy_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 3 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
         if: needs.pi_envoy_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           artifact: pi-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-  # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
+  # why: .github/ci-notes/release.md#what-pi_legion_build-hands-to-publish
   pi_legion_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
     permissions:
       contents: read
     outputs:
@@ -436,6 +442,7 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 9 # 1.5 × 415 s
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -443,24 +450,31 @@ jobs:
       # why: .github/ci-notes/release.md#why-pi_legion_build-reads-the-tags-before-setup-bun
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2086 # $PI_LEGION_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version pi-legion-v $PI_LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 9 # 532 s + 1.5 × 3 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 63 # 4 ladders × (63 + 10 + 60 s) = 532 s, so with its run it fits the job's 10 min less 1
 
       # why: .github/ci-notes/release.md#what-the-legion-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 13 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/pi-legion pi-legion-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -470,14 +484,14 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 190 s + 1.5 × 5 s
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
+      # why: .github/ci-notes/release.md#why-the-legion-plugins-manifest-declares-no-contract-number
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -492,15 +506,10 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-pi-legion-extensions.sh
 
+      # why: .github/ci-notes/release.md#why-pi_legion_build-names-the-publishing-repository
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
           url=$(.github/scripts/repo-paths.sh repository_url)
           jq --arg u "$url" '.repository.url = $u' \
             packages/pi-legion/package.json > tmp.json \
@@ -511,16 +520,14 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-legion
 
+      # why: .github/ci-notes/release.md#why-the-packed-tarballs-repository-is-read-back
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # pi_envoy_build's check, over this package's tarball: the packed manifest, which is
-          # what npm verifies the provenance against, must name the publishing repository.
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-legion/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -529,10 +536,12 @@ jobs:
           if-no-files-found: error
 
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_legion_build rendered, as legion_names
-  # says; publish's pi-legion steps run only when it succeeded.
+  # why: .github/ci-notes/release.md#what-legion_names-checks
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
@@ -546,24 +555,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.pi_legion_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 3 s
         with:
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
         if: needs.pi_legion_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           artifact: pi-legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # contents: read is for the checkout; nothing here writes to the repository, a registry or a
-    # release.
     permissions:
       contents: read
     outputs:
@@ -572,6 +581,7 @@ jobs:
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 14 # 1.5 × 759 s
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -579,24 +589,29 @@ jobs:
       # why: .github/ci-notes/release.md#why-claude_envoy_build-reads-the-tags-before-setup-bun
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # shellcheck disable=SC2086 # $CLAUDE_ENVOY_VERSION_ARGS is the argument list, split on purpose
           .github/scripts/release-push.sh version claude-envoy-v $CLAUDE_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 13 # 760 s + 1.5 × 1 s
 
       # why: .github/ci-notes/release.md#what-the-claude-plugins-changelog-step-renders
       - name: Render this release's changelog entries
         id: notes
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 14 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/release-push.sh fold-notes "$VERSION" \
             "$RUNNER_TEMP/release-notes.md" packages/claude-envoy claude-envoy-v >> "$GITHUB_OUTPUT"
 
-      # The entries, exactly as rendered, for publish; a release with none uploads nothing at all.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true' && steps.notes.outputs.notes == 'true'
         with:
@@ -606,10 +621,12 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 190 s + 1.5 × 7 s
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -627,10 +644,11 @@ jobs:
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
-      # What it writes: release-push.sh extract-built. The package tracks neither directory, so
-      # this is what puts the checked build where `bun pm pack` finds it.
       - name: Put the checked build into the checkout
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
 
       # why: .github/ci-notes/release.md#what-the-claude-plugins-pack-step-puts-in-the-tarball
@@ -645,7 +663,6 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
 
-      # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -676,6 +693,9 @@ jobs:
           if-no-files-found: error
 
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # why: .github/ci-notes/release.md#what-claude_envoy_names-checks-and-why-it-is-a-job-of-its-own
@@ -688,22 +708,24 @@ jobs:
     environment:
       name: release
       deployment: false
-    # contents: read is for the checkout.
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 6 s
         with:
           sparse-checkout: .github
           persist-credentials: false
 
       - uses: ./.github/actions/private-names-packed-plugin
+        timeout-minutes: 2 # 1.5 × 5 s
         with:
           artifact: claude-envoy-tarball
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
       - uses: ./.github/actions/private-names-release-notes
         if: needs.claude_envoy_build.outputs.notes == 'true'
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           artifact: claude-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -723,37 +745,32 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     outputs:
-      # Whether pi-envoy and pi-legion each published or had nothing to release in this run.
       pair_ok: ${{ steps.pair.outputs.ok }}
-      # The legion release this run made; empty unless legion released in this run.
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:
-      # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
-      # No credential is left in the checkout: the deploy key reaches the push steps alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 9 # 1.5 × 414 s
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # Only the npm publishes use node.
       - if: (needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true') || (needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true') || (needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        timeout-minutes: 2 # 1.5 × 14 s
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      # Each artifact goes under the runner's temporary directory, outside the checkout, so no
-      # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
         if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: pi-envoy-tarball
           path: ${{ runner.temp }}/pi-envoy-tarball
@@ -762,7 +779,9 @@ jobs:
       - name: "pi-envoy: Check the hand-over"
         id: pi_envoy_handed
         if: ${{ !cancelled() && steps.pi_envoy_download.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.pi_envoy_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"
@@ -773,8 +792,6 @@ jobs:
           tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed pi-envoy-v "$VERSION" "$RUNNER_TEMP/pi-envoy-tarball" "$stem.tgz")
           { echo "tag=$tag"; echo "stem=$stem"; } >> "$GITHUB_OUTPUT"
 
-      # The tarball is pi_envoy_build's bytes, never a repack here: npm publish is handed the .tgz,
-      # so no package script (prepack) runs in this job.
       - name: "pi-envoy: Publish to npm"
         id: pi_envoy_npm
         if: ${{ !cancelled() && steps.pi_envoy_handed.outcome == 'success' }}
@@ -792,7 +809,9 @@ jobs:
       - name: "pi-envoy: Tag release"
         id: pi_envoy_tag
         if: ${{ !cancelled() && steps.pi_envoy_npm.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 10 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.pi_envoy_build.outputs.version }}
           TAG: ${{ steps.pi_envoy_handed.outputs.tag }}
         run: |
@@ -802,7 +821,9 @@ jobs:
       - name: "pi-envoy: Push tag"
         id: pi_envoy_push_tag
         if: ${{ !cancelled() && steps.pi_envoy_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 5 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           TAG: ${{ steps.pi_envoy_handed.outputs.tag }}
         run: |
@@ -811,7 +832,9 @@ jobs:
       - name: "pi-envoy: Create GitHub release"
         id: pi_envoy_release
         if: ${{ !cancelled() && steps.pi_envoy_push_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 15 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.pi_envoy_handed.outputs.tag }}
           VERSION: ${{ needs.pi_envoy_build.outputs.version }}
@@ -819,12 +842,11 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Pi Envoy v$VERSION" "$RUNNER_TEMP/pi-envoy-tarball/$STEM.tgz"
 
-      # The entries pi_envoy_build rendered from this release's fragments, under the runner's
-      # temporary directory as the tarball is, outside the checkout.
       - name: "pi-envoy: Download the changelog entries"
         id: pi_envoy_notes
         if: ${{ !cancelled() && steps.pi_envoy_release.outcome == 'success' && needs.pi_envoy_build.outputs.notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: pi-envoy-notes
           path: ${{ runner.temp }}/pi-envoy-notes
@@ -832,7 +854,9 @@ jobs:
       # why: .github/ci-notes/release.md#how-the-envoy-plugins-changelog-reaches-the-release-body
       - name: "pi-envoy: Write the changelog into the release body"
         if: ${{ !cancelled() && steps.pi_envoy_notes.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 3 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.pi_envoy_handed.outputs.tag }}
         run: |
@@ -844,6 +868,7 @@ jobs:
         id: pi_legion_download
         if: ${{ !cancelled() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true' && needs.pi_legion_names.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: pi-legion-tarball
           path: ${{ runner.temp }}/pi-legion-tarball
@@ -851,7 +876,9 @@ jobs:
       - name: "pi-legion: Check the hand-over"
         id: pi_legion_handed
         if: ${{ !cancelled() && steps.pi_legion_download.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.pi_legion_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"
@@ -879,7 +906,9 @@ jobs:
       - name: "pi-legion: Tag release"
         id: pi_legion_tag
         if: ${{ !cancelled() && steps.pi_legion_npm.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 23 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.pi_legion_build.outputs.version }}
           TAG: ${{ steps.pi_legion_handed.outputs.tag }}
         run: |
@@ -889,7 +918,9 @@ jobs:
       - name: "pi-legion: Push tag"
         id: pi_legion_push_tag
         if: ${{ !cancelled() && steps.pi_legion_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 5 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           TAG: ${{ steps.pi_legion_handed.outputs.tag }}
         run: |
@@ -898,7 +929,9 @@ jobs:
       - name: "pi-legion: Create GitHub release"
         id: pi_legion_release
         if: ${{ !cancelled() && steps.pi_legion_push_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 8 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.pi_legion_handed.outputs.tag }}
           VERSION: ${{ needs.pi_legion_build.outputs.version }}
@@ -911,13 +944,16 @@ jobs:
         id: pi_legion_notes
         if: ${{ !cancelled() && steps.pi_legion_release.outcome == 'success' && needs.pi_legion_build.outputs.notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: pi-legion-notes
           path: ${{ runner.temp }}/pi-legion-notes
 
       - name: "pi-legion: Write the changelog into the release body"
         if: ${{ !cancelled() && steps.pi_legion_notes.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 3 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.pi_legion_handed.outputs.tag }}
         run: |
@@ -930,6 +966,7 @@ jobs:
         id: claude_envoy_download
         if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: claude-envoy-tarball
           path: ${{ runner.temp }}/claude-envoy-tarball
@@ -937,7 +974,9 @@ jobs:
       - name: "claude-envoy: Check the hand-over"
         id: claude_envoy_handed
         if: ${{ !cancelled() && steps.claude_envoy_download.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"
@@ -965,7 +1004,9 @@ jobs:
       - name: "claude-envoy: Tag release"
         id: claude_envoy_tag
         if: ${{ !cancelled() && steps.claude_envoy_npm.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
           TAG: ${{ steps.claude_envoy_handed.outputs.tag }}
         run: |
@@ -975,7 +1016,9 @@ jobs:
       - name: "claude-envoy: Push tag"
         id: claude_envoy_push_tag
         if: ${{ !cancelled() && steps.claude_envoy_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 5 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           TAG: ${{ steps.claude_envoy_handed.outputs.tag }}
         run: |
@@ -984,7 +1027,9 @@ jobs:
       - name: "claude-envoy: Create GitHub release"
         id: claude_envoy_release
         if: ${{ !cancelled() && steps.claude_envoy_push_tag.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 7 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.claude_envoy_handed.outputs.tag }}
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
@@ -997,13 +1042,16 @@ jobs:
         id: claude_envoy_notes
         if: ${{ !cancelled() && steps.claude_envoy_release.outcome == 'success' && needs.claude_envoy_build.outputs.notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: claude-envoy-notes
           path: ${{ runner.temp }}/claude-envoy-notes
 
       - name: "claude-envoy: Write the changelog into the release body"
         if: ${{ !cancelled() && steps.claude_envoy_notes.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 3 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.claude_envoy_handed.outputs.tag }}
         run: |
@@ -1016,6 +1064,7 @@ jobs:
         id: codex_envoy_download
         if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_build.outputs.skip != 'true' && needs.claude_envoy_names.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: codex-envoy-tarball
           path: ${{ runner.temp }}/codex-envoy-tarball
@@ -1023,7 +1072,9 @@ jobs:
       - name: "codex-envoy: Check the hand-over"
         id: codex_envoy_handed
         if: ${{ !cancelled() && steps.codex_envoy_download.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.claude_envoy_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"
@@ -1059,7 +1110,9 @@ jobs:
       - name: Check the plugin pair npm carries
         id: pair
         if: ${{ !cancelled() }}
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           PI_ENVOY_RESULT: ${{ needs.pi_envoy_build.result }}
           PI_ENVOY_SKIP: ${{ needs.pi_envoy_build.outputs.skip }}
           PI_ENVOY_VERSION: ${{ needs.pi_envoy_build.outputs.version }}
@@ -1071,9 +1124,6 @@ jobs:
         run: |
           # pair_member <build result> <skip> <release outcome> <released version> <tag prefix>:
           # the version npm carries for the package, or nothing when its release did not publish.
-          # This step's own dispatch is which of the three a run is in; release-push.sh
-          # pair-version turns that answer into a version, reading the newest tag for a package
-          # that released nothing in this run.
           pair_member() {
             local released=''
             [ "$1" = success ] || return 0
@@ -1120,6 +1170,7 @@ jobs:
         id: legion_download
         if: ${{ !cancelled() && steps.legion_pair.outcome == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 3 # 1.5 × 87 s
         with:
           name: legion-assets
           path: ${{ runner.temp }}/legion-assets
@@ -1128,7 +1179,9 @@ jobs:
       - name: "legion: Check build's archives and write SHA256SUMS"
         id: legion_assets
         if: ${{ !cancelled() && steps.legion_download.outcome == 'success' }}
+        timeout-minutes: 2 # 1.5 × 2 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.legion_build.outputs.version }}
         run: |
           git checkout --force --detach "$GITHUB_SHA"
@@ -1158,7 +1211,9 @@ jobs:
       - name: "legion: Tag release"
         id: legion_tag
         if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 17 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.legion_build.outputs.version }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -1178,7 +1233,9 @@ jobs:
       - name: "legion: Create GitHub release"
         id: legion_release
         if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 22 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
           VERSION: ${{ needs.legion_build.outputs.version }}
@@ -1196,13 +1253,16 @@ jobs:
         id: legion_notes
         if: ${{ !cancelled() && steps.legion_release.outcome == 'success' && needs.legion_build.outputs.notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 2 s
         with:
           name: legion-notes
           path: ${{ runner.temp }}/legion-notes
 
       - name: "legion: Write the changelog into the release body"
         if: ${{ !cancelled() && steps.legion_notes.outcome == 'success' }}
+        timeout-minutes: 5 # 250 s + 1.5 × 4 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
         run: |
@@ -1234,8 +1294,6 @@ jobs:
     needs: [worker_image, publish]
     if: always() && needs.worker_image.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
-    # The same scopes as worker_image, for the same reason: the grant must cover every
-    # `permissions:` block worker-image.yaml declares, the build's this call skips included.
     permissions:
       contents: read
       packages: write
@@ -1252,8 +1310,6 @@ jobs:
   # why: .github/ci-notes/release.md#what-names-the-worker-image-on-the-legion-release
   worker_image_release:
     needs: [worker_image, publish]
-    # On `always()`, so a job skipped upstream does not skip this one; it tests the result of both
-    # jobs it reads.
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
@@ -1264,7 +1320,6 @@ jobs:
     permissions:
       contents: write # gh release edit
       packages: write # the legion version tag on ghcr.io
-    # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
@@ -1277,6 +1332,7 @@ jobs:
     steps:
       # why: .github/ci-notes/release.md#why-worker_image_release-checks-the-runs-commit-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -1289,12 +1345,15 @@ jobs:
 
       # why: .github/ci-notes/release.md#why-the-version-tag-is-a-carbon-copy-of-the-manifest-the-build-pushed
       - name: Tag the worker image with the legion version
+        timeout-minutes: 3 # 120 s + 1.5 × 21 s
+        env:
+          STEP_TIMEOUT_MINUTES: 3
         run: |
           test -n "$IMAGE"
           test -n "$DIGEST"
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
+          tagged=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read --after-write docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
           if [ "$tagged" != "$DIGEST" ]; then
             echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image pushed"
             exit 1
@@ -1303,6 +1362,9 @@ jobs:
 
       # why: .github/ci-notes/release.md#what-the-releases-worker-image-section-holds
       - name: Name the worker image on the legion release
+        timeout-minutes: 5 # 250 s + 1.5 × 8 s
+        env:
+          STEP_TIMEOUT_MINUTES: 5
         run: |
           test -n "$REF"
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted

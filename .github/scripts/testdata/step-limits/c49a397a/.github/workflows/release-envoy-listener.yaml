@@ -1,0 +1,135 @@
+name: Release envoy listener (trimmed from c49a397a)
+on:
+  workflow_dispatch:
+jobs:
+  docker_push:
+    name: docker push (${{ matrix.arch }})
+    # targets and ref as well as docker: this job holds packages: write, so it runs no script to
+    # derive the image, and `needs` is not transitive.
+    needs: [docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
+    strategy: &push_platforms
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # actions: read downloads the leg's artifacts and packages: write pushes the image; nothing
+    # here writes to the repository.
+    permissions:
+      actions: read
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}
+      OCI_ARCHIVE: envoy
+      OCI_ARTIFACT: envoy-image-oci
+      IMAGE_ARTIFACT: envoy-image-digest
+    steps: &push_steps
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/oci
+      - &image_login
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are to the digest its leg
+      # recorded, and refuses a digest the archive's manifest does not have; the registry's copy is
+      # then read back and hashed.
+      - name: Push the archive by its digest
+        env:
+          ARCHIVE: ${{ runner.temp }}/oci/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          hex=${files[0]##*/}
+          if [ "${#files[@]}" -ne 1 ] || [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$IMAGE expected one sha256 digest from its build leg, found ${#files[@]} file(s)"
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if skopeo copy --all --preserve-digests "oci-archive:$ARCHIVE" "docker://$IMAGE@sha256:$hex"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          for attempt in 1 2 3; do
+            if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+          if [ "${pushed%% *}" != "$hex" ]; then
+            echo "::error::the registry holds sha256:${pushed%% *} at $IMAGE@sha256:$hex"
+            exit 1
+          fi
+
+
+  image_index:
+    # targets as well as docker_push: this job holds packages: write, so it runs no script of its
+    # own to derive the image, and `needs` is not transitive.
+    needs: [docker_push, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Pushes the index and its tag to ghcr.io; nothing here writes to the repository.
+    permissions:
+      packages: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}
+      IMAGE_ARTIFACT: envoy-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: &index_steps
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ env.IMAGE_ARTIFACT }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - *image_login
+      # Read the resulting digest from imagetools, not from a tag another run can move.
+      - name: Create the image index
+        id: index
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/digests/*)
+          sources=()
+          if [ "${#files[@]}" -ne 2 ]; then
+            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}"
+            exit 1
+          fi
+          for file in "${files[@]}"; do
+            hex=${file##*/}
+            if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg"
+              exit 1
+            fi
+            sources+=("$IMAGE@sha256:$hex")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
+            --tag "$IMAGE:$SHA" "${sources[@]}"
+          digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
+            exit 1
+          fi
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect "$IMAGE@$digest"
+

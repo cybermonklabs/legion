@@ -44,6 +44,7 @@ env:
   # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # The unit step's legs, each over its share of .github/go-legs.yaml's envoy-go packages.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
@@ -86,10 +87,12 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4 # 1.5 × 135 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 39 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -99,6 +102,7 @@ jobs:
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5 # 1.5 × 200 s
         with:
           path: |
             ~/go/pkg/mod
@@ -113,10 +117,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
@@ -128,6 +133,7 @@ jobs:
       # Untagged tests run NATS in process. Only the natslive job needs its server images.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 127 s
         with:
           consts: |
             packages/envoy/internal/tests3/seaweedfs.go Image
@@ -140,11 +146,12 @@ jobs:
       - name: Install pinned Quint for model replay
         if: matrix.leg == 5
         uses: ./.github/actions/install-model-tools
+        timeout-minutes: 26 # 1520 s + 1.5 × 15 s
         with:
           java: 'false'
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 58 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
@@ -173,7 +180,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the service's peak connections
         if: always()
@@ -254,10 +261,12 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 74 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 38 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -265,10 +274,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 13 # 760 s + 1.5 × 10 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5 # 1.5 × 167 s
         with:
           path: |
             ~/go/pkg/mod
@@ -286,10 +297,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
@@ -301,12 +313,13 @@ jobs:
       # These untagged tests also run NATS in process.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 5 # 120 s + 1.5 × 112 s
         with:
           consts: |
             packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 9 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
       # The unit packages' rows whose bound is on time (ci_job_reads.py's UNIT_ALONE_TESTS).
@@ -347,7 +360,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -407,10 +420,12 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 57 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 62 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -418,10 +433,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3 # 1.5 × 93 s
         with:
           path: |
             ~/go/pkg/mod
@@ -436,10 +453,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 6 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
@@ -457,7 +475,7 @@ jobs:
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 3 # 1.5 × 103 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: >-
           .github/scripts/postgres-roundtrips.sh start
@@ -476,7 +494,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -538,10 +556,12 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 59 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -549,10 +569,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 3 # 1.5 × 106 s
         with:
           path: |
             ~/go/pkg/mod
@@ -567,10 +589,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 5 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
@@ -581,7 +604,7 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 52 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Each named test's passes on each store the registry holds (backend-count.sh's own 5-minute
@@ -623,6 +646,7 @@ jobs:
       # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
       # fires before the step's limit.
       - uses: ./.github/actions/install-jj
+        timeout-minutes: 26 # 1330 s + 1.5 × 145 s
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
@@ -631,7 +655,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()
@@ -695,10 +719,12 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 37 s
         with:
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 78 s
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -706,10 +732,12 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+        timeout-minutes: 13 # 760 s + 1.5 × 11 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 4 # 1.5 × 144 s
         with:
           path: |
             ~/go/pkg/mod
@@ -724,10 +752,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
@@ -744,6 +773,7 @@ jobs:
       # the reason the action gives.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 126 s
         with:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
@@ -753,7 +783,7 @@ jobs:
             packages/envoy/internal/tests3/seaweedfs.go Image
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
-        timeout-minutes: 5
+        timeout-minutes: 2 # 1.5 × 53 s
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
       # Run the tests that need a real NATS image, as selected by the natslive tag.
@@ -789,7 +819,7 @@ jobs:
       - name: Report the round trips
         if: always()
         continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/postgres-roundtrips.sh report
       - name: Report the CPU time of each test binary
         if: always()

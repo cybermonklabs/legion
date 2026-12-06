@@ -1,0 +1,5 @@
+2026/12/04 15:44:28 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
+2026/12/04 15:44:29 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
+2026/12/04 15:44:33 retrying GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
+Error: fetching config: reading image "127.0.0.1:5502/x@sha256:0000000000000000000000000000000000000000000000000000000000000000": Get "https://127.0.0.1:5502/v2/": tls: first record does not look like a TLS handshake; GET http://127.0.0.1:5502/v2/: unexpected status code 502 Bad Gateway: <html><body><h1>502 Bad Gateway</h1></body></html>
+

@@ -14,8 +14,6 @@ CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
-    # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
-    (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
     ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
@@ -99,6 +97,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "(check-ts-filters.sh measures it)")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
   + biome(f"{at('dispatch-ui', 'Check proof editor copies')} formats both sides of each copy with Biome")
+  + install_noble_packages("zsh", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE))
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

@@ -46,6 +46,7 @@ env:
   # check.
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # Says whether the run is on main, for build's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would release.
@@ -82,11 +83,13 @@ jobs:
       skip: ${{ steps.version.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 238 s
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 2 # 1.5 × 12 s
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -95,6 +98,7 @@ jobs:
       # ci.yaml's go-envoy-infra, restored and never saved: .github/workflows/ci-caches.yaml
       # fills that family on a push to main.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 4 # 1.5 × 144 s
         with:
           path: |
             ~/go/pkg/mod
@@ -103,6 +107,9 @@ jobs:
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       - name: Determine next version
         id: version
+        timeout-minutes: 2 # 1.5 × 6 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           # The paths a version is cut from, as the build defines them: every directory of the
           # workspace's own modules (the main modules of packages/envoy/infra/go.work) that the
@@ -237,6 +244,7 @@ jobs:
       - name: Install the Pulumi CLI
         if: steps.version.outputs.skip != 'true'
         uses: ./.github/actions/install-pulumi
+        timeout-minutes: 7 # 380 s + 1.5 × 8 s
       # The schema the linux/amd64 plugin serves carries the version it was built with and names
       # the release this job creates as the place Pulumi downloads the plugin from: the download
       # URL derived above, which the plugin's build stamped in, compared to that same value rather
@@ -267,6 +275,9 @@ jobs:
           path: assets/
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
+        timeout-minutes: 2 # 1.5 × 1 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/release-push.sh no-credential
 
   # Checks what build hands over, writes SHA256SUMS, tags the commit, attests build's archives and
@@ -300,10 +311,12 @@ jobs:
       # For release-push.sh and the tag, with every tag (the existing-tag check below reads them).
       # No credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5 # 1.5 × 190 s
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        timeout-minutes: 2 # 1.5 × 16 s
         with:
           name: envoy-infra-assets
           path: assets
@@ -315,7 +328,9 @@ jobs:
       # and hands the tag and the explicit lists to the steps below.
       - name: Check build's archives and write SHA256SUMS
         id: assets
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           archives=()
@@ -341,7 +356,9 @@ jobs:
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
       # of its own, pushes the tag over SSH to GitHub's pinned host keys, and removes the key again.
       - name: Tag release
+        timeout-minutes: 5 # 250 s + 1.5 × 22 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ steps.assets.outputs.tag }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -359,7 +376,9 @@ jobs:
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Create GitHub release
+        timeout-minutes: 5 # 250 s + 1.5 × 19 s
         env:
+          STEP_TIMEOUT_MINUTES: 5
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.assets.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}

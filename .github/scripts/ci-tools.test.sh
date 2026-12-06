@@ -43,7 +43,7 @@
 # has, because the file under test is sourced into such a shell and carries no `set` of its own.
 #
 # THE CURL ON THESE CASES' PATH: the helper pins `--retry 7 --retry-all-errors` with
-# `--retry-max-time 60`, so each case where a source refuses would sleep up to a minute before
+# `--retry-max-time 120`, so each case where a source refuses would sleep up to two minutes before
 # curl gave up. The cases put a curl of their own first on PATH, a two-line script that runs the
 # real curl with `--retry-max-time 1` appended after the helper's own arguments, which curl reads
 # as the last word on that option. It bounds the sleep and changes nothing else. A .curlrc cannot
@@ -488,10 +488,15 @@ YAML
 cat > "$work/origin.py" <<'PY'
 import http.server
 import os
+import socket
 import socketserver
+import struct
 import sys
+import time
 
 root, portfile, logfile = sys.argv[1:4]
+first_seen = {}
+plan_count = {}
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -503,6 +508,57 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log.write(self.path + "\n")
         with open(logfile + ".auth", "a") as log:
             log.write(self.path + " " + (self.headers.get("Authorization") or "none") + "\n")
+
+    def special_mode(self):
+        """Handles `<file>.mode` overrides (`status <code>`, `500-for <sec>`, `plan <step>...`)."""
+        mode_file = self.translate_path(self.path) + ".mode"
+        if not os.path.isfile(mode_file):
+            return False
+        with open(mode_file) as handle:
+            parts = handle.read().split()
+        if not parts:
+            return False
+        kind = parts[0]
+        if kind == "status":
+            code = int(parts[1])
+            body = f"HTTP {code}\n".encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        if kind == "500-for":
+            duration = float(parts[1])
+            now = time.monotonic()
+            start = first_seen.setdefault(self.path, now)
+            if now - start < duration:
+                body = b"outage\n"
+                self.send_response(500)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return True
+            return False
+        if kind == "plan":
+            steps = parts[1:]
+            idx = plan_count.get(self.path, 0)
+            plan_count[self.path] = idx + 1
+            step = steps[idx] if idx < len(steps) else steps[-1]
+            if step == "serve":
+                return False
+            if step == "reset":
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.connection.close()
+                self.close_connection = True
+                return True
+            code = int(step)
+            body = f"HTTP {code}\n".encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        return False
 
     def redirected(self):
         """Answers the redirect `<file>.redirect` writes, where there is one, and says whether it did."""
@@ -520,11 +576,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         self.record()
+        if self.special_mode():
+            return
         if not self.redirected():
             super().do_GET()
 
     def do_HEAD(self):
         self.record()
+        if self.special_mode():
+            return
         if not self.redirected():
             super().do_HEAD()
 
@@ -632,13 +692,13 @@ nothing_at() { [ -e "$1" ] && echo false || echo true; }
 
 temporary_files() { find "$runner_temp" -mindepth 1 | sort; }
 
-# What `recorded_ladder` writes in place of the tenth argument, which is the file this run's own
+# What `recorded_ladder` writes in place of the twelfth argument, which is the file this run's own
 # mktemp named. That one word is the only word of the record this file cannot write down, since
 # it is another on every run; every other word is pinned by the helper, the manifest or the seam.
 RECORDED_TEMPORARY_FILE='<the temporary file this run named>'
 
 # recorded_ladder: every argument the stand-in curl was handed by the call that ran last, one per
-# line, with the tenth replaced by that placeholder. The whole record is held, and so is its
+# line, with the twelfth replaced by that placeholder. The whole record is held, and so is its
 # length, which is what catches a word appended anywhere, after the URL included: curl reads the
 # last word on --retry-max-time, so one appended word there takes the bound off every fetch this
 # repository makes. It is read inside `is` and never printed, so a credential that ever reached
@@ -647,19 +707,19 @@ recorded_ladder() {
   local argument number=0
   while IFS= read -r argument; do
     number=$((number + 1))
-    [ "$number" -ne 10 ] || argument=$RECORDED_TEMPORARY_FILE
+    [ "$number" -ne 12 ] || argument=$RECORDED_TEMPORARY_FILE
     printf '%s\n' "$argument"
   done < "$curl_arguments"
 }
 
-# pinned_ladder <max_time>: the nine words ci_tools_curl pins before the file it writes, with
+# pinned_ladder <max_time>: the eleven words ci_tools_curl pins before the file it writes, with
 # that row's own bound in place.
 pinned_ladder() {
-  printf -- '%s\n' -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$1" -o
+  printf -- '%s\n' -sSL --retry 7 --retry-all-errors --retry-max-time 120 --max-time "$1" -w '%{http_code}' -o
 }
 
-# whole_record <max_time> <url>: the eleven words ci_tools_curl hands curl for a row whose fetch
-# carries no argument of its own — those nine, then the temporary file the placeholder above
+# whole_record <max_time> <url>: the thirteen words ci_tools_curl hands curl for a row whose fetch
+# carries no argument of its own — those eleven, then the temporary file the placeholder above
 # stands in for, then the URL the seam built.
 whole_record() {
   pinned_ladder "$1"
@@ -709,6 +769,32 @@ check "that row's bound is another than the first row's" \
 check "and its record carries that bound and that row's own URL, so --max-time follows the row" \
   "$(is "$other_ladder" "$(whole_record "$other_bound" "$base/$PLUGIN_ASSET_PATH")")"
 check "and neither fetch left a temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: CI_TOOLS_RETRY_WINDOW shortens the window a ladder starts new attempts in"
+# A step whose job's limit leaves no room for the whole 120 s sets a shorter window; the fetch is
+# the one above, so its record is that ladder with the step's window in place of 120.
+origin curl-window
+dest="$work/dest/curl-window"
+export CI_TOOLS_RETRY_WINDOW=45
+run ci_tools_fetch tarred "$dest"
+unset CI_TOOLS_RETRY_WINDOW
+check "the fetch exits 0" "$(is "$status" 0)"
+check "and its record is the pinned ladder with --retry-max-time 45" \
+  "$(is "$(recorded_ladder)" "$(whole_record "$bound" "$base/$ASSET_PATH" | sed 's/^120$/45/')")"
+
+echo "case: a CI_TOOLS_RETRY_WINDOW out of range is refused by name and makes no request"
+for window in 29 121 4m 045; do
+  origin "curl-window-$window"
+  dest="$work/dest/curl-window-$window"
+  export CI_TOOLS_RETRY_WINDOW=$window
+  run ci_tools_fetch tarred "$dest"
+  unset CI_TOOLS_RETRY_WINDOW
+  check "$window: the fetch fails" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
+  check "$window: names the variable, its value and the range" \
+    "$(contains "$out" "^ci-tools: CI_TOOLS_RETRY_WINDOW is '$window', and the window a ladder may start a new attempt in is a whole number of seconds from 30 to 120, so no request was made$")"
+  check "$window: no source was asked" "$(is "$(asked_for "$log" "/")" false)"
+  check "$window: and nothing was installed" "$(is "$(nothing_at "$dest")" true)"
+done
 
 echo "case: ghcr-mirror — the primary refuses and the copy serves the bytes"
 origin primary-refuses
@@ -1507,5 +1593,105 @@ for row in $real_rows; do
   check "$row prints a 64-character lower-case hex digest" \
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
+
+# The cases of the curl rule written above ci_tools_curl: a permanent 4xx stops after one
+# request, saying so as curl's --fail does, a digest mismatch after one download, connection
+# resets and a 5xx curl does not repeat (501) are tried again, and real curl outlasts 500 for 60 s.
+request_count() { grep -cxF "$2" "$1" || true; }
+
+echo "case: a 404 makes one request and installs nothing"
+origin r1-404
+rm -- "$root/$ASSET_PATH"
+dest="$work/dest/r1-404"
+run ci_tools_fetch_primary tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request to the 404 path" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+check "and says the status as curl's --fail does" \
+  "$(contains "$out" '^curl: (22) The requested URL returned error: 404$')"
+
+echo "case: a 403 makes one request"
+origin r1-403
+printf 'status 403\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-403"
+run ci_tools_fetch_primary tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "makes exactly one request to the 403 path" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a file of another sha256 is refused after one download"
+origin r1-wrong-sha
+cp "$work/payloads/tarred.changed" "$root/$ASSET_PATH"
+dest="$work/dest/r1-wrong-sha"
+run ci_tools_fetch tarred "$dest"
+check "fails" "$(is "$status" 1)"
+check "downloads the primary only once" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
+check "does not read the second source" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+check "installs nothing" "$(nothing_at "$dest")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a reset is tried again"
+origin r1-reset
+printf 'plan reset serve\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-reset"
+run ci_tools_fetch_primary tarred "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "makes two requests (reset then served)" "$(is "$(request_count "$log" "/$ASSET_PATH")" 2)"
+check "installs the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+
+echo "case: a 501 is tried again within the window"
+origin r1-501
+mkdir -p "$work/sleep501"
+sleep_log="$work/sleep501/slept"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$sleep_log" > "$work/sleep501/sleep"
+chmod 0755 "$work/sleep501/sleep"
+: > "$sleep_log"
+printf 'plan 501 501 serve\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-501-ok"
+set +e
+out=$(env CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GITHUB_BASE="$base/github" \
+  CI_TOOLS_GHCR_BASE="$base/ghcr" CI_TOOLS_NPM_BASE="$base/npm" CI_TOOLS_URL_BASE="$base/url" \
+  CI_TOOLS_REDIRECT_HTTP=1 PATH="$work/sleep501:$work/bin:$PATH" RUNNER_TEMP="$runner_temp" \
+  bash -euo pipefail -c 'source "$1"; ci_tools_fetch_primary "$2" "$3"' bash "$helper" tarred "$dest" 2>&1)
+status=$?
+set -e
+check "recovers when 501 clears on the third attempt" "$(is "$status" 0)"
+check "made three requests" "$(is "$(request_count "$log" "/$ASSET_PATH")" 3)"
+check "slept the ladder waits 5 and 10 s" "$(is "$(tr '\n' ' ' < "$sleep_log")" '5 10 ')"
+check "installed the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+: > "$sleep_log"
+: > "$log"
+printf 'plan 501\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-501-exhaust"
+set +e
+out=$(env CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GITHUB_BASE="$base/github" \
+  CI_TOOLS_GHCR_BASE="$base/ghcr" CI_TOOLS_NPM_BASE="$base/npm" CI_TOOLS_URL_BASE="$base/url" \
+  CI_TOOLS_REDIRECT_HTTP=1 PATH="$work/sleep501:$work/bin:$PATH" RUNNER_TEMP="$runner_temp" \
+  bash -euo pipefail -c 'source "$1"; ci_tools_fetch_primary "$2" "$3"' bash "$helper" tarred "$dest" 2>&1)
+status=$?
+set -e
+check "a persistent 501 stops within the 120-s window and fails" "$(is "$status" 1)"
+check "makes six requests (waits 5, 10, 20, 40, 40 s)" "$(is "$(request_count "$log" "/$ASSET_PATH")|$(tr '\n' ' ' < "$sleep_log")" '6|5 10 20 40 40 ')"
+check "installs nothing" "$(nothing_at "$dest")"
+
+echo "case: a source that answers 500 for 60 s and then serves the file is installed"
+origin r1-500-60s
+printf '500-for 60\n' > "$root/$ASSET_PATH.mode"
+dest="$work/dest/r1-500-60s"
+set +e
+out=$(env CI_TOOLS_MANIFEST="$manifest" CI_TOOLS_GITHUB_BASE="$base/github" \
+  CI_TOOLS_GHCR_BASE="$base/ghcr" CI_TOOLS_NPM_BASE="$base/npm" CI_TOOLS_URL_BASE="$base/url" \
+  CI_TOOLS_REDIRECT_HTTP=1 RUNNER_TEMP="$runner_temp" \
+  bash -euo pipefail -c 'source "$1"; ci_tools_fetch_primary "$2" "$3"' bash "$helper" tarred "$dest" 2>&1)
+status=$?
+set -e
+check "real curl outlasts 500 for 60 s and installs the file" "$(is "$status" 0)"
+check "the destination holds the verified bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "made multiple requests before succeeding" \
+  "$([ "$(request_count "$log" "/$ASSET_PATH")" -ge 6 ] && echo true || echo false)"
+check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
 
 summary "ci-tools.sh"

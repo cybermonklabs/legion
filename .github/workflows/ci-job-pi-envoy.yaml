@@ -20,6 +20,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   pi-envoy:
     runs-on: ubuntu-24.04
@@ -48,22 +49,27 @@ jobs:
         ports: ["4222:4222"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 46 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 190 s + 1.5 × 14 s
       # extensions/dispatch-first-omp.test.ts, extensions/askgate/askgate-omp.test.ts,
       # extensions/card-delivery-omp.test.ts and extensions/tmux-place-omp.test.ts run the pinned
       # Oh My Pi against stand-ins (packages/pi-shared/test/omp-harness.ts) and refuse on GitHub
       # Actions without one. The pin is read from .omp-pin, the repository's one copy of it
       # (.github/actions/install-omp, which needs no mise and no token).
       - uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 11 s
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
       - name: Install tmux
-        timeout-minutes: 5
+        timeout-minutes: 10 # 420 s + 1.5 × 118 s
         uses: ./.github/actions/install-tmux
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for pi-envoy
         run: bun run build
         working-directory: packages/contracts

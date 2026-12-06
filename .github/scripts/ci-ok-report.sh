@@ -39,9 +39,9 @@
 # at the end of the run and holds a failing one until the group is the front (ci-ok-hold.sh, whose
 # header measures the groups a failing verdict concluded behind the front still built), so the
 # group counts as building until the verdict can take it out. That tip is read once, and only on
-# a run this job's result would decide; a read GitHub refuses three times leaves the group
-# treated as the front and the post made, as every other refusal here prefers the failing
-# verdict.
+# a run this job's result would decide; a read GitHub refuses at every attempt gh-read.sh makes
+# leaves the group treated as the front and the post made, as every other refusal here prefers
+# the failing verdict.
 #
 # The post carries the external_id ci-ok-post:<this run's id>, which is the marker
 # ci-ok-reconcile.sh looks for: that step rewrites a ci-ok check run whose external_id carries
@@ -147,13 +147,13 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
 fi
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
-# group's base, so no group stands in front of it, and when GitHub refuses that read three times,
-# which leaves the post as it was before this read existed. It sets tip for the line that says why
-# nothing went up.
+# group's base, so no group stands in front of it, and when GitHub refuses that read at every
+# attempt gh-read.sh makes, which leaves the post as it was before this read existed. It sets tip
+# for the line that says why nothing went up.
 tip=
 front_of_queue() {
   if ! tip=$(gh_read gh api "repos/$GITHUB_REPOSITORY/git/ref/${BASE_REF#refs/}" --jq .object.sha); then
-    echo "::warning::GitHub refused the tip of $BASE_REF three times, so this group may stand behind the front of the queue; the failing ci-ok goes up all the same, as every other refusal here prefers the failing verdict"
+    echo "::warning::GitHub refused the tip of $BASE_REF at every attempt gh-read.sh made, so this group may stand behind the front of the queue; the failing ci-ok goes up all the same, as every other refusal here prefers the failing verdict"
     return 0
   fi
   [ "$tip" = "$BASE_SHA" ]

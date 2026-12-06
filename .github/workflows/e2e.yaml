@@ -65,6 +65,7 @@ permissions:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # Which proofs this run makes, read from .github/e2e-scripts.json: the one the dispatch input
   # names, or every hosted proof for a label and for the nightly. A pull request run whose added
@@ -82,6 +83,7 @@ jobs:
       proofs: ${{ steps.read.outputs.proofs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 35 s
         with:
           persist-credentials: false
 
@@ -139,34 +141,50 @@ jobs:
       EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 62 s
         with:
           persist-credentials: false
 
       # Only a proof whose own header asks for a package pays for it: stage1-skeleton.sh needs
       # tmux, which the daemon refuses to start without, and dispatch-claimant-delivery.sh needs
-      # psql, which it resets its schema with. A proof with no package installs none.
+      # psql, which it resets its schema with. A proof with no package installs none. tmux comes
+      # from Ubuntu's pinned packages, with no apt index read; apt installs the others.
+      - name: Install tmux
+        if: contains(matrix.apt, 'tmux')
+        uses: ./.github/actions/install-tmux
+        timeout-minutes: 7 # 420 s
       - name: Install this proof's packages
-        if: matrix.apt != ''
+        if: matrix.apt != '' && matrix.apt != 'tmux'
+        timeout-minutes: 2 # 1.5 × 54 s
         env:
           PACKAGES: ${{ matrix.apt }}
         run: |
-          sudo apt-get update
+          packages=()
           # Each word is one package name of .github/e2e-scripts.json.
-          # shellcheck disable=SC2086
-          sudo apt-get install -y --no-install-recommends $PACKAGES
+          for package in $PACKAGES; do
+            [ "$package" = tmux ] || packages+=("$package")
+          done
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
       # dispatch-claimant-delivery.sh runs its driver and the fake Envoy listener with bun, and
       # both import this repository's packages.
       - if: matrix.bun
         uses: ./.github/actions/setup-bun
-      - if: matrix.bun
-        run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 6 s
+      - name: Run bun install --frozen-lockfile
+        if: matrix.bun
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
 
       # Each proof that starts the Go daemon: it refuses to boot without jj, and names it
       # (`missing required daemon tools: jj`), as run 40957651922 showed. This installs the jj the
       # worker image ships, which is the one the daemon is written for.
       - if: matrix.jj
         uses: ./.github/actions/install-jj
+        timeout-minutes: 19 # 1127 s + 1.5 × 6 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 91 # 7 ladders × (91 + 10 + 60 s) = 1127 s, so with its run it fits the job's 20 min less 1
 
       # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
       # its driver's own, so it needs the Oh My Pi .omp-pin names and no model route. This installs
@@ -174,8 +192,10 @@ jobs:
       # run step names to the script as LEGION_OMP_PATH.
       - if: matrix.omp
         uses: ./.github/actions/install-omp
+        timeout-minutes: 4 # 190 s + 1.5 × 8 s
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        timeout-minutes: 4 # 1.5 × 138 s
         with:
           # The module the proof builds: packages/daemon's driver, or packages/envoy's dispatch
           # and natsd.
@@ -189,10 +209,11 @@ jobs:
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
-        timeout-minutes: 2
+        timeout-minutes: 2 # 1.5 × 1 s
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          STEP_TIMEOUT_MINUTES: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       - name: Run the proof

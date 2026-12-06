@@ -42,6 +42,7 @@ permissions:
   actions: read
   checks: write
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -51,11 +52,14 @@ jobs:
     # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
     # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. One step carries a budget of its own, the build, at 71 s x 1.15 = 82 s
-    # -> 2 min, the floor; the job's is that budget plus the measured maximum of every step
+    # 6 s the post steps. One step carried a budget of its own, the build, at 71 s x 1.15 = 82 s
+    # -> 2 min, the floor; the job's was that budget plus the measured maximum of every step
     # without one, 49 s: 2 min + 49 s -> 3 min. A run whose row already names a served digest
     # skips the buildx, login and build steps and their post steps, and is left with 28 s of
-    # work at those maxima.
+    # work at those maxima. Every step but the row, the login and the ci-ok report now carries a
+    # limit of its own, 2 minutes each, the six beside the build's from
+    # .github/ci-notes/step-limits.md#the-reading: 7 x 2 min + 9 s = 14 min 9 s, above the 3
+    # minutes below, which did not rise for them.
     timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
@@ -84,6 +88,7 @@ jobs:
       group: browser-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
+      JOB_TIMEOUT_MINUTES: 3 # this job's timeout-minutes, for gh-read.sh's deadline
       # The commit that is built: the PR head on a pull request (ci.yaml's call; github.sha would
       # be the ephemeral merge commit there), the triggering commit on every other event.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -100,6 +105,7 @@ jobs:
       registry: ${{ steps.row.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 42 s
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
@@ -108,6 +114,7 @@ jobs:
       # crane reads the published image's label for the publish decision below and writes the
       # pushed image's tag.
       - uses: ./.github/actions/install-crane
+        timeout-minutes: 2 # 190 s (one fetch) + 1.5 × 2 s
 
       # Where this image lives and what the package already holds for it, read from
       # .github/ci-images.yaml at run time rather than written here: that file is where this
@@ -201,11 +208,14 @@ jobs:
       # publish=true, so a read that did not happen builds and pushes rather than deciding.
       - name: Decide whether to publish
         id: decide
+        timeout-minutes: 2 # 60 s + 1.5 × 27 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
           SOURCE: ${{ steps.row.outputs.source }}
         run: |
+          source .github/scripts/gh-read.sh
           publish=true
           why="no row of .github/ci-images.yaml is built from this Dockerfile yet, so the package holds no image this build can leave alone"
           if [ -n "$ROW_DIGEST" ]; then
@@ -214,7 +224,9 @@ jobs:
             # --platform is named for the reason rule 10 of .github/scripts/check-ci-images.sh
             # names it on this same read: a config belongs to one platform, this build pushes
             # linux/amd64 alone, and the three readers of this label must read the same image.
-            carried=$(crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
+            # Each attempt is cut at 20 s and none starts past 60 s, so this read fits the step's limit
+            # in the job's 3 minutes and still makes at least 3 attempts of a quick refusal.
+            carried=$(registry_read --bound 20 --window 60 crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' || true)
             if [ "$carried" = "$SOURCE" ]; then
               publish=false
               why="$REGISTRY@$ROW_DIGEST, the digest this row names, was built from this recipe ($SOURCE), so there is nothing to push"
@@ -232,6 +244,7 @@ jobs:
       # post step that stops the builder.
       - if: steps.decide.outputs.publish == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 2 # 1.5 × 16 s
         with:
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
@@ -350,12 +363,15 @@ jobs:
       # the image the row names already carries its tag.
       - name: Tag and record the image this run leaves
         id: record
+        timeout-minutes: 2 # 80 s + 1.5 × 22 s
         env:
+          STEP_TIMEOUT_MINUTES: 2
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
           PUBLISH: ${{ steps.decide.outputs.publish }}
         run: |
+          source .github/scripts/gh-read.sh
           digest=$BUILT_DIGEST
           if [ "$PUBLISH" != "true" ]; then
             digest=$ROW_DIGEST
@@ -373,16 +389,22 @@ jobs:
 
           print(row_tag(BUILT, ".github/docker/browser.Dockerfile", os.environ["DIGEST"]))
           ')
+          # Where this run pushed and tagged the image, the reads below follow that write, and
+          # read again on a manifest the registry does not show yet (gh-read.sh's registry_read).
+          # Each attempt is cut at 20 s and none starts past 40 s, so the two reads fit the step's
+          # limit in the job's 3 minutes and each still makes at least 3 attempts of a quick refusal.
+          after=()
           if [ "$PUBLISH" = "true" ]; then
             crane tag "$ref" "$tag"
             echo "tagged $ref as $REGISTRY:$tag"
+            after=(--after-write)
           fi
-          manifest=$(crane manifest "$ref")
+          manifest=$(registry_read --bound 20 --window 40 "${after[@]}" crane manifest "$ref")
           # An index names one manifest per platform and holds no layers of its own, so where the
           # push left one, the amd64 child is the manifest whose layers this image is.
           child=$(jq -r 'first(.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest) // ""' <<<"$manifest")
           if [ -n "$child" ]; then
-            manifest=$(crane manifest "$REGISTRY@$child")
+            manifest=$(registry_read --bound 20 --window 40 "${after[@]}" crane manifest "$REGISTRY@$child")
           fi
           layers=$(jq '.layers | length' <<<"$manifest")
           size=$(jq '[.layers[].size] | add' <<<"$manifest")
@@ -418,6 +440,7 @@ jobs:
       # pushed by now, so nothing reads the build's tree.
       - if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 41 s
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github

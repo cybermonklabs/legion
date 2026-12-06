@@ -1937,7 +1937,7 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
             'exit 0',
             'fi',
-            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+            'source .github/scripts/gh-read.sh && gh_read git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
             'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
             'if [ -z "$stamp" ]; then',
             'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
@@ -1947,12 +1947,13 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         ),
         "writes an empty stamp for a head from before the cutover to entry files, whose version.go "
         "still declares `const DaemonAPIVersion = <n>` and whose Dockerfile takes no stamp; for any "
-        "other head it fetches the built commit's history and main's, with no blob, reads from "
-        "them the stamp of the built commit's contract entries, refuses an empty one, and writes "
-        "it to $GITHUB_OUTPUT for the build's LEGION_CONTRACT_ORDER argument. Beside "
-        "packages/daemon/internal/api/version.go, which the build's context holds, "
-        "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
-        "COMPUTED_BUILD_INPUTS holds the trigger to",
+        "other head it fetches the built commit's history and main's, with no blob, through "
+        ".github/scripts/gh-read.sh's gh_read, which only fetches again after a fault of the network "
+        "and computes nothing into the image, reads from them the stamp of the built commit's "
+        "contract entries, refuses an empty one, and writes it to $GITHUB_OUTPUT for the build's "
+        "LEGION_CONTRACT_ORDER argument. Beside packages/daemon/internal/api/version.go, which the "
+        "build's context holds, scripts/daemon-contract-order.sh is the one file of the tree it reads "
+        "into the stamp, which COMPUTED_BUILD_INPUTS holds the trigger to",
     ),
 ]
 

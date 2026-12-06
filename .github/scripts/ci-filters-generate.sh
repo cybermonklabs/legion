@@ -62,9 +62,11 @@ head_root=$PWD
 
 # The generation took 46 s of the ci-filters job's check in run 44974321862 and 52 s of the changes
 # job in run 45017125244: a run past 300 s is one that has stopped making progress. A child that
-# ignores the TERM is killed 15 s later. The changes job's step timeout of 9 minutes holds this
-# tree's run, the base's fetch and install, and the base's run together; the comment above the
-# changes job's timeout-minutes in ci.yaml adds up the job's steps.
+# ignores the TERM is killed 15 s later. This tree's run and the base's install and run share the
+# 300 s, the last of them killed at most 15 s past it, and the base's fetch, bounded below, adds at
+# most 180 s, so the script ends within 495 s: the changes job's step runs it alone and takes that
+# bound, 9 minutes (`.github/scripts/step-limits.py#BOUNDS`); the comment above the changes job's
+# timeout-minutes in ci.yaml adds up the job's steps.
 LIMIT=${CI_FILTERS_LIMIT:-300}
 
 # every_filter <first line>: a filters file whose every filter is `'**'`, under that first line,
@@ -115,9 +117,12 @@ base=${CI_FILTERS_BASE:-}
 [ -n "$base" ] || exit 0
 # CI's checkout is one commit deep, so the base is fetched when it is not there. The fetch goes
 # through fetch-depth-if-shallow.sh: one commit deep in that shallow checkout, and with no depth in
-# a whole clone, such as a developer's, which a depth would make shallow.
+# a whole clone, such as a developer's, which a depth would make shallow. Its gh_read fetches again
+# on a fault of the network until its 2-minute window is spent, the sixth attempt starting 115 s
+# after the first, so the bound is those 115 s and an attempt of 60 s, the fetch's whole bound
+# before the ladder, and the kill comes 5 s later.
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  timeout -k 5 60 .github/scripts/fetch-depth-if-shallow.sh --depth=1 -q --no-tags origin "$base" 2>&1 | tail -3
+  timeout -k 5 175 .github/scripts/fetch-depth-if-shallow.sh --depth=1 -q --no-tags origin "$base" 2>&1 | tail -3
 fi
 # --no-renames: a renamed file is its old path deleted and its new one added, so a tsconfig moved
 # away is counted as touched by its old name too.
@@ -157,9 +162,17 @@ else
     exit 0
   fi
   # The base tree's listing needs its own node_modules, which a frozen install fills from the cache
-  # this tree's install just warmed.
+  # this tree's install just warmed. This tree's install-frozen-bun.sh runs it there, in two
+  # attempts at most, each bounded at 90 s, or less where two attempts (2 x (bound + 5 s of kill
+  # grace) + 10 s) would leave the base tree's run less than 15 s of what is left of LIMIT.
   if [ -f "$scratch/base/package.json" ] && command -v bun >/dev/null; then
-    (cd "$scratch/base" && timeout -k 5 120 bun install --frozen-lockfile >/dev/null 2>&1)
+    bound=$((($(left) - 35) / 2))
+    if [ "$bound" -lt 1 ]; then
+      force_every_filter "no time is left of the ${LIMIT} s for the base tree's install, so which filters this change alters is unknown"
+      exit 0
+    fi
+    [ "$bound" -le 90 ] || bound=90
+    (cd "$scratch/base" && "$head_root/.github/scripts/install-frozen-bun.sh" "$bound" >/dev/null 2>&1)
   fi
   if [ "$(left)" -le 15 ]; then
     force_every_filter "no time is left of the ${LIMIT} s for the base tree's filters, so which filters this change alters is unknown"

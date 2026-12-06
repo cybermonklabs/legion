@@ -1,0 +1,12 @@
+{
+ "id": 47255381305,
+ "node_id": "WFR_kwLORFy7ds8AAAALAKPlOQ",
+ "path": ".github/workflows/ci.yaml",
+ "event": "merge_group",
+ "status": "completed",
+ "conclusion": "cancelled",
+ "created_at": "2026-12-04T02:56:13Z",
+ "run_attempt": 1,
+ "head_sha": "12794450944cd910ac944df1e63db5abd90e779f",
+ "head_branch": "gh-readonly-queue/main/pr-6307-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1"
+}

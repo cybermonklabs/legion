@@ -20,6 +20,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   envoy-client:
     runs-on: ubuntu-24.04-arm
@@ -28,10 +29,14 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2 # 1.5 × 78 s
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
+        timeout-minutes: 4 # 190 s + 1.5 × 24 s
+      - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
+        run: .github/scripts/install-frozen-bun.sh 90
       - name: Build contracts for Envoy client
         run: bun run build
         working-directory: packages/contracts
@@ -48,6 +53,7 @@ jobs:
         # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
         # packages/envoy-client/test/nats-server.ts.
         uses: ./.github/actions/pull-test-images
+        timeout-minutes: 6 # 120 s + 1.5 × 121 s
         with:
           images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # TMPDIR is a directory of this step's own, read by the step below: a test file that leaves

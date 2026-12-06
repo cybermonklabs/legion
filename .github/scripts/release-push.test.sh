@@ -17,7 +17,9 @@
 # leaves a lost version's commit to a later unfinished run or starts a run for
 # it, bounded, against a stub gh;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
+# key; for `release-push.sh git-fetch`, which fetches through gh-read.sh's
+# gh_read, against gh-read.sh's stand-in GitHub serving a repository's smart
+# HTTP;
 # for `release-push.sh check-built`, which refuses a build no release may
 # publish, without a checkout or a credential; for
 # `release-push.sh extract-built`, which replaces a checkout's two built
@@ -138,7 +140,8 @@ unset OMP_SESSION_ID PI_SESSION_FILE
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 release_push="$script_dir/release-push.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+stand_in_pid=''
+trap '[ -z "$stand_in_pid" ] || kill "$stand_in_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -1502,6 +1505,7 @@ while [[ $1 != --output ]]; do shift; done
 [[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
 touch "$GH_TEST_DIR/downloaded-scanner"
 cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
+printf '200'
 CURL
 chmod +x "$work/bin/curl"
 cached_scan() {
@@ -2868,7 +2872,8 @@ SH
 chmod +x "$work/buildx-bin/docker"
 latest_read() {
   set +e
-  out=$(PATH="$work/buildx-bin:$PATH" IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
+  out=$(PATH="$work/buildx-bin:$PATH" GITHUB_WORKSPACE="$(cd "$script_dir/../.." && pwd)" \
+    GH_RETRY_SECONDS=0 IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
     bash -e -o pipefail -c "$image_digest_fn"'
 if image_digest latest; then echo "found $IMAGE_DIGEST"; else echo "no latest image"; fi' 2>&1)
   rc=$?
@@ -2885,4 +2890,189 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+echo
+echo "Case: git-fetch fetches through gh-read.sh's gh_read: again after a 500, once on a 404"
+# release-envoy-listener.yaml's release_publish fetches main and the tags with it. The fetch is
+# the real git against gh-read.sh's stand-in GitHub (.github/scripts/gh-read-stand-in.py), which
+# serves a bare repository's smart HTTP with `git http-backend` and answers each request of its
+# ref advertisement as the case plans. The clone holds main's first commit; the repository holds a
+# second and a tag on it.
+gf="$work/git-fetch"
+mkdir -p "$gf/state" "$gf/root/o"
+git init -q -b main "$gf/src"
+git -C "$gf/src" config user.name "release test"
+git -C "$gf/src" config user.email "release-test@example.com"
+git -C "$gf/src" commit -q --allow-empty -m one
+git clone -q "$gf/src" "$gf/clone"
+git -C "$gf/src" commit -q --allow-empty -m two
+git -C "$gf/src" tag legion-envoy-v1.0.0
+git clone -q --bare "$gf/src" "$gf/root/o/r.git"
+git -C "$gf/clone" remote set-url origin http://github.localhost/o/r.git
+python3 "$script_dir/gh-read-stand-in.py" "$gf/state" "$gf/port" &
+stand_in_pid=$!
+for _ in $(seq 50); do
+  [ -s "$gf/port" ] && break
+  sleep 0.1
+done
+# git_fetch_run <answer>...: release-push.sh git-fetch of main and the tags in the clone, through
+# the stand-in, with the repository's ref advertisement answered so in turn; leaves rc, out
+# (combined) and requests, how many advertisements were asked for.
+git_fetch_run() {
+  rm -f "$gf/state/answers" "$gf/state/routes"
+  : > "$gf/state/log"
+  echo "$gf/root" > "$gf/state/git-root"
+  echo "/o/r.git/info/refs $*" > "$gf/state/answers"
+  set +e
+  out=$(cd "$gf/clone" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES GH_RETRY_SECONDS=0 \
+    GIT_TERMINAL_PROMPT=0 http_proxy="http://127.0.0.1:$(<"$gf/port")" HTTP_PROXY= no_proxy= NO_PROXY= \
+    "$release_push" git-fetch -q origin main --tags 2>&1)
+  rc=$?
+  set -e
+  requests=$(grep -c ' /o/r.git/info/refs$' "$gf/state/log" || true)
+}
+git_fetch_run 404
+check "a 404: fails after one request, naming git's words" \
+  "$(is "$rc|$requests|$(contains "$out" "^fatal: repository 'http://github.localhost/o/r.git/' not found$")" "1|1|true")"
+git_fetch_run 500 serve
+check "a 500 and then the repository: fetches main and the tag on the second request" \
+  "$(is "$rc|$requests|$(git -C "$gf/clone" rev-parse refs/remotes/origin/main)|$(git -C "$gf/clone" rev-parse legion-envoy-v1.0.0)" \
+    "0|2|$(git -C "$gf/src" rev-parse main)|$(git -C "$gf/src" rev-parse main)")"
+kill "$stand_in_pid" 2>/dev/null || true
+stand_in_pid=''
+
+echo
+echo "case: registry-read reads again after a 502 and makes one read on manifest unknown"
+rr_dir="$work/registry-read"
+mkdir -p "$rr_dir/bin" "$rr_dir/state"
+rr_fixtures="$script_dir/testdata/setup-fetch"
+# The stand-in docker: `buildx imagetools create` writes the tag and logs to `creates`, and every
+# other call logs to `calls` and is answered by the next line of `plan` (the last line answering
+# every later call): `ok <stdout>`, or `err <stderr fixture>`, exit 1. The stand-in sleep records
+# each wait in `slept` and returns at once.
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$rr_dir/state"
+  cat <<'SH'
+if [ "${1:-} ${2:-} ${3:-}" = "buildx imagetools create" ]; then
+  printf '%s\n' "$*" >> "$state/creates"
+  exit 0
+fi
+printf '%s\n' "$*" >> "$state/calls"
+line=$(head -n 1 "$state/plan")
+if [ "$(wc -l < "$state/plan")" -gt 1 ]; then
+  tail -n +2 "$state/plan" > "$state/plan.next"
+  mv "$state/plan.next" "$state/plan"
+fi
+case $line in
+  ok\ *) printf '%s\n' "${line#ok }" ;;
+  err\ *) cat "${line#err }" >&2; exit 1 ;;
+esac
+SH
+} > "$rr_dir/bin/docker"
+cat > "$rr_dir/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf %q "$rr_dir/state/slept")
+SH
+chmod +x "$rr_dir/bin/docker" "$rr_dir/bin/sleep"
+: > "$rr_dir/state/calls"
+printf 'err %s\nok sha256:%s\n' "$rr_fixtures/buildx-502-default.stderr" "$(printf 'c%.0s' $(seq 64))" > "$rr_dir/state/plan"
+set +e
+out=$(PATH="$rr_dir/bin:$PATH" GH_RETRY_SECONDS=0 \
+  "$release_push" registry-read docker buildx imagetools inspect --format '{{.Manifest.Digest}}' ghcr.io/example/repo/envoy:latest 2>&1)
+rc=$?
+set -e
+check "registry-read reads again after a 502 and prints the digest" \
+  "$(is "$rc|$(wc -l < "$rr_dir/state/calls" | tr -d ' ')|$(tail -n 1 <<<"$out")" "0|2|sha256:$(printf 'c%.0s' $(seq 64))")"
+: > "$rr_dir/state/calls"
+printf 'err %s\n' "$rr_fixtures/buildx-manifest-unknown.stderr" > "$rr_dir/state/plan"
+set +e
+out=$(PATH="$rr_dir/bin:$PATH" GH_RETRY_SECONDS=0 \
+  "$release_push" registry-read docker buildx imagetools inspect --raw ghcr.io/example/repo/envoy@sha256:0000 2>&1)
+rc=$?
+set -e
+check "registry-read stops after one read on manifest unknown" \
+  "$(is "$rc|$(wc -l < "$rr_dir/state/calls" | tr -d ' ')" "1|1")"
+
+echo
+echo "case: worker_image_release's tag step reads its new tag again on manifest unknown, and once on a denial"
+# release.yaml's "Tag the worker image with the legion version" writes the tag with `imagetools
+# create` and reads it back through registry-read --after-write. Its own run: text runs against the
+# stand-in docker above, with GH_RETRY_SECONDS=10 so each wait of the read's ladder reaches the
+# stand-in sleep, and no limit for gh-read.sh to read.
+tag_step=$(workflow_step_run worker_image_release "Tag the worker image with the legion version")
+tag_digest="sha256:$(printf 'd%.0s' $(seq 64))"
+# run_tag_step <plan line>...: the step against those answers; sets rc and out.
+run_tag_step() {
+  : > "$rr_dir/state/calls"
+  : > "$rr_dir/state/creates"
+  : > "$rr_dir/state/slept"
+  printf '%s\n' "$@" > "$rr_dir/state/plan"
+  set +e
+  out=$(env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES PATH="$rr_dir/bin:$PATH" GH_RETRY_SECONDS=10 \
+    GITHUB_WORKSPACE="$script_dir/../.." IMAGE=ghcr.io/example/repo/worker DIGEST="$tag_digest" VERSION=1.2.3 \
+    bash -e -o pipefail -c "$tag_step" 2>&1)
+  rc=$?
+  set -e
+}
+tag_reads() { echo "$(wc -l < "$rr_dir/state/creates" | tr -d ' ')|$(wc -l < "$rr_dir/state/calls" | tr -d ' ')|$(tr '\n' ' ' < "$rr_dir/state/slept")"; }
+run_tag_step "err $rr_fixtures/buildx-manifest-unknown.stderr" "ok $tag_digest"
+check "manifest unknown once: writes the tag once and passes with 2 reads, 5 s apart" \
+  "$(is "$rc|$(tag_reads)|$(contains "$out" "^ghcr.io/example/repo/worker:1.2.3 names $tag_digest$")" "0|1|2|5 |true")"
+run_tag_step "err $rr_fixtures/buildx-manifest-unknown.stderr"
+check "manifest unknown to the end: fails after 6 reads, when the ladder's 115 s of waits are spent" \
+  "$(is "$rc|$(tag_reads)" "1|1|6|5 10 20 40 40 ")"
+run_tag_step "err $rr_fixtures/buildx-no-package.stderr" "ok $tag_digest"
+check "a denial after the write: fails after 1 read with no wait" "$(is "$rc|$(tag_reads)" "1|1|1|")"
+
+echo
+echo "case: the leak engine fetch makes one request on a 404"
+le_dir="$work/leak-engine-http"
+mkdir -p "$le_dir/checkout/.github/scripts" "$le_dir/runner-404" "$le_dir/runner-500" "$le_dir/404" "$le_dir/500"
+leak_rules_into "$le_dir/checkout"
+cp "$script_dir/gh-read.sh" "$le_dir/checkout/.github/scripts/gh-read.sh"
+# le_serve <dir> <route>: the setup fetches' stand-in server (setup-fetch-stand-in.py) answering
+# the scanner archive's address with <route>, a route of its routes.json, and logging each request
+# to <dir>/log; sets le_pid and le_url.
+le_serve() {
+  printf '{"/gitleaks.tar.gz": %s}\n' "$2" > "$1/routes.json"
+  python3 "$script_dir/setup-fetch-stand-in.py" "$1" "$1/port" &
+  le_pid=$!
+  for _ in $(seq 50); do [ -s "$1/port" ] && break; sleep 0.05; done
+  le_url="http://127.0.0.1:$(<"$1/port")/gitleaks.tar.gz"
+}
+le_write_script() {
+  local url=$1 dest=$2
+  while IFS= read -r line; do
+    case $line in
+      leak_engine_url=*) printf 'leak_engine_url=%s\n' "$url" ;;
+      leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$release_push" > "$dest"
+  chmod +x "$dest"
+}
+le_serve "$le_dir/404" '{"mode": "status", "code": 404}'
+le_script="$le_dir/checkout/.github/scripts/release-push.sh"
+le_write_script "$le_url" "$le_script"
+GITHUB_ACTIONS=true RUNNER_TEMP="$le_dir/runner-404" RELEASE_PUSH_LEAK_ENGINE='' release_push="$le_script" \
+  section_run '## Changelog' "$entries"
+kill "$le_pid" 2>/dev/null || true
+wait "$le_pid" 2>/dev/null || true
+check "404 fails after exactly one request and edits nothing" \
+  "$(is "$rc|$(wc -l < "$le_dir/404/log" | tr -d ' ')|$edited" "1|1|")"
+check "and says the status as curl's --fail does" \
+  "$(contains "$out" '^curl: (22) The requested URL returned error: 404$')"
+
+echo
+echo "case: the leak engine fetch outlasts 500 for 60 s"
+le_serve "$le_dir/500" "{\"mode\": \"500-for\", \"seconds\": 60, \"path\": \"$work/scanner.tar.gz\"}"
+le_write_script "$le_url" "$le_script"
+GITHUB_ACTIONS=true RUNNER_TEMP="$le_dir/runner-500" RELEASE_PUSH_LEAK_ENGINE='' release_push="$le_script" \
+  section_run '## Changelog' "$entries"
+kill "$le_pid" 2>/dev/null || true
+wait "$le_pid" 2>/dev/null || true
+check "real curl outlasts 500 for 60 s and verifies the scanner archive" \
+  "$(is "$rc|$(one_edit)" "0|true")"
+check "sent multiple requests across the 60-s outage" \
+  "$([ "$(wc -l < "$le_dir/500/log" | tr -d ' ')" -ge 6 ] && echo true || echo false)"
+
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, git-fetch, registry-read, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release's tag and name steps, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

@@ -95,6 +95,7 @@ permissions:
   actions: read
   checks: write
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   build:
     # An attest-only call (attest_digest) attests what the caller's earlier call built, so it skips
@@ -146,6 +147,7 @@ jobs:
       digest: ${{ steps.record.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 6 # 1.5 × 228 s
         with:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
@@ -200,8 +202,9 @@ jobs:
       # Dockerfile's go stage links into `legion` (scripts/daemon-contract-order.sh). The Docker
       # build cannot read it, because .dockerignore leaves out .git, so it is read here. The
       # checkout above is one commit deep, and the order needs the built commit's history back to
-      # main's first-parent line and main's own, so this fetches both, with no blob: the script
-      # reads commits and trees alone. On main the built commit is main's, so the stamp is the
+      # main's first-parent line and main's own, so this fetches both, with no blob (the script
+      # reads commits and trees alone), through gh-read.sh's gh_read, which fetches again after a
+      # fault of the network. On main the built commit is main's, so the stamp is the
       # order every later build of main extends; a pull request's head is stamped as the branch
       # holds it, and no production project runs such an image.
       # On a pull request this workflow is the merge ref's while the checkout is the head's, so a
@@ -214,12 +217,15 @@ jobs:
       # plumbing, and reads the script as an input computed into the build.
       - name: Read the contract entries' merge order
         id: contract_order
+        timeout-minutes: 2 # 1.5 × 32 s
+        env:
+          STEP_TIMEOUT_MINUTES: 2
         run: |
           if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
             echo "stamp=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+          source .github/scripts/gh-read.sh && gh_read git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
           if [ -z "$stamp" ]; then
             echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
@@ -228,6 +234,7 @@ jobs:
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 3 # 1.5 × 120 s
         with:
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
@@ -336,6 +343,7 @@ jobs:
       # pushed by now, so nothing reads the build's tree.
       - if: always() && github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 4 # 1.5 × 149 s
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github

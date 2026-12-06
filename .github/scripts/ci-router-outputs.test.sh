@@ -829,16 +829,22 @@ echo "case: a generation step that starts before the base step is handed no merg
 # the generation starts while steps.base.outputs.sha is still unwritten, and is handed no base,
 # though the base step runs later. A reader that evaluated the env after every step had run would
 # hand it the merge base here as in ci.yaml's own order; this case fails that reader.
-base_step=$(cat <<'YAML'
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
-      - name: Find the commit this run's change is measured against
-        id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
-        timeout-minutes: 3
-        run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-YAML
+# The base step is read from ci.yaml, from its `# why:` line to its last line, the one before the
+# next line at the step's own indent, so a change of its limit or its env moves nothing here.
+base_step=$(python3 - "$ci" <<'PY'
+import sys
+
+path = sys.argv[1]
+lines = open(path).read().split("\n")
+why = "      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against"
+if lines.count(why) != 1:
+    sys.exit(f"{path} holds the base step's why line {lines.count(why)} times, not once")
+start = lines.index(why)
+end = start + 2
+while end < len(lines) and lines[end].startswith("        "):
+    end += 1
+print("\n".join(lines[start:end]))
+PY
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
 broken=$(copy_with "$work/base-after-generation" ci.yaml "$base_step"$'\n' "" \
@@ -1190,7 +1196,7 @@ generated_tree() {
 }
 generated_tree "$work/forced-all-tree"
 # No repository at all, so the base commit can be neither read nor fetched.
-GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY= \
+GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY='' \
   CI_FILTERS_BASE=0123456789abcdef0123456789abcdef01234567 \
   "$work/forced-all-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-all.yaml" >/dev/null 2>&1 || true
 check "the script wrote an every-filter FORCED file for a base it cannot read" \
@@ -1218,7 +1224,7 @@ import sys, yaml
 filters = yaml.safe_load(open(sys.argv[1]))
 filters["envoy_go_race"] = list(filters["envoy_go_race"]) + ["packages/no-such-package/**"]
 yaml.safe_dump(filters, open(sys.argv[2], "w"))' "$filters" "$work/forced-names-base/ci-filters.yaml"
-GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY= CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
+GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY='' CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
   "$work/forced-names-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-names.yaml" >/dev/null 2>&1 || true
 check "the script wrote a FORCED file naming envoy_go_race, whose base differs" \
   "$(is "$(head -1 "$work/forced-names.yaml")" "# FORCED: envoy_go_race differ from the base tree's filters, so each matches every path.")"

@@ -18,12 +18,20 @@
 # the fetch writes to. Anything but `true` or `false` from it, or a git that fails to answer,
 # stops the script before any fetch, with git's status or 2.
 #
+# The fetch goes through gh-read.sh's gh_read, beside this script: a fault of the network is
+# fetched again until gh_read's 2-minute window is spent, within the step's limit and any bound
+# a caller puts around this script (ci-filters-generate.sh's covers that window), and a
+# permanent answer (a commit or a repository the remote does not serve) ends the script at once.
+# A fetch that still fails exits 1, gh_read's status, or 75 for its own refusal by name.
+#
 # Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
 # .github/scripts/edited-migrations-base.sh, .github/scripts/ci-filters-generate.sh and
 # .github/scripts/postgres-service-settings.sh fetch through it. Its tests are in
 # fetch-depth-if-shallow.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
+# shellcheck source=.github/scripts/gh-read.sh
+source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 
 case "${1:-}" in
   --depth=?*) ;;
@@ -37,8 +45,8 @@ shift
 
 shallow=$(git rev-parse --is-shallow-repository)
 case "$shallow" in
-  true) exec git fetch "$option" "$@" ;;
-  false) exec git fetch "$@" ;;
+  true) gh_read git fetch "$option" "$@" ;;
+  false) gh_read git fetch "$@" ;;
   *)
     echo "::error file=.github/scripts/fetch-depth-if-shallow.sh::git rev-parse --is-shallow-repository printed '$shallow', not true or false, so whether a depth would make this repository shallow is unknown" >&2
     exit 2

@@ -1,0 +1,12 @@
+{
+ "id": 47327819035,
+ "node_id": "WFR_kwLORFy7ds8AAAALBPU1Gw",
+ "path": ".github/workflows/dispatch-unit-repeat.yaml",
+ "event": "pull_request",
+ "status": "completed",
+ "conclusion": "failure",
+ "created_at": "2026-12-04T11:43:52Z",
+ "run_attempt": 1,
+ "head_sha": "1bd630798f334e6485bb7220d896cf6a07f6f4df",
+ "head_branch": "legion/INFRA-5797"
+}
