@@ -568,11 +568,12 @@ func writtenLinks(before, after *pmdoc.Node) []liveRepairLink {
 // changedTextblockIDs is the block id of each textblock of after, the tree a write over before
 // leaves, that before holds otherwise or not at all under that id (pmdoc.Node.EqualWithBlockIDs),
 // and of each textblock of before that after does not hold: the blocks whose live repair links
-// the write drops (dropLiveRepairLinks).
+// the write drops (dropLiveRepairLinks). Only storable ids (storableAskBlockID) can name saved
+// repair links; live ids holding U+0000 cannot occur in PostgreSQL's text or jsonb.
 func changedTextblockIDs(before, after *pmdoc.Node) []string {
 	held := map[string]*pmdoc.Node{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
-		if id := blockID(node); id != "" && isTextblockNode(node) {
+		if id := blockID(node); isTextblockNode(node) && storableAskBlockID(id) {
 			held[id] = node
 		}
 		return true
@@ -580,7 +581,7 @@ func changedTextblockIDs(before, after *pmdoc.Node) []string {
 	var changed []string
 	seen := map[string]bool{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		if id := blockID(node); id != "" && isTextblockNode(node) {
+		if id := blockID(node); isTextblockNode(node) && storableAskBlockID(id) {
 			seen[id] = true
 			if previous, ok := held[id]; !ok || !previous.EqualWithBlockIDs(node) {
 				changed = append(changed, id)

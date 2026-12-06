@@ -35,6 +35,9 @@ body: |-
   2732 in its links alone, whose last address the engine leaves plain where a `*` splits it while
   the room's rendering links it whole.
 
+  A comment or ask anchored by quote to a live block whose id contains U+0000 is still accepted
+  without a pinned block id.
+
   A paste into the browser editor puts in the engine's reading of the pasted text, with no round
   trip through HTML, so a quote around a list, a table's unaligned column, `Hello<br>world` and a
   Dispatch link keep what the writer pasted; a pasted soft line break stays a hard break. A
