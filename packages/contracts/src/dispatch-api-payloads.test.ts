@@ -126,9 +126,6 @@ const CONSTANT_LIST_TYPES = [
  * compile time, over the union `scripts/gen-api.ts` renders from the same list it filters the
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
- *
- * The count holds `AccessGroupEventPayload` (`access_group.changed`) and
- * `MessageWithdrawnEventPayload` (`message.withdrawn`).
  */
 const SCHEMA_DERIVATIONS = 74;
 

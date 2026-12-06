@@ -728,7 +728,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// project_key is the issue's at the cut (searchAsOfKeptIssues).
 	// The graph lookup tests its author rule in the lookup's condition (VisibleKindKeyed), so
 	// even a small graph is read through its primary key once per window, not scanned for each
-	// window. The visibility test still runs before the walk's candidate limit.
+	// window.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,

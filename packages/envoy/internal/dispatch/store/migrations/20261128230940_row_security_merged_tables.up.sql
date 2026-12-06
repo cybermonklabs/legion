@@ -1,4 +1,4 @@
--- 20261128230940_row_security_merged_tables.up.sql — row security on the tables the merge of main brought and on the search coverage counts by project (classes C, I and PC of plan D4, plan departure 16, INFRA-6168).
+-- 20261128230940_row_security_merged_tables.up.sql — row security on comment_thread_follows and search_coverage_issues and on the search coverage counts by project (classes C, I and PC of plan D4, plan departure 16, INFRA-6168).
 --
 -- Class C: comment_thread_follows (20261128175523), a session's choice to follow or leave a comment
 -- thread, through the thread's root comment it names (dispatch_comment_visible). Class I:

@@ -21,12 +21,12 @@ import (
 // behind it cannot disagree: a row the count includes is a row the list shows.
 //
 // nodeRegistry (below) is the registry: one entry per node kind, the loader that reads its
-// nodes, and every read binds its predicate through VisibleKind, VisibleKindKeyed, VisibleEnd or
-// VisibleKindRow rather than writing a test of its own. Every kind answers the same rule - the
-// store's row for the node says whether the acting person may see it (visibleWhere) - so an
-// entry carries no rule of its own: being a key of the registry is what makes a read of the kind
-// bind that rule rather than answer false. The one thing kinds differ in is how the from side of
-// an edge spells an artifact, which VisibleEnd rewrites (artifactStoreAddress).
+// nodes, and every read binds its predicate through VisibleKind, VisibleKindKeyed, VisibleEnd,
+// VisibleKindRow or VisibleRow rather than writing a test of its own. Every kind answers the same
+// rule - the store's row for the node says whether the acting person may see it (visibleWhere) -
+// so an entry carries no rule of its own: being a key of the registry is what makes a read of the
+// kind bind that rule rather than answer false. The one thing kinds differ in is how the from side
+// of an edge spells an artifact, which VisibleEnd rewrites (artifactStoreAddress).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
