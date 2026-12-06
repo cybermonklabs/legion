@@ -13,12 +13,22 @@ body: |-
   for the installations judged before it in the pass. While a retry backoff holds back one of
   its repositories, or the pass cannot read one, or one's own judgement in the pass fails (its
   posted verdicts cannot be read, its pending input cannot be written, or its check token
-  cannot be minted), no success of another is posted until that one is planned again; a held
-  repository is judged once, with the others, its failures first. A repository whose
-  check-token mint fails stays with the installation GitHub named before the failure, and only
-  one whose installation lookup fails holds back nothing; a failed mint is tried again at its
-  retry time, not at every pass. Every GitHub call of the window made with an installation
-  token, the reads that confirm the conflict worker's token mints included, is counted in the
+  cannot be minted), no success of another is posted until that one is planned again.
+  A held repository with a cached check token is judged once with the others, its failures first;
+  one without a token waits and defers sibling successes. A repository whose check-token mint
+  fails stays with the installation GitHub named before the failure, and only one whose
+  installation lookup fails holds back nothing. A refused mint stores its own retry time, which
+  every replica reads (migration `20261206125702`): the wait GitHub's refusal names, else the pass
+  backoff, counted from the refusal's return. A replica with no cached token mints nothing before
+  it, changed input included, while one with a cached token still posts changed input; input that
+  changed after a refused post is minted and posted at once, and the give-way bound lets one mint
+  through for each unread gap. A held, unread or current repository is never minted. When any
+  repository is due, a held or unread repository's installation comes from its cached token, an
+  unexpired remembered scoped mint failure, or the App's cached installation lookup, without
+  minting; a failed lookup is bounded by the replica's pass backoff too. An App without Checks
+  write is tried again at the pass backoff. Every GitHub call of the window made with an
+  installation token, the reads that confirm the conflict worker's token mints included, is
+  counted in the
   GitHub rate reading under the caller `merge_window`. The window
   gives way at the first moment the last completed repository read's start time, stored as
   `read_at`, is more than 15 minutes old, since the evaluator's pass is due then.
@@ -28,8 +38,9 @@ body: |-
   Posting it requires a running evaluator with database and GitHub access.
   Existing checks stay while all Dispatch processes are down.
   Holds can apply again after a complete read stores a `read_at` within the 15-minute bound.
-  Migration `20261205120502` is additive: the release before ignores the column,
-  and an existing row gets the migration's time, which only delays a give-way.
+  Migrations `20261205120502` and `20261206125702` are additive: the release before ignores
+  their columns, an existing row gets the first one's time, which only delays a give-way, and
+  the second one's columns start null.
 time: 2026-12-05T11:44:48Z
 custom:
     Issue: INFRA-7905

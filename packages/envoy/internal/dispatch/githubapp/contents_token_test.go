@@ -33,6 +33,72 @@ func scopedMintRequest(t *testing.T, w http.ResponseWriter, r *http.Request) (ma
 	return request.Permissions, true
 }
 
+// Installation lookups and scoped mints share one cache in both directions. A refused mint
+// invalidates that entry, so the next lookup reads GitHub again without minting a token.
+func TestRepositoryInstallationSharesScopedTokenCache(t *testing.T) {
+	for _, lookupFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lookup first %t", lookupFirst), func(t *testing.T) {
+			lookups, mints := 0, 0
+			refuse := false
+			client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/web/installation":
+					lookups++
+					fmt.Fprint(w, `{"id":7,"permissions":{"checks":"write","metadata":"read"}}`)
+				case "/repos/acme/web":
+					fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+				case "/app/installations/7/access_tokens":
+					permissions, scoped := scopedMintRequest(t, w, r)
+					if !scoped {
+						return
+					}
+					mints++
+					if refuse {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"token": "ghs_checks", "expires_at": time.Now().Add(time.Hour), "permissions": permissions,
+						"repositories": []scopedRepository{{ID: 11, FullName: "acme/web"}},
+					})
+				default:
+					t.Errorf("unexpected GitHub path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			lookup := func() {
+				t.Helper()
+				if id, err := client.RepositoryInstallation(t.Context(), "acme", "web"); err != nil || id != 7 {
+					t.Fatalf("repository installation = %d, %v; want 7, nil", id, err)
+				}
+			}
+			if lookupFirst {
+				lookup()
+				if lookups != 1 || mints != 0 {
+					t.Fatalf("installation lookup made %d lookups and %d scoped mints, want 1 and 0", lookups, mints)
+				}
+			}
+			if _, _, err := client.RepositoryChecksToken(t.Context(), "acme", "web"); err != nil {
+				t.Fatal(err)
+			}
+			lookup()
+			lookup()
+			if lookups != 1 || mints != 1 {
+				t.Fatalf("shared cache made %d lookups and %d scoped mints, want 1 and 1", lookups, mints)
+			}
+			refuse = true
+			if _, _, err := client.RepositoryChecksToken(t.Context(), "acme", "web"); err == nil {
+				t.Fatal("the refused mint succeeded")
+			}
+			lookup()
+			if lookups != 2 || mints != 2 {
+				t.Fatalf("lookup after a refused mint made %d lookups and %d scoped mints, want 2 and 2", lookups, mints)
+			}
+		})
+	}
+}
+
 func TestWorkerTokenIsRepositoryContentsReadOnly(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -43,7 +43,7 @@ const (
 	// BuildSnapshot and the check run's copy. Raise it on any change to them. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 2
+	verdictRules = 3
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -71,8 +71,7 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
-	// mintFailures is each repository's check-token mint that failed, until its retry time
-	// (rememberMintFailure).
+	// mintFailures bounds failed check-token mints and installation lookups within this replica.
 	mintFailures map[string]mintFailure
 }
 
@@ -132,27 +131,36 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 // pass judges every repository once and posts its verdicts. An installation's posts wait for its
 // own repositories and for the installations judged before it in the pass.
 //
-// While a retry backoff holds back a repository of an installation, whatever its cause, no success
-// of another repository of that installation is posted until the held one is planned again. A
-// pass that judges any repository of the installation judges each held one with it, once, so its
-// failures go first; where a repository could not be read, or its judgement settled it into a
-// backoff of its own, the installation posts its failures alone. With nothing of the installation
-// due, a held repository waits for its retry time.
+// A pass that judges any repository of the installation also judges each held one whose check token
+// is cached, so its failures go first. A held repository without a token, an unread repository,
+// or one whose judgement settles it into a backoff permits the installation's failures alone.
+// With nothing of the installation due, a held repository waits for its retry time.
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
-	for _, group := range e.installations(ctx) {
+	members := make([]*member, 0, len(e.Repos))
+	for _, repo := range e.Repos {
+		m := &member{repo: repo, log: e.log().With("repository", repo)}
+		m.ctx = m.cost.requests.Observe(ctx, repo)
+		m.owner, m.name, _ = strings.Cut(repo, "/")
+		m.token = e.cachedRepoToken(repo, &e.checkTokens)
+		e.classify(lease, m)
+		members = append(members, m)
+	}
+	groups := e.installations(lease, members)
+	for _, m := range members {
+		next = sooner(next, m.wake)
+	}
+	for _, group := range groups {
 		judging := false
 		for _, m := range group.members {
-			e.classify(lease, m)
-			next = sooner(next, m.wake)
 			judging = judging || m.class == classDue
 		}
 		var planned []*repositoryPass
 		failuresOnly := false
 		for _, m := range group.members {
-			if judging && (m.class == classDue || m.class == classHeld) {
+			if judging && (m.class == classDue || m.class == classHeld && m.token != "") {
 				r, due := e.judge(lease, m, &reads)
 				if r == nil {
 					next, failuresOnly = sooner(next, due), true
@@ -161,10 +169,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 				planned = append(planned, r)
 				continue
 			}
-			if m.class == classHeld {
-				e.rememberMintFailure(m, m.state.retryAt)
-			}
-			failuresOnly = failuresOnly || m.class == classUnread
+			failuresOnly = failuresOnly || m.class == classUnread || m.class == classHeld && m.token == ""
 			m.logIfCalled()
 		}
 		if failuresOnly {
@@ -212,30 +217,24 @@ const (
 	// classUnread: its snapshot or its pass state could not be read, so the pass cannot tell
 	// whether a retry backoff holds it.
 	classUnread classification = iota
-	// classCurrent: its completed input stands, so the pass has nothing to judge, unless the pass's
-	// own mint of its check token failed: judging it then settles it into a retry time
-	// (rememberMintFailure), before which no pass mints again.
+	// classCurrent: its completed input stands, so the pass has nothing to judge.
 	classCurrent
-	// classHeld: its pending input is the one a failed pass left, and its retry time has not come.
+	// classHeld: a same-input publication retry or a check-token mint backoff holds it.
 	classHeld
 	// classDue: the pass must judge it.
 	classDue
 )
 
-// member is one repository of a pass from its check-token mint on: what the pass knows of it
-// before it judges it, and what its pass line reports.
+// member is what the pass knows of one repository before judging it, and what its pass line reports.
 type member struct {
 	repo, owner, name string
-	// token is the repository's check token, or mintErr why the pass could not mint one;
-	// mintTried is whether the pass asked for it rather than taking a remembered failure
-	// (mintFailures).
-	token     string
-	mintErr   error
-	mintTried bool
-	log       *slog.Logger
+	// token is a cached or newly minted check token; mintErr is a due repository's mint failure.
+	token   string
+	mintErr error
+	log     *slog.Logger
 	// ctx is the pass's context with cost's request observer, which every GitHub call of the
-	// repository runs on: the two token mints, the check-run writes, and, through
-	// observePublications' own read context, the App identity read and the check-run reads.
+	// repository runs on: installation lookups, token mints, check-run writes, and, through
+	// observePublications' read context, the App identity read and the check-run reads.
 	ctx  context.Context
 	cost passCost
 	// unread is the snapshot's Unread once the pass loaded it, for the pass line.
@@ -251,6 +250,9 @@ type member struct {
 	state       passState
 	fingerprint string
 	wake        time.Time
+	// mintGiveWaySince is the start of the unread gap whose one give-way mint this pass may still
+	// make, and the zero time where that mint is spent or not wanted.
+	mintGiveWaySince time.Time
 }
 
 // logPass writes m's pass line: what the pass did of the repository, and every GitHub request it
@@ -263,9 +265,8 @@ func (m *member) logPass() {
 		"queue_stays_withheld", cost.withheld, "github_unread", m.unread, "requests", cost.requests.Counts())
 }
 
-// logIfCalled writes the pass line of a repository the pass did not judge only where its
-// check-token mint called GitHub, so every request of a pass is in a line and a repository the
-// pass skipped whole writes none.
+// logIfCalled writes the pass line of an unjudged repository only where its installation lookup
+// called GitHub, so every request is in a line and a repository skipped whole writes none.
 func (m *member) logIfCalled() {
 	if len(m.cost.requests.Counts()) > 0 {
 		m.logPass()
@@ -273,100 +274,100 @@ func (m *member) logIfCalled() {
 }
 
 // installationGroup is the repositories of one App installation in a pass, in Repos order, which
-// share its post bounds; or one repository whose check token the pass could not mint, with no
-// installation.
+// share its post bounds; or one repository whose installation could not be resolved.
 type installationGroup struct {
 	installation string
 	members      []*member
 }
 
-// mintFailure is a check-token mint that failed: its error, until, the moment before which
-// installations gives the repository that error and asks GitHub nothing, and tries, the mints of
-// the repository that failed in a row.
+// mintFailure bounds a failed check-token mint or installation lookup until its retry time.
+// tries counts consecutive failures.
 type mintFailure struct {
 	err   error
 	until time.Time
 	tries int
 }
 
-// boundMintFailure remembers repo's check-token mint that failed at now, after tries others in a
-// row, until the pass backoff of those tries (passBackoff), so that a pass that can read or write
-// nothing of the repository still asks GitHub no sooner; a settlement of the repository moves the
-// bound to its retry time (rememberMintFailure).
-func (e *Evaluator) boundMintFailure(repo string, err error, now time.Time, tries int) {
+// boundMintFailure records one deadline after the refusal returns: GitHub's named wait, or the
+// pass backoff when it names none. Changing input never extends a remembered deadline.
+func (e *Evaluator) boundMintFailure(repo string, err error, now time.Time, tries int) time.Time {
+	wait := passBackoff(tries)
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		wait = limited.Wait
+	}
+	until := now.Add(wait)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.mintFailures == nil {
 		e.mintFailures = map[string]mintFailure{}
 	}
-	e.mintFailures[repo] = mintFailure{err: err, until: now.Add(passBackoff(tries)), tries: tries + 1}
+	e.mintFailures[repo] = mintFailure{err: err, until: until, tries: tries + 1}
+	return until
 }
 
-// rememberMintFailure keeps m's failed check-token mint until retry, the repository's retry time,
-// where the pass asked GitHub for the token (member.mintTried). A pass that took the remembered
-// failure moves nothing, so a mint is tried again at the retry time of the pass that last tried
-// it, however often the repository's input changes meanwhile.
-func (e *Evaluator) rememberMintFailure(m *member, retry time.Time) {
-	if !m.mintTried || m.mintErr == nil || retry.IsZero() {
-		return
+// installations groups classified repositories in Repos order. Only due repositories mint.
+// Held and unread repositories resolve their installation without a mint when anything is due,
+// so their unplanned failures hold back sibling successes. Current repositories hold nothing.
+func (e *Evaluator) installations(lease *pgxpool.Conn, members []*member) []installationGroup {
+	if !slices.ContainsFunc(members, func(m *member) bool { return m.class == classDue }) {
+		return nil
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.mintFailures == nil {
-		e.mintFailures = map[string]mintFailure{}
-	}
-	e.mintFailures[m.repo] = mintFailure{err: m.mintErr, until: retry, tries: max(e.mintFailures[m.repo].tries, 1)}
-}
-
-// installations takes the check token of every repository of Repos and groups the repositories by
-// the installation each token names (githubapp.Client.TokenScope), each group in the order of its
-// first repository in Repos. A repository whose mint failed takes that failure again, with no
-// call to GitHub, until its retry time (mintFailures), or, where no pass has settled it for that
-// failure, until the pass backoff of its failed mints (boundMintFailure). It stays in the group of
-// the installation GitHub named before the mint failed (githubapp.ScopedMintError), where it holds
-// back the installation's successes as any repository in a backoff does; one whose installation
-// lookup failed is a group of its own.
-func (e *Evaluator) installations(ctx context.Context) []installationGroup {
 	var groups []installationGroup
 	index := map[string]int{}
-	now := e.clock().Now()
-	for _, repo := range e.Repos {
-		m := &member{repo: repo, log: e.log().With("repository", repo)}
-		// Before the repository's first request.
-		m.ctx = m.cost.requests.Observe(ctx, repo)
-		owner, name, ok := strings.Cut(repo, "/")
-		if !ok {
-			m.mintErr = errors.New("the repository is not owner/name")
-			groups = append(groups, installationGroup{members: []*member{m}})
+	for _, m := range members {
+		if m.class == classCurrent {
 			continue
 		}
-		m.owner, m.name = owner, name
 		e.mu.Lock()
-		failed := e.mintFailures[repo]
+		failed := e.mintFailures[m.repo]
 		e.mu.Unlock()
-		if now.Before(failed.until) {
-			m.mintErr = failed.err
-		} else {
-			m.mintTried = true
-			m.token, m.mintErr = e.repoToken(m.ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
-			if m.mintErr != nil {
-				e.boundMintFailure(repo, m.mintErr, now, failed.tries)
+		if m.class == classDue {
+			switch {
+			case !strings.Contains(m.repo, "/"):
+				m.mintErr = errors.New("the repository is not owner/name")
+			case m.token != "":
+			case e.clock().Now().Before(failed.until) && m.mintGiveWaySince.IsZero():
+				m.mintErr, m.state.mintRetryAt = failed.err, failed.until
+			default:
+				e.mintCheckToken(lease, m, failed.tries)
+			}
+			if m.mintErr == nil {
+				e.mu.Lock()
+				delete(e.permissionLogged, m.repo)
+				e.mu.Unlock()
 			}
 		}
 		var installation string
-		if m.mintErr == nil {
-			e.mu.Lock()
-			delete(e.permissionLogged, repo)
-			delete(e.mintFailures, repo)
-			e.mu.Unlock()
+		var known *githubapp.ScopedMintError
+		switch {
+		case m.token != "":
 			installation = e.GitHub.TokenScope(m.token)
-		} else {
-			var known *githubapp.ScopedMintError
-			if !errors.As(m.mintErr, &known) {
-				groups = append(groups, installationGroup{members: []*member{m}})
-				continue
+		case m.class == classDue:
+			if errors.As(m.mintErr, &known) {
+				installation = githubapp.InstallationScope(known.InstallationID)
 			}
+		case m.now.Before(failed.until) && errors.As(failed.err, &known):
 			installation = githubapp.InstallationScope(known.InstallationID)
+		case m.now.Before(failed.until):
+			m.wake = sooner(m.wake, failed.until)
+		default:
+			id, err := e.GitHub.RepositoryInstallation(m.ctx, m.owner, m.name)
+			if err != nil {
+				m.log.Error("dispatch: merge window: read the repository's installation", "error", err)
+				until := e.boundMintFailure(m.repo, err, e.clock().Now(), failed.tries)
+				m.wake = sooner(m.wake, until)
+			} else {
+				installation = githubapp.InstallationScope(id)
+				if failed.err != nil {
+					e.mu.Lock()
+					delete(e.mintFailures, m.repo)
+					e.mu.Unlock()
+				}
+			}
+		}
+		if installation == "" {
+			groups = append(groups, installationGroup{members: []*member{m}})
+			continue
 		}
 		k, seen := index[installation]
 		if !seen {
@@ -376,6 +377,30 @@ func (e *Evaluator) installations(ctx context.Context) []installationGroup {
 		groups[k].members = append(groups[k].members, m)
 	}
 	return groups
+}
+
+// mintCheckToken mints due repository m's check token and settles what the attempt learned: a
+// refusal stores its deadline here and, through recordMintRetry, for every replica; a success ends
+// that stored cooldown. At the give-way bound beginGiveWayMint first stamps the unread gap's one
+// attempt, so the mint is made even inside the cooldown.
+func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
+	if m.mintErr = e.beginGiveWayMint(lease, m); m.mintErr != nil {
+		return
+	}
+	m.token, m.mintErr = e.repoToken(m.ctx, m.owner, m.name, m.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
+	if m.mintErr != nil {
+		until := e.boundMintFailure(m.repo, m.mintErr, e.clock().Now(), tries)
+		m.state.mintRetryAt, m.wake = until, sooner(m.wake, until)
+		e.recordMintRetry(lease, m, &until)
+		return
+	}
+	// Only a fresh mint's success ends another replica's cooldown.
+	if !m.state.mintRetryAt.IsZero() {
+		e.recordMintRetry(lease, m, nil)
+	}
+	e.mu.Lock()
+	delete(e.mintFailures, m.repo)
+	e.mu.Unlock()
 }
 
 // repositoryPass is a repository the pass planned: the plan post makes, what post made of it, and
@@ -420,11 +445,23 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		build = connectionBuild()
 	}
 	m.snapshot, m.unread, m.fingerprint, m.wake = s, s.Unread, fingerprintOf(build, s), giveWayAt(s, state.watched)
+	if s.GiveWay && m.token == "" {
+		// PostgreSQL keeps microseconds, so the marker compares equal on every replica.
+		since := state.watched.Truncate(time.Microsecond)
+		if s.readAt != nil {
+			since = s.readAt.Truncate(time.Microsecond)
+		}
+		if !since.Equal(state.mintGiveWaySince) {
+			m.mintGiveWaySince = since
+		}
+	}
 	switch {
-	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe && !(m.mintTried && m.mintErr != nil):
+	case m.fingerprint != "" && state.completed == m.fingerprint && !state.observe:
 		m.class = classCurrent
 	case state.pending == m.fingerprint && m.now.Before(state.retryAt):
 		m.class, m.wake = classHeld, sooner(m.wake, state.retryAt)
+	case m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero():
+		m.class, m.wake = classHeld, sooner(m.wake, state.mintRetryAt)
 	default:
 		m.class = classDue
 	}
@@ -460,7 +497,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures)
 	}
 	if m.mintErr != nil {
-		due := time.Time{}
 		if errors.Is(m.mintErr, githubapp.ErrNoChecksWrite) {
 			e.mu.Lock()
 			if e.permissionLogged == nil {
@@ -472,13 +508,10 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			if !seen {
 				log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
 			}
-			due = now.Add(time.Minute)
 		} else {
 			log.Error("dispatch: merge window: mint the repository's check token", "error", m.mintErr)
 		}
-		due = settle(due)
-		e.rememberMintFailure(m, due)
-		return nil, due
+		return nil, settle(m.state.mintRetryAt)
 	}
 	workerCtx, cancel := e.clock().WithTimeout(ctx, askTimeout)
 	defer cancel()

@@ -44,17 +44,23 @@ func (e *ScopedMintError) Error() string { return e.Err.Error() }
 
 func (e *ScopedMintError) Unwrap() error { return e.Err }
 
+// RepositoryInstallation resolves the repository's installation without minting a token.
+// It shares the scoped token mint's installation cache.
+func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string) (int64, error) {
+	if c == nil {
+		return 0, ErrNoAppKey
+	}
+	return c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
+		installation, err := c.installation(ctx, owner, repo)
+		return installation.ID, err
+	})
+}
+
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
 // installation that covers the repository. Each failure after that installation is known is a
 // *ScopedMintError naming it.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
-	if c == nil {
-		return "", time.Time{}, ErrNoAppKey
-	}
-	id, err := c.repositories.get(ctx, owner+"/"+repo, installationLookupCalls, func(ctx context.Context) (int64, error) {
-		installation, err := c.installation(ctx, owner, repo)
-		return installation.ID, err
-	})
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
