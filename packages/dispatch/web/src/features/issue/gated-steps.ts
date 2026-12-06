@@ -125,9 +125,11 @@ function specFirst(entries: StepEntry[]): StepEntry[] {
     : [...spec, ...entries.filter((entry) => entry.step !== "spec")];
 }
 
-/** Whether this build knows a step word. `Project.gated_steps` is a list of plain strings in the
- *  generated document, because a Dispatch newer than this build may gate a fourth step, so this
- *  is where one it does not know is left out rather than drawn without a name. */
-function isGatedStep(step: string): step is GatedStep {
+/** Whether `step` is a step word this build knows: one of `GATED_STEPS`, so a key of
+ *  `STEP_LABELS`. A step word can be one this build does not know, because a Dispatch newer than
+ *  this build may gate a fourth step: `Project.gated_steps` is a list of plain strings in the
+ *  generated document, and an Inbox row's gate names each step as a plain string
+ *  (`ApprovalGateLine`). */
+export function isGatedStep(step: string): step is GatedStep {
   return (GATED_STEPS as readonly string[]).includes(step);
 }

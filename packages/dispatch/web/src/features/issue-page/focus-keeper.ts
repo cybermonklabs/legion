@@ -403,9 +403,9 @@ export function useFocusKeeper(
      *  handler that blur runs may remove the control before the check below runs, all before the
      *  press's pointerup. A press that is done keeps the mark when it moved the focus and clears
      *  it when it moved none: a control that cancels its own mousedown leaves the focus on `held`,
-     *  and a write that then takes `held` away is a loss the keeper owes the reader. A press on `held`
-     *  clears it as it begins, and so do a key, which acts from where the focus is, and a focus on an
-     *  element of the region (`hold`). */
+     *  and a write that then takes `held` away is a loss the keeper owes the reader. A press on
+     *  `held` clears it as it begins, and so do a key, which acts from where the focus is, and a
+     *  focus on an element of the region (`hold`). */
     let pointerMoved = false;
     /** Ends the hearing of the reader's presses (`hearPresses`), which runs while the keeper holds
      *  an element, or is undefined while it holds none. */

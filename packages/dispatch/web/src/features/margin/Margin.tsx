@@ -251,8 +251,8 @@ function DetailsDrawer({
   const { open, page, setOpen } = drawer;
   useDetailsFocusKeeper(box, open);
   // The shell hands a new `setOpen` whenever its drawer changes - a new `page` among them - so
-  // the effects below read the latest `setOpen` through a ref and run on `open` alone: a drawer that
-  // stays open neither moves the focus nor records a new opener.
+  // the effects below read the latest `setOpen` through a ref and run on `open` alone: a drawer
+  // that stays open neither moves the focus nor records a new opener.
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page

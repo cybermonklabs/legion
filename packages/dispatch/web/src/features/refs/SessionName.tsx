@@ -290,7 +290,7 @@ function WordRuns({ text, title }: { text: string; title: string | undefined }):
       // Child zero is the empty first box. A clipped word keeps its box, so each word's end is
       // read where it stands whether it is drawn or not, including words that can return when
       // the run widens.
-      for (const word of Array.from(run.children).slice(1)) {
+      for (let word = run.children.item(1); word !== null; word = word.nextElementSibling) {
         if (word.getBoundingClientRect().right > edge.right) break;
         count++;
       }
@@ -342,18 +342,8 @@ function shownNameOf(
   cutTitle: string | undefined
 ): ReactNode {
   if (fallbackMark !== undefined) return <span {...fallbackMark}>{name}</span>;
-  if (parts === undefined) {
-    return oneLine && byWords ? (
-      <WordRuns text={name} title={cutTitle} />
-    ) : oneLine ? (
-      <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-        {name}
-      </span>
-    ) : (
-      name
-    );
-  }
   if (!oneLine) {
+    if (parts === undefined) return name;
     return (
       <>
         {parts.lead}
@@ -363,15 +353,18 @@ function shownNameOf(
       </>
     );
   }
+  const cutText = parts?.lead ?? name;
+  const cut = byWords ? (
+    <WordRuns text={cutText} title={cutTitle} />
+  ) : (
+    <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
+      {cutText}
+    </span>
+  );
+  if (parts === undefined) return cut;
   return (
     <>
-      {byWords ? (
-        <WordRuns text={parts.lead} title={cutTitle} />
-      ) : (
-        <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
-          {parts.lead}
-        </span>
-      )}
+      {cut}
       <span className="shrink-0 whitespace-pre" data-name-key="">
         {parts.tail}
       </span>

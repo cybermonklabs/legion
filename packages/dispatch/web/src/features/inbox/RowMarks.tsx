@@ -11,7 +11,7 @@
 
 import { createContext, type ReactNode, useContext } from "react";
 
-import type { Actor, ApprovalGateLine, AskUrgency, GatedStep } from "../../api/types";
+import type { Actor, ApprovalGateLine, AskUrgency } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { UrgencyWord } from "../../components/UrgencyWord";
 import {
@@ -27,7 +27,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { STEP_LABELS } from "../issue/gated-steps";
+import { isGatedStep, STEP_LABELS } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
 import { PriorityBars, UrgentSquare } from "../issue/PriorityControl";
 import { useAgentText } from "../refs/AgentName";
@@ -216,12 +216,8 @@ export function RowApprovalMark({
   const line = gate.find((each) => each.approval?.state !== "approved") ?? gate.at(-1);
   if (line === undefined) return null;
   const { changed, state, words } = approvalWords(line);
-  const step =
-    gate.length > 1 && line.step !== undefined
-      ? Object.hasOwn(STEP_LABELS, line.step)
-        ? STEP_LABELS[line.step as GatedStep]
-        : line.step
-      : undefined;
+  const stepWord = gate.length > 1 ? line.step : undefined;
+  const step = stepWord !== undefined && isGatedStep(stepWord) ? STEP_LABELS[stepWord] : stepWord;
   return (
     <span className="shrink-0 text-xs font-medium whitespace-nowrap" data-inbox-approval={state}>
       {step === undefined ? null : <span className={textMutedOnSurface}>{`${step} · `}</span>}

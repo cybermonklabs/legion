@@ -4,10 +4,10 @@
  *  until the row lets it through, with the shell's Stop trying for a pick gone late; each read of
  *  a list or of the issue with when it was sent and answered, what the server stored from the
  *  issue's own events, every value a control or a table's cell shows at every animation frame,
- *  and the issue page's own picker, with the controls that reach it and the Inbox drawer on either
- *  issue page: the one with the sidebar, which holds Peek, and whose `main` holds every picker,
- *  and that of dispatch://INFRA-1196, whose icon rail opens the navigation that holds Peek and
- *  whose Details holds the repository. The rows live in the spec files of the pages they drive
+ *  and the issue page's own picker, and the Inbox drawer with the controls that reach it, on either
+ *  issue page: the one with the sidebar, which holds Peek, and whose `main` holds every picker, and
+ *  that of dispatch://INFRA-1196, whose icon rail opens the navigation that holds Peek and whose
+ *  page sidebar holds the repository. The rows live in the spec files of the pages they drive
  *  (`project.e2e.ts`, `board.e2e.ts`, `issues-table.e2e.ts`, `inbox-drawer.e2e.ts`,
  *  `inbox-reading-pane.e2e.ts`); this module holds no row. */
 import { setTimeout as sleep } from "node:timers/promises";
