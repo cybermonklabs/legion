@@ -6,8 +6,9 @@
 # again; it passes over a fork's, a draft's, a queued one, a daemon-tracked one not yet approved,
 # one that carries the check and one that changed since the listing; it sets a base back even
 # when the change away failed with no refusal, tries a failed return once more, and names a pull
-# request it could not set back, keeping the temporary base it still stands on; after that read
-# and before the first change of base it runs the repair helper on the head, with the floor, and
+# request it could not set back, keeping the temporary base it still stands on, as it
+# does when interrupted between the two changes; after that read and before the first
+# change of base it runs the repair helper on the head, with the floor, and
 # counts or names its outcome, a deferred one as still running; it lists 10 pull requests a page
 # and asks a page again after a resource limit or a server error, up to three tries; --dry-run
 # changes nothing; --pull-request limits it to one pull request under the same rules; a listing, a
@@ -26,7 +27,8 @@
 # error output `fail-create` holds); a change of a pull request's base
 # (`PATCH pulls/<n> -f base=<b>`: each call takes the next line of `patch-failures.<n>`, an error
 # output to fail with or `-` for none; else it appends the base to `bases.<n>` and answers with the
-# head `head-after.<n>` holds, its own by default); and the deletion of a branch
+# head `head-after.<n>` holds, its own by default, and where `interrupt-after-away.<n>` exists a
+# change away then sends SIGTERM to its parent, the sweep); and the deletion of a branch
 # (`DELETE git/refs/heads/<b>`, kept as `deleted`, or failing with the error output `fail-delete`
 # holds). Each REST answer spends one call of the `remaining limit` that `budget` holds,
 # `9000 15000` by default, and reports what is left in `X-RateLimit-Remaining` and
@@ -142,6 +144,9 @@ if [ $# -eq 7 ] && [ "$1 $2 $3 $4 $6" = "api --include --method PATCH -f" ] &&
   answer '200 OK' "$(jq -cn --argjson n "$number" --arg head "$head" --arg base "${7#base=}" \
     '{number: $n, title: "feat: a title", body: "A body.", head: {sha: $head}, base: {ref: $base}}')" \
     "$([ ! -e "$dir/no-budget.$number" ] || echo bare)"
+  if [ -e "$dir/interrupt-after-away.$number" ] && [ "${7#base=}" != main ]; then
+    kill -TERM "$PPID"
+  fi
   exit 0
 fi
 if [ $# -eq 4 ] && [ "$1 $2 $3" = "api --method DELETE" ] && [[ $4 =~ ^repos/acme/widgets/git/refs/heads/(.+)$ ]]; then
@@ -392,6 +397,7 @@ check "exits 1" "$(is "$status" 1)"
 check "moves the other" "$(is "$(events "$dir" 2):$(bases "$dir" 2)" "read repair away back:$temp main")"
 check "sets back no base GitHub refused to change" "$(is "$(events "$dir" 1):$(bases "$dir" 1)" "read repair away:")"
 check "names the one it could not move" "$(contains "$out" ' 0 of them approved on a tracked branch, 1 could not be moved (#1); of their')"
+check "deletes the temporary base, since #1 never left main" "$(is "$(cat "$dir/deleted" 2> /dev/null)" "$temp")"
 
 echo "case: a 403 or 429 stops the sweep where it is"
 for code in 403 429; do
@@ -503,6 +509,16 @@ printf '%s\n' - 'gh: refused (HTTP 403)' 'gh: refused (HTTP 403)' > "$dir/patch-
 run_sweep "$dir"
 check "a return refused with 403 twice: names it, stops, keeps the temporary base, and changes nothing after it" \
   "$(is "$status:$(contains "$out" "#1's base could not be set back to main"):$(contains "$out" "stopped: GitHub refused #1's return to main with HTTP 403"):$(contains "$out" "kept $temp, still the base of #1"):$(events "$dir" 2)" 1:true:true:true:)"
+
+echo "case: an interrupt between the change away and the return keeps the temporary base"
+dir=$(stub interrupted)
+page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
+touch "$dir/interrupt-after-away.1"
+run_sweep "$dir"
+check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "sends #1 the change away alone, and nothing of #2" "$(is "$(bases "$dir" 1):$(events "$dir" 2)" "$temp:")"
+check "keeps the temporary base, naming what stands on it" \
+  "$(is "$(contains "$out" "kept $temp, still the base of #1"):$([ -e "$dir/deleted" ] && echo deleted || echo kept):$(grep -c DELETE "$dir/calls" || true)" true:kept:0)"
 
 echo "case: a pull request that changed since the listing, or under the change, is not taken for the one listed"
 dir=$(stub changed)

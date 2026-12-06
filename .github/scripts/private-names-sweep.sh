@@ -15,8 +15,8 @@
 # change, so it moves no pull request onto a branch it did not make. Each change sends the base
 # alone, so the title and the body keep their bytes. A change away that fails with no refusal
 # (HTTP 4xx) may have landed, so the base is set back all the same; a return that fails is tried
-# once more, and one that fails again is named and its temporary base kept, since deleting a pull
-# request's base closes it.
+# once more, and one that fails again is named and its temporary base kept, as under an interrupt
+# between the two changes, since deleting a pull request's base closes it.
 #
 # The change away runs pr-title.yaml on the merge into the temporary base, and its job skips a
 # change of the base alone, so it posts no `pr-title` row; but while that run is queued or running,
@@ -434,8 +434,11 @@ if [ ${#candidates[@]} -gt 0 ]; then
     room 2 || stop "before #$number" "its change of base and the restoration"
     sleep "$pause"
     away=yes
+    # Stranded until it stands on main again: an interrupt before then keeps the temporary base.
+    stranded+=("#$number")
     if ! gh api --include --method PATCH "repos/$repo/pulls/$number" -f base="$temp_base" > "$work/answer" 2> "$work/error"; then
       if grep -q -E 'HTTP 4[0-9][0-9]' "$work/error"; then
+        unset 'stranded[-1]'
         refused "$work/error" "#$number's change of base to $temp_base"
         echo "::error::private-names-sweep: GitHub refused #$number's change of base to $temp_base ($(head -n 1 "$work/error")), so its base is main and its head $sha still carries no $CHECK check run" >&2
         failed+=("#$number")
@@ -455,10 +458,10 @@ if [ ${#candidates[@]} -gt 0 ]; then
     done
     if [ "$back" = no ]; then
       echo "::error::private-names-sweep: #$number's base could not be set back to main ($(head -n 1 "$work/error")): it is still $temp_base; set it to main by hand" >&2
-      stranded+=("#$number")
       refused "$work/error" "#$number's return to main"
       continue
     fi
+    unset 'stranded[-1]'
     pending=${numbers[*]:i+1}
     if [ "$away" = no ]; then
       echo "::error::private-names-sweep: #$number's change of base to $temp_base failed ($(head -n 1 "$work/away-error")), and its base was set back to main; whether its head $sha took the $CHECK check is unknown, so run the sweep again" >&2
