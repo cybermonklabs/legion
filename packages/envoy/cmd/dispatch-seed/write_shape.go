@@ -137,7 +137,9 @@ func refuseUnmigratedDatabase(ctx context.Context, database *store.Store, databa
 // shapeName is the shape's name, which each shape-seed-document line names (growLiveDocument), or
 // "" where the caller was handed none.
 //
-// The steps run in the order the rows need. The issues come before every row that names one, the
+// The steps run in the order the rows need. The first, before any write, runs on the empty clone
+// the fills a server's first boot runs whose records a shape's writes never owe (emptyCloneFills),
+// which the triggers then keep. The issues come before every row that names one, the
 // documents written as rows and the other issues' own events before the document service writes
 // anything, so its events take ids and seqs past theirs. The document service writes A's spec,
 // the INFRA-1196-shaped issue's spec and role documents and every document of the copies, settles
@@ -161,7 +163,7 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 		if err := run.readSchemaTables(ctx); err != nil {
 			return err
 		}
-		if err := run.runSteps(ctx, append([]runStep{{name: "people", counted: rowsOf(len(shapePeople), func(ctx context.Context) error {
+		if err := run.runSteps(ctx, append([]runStep{run.emptyCloneStep(), {name: "people", counted: rowsOf(len(shapePeople), func(ctx context.Context) error {
 			return run.inTransaction(ctx, run.writeShapePeople)
 		})}}, run.startSteps()...)); err != nil {
 			return err
@@ -194,17 +196,18 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 		counts.Priorities, counts.DayEvents, shapeEventsDay, randomSeed, baseTime.Format(time.RFC3339))
 
 	run := &seedRun{
-		database:    database,
-		out:         out,
-		started:     time.Now(),
-		plan:        shape.plan,
-		bands:       map[string]int{},
-		random:      newRunRandom(),
-		documents:   documents,
-		broker:      broker,
-		editingRoom: docs.NewPgVersioned(database),
-		shape:       shapeName,
-		writers:     shapeBatchWriters,
+		database:       database,
+		out:            out,
+		started:        time.Now(),
+		plan:           shape.plan,
+		bands:          map[string]int{},
+		random:         newRunRandom(),
+		documents:      documents,
+		broker:         broker,
+		editingRoom:    docs.NewPgVersioned(database),
+		shape:          shapeName,
+		writers:        shapeBatchWriters,
+		settleRefsOwed: true,
 	}
 	// The priorities are the default data set's (writePriorities), at the count of the shape and
 	// with no member: the advances relations are the plan's sizes, which the shape leaves at 0.
@@ -227,6 +230,7 @@ func seedCounts(ctx context.Context, database *store.Store, shapeName string, co
 		}
 	}
 	steps := []runStep{
+		run.emptyCloneStep(),
 		{name: "people and projects", counted: rowsOf(len(shapePeople)+len(shape.plan.projects), run.writeShapeProjects)},
 		{name: "issues", counted: rowsOf(len(shape.plan.issues), run.writeIssues)},
 		{name: "pull request link", counted: rowsOf(1, func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) })},

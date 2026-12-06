@@ -404,7 +404,8 @@ func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAns
 // the windows of those blocks as the window arm writes them (refs.ItemIndexing.QueueWindows, the
 // statement of refs.WriteItemWindows) and writes the comment's own mentions. An edited comment is
 // indexed twice, as its write and its edit indexed it: the blocks the edit dropped keep their rows
-// with a null position.
+// with a null position. A shape's comment settles what it owes the re-index queues in its batch
+// (settleRefsOwed).
 //
 // Each batch is one transaction, as before, and its comments' statements are the ones a comment
 // at a time sent, in the same order, but for the reads of what the batch itself wrote, which it
@@ -593,6 +594,14 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
 			}
+			// A shape's comment settles its row of refs_forms_owed (settleRefsOwed) in the last
+			// statement of this index, the comment's last (an edited comment's second), so the
+			// settle follows every delete of the comment's block edges. The batch's mentions,
+			// written after it (mentionRows.write), only insert into refs, and only a delete from
+			// refs owes that queue (20261117025906), so no write after the settle owes it again.
+			if r.settleRefsOwed {
+				indexing = indexing.SettlingForms()
+			}
 			indexing.Queue(&pending)
 			// The windows the index no longer writes, as the tick's window arm writes them
 			// (refs.WriteItemWindows): one set, over the body the comment is left holding, under
@@ -625,7 +634,17 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		if err := pending.Send(ctx, tx); err != nil {
 			return err
 		}
-		return mentions.write(ctx, tx)
+		if err := mentions.write(ctx, tx); err != nil {
+			return err
+		}
+		if !r.settleRefsOwed {
+			return nil
+		}
+		ids := make([]string, 0, to-from)
+		for _, comment := range r.plan.comments[from:to] {
+			ids = append(ids, comment.ID)
+		}
+		return settleGrammarOwed(ctx, tx, refs.ItemComment, ids)
 	})
 }
 
@@ -743,7 +762,8 @@ func commentAuthor(comment commentPlan) model.Actor {
 // writeMessages writes the issue threads and indexes each message's blocks. Every fiftieth
 // message is indexed twice, the first time from a body one block longer: that is a reindex under
 // a parser reading the same text as fewer blocks, which leaves a message block with a null
-// position - the state the view's filter on message_blocks is written for.
+// position - the state the view's filter on message_blocks is written for. A shape's message
+// settles what it owes the re-index queues in its batch (settleRefsOwed).
 func (r *seedRun) writeMessages(ctx context.Context) error {
 	return r.inBatches(ctx, "messages", len(r.plan.messages), batchItems, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		mentions := newMentionRows("message")
@@ -796,9 +816,28 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
+			// The last index runs refs.IndexItem's own steps - the read of the index, its plan
+			// and its write phase - so a shape's message can settle its row of refs_forms_owed
+			// (settleRefsOwed) in the last statement of that write, which follows every delete of
+			// the message's block edges. The batch's mentions and its session mention, written
+			// after it, only insert into refs, and only a delete from refs owes that queue
+			// (20261117025906), so no write after the settle owes it again.
 			located := text.ExtractAt(body, seedOrigins)
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
-				message.CreatedAt, located, nil); err != nil {
+			read, err := refs.ReadItemIndex(ctx, tx, refs.ItemMessage, message.ID)
+			if err != nil {
+				return fmt.Errorf("index message %s: %w", message.ID, err)
+			}
+			indexing, err := refs.PlanItemIndex(read, refs.ItemMessage, message.ID, body, seedOrigins, message.CreatedAt, located, nil)
+			if err != nil {
+				return fmt.Errorf("index message %s: %w", message.ID, err)
+			}
+			if r.settleRefsOwed {
+				indexing = indexing.SettlingForms()
+			}
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				indexing.Queue(b)
+				return nil
+			}); err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)
 			}
 			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemMessage, message.ID); err != nil {
@@ -808,6 +847,15 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		}
 		if err := mentions.write(ctx, tx); err != nil {
 			return err
+		}
+		if r.settleRefsOwed {
+			ids := make([]string, 0, to-from)
+			for _, message := range r.plan.messages[from:to] {
+				ids = append(ids, message.ID)
+			}
+			if err := settleGrammarOwed(ctx, tx, refs.ItemMessage, ids); err != nil {
+				return err
+			}
 		}
 		return r.writeSessionMention(ctx, tx, from, to)
 	})
@@ -885,6 +933,20 @@ func (m *mentionRows) write(ctx context.Context, tx pgx.Tx) error {
 	`, m.kind, m.ids, m.kinds, m.targets, m.times)
 	if err != nil {
 		return fmt.Errorf("write %s mentions: %w", m.kind, err)
+	}
+	return nil
+}
+
+// settleGrammarOwed deletes the rows of refs_grammar_owed that the items ids of kind owe, which
+// their inserts owed (20261103205038, 20261103205040), once their batch has read each one's text
+// with this build's whole grammar: its block index and its mentions (mentionRows.write). It is
+// the settle the server's write of a comment or a message makes in its own transaction, beside the
+// refs it inserts (refs.Replacement.Queue), made for the whole batch in one statement, since the
+// batch writes those refs in one statement too. Only a write of the item's own row owes that
+// queue, so nothing the run writes after it owes the row again.
+func settleGrammarOwed(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, ids []string) error {
+	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = $1 and id = any($2::uuid[])`, string(kind), ids); err != nil {
+		return fmt.Errorf("settle what the batch's %ss owe refs_grammar_owed: %w", kind, err)
 	}
 	return nil
 }

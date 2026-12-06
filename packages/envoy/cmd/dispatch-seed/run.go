@@ -92,6 +92,18 @@ type seedRun struct {
 	// (seedCounts), and 0, one batch after the other in plan order, for the default data set.
 	writers int
 
+	// settleRefsOwed is whether each comment and each message the run writes settles, in its own
+	// batch's transaction, the rows its insert owes the two re-index queues, as the server's write
+	// of either settles them in its own (api's planItemWrite, refs.Replacement.Queue): its row of
+	// refs_forms_owed (20261117025901, 20261117025903) in the last statement of its last index
+	// (refs.ItemIndexing.SettlingForms), and its row of refs_grammar_owed (20261103205038,
+	// 20261103205040) once the batch has written its mentions (settleGrammarOwed). It is true where
+	// a --counts shape writes them (seedCounts), named or not, since its start would otherwise index
+	// every comment and message again: the reference forms drain for the one queue, and the block
+	// index tick's text arm for the other (initialFills). It is false for the default data set,
+	// which leaves those rows owed (testdata/seed-shapes-*.txt counts them).
+	settleRefsOwed bool
+
 	// checkpointRefused is whether the server refused the run's CHECKPOINT (checkpoint), which
 	// it then runs no more.
 	checkpointRefused bool

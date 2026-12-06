@@ -66,6 +66,33 @@ func (r *seedRun) startSteps() []runStep {
 	}
 }
 
+// emptyCloneStep is the step seedCounts runs before its first write: the fills a server started
+// on the migrated template runs at its first boot whose records a shape's writes never owe
+// (emptyCloneFills), run on the empty clone.
+func (r *seedRun) emptyCloneStep() runStep {
+	return runStep{name: "empty clone fills", counted: r.emptyCloneFills}
+}
+
+// emptyCloneFills runs, on the empty clone, the three fills whose records are owed only for the
+// rows stored before a trigger kept their table: Store.FillDocumentSearch (document_search, which
+// 20261101182454's trigger writes as a version is written), Store.FillSessionTitles
+// (session_titles, which 20261117100015's trigger writes as an event is written) and
+// Store.FillEmbeddingProjectKeys (embeddings.project_key, which 20261109120000's enqueue functions
+// set as a row is written). A shape stores no row before its first write, so each fill finds no
+// row, records itself done, and the triggers keep its table from then on. So the order is right:
+// the start's passes (serverStartPasses), its fills (initialFills) and settleOwedWork's
+// document_search fill each find the record done and report 0 rows. Run after the writes instead,
+// the document_search fill would write every document's row again with the values it holds, queue
+// each document for the search table again and leave a dead row for each, and the other two would
+// read whole tables to write nothing.
+func (r *seedRun) emptyCloneFills(ctx context.Context) (int64, error) {
+	return r.runPasses(ctx, "empty clone", []startPass{
+		{"Store.FillDocumentSearch", r.database.FillDocumentSearch},
+		{"Store.FillSessionTitles", r.database.FillSessionTitles},
+		{"Store.FillEmbeddingProjectKeys", r.database.FillEmbeddingProjectKeys},
+	})
+}
+
 // withStartService runs passes on a document service of their own, as cmd/dispatch builds one at
 // its start (newDocumentService): over the seed's origins, appending through the run's broker,
 // shut down when passes return. The service the shape's documents were written through is shut
@@ -100,7 +127,9 @@ func (r *seedRun) runPasses(ctx context.Context, group string, passes []startPas
 // listens, under the browser harness's default server settings, in main.go's order and through
 // the calls main.go makes, on documents, the start's document service. Where main.go logs a
 // pass's failure and serves, the seed fails: the pass would run again at the server's start. Each
-// pass answers what it moved, filled, restored, rewrote or changed.
+// pass answers what it moved, filled, restored, rewrote or changed. Store.FillDocumentSearch and
+// Store.FillSessionTitles find their records done, since the seed ran them on the empty clone
+// (emptyCloneFills), and stay here because a server's start runs them.
 func (r *seedRun) serverStartPasses(ctx context.Context, documents *docs.Service) (int64, error) {
 	pool := r.database.Pool
 	return r.runPasses(ctx, "server start", []startPass{
@@ -183,7 +212,11 @@ func (r *seedRun) serverStartPasses(ctx context.Context, documents *docs.Service
 // a message leaves the text's embedding windows to the block index tick's window arm (INFRA-988),
 // so the tick runs after it (drainBlockIndexOf), as it runs in the server every 30 s
 // (RunBlockIndexReconciliation): the windows those texts stand in are then written, which
-// settleOwedWork proves of every text (checkNoOwedWindows).
+// settleOwedWork proves of every text (checkNoOwedWindows). A shape's comments and messages
+// settle their rows of the forms queue and of the whole grammar's in their own writes
+// (seedRun.settleRefsOwed), so neither the drain nor the tick finds one of them owed.
+// Store.FillEmbeddingProjectKeys finds its record done, since the seed ran it on the empty clone
+// (emptyCloneFills).
 func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (int64, error) {
 	pool := r.database.Pool
 	var reindexed int64
@@ -276,7 +309,8 @@ func drainRefsForms[M any](ctx context.Context, reconcile func(context.Context, 
 
 // settleShapeOwedWork is settleOwedWork, answering the rows it settled: what the block-grammar
 // queue and the search table's queue hold when it begins, which its drains take. The
-// document_search fill, which it runs too, the start's passes ran already (serverStartPasses).
+// document_search fill, which it runs too, finds its record done: the seed ran it on the empty
+// clone (emptyCloneFills).
 func (r *seedRun) settleShapeOwedWork(ctx context.Context) (int64, error) {
 	var owed int64
 	query := `select count(*) from block_grammar_owed`

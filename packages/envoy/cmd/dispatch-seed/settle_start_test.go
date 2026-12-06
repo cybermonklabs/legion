@@ -29,9 +29,10 @@ import (
 //
 // Negative controls, each in a scratch overlay of settle_start.go: with the decisions step's pass
 // (docs.DecisionStep.Boot) left out of serverStartPasses the row fails naming
-// graphcensus.AsksOwed; with the session titles fill (Store.FillSessionTitles) left out it fails
-// naming session_titles_backfill, read before the row runs that fill; and with the display tree
-// fill (texttreefill.FillThrough) left out of initialFills it fails naming text_tree_rebuild for
+// graphcensus.AsksOwed; with the session titles fill (Store.FillSessionTitles) left out of both
+// the empty clone's fills (emptyCloneFills) and serverStartPasses it fails naming
+// session_titles_backfill, read before the row runs that fill; and with the display tree fill
+// (texttreefill.FillThrough) left out of initialFills it fails naming text_tree_rebuild for
 // pmdoc.DisplayTreeVersionNow.
 func TestCountsShapeIsSettledForServerStart(t *testing.T) {
 	t.Parallel()
