@@ -236,10 +236,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 }
 
 // inventoryLine is one statement's line of claims-statements.txt: its key (package, function and
-// order) and whether it is marked changed.
+// order), whether it is marked changed, and its kind.
 type inventoryLine struct {
 	key     string
 	changed bool
+	kind    string
 }
 
 // readInventory is each statement's line of claims-statements.txt, in the file's order.
@@ -254,7 +255,7 @@ func readInventory(t *testing.T) []inventoryLine {
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
 		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && !strings.HasPrefix(fields[0], "#") {
-			lines = append(lines, inventoryLine{key: strings.Join(fields[:3], " "), changed: fields[3] == "changed"})
+			lines = append(lines, inventoryLine{key: strings.Join(fields[:3], " "), changed: fields[3] == "changed", kind: fields[4]})
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -263,12 +264,14 @@ func readInventory(t *testing.T) []inventoryLine {
 	return lines
 }
 
-// storeInventory is the keys of the inventory's internal/store lines, in the file's order.
+// storeInventory is the keys of the inventory's internal/store lines, in the file's order, but a
+// migration's: the send of a migrations.Migration's SQL is no read at run time, which no plan row
+// holds (internal/textcheck's TestTheWalkListsAMigrationByItsTypeAlone).
 func storeInventory(t *testing.T) []string {
 	t.Helper()
 	var keys []string
 	for _, line := range readInventory(t) {
-		if strings.HasPrefix(line.key, "internal/store ") {
+		if strings.HasPrefix(line.key, "internal/store ") && line.kind != "migration" {
 			keys = append(keys, line.key)
 		}
 	}

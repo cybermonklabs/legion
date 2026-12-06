@@ -85,9 +85,11 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 }
 
 // claimKinds are the kinds of read a line of the inventory names, each with its index and bound in
-// the plan rows of internal/store and internal/record.
+// the plan rows of internal/store and internal/record, and migration: the send of a
+// migrations.Migration's SQL (claimwalk.Result.Migrations), which no plan row holds, since migration
+// time and its tests prove it.
 var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
-	"tree-live", "live", "project", "project-page", "boot-database"}
+	"tree-live", "live", "project", "project-page", "boot-database", "migration"}
 
 // everyClaimReaders are the functions that may read every claim of the project
 // (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines and its stranded
@@ -109,20 +111,24 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
-// fails here, naming it. The walk reads each text a statement can send by one rule for every string
-// variable, a local, a parameter and a named result alike: the set of every value its function
-// gives it, "" where it is declared with none and a parameter's incoming value among them, each
-// return of each call whose result the text reads, the templates of a helper and constants
+// fails here, naming it. The walk reads the packages a main package of the module reaches, and each
+// text a statement can send by one rule for every string variable, a local, a parameter and a named
+// result alike: the set of every value its function gives it, "" where it is declared with none and
+// a parameter's incoming value among them, each return of each call whose result the text reads,
+// each element of a finite collection a range reads, the templates of a helper and constants
 // (claimwalk's package doc). It fails at a send whose text reads a variable given a value in a form
-// it does not read, where it cannot write that variable as one part, and it fails, naming each use
-// of claims text it cannot read into a statement, so this test fails with it. Reads are tracked per
-// use: a readable use elsewhere hides none. With -dump-statements alone, a walk that fails only on
-// unread uses (claimwalk.UnreadUses) writes its statements and logs each use, since another
-// commit's tree, as main's, can hold one; any other failure of the walk fails the dump too. A
-// statement with no where on claims fails whatever its line says, as readClaims(ctx, tx, "") did
-// (store.Claims), but an upsert, whose arbiter is the token's index; a page with no token range or
-// no limit fails. An unread part of a text (claimwalk.Unread) never stands for a where clause, a
-// token range or a limit, since the code can send the text with that part empty
+// it does not read, where it cannot write that variable as one part, at any send holding an unknown
+// SQL-capable part, and at each use of claims text it cannot read into a statement. A visible claims
+// prefix never exempts an unknown suffix. Reads are tracked per use: a readable use elsewhere hides
+// none. The send of a migrations.Migration's SQL is no statement but a migration
+// (claimwalk.Result.Migrations), which needs a line of the kind migration, and no statement may
+// take that kind. With -dump-statements alone, a walk that fails only on unread uses
+// (claimwalk.UnreadUses) writes its statements and logs each use, since another commit's tree, as
+// main's, can hold one; any other failure of the walk fails the dump too. A statement with no where
+// on claims fails whatever its line says, as readClaims(ctx, tx, "") did (store.Claims), but an
+// upsert, whose arbiter is the token's index; a page with no token range or no limit fails. An
+// unread part of a text (claimwalk.Unread) never stands for a where clause, a token range or a
+// limit, since the code can send the text with that part empty
 // (TestTheClaimsRulesReadNoClauseInAnUnreadPart). A statement that can send several texts is held
 // to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
 // and only the paths everyClaimReaders names read every claim of the project.
@@ -158,7 +164,9 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 
 // inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
 // statement's text with each part the walk could not read (claimwalk.Unread) removed, so such a
-// part, whatever its name, never stands for a where clause, a token range or a limit.
+// part, whatever its name, never stands for a where clause, a token range or a limit. A migration
+// (result.Migrations) needs a line of the kind migration, and a statement's line may not name that
+// kind, so a statement read at run time cannot pass as a migration.
 func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[string]inventoryLine) []string {
 	t.Helper()
 	var failures []string
@@ -171,12 +179,28 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 				statement.File, statement.Line, statement.Key(), claimsInventory, statement.Text))
 			continue
 		}
+		if line.kind == "migration" {
+			failures = append(failures, fmt.Sprintf("%s:%d: %s reads claims at run time, and the inventory's line calls it a migration, which only the send of a migrations.Migration's SQL is:\n\t%s",
+				statement.File, statement.Line, statement.Key(), statement.Text))
+			continue
+		}
 		lower := strings.ToLower(claimwalk.Unread.ReplaceAllString(statement.Text, ""))
 		if !strings.Contains(lower, "where") && !(line.kind == "upsert" && strings.Contains(lower, "on conflict (token)")) {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s reads claims with no where:\n\t%s", statement.File, statement.Line, statement.Key(), statement.Text))
 		}
 		if line.kind == "project-page" && (!strings.Contains(lower, "token >") || !strings.Contains(lower, "limit")) {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s is a page with no token range or no limit:\n\t%s", statement.File, statement.Line, statement.Key(), statement.Text))
+		}
+	}
+	for _, migration := range result.Migrations {
+		found[migration.Key()] = true
+		switch line, listed := inventory[migration.Key()]; {
+		case !listed:
+			failures = append(failures, fmt.Sprintf("%s:%d: %s sends the SQL of a migration (%s), and the inventory %s has no line of the kind migration for it",
+				migration.File, migration.Line, migration.Key(), migration.Text, claimsInventory))
+		case line.kind != "migration":
+			failures = append(failures, fmt.Sprintf("%s:%d: %s sends the SQL of a migration (%s), and the inventory's line names the kind %s, not migration",
+				migration.File, migration.Line, migration.Key(), migration.Text, line.kind))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(inventory)) {
@@ -207,11 +231,6 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 // everyClaimReaders names; they pass the store's EveryClaimOfProject that calls
 // EveryClaimOfProjectTx, and fail that call made by another method of the store.
 func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "internal", "store")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	planted := "package store\n\n" +
 		"const fragment = `select c.token " + "from claims c where c.issue = $1`\n\n" +
 		"func fragmentFunction(where string) string { return \"select token \" + \"from claims where \" + where }\n\n" +
@@ -234,9 +253,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		"\ttx.Query(ctx, `select 1 from claim_sessions where name = $1`)\n" +
 		"}\n\n" +
 		"func reader(s interface{ EveryClaimOfProject(string) }) { s.EveryClaimOfProject(\"p\") }\n"
-	if err := os.WriteFile(filepath.Join(dir, "planted.go"), []byte(planted), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	root, _ := plantStore(t, planted)
 	result, err := claimwalk.Walk(root, "claims", "EveryClaimOfProject", "EveryClaimOfProjectTx")
 	if err != nil {
 		t.Fatal(err)
@@ -281,18 +298,11 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 	}
 }
 
-// An unread part of a statement's text (claimwalk.Unread) never stands for a where clause, a token
-// range or a limit, whatever its name: the code can send the text with the part empty. So the rules
-// fail a whole-table read whose only where is the part a range over texts the walk reads gives
-// ({where}) or the call of a function that holds no table text ({whereClause()}), and a page whose
-// only limit is such a call's part ({pageLimit()}); they pass a page whose where, token range and
-// limit are its own text beside an unread part.
+// Inventory clause checks remove every unread part, so no placeholder supplies a where, token
+// range or limit. The walk enumerates finite clause functions, including their empty returns.
+// Thus called and ranged expose their whole-table alternatives, while known pageLimit and
+// pageOrder returns are real SQL text. Independently supplied unread Results still fail closed.
 func TestTheClaimsRulesReadNoClauseInAnUnreadPart(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "internal", "store")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	planted := `package store
 
 type querier interface{ Query(any, string, ...any) (any, error) }
@@ -326,27 +336,40 @@ func boundedPage(ctx any, tx querier) {
 	tx.Query(ctx, "select token from claims where project = $1 and token > $2"+pageOrder()+" limit 100")
 }
 `
-	if err := os.WriteFile(filepath.Join(dir, "planted.go"), []byte(planted), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	root, _ := plantStore(t, planted)
 	result, err := claimwalk.Walk(root, "claims")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
+	got := map[string][]string{}
 	for _, statement := range result.Statements {
-		got[statement.Key()] = statement.Text
+		got[statement.Key()] = append(got[statement.Key()], statement.Text)
 	}
-	want := map[string]string{
-		"internal/store ranged 1":      "select token from claims{where}",
-		"internal/store called 1":      "select token from claims{whereClause()}",
-		"internal/store paged 1":       "select token from claims where project = $1 and token > $2 order by token{pageLimit()}",
-		"internal/store boundedPage 1": "select token from claims where project = $1 and token > $2{pageOrder()} limit 100",
+	want := map[string][]string{
+		"internal/store ranged 1":      {"select token from claims", "select token from claims where issue = $1"},
+		"internal/store called 1":      {"select token from claims", "select token from claims where issue = $1"},
+		"internal/store paged 1":       {"select token from claims where project = $1 and token > $2 order by token limit 100"},
+		"internal/store boundedPage 1": {"select token from claims where project = $1 and token > $2 order by token limit 100"},
 	}
-	if !maps.Equal(got, want) {
+	sameTexts := func(a, b []string) bool {
+		return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+	}
+	if !maps.EqualFunc(got, want, sameTexts) {
 		t.Fatalf("the walk read the planted sends as %v, want %v", got, want)
 	}
-	kinds := map[string]string{"ranged": "token", "called": "token", "paged": "project-page", "boundedPage": "project-page"}
+	// Even an independently supplied Result must not let an unread part supply a SQL clause.
+	// The source walker now refuses this unknown map suffix before producing such a Result.
+	result.Statements = append(result.Statements,
+		claimwalk.Statement{
+			Package: "internal/store", Function: "indexed", Order: 1,
+			Text: "select token from claims{where token > $2 limit 100}", File: "planted.go", Line: 1,
+		},
+		claimwalk.Statement{
+			Package: "internal/store", Function: "unreadPage", Order: 1,
+			Text: "select token from claims where project = $1 and token > $2{limit 100}", File: "planted.go", Line: 2,
+		},
+	)
+	kinds := map[string]string{"ranged": "token", "indexed": "project-page", "called": "token", "paged": "project-page", "boundedPage": "project-page", "unreadPage": "project-page"}
 	inventory := map[string]inventoryLine{}
 	for function, kind := range kinds {
 		key := "internal/store " + function + " 1"
@@ -355,14 +378,164 @@ func boundedPage(ctx any, tx querier) {
 	failures := strings.Join(inventoryFailures(t, result, inventory), "\n")
 	for _, wanted := range []string{
 		"internal/store ranged 1 reads claims with no where",
+		"internal/store indexed 1 reads claims with no where",
+		"internal/store indexed 1 is a page with no token range or no limit",
 		"internal/store called 1 reads claims with no where",
-		"internal/store paged 1 is a page with no token range or no limit",
+		"internal/store unreadPage 1 is a page with no token range or no limit",
 	} {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
 	}
-	if strings.Contains(failures, "boundedPage") {
-		t.Errorf("the rules report boundedPage, whose where, token range and limit are its own text:\n%s", failures)
+	for _, function := range []string{"boundedPage", " paged "} {
+		if strings.Contains(failures, function) {
+			t.Errorf("the rules report %s despite its readable page bounds:\n%s", function, failures)
+		}
 	}
+}
+
+// The send of the SQL field of a migrations.Migration (internal/store/migrations) that its function
+// is given and gives no other value is a migration, by that type and field alone (claimwalk's
+// package doc): the walk lists it in Result.Migrations and among no statements, and the inventory
+// holds it as one line of the kind migration, so a missing line, a line of another kind, a
+// statement read at run time that a line calls a migration, and a migration line that names no send
+// each fail. A field SQL of another type or package is not a migration and is refused at its send.
+// A reassigned migration parameter is not exempt either: its incoming field remains unknown, so
+// even an alternative containing readable claims SQL cannot make the send pass.
+func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
+	t.Parallel()
+	const head = "package store\n\nimport \"example/%s\"\n\ntype querier interface{ Exec(any, string, ...any) (any, error) }\n\ntype Store struct{}\n\n"
+	plant := func(t *testing.T, imported, body string) (string, string, string) {
+		t.Helper()
+		source := fmt.Sprintf(head, imported) + body
+		root, path := plantStore(t, source)
+		plantFile(t, root, filepath.Join("internal", "store", "migrations", "migrations.go"),
+			"package migrations\n\ntype Migration struct {\n\tVersion int\n\tName, SQL string\n}\n\ntype Other struct{ SQL string }\n")
+		plantFile(t, root, filepath.Join("internal", "other", "migrations", "migrations.go"), "package migrations\n\ntype Migration struct{ SQL string }\n")
+		return root, source, path
+	}
+	t.Run("the migration's send", func(t *testing.T) {
+		t.Parallel()
+		root, _, _ := plant(t, "internal/store/migrations", `func (s *Store) apply(ctx any, tx querier, migration migrations.Migration) {
+	tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migration.Version)
+	tx.Exec(ctx, migration.SQL)
+}
+
+func reads(ctx any, tx querier) {
+	tx.Exec(ctx, "select token from claims where token = $1")
+}
+`)
+		result, err := claimwalk.Walk(root, "claims")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var migrated, statements []string
+		for _, migration := range result.Migrations {
+			migrated = append(migrated, migration.Key()+" "+migration.Text)
+		}
+		for _, statement := range result.Statements {
+			statements = append(statements, statement.Key())
+		}
+		if want := []string{"internal/store Store.apply 1 {migration.SQL}"}; !slices.Equal(migrated, want) {
+			t.Errorf("the walk listed the migrations %v, want %v", migrated, want)
+		}
+		if want := []string{"internal/store reads 1"}; !slices.Equal(statements, want) {
+			t.Errorf("the walk listed the statements %v, want %v and no migration among them", statements, want)
+		}
+		line := func(function, kind string) inventoryLine {
+			return inventoryLine{pkg: "internal/store", function: function, order: "1", changed: "same", kind: kind}
+		}
+		reads, migration := line("reads", "token"), line("Store.apply", "migration")
+		whole := map[string]inventoryLine{"internal/store reads 1": reads, "internal/store Store.apply 1": migration}
+		if failures := inventoryFailures(t, result, whole); len(failures) > 0 {
+			t.Errorf("the rules fail the inventory that holds the statement and the migration:\n%s", strings.Join(failures, "\n"))
+		}
+		for _, tc := range []struct {
+			name      string
+			inventory map[string]inventoryLine
+			want      string
+		}{
+			{
+				name:      "no line for the migration",
+				inventory: map[string]inventoryLine{"internal/store reads 1": reads},
+				want:      "internal/store Store.apply 1 sends the SQL of a migration ({migration.SQL}), and the inventory " + claimsInventory + " has no line of the kind migration",
+			},
+			{
+				name:      "the migration under another kind",
+				inventory: map[string]inventoryLine{"internal/store reads 1": reads, "internal/store Store.apply 1": line("Store.apply", "token")},
+				want:      "internal/store Store.apply 1 sends the SQL of a migration ({migration.SQL}), and the inventory's line names the kind token, not migration",
+			},
+			{
+				name:      "a statement under the kind migration",
+				inventory: map[string]inventoryLine{"internal/store reads 1": line("reads", "migration"), "internal/store Store.apply 1": migration},
+				want:      "internal/store reads 1 reads claims at run time, and the inventory's line calls it a migration",
+			},
+			{
+				name:      "a migration line that names no send",
+				inventory: map[string]inventoryLine{"internal/store reads 1": reads, "internal/store Store.apply 1": migration, "internal/store gone 1": line("gone", "migration")},
+				want:      "the inventory's line internal/store gone 1 names no statement the walk finds",
+			},
+		} {
+			if failures := strings.Join(inventoryFailures(t, result, tc.inventory), "\n"); !strings.Contains(failures, tc.want) {
+				t.Errorf("%s: the rules do not report %q:\n%s", tc.name, tc.want, failures)
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name, imported, body string
+	}{
+		{
+			name:     "a field SQL of another type of the migrations package",
+			imported: "internal/store/migrations",
+			body: `func (s *Store) apply(ctx any, tx querier, migration migrations.Other) {
+	tx.Exec(ctx, migration.SQL)
+}
+`,
+		},
+		{
+			name:     "a type Migration of another package",
+			imported: "internal/other/migrations",
+			body: `func (s *Store) apply(ctx any, tx querier, migration migrations.Migration) {
+	tx.Exec(ctx, migration.SQL)
+}
+`,
+		},
+		{
+			name:     "a function named apply that sends a field SQL of an unrelated type",
+			imported: "internal/store/migrations",
+			body: `type job struct{ SQL string }
+
+func (s *Store) apply(ctx any, tx querier, migration job) {
+	tx.Exec(ctx, migration.SQL)
+}
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, source, path := plant(t, tc.imported, tc.body)
+			result, err := claimwalk.Walk(root, "claims")
+			want := "internal/store Store.apply sends at " + plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)") +
+				" a text that holds no table text the walk can see, but holds {migration.SQL}"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("the walk returned %v and the migrations %v, want it to fail holding %q", err, result.Migrations, want)
+			}
+		})
+	}
+	t.Run("a migration value its function gives another value", func(t *testing.T) {
+		t.Parallel()
+		root, source, path := plant(t, "internal/store/migrations", `func (s *Store) apply(ctx any, tx querier, migration migrations.Migration) {
+	migration = migrations.Migration{SQL: "update claims set state = 'x' where token = $1"}
+	tx.Exec(ctx, migration.SQL)
+}
+`)
+		result, err := claimwalk.Walk(root, "claims")
+		at := plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)")
+		if err == nil || !strings.Contains(err.Error(), "sends at "+at) || !strings.Contains(err.Error(), "{migration.SQL}") {
+			t.Fatalf("the walk returned %v and %v, want a refusal at %s for the unknown incoming SQL field", err, result, at)
+		}
+		if len(result.Migrations) != 0 {
+			t.Errorf("a reassigned runtime value was classified as a migration: %v", result.Migrations)
+		}
+	})
 }
