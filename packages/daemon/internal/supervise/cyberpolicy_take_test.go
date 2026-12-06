@@ -13,8 +13,7 @@ import (
 // A turn that was not the take's and that OpenAI refused for cyber policy fails nothing, whatever
 // status the report carries, a 400 among them: the plugin has moved the session to the next model
 // of its chain. The report counts in the claim's run of provider-error turns, and the task the
-// daemon queued while that turn ran is taken in the same session at the turn's end (offer). A
-// daemon before this one failed the claim here and gave the session nothing again.
+// daemon queued while that turn ran is taken in the same session at the turn's end (offer).
 func TestAPluginTurnRefusedForCyberPolicyFailsNothingAndTheQueuedTaskIsTaken(t *testing.T) {
 	for _, status := range []int{0, 400, 503} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
@@ -96,8 +95,7 @@ func TestACyberPolicyReportWhoseTakeBackTheStoreRefusedGoesOnTheLadderAfterADaem
 // its own turn names its number and cyber_policy, which takes the task back onto the ladder's
 // first step and fails nothing. The report of the first turn, arriving after it, changes nothing
 // of that ladder: the task is taken again 30 s after the refusal, behind a sentence that names
-// cyber_policy and none of the provider's own words. A daemon before this one failed the claim on
-// the take's report.
+// cyber_policy and none of the provider's own words.
 func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTakeAsItIs(t *testing.T) {
 	h := idleTakeClaim(t)
 	taken := len(h.prompts())

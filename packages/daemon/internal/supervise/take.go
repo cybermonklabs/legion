@@ -106,7 +106,8 @@ type RequestTake struct {
 //
 // Started is what the runtime answered when this take started the working copy at the issue's
 // branch, nil for a take that started nothing; the take's row keeps it on the pending delivery
-// (keepTakeStarted), whatever the take is answered, since the working copy moved.
+// where the claim still holds the task at the launch the take was made for (keepTakeStarted),
+// since the working copy moved.
 type TakeAdopted struct {
 	Claim      claim.Token
 	Generation uint64
@@ -169,10 +170,10 @@ const (
 	// HoldNotOwed is a number the claim's record does not owe it: it records nothing.
 	HoldNotOwed = "not-owed"
 	// HoldInTurn is a claim in a turn: its own, or the turn of this very task, already started. It
-	// is also a merge forward of the claim's issue owed to a role and not landed, which a task that
-	// adopts the working copy waits for whatever role takes it (Deps.MergeForwardOwed): the merge
-	// runs in turns of the asked role that no take started, and writes that working copy between
-	// them.
+	// is also a merge forward on the pull request of the task the claim's agent holds, owed to a
+	// role and not landed, which a task that adopts the working copy waits for whatever role takes
+	// it (Deps.MergeForwardOwed): the merge runs in turns of the asked role that no take started,
+	// and writes that working copy between them.
 	HoldInTurn = "in-turn"
 	// HoldNotReady is a claim whose agent has not said it is ready.
 	HoldNotReady = "not-ready"
@@ -612,8 +613,9 @@ func takeNotReady(m *Machine, ctx context.Context, ev Event) error {
 // task — so the take is decided again against the claim as it stands: a task that is no longer
 // the one the adoption was made for is refused not-owed, a hold that stands now refuses it by
 // name, a failed start or adoption refuses it with the adoption's own hold, and anything else
-// accepts it. A start that ran is kept first, whichever of those it is (keepTakeStarted), so an
-// accepted take's text begins with what moved (Delivery.message).
+// accepts it. A start that ran is kept first where the claim still holds the task at the launch
+// the take was made for (keepTakeStarted), so an accepted take's text begins with what moved
+// (Delivery.message).
 //
 // A failed adoption is recorded on the delivery and charged where the shim refused it
 // (refusedAdoption).
@@ -694,20 +696,24 @@ func (m *Machine) keepTakeStarted(a TakeAdopted) {
 // made (the delivery is left unsaved, and settle writes it again).
 func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err error) error {
 	p := m.claim.Pending
-	// The outcome this failure is, and the line that names it. Whether it charges is the policy's
-	// (Charges): a refused adoption does, and an identity the daemon could not mint, a refused
-	// start, a mark the store failed or a transport that lost the call does not.
-	o, msg := runtime.OutcomeTransportLost, "supervise: the adoption of the working copy was lost to the transport; the take is refused and the task waits"
-	switch {
-	case errors.Is(err, runtime.ErrAdoptRefused):
-		o, msg = runtime.OutcomeAdoptionRefused, "supervise: the shim refused to adopt the working copy; the take is refused"
-	case errors.Is(err, runtime.ErrIdentityUnavailable):
-		o, msg = runtime.OutcomeIdentityUnavailable, "supervise: the role's GitHub App identity could not be minted; the take is refused and the task waits"
-	case errors.Is(err, runtime.ErrStartAtRefused):
-		o, msg = runtime.OutcomeStartAtRefused, "supervise: the shim refused to start the working copy at the branch; the take is refused and the task waits"
+	// The outcome this failure is, as a send's refusal reads it (sendOutcome), and the line that
+	// names it. Whether it charges is the policy's (Charges): a refused adoption does, and an
+	// identity the daemon could not mint, a refused start, a mark the store failed or a transport
+	// that lost the call does not.
+	o := sendOutcome(err)
+	var msg string
+	switch o {
+	case runtime.OutcomeAdoptionRefused:
+		msg = "supervise: the shim refused to adopt the working copy; the take is refused"
+	case runtime.OutcomeIdentityUnavailable:
+		msg = "supervise: the role's GitHub App identity could not be minted; the take is refused and the task waits"
+	case runtime.OutcomeStartAtRefused:
+		msg = "supervise: the shim refused to start the working copy at the branch; the take is refused and the task waits"
 		m.tellStartRefused(ctx, p, err)
-	case errors.Is(err, runtime.ErrBranchStartMarkUnavailable):
-		o, msg = runtime.OutcomeBranchStartMarkUnavailable, "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the take is refused and the task waits"
+	case runtime.OutcomeBranchStartMarkUnavailable:
+		msg = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the take is refused and the task waits"
+	default:
+		msg = "supervise: the start or the adoption of the working copy was lost to the transport; the take is refused and the task waits"
 	}
 	p.SendFailures++
 	p.LastSendFailureAt = m.deps.Clock.Now()
@@ -872,11 +878,12 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 // is written from the record there, or, on a daemon that wires no answer to RootHears, on its own,
 // since the text it was queued with holds no resume. Last, for a task that adopts
 // the working copy the issue's roles share, another role of the issue in a turn, or holding an
-// accepted take whose turn has not ended (issueInTurn), and then a merge forward of the issue owed
-// to a role and not landed (mergeForwardOwed), which refuses the take in-turn whatever role takes,
-// the asked role's own included: the merge is a role message and no take, so between two of its
-// runs, or before its first run starts, no role of the issue is in a turn, and an adoption then
-// would leave an empty commit on the merge in progress. A task that must still start the working
+// accepted take whose turn has not ended (issueInTurn), and then a merge forward on the pull
+// request of the task the claim's agent holds, owed to a role and not landed (mergeForwardOwed),
+// which refuses the take in-turn whatever role takes, the asked role's own included: the merge is
+// a role message and no take, so between two of its runs, or before its first run starts, no role
+// of the issue is in a turn, and an adoption then would leave an empty commit on the merge in
+// progress. A task that must still start the working
 // copy at its issue's branch (Delivery.StartAt) is held by the same holds of the adoption
 // (takeAdoptionHold), whatever adopts answers, as sendPending holds its send: the start moves that
 // one working copy too. A take that neither adopts nor owes a start never reads the merge forward.
@@ -1028,7 +1035,7 @@ func (m *Machine) takeAdoptionHold(ctx context.Context, p *Delivery) (string, er
 		return "", err
 	}
 	if merging {
-		m.log.Info("supervise: a merge forward of this issue is owed and has not landed; the phase task waits rather than adopt the working copy the merge writes",
+		m.log.Info("supervise: a merge forward on the pull request of the task the claim's agent holds is owed and has not landed; the phase task waits rather than adopt the working copy the merge writes",
 			"task", p.Number, "issue", m.claim.Issue, "asked", asked)
 		return HoldInTurn, nil
 	}

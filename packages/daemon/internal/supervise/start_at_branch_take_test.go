@@ -36,7 +36,7 @@ func TestATakeOfANextChangesTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.
 			issue      string
 			generation uint64
 			calls      []string
-			accepted   int
+			stored     *Delivery
 		}
 		var reads [][]string
 		var marks []marking
@@ -47,7 +47,7 @@ func TestATakeOfANextChangesTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.
 				return false, nil
 			}
 			d.MarkBranchStarted = func(_ context.Context, c Claim, task Delivery) error {
-				marks = append(marks, marking{issue: c.Issue, generation: task.Generation, calls: h.rt.Methods(), accepted: len(h.prompts())})
+				marks = append(marks, marking{issue: c.Issue, generation: task.Generation, calls: h.rt.Methods(), stored: h.store.load(h.token).Pending})
 				return nil
 			}
 		})
@@ -77,8 +77,11 @@ func TestATakeOfANextChangesTaskStartsTheWorkingCopyAtTheBranchFirst(t *testing.
 		if n := len(mark.calls); n == 0 || mark.calls[n-1] != "StartAtBranch" || slices.Contains(mark.calls, "AdoptWorkingCopy") {
 			t.Fatalf("the runtime had been asked %v when the mark was written, want the start last and no adoption yet", mark.calls)
 		}
-		if mark.accepted != 0 {
-			t.Fatalf("%d takes had been accepted when the mark was written, want none: the mark stands before the task reaches the agent", mark.accepted)
+		if mark.stored == nil {
+			t.Fatal("the store held no delivery of the task when the mark was written")
+		}
+		if mark.stored.taken() {
+			t.Fatalf("the store held the take accepted at %v when the mark was written, want it untaken: the mark stands before the take is accepted", mark.stored.ConfirmedAt)
 		}
 		h.wantCalls("AdoptWorkingCopy", 1)
 		if text != movedTaskText() {

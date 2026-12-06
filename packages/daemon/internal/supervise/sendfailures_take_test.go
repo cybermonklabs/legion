@@ -46,7 +46,7 @@ func TestTakeWhoseAdoptionFailsIsRefusedAndOnlyTheShimsRefusalIsCharged(t *testi
 			budgets: Budgets{PromptFailures: 1}},
 		{name: "the transport loses the adoption",
 			fail:   func(h *takeHarness) { h.rt.FailAdoptWorkingCopy(errBoom) },
-			logged: `msg="supervise: the adoption of the working copy was lost to the transport; the take is refused and the task waits"`, text: errBoom.Error()},
+			logged: `msg="supervise: the start or the adoption of the working copy was lost to the transport; the take is refused and the task waits"`, text: errBoom.Error()},
 		{name: "the role's App identity cannot be minted",
 			fail: func(h *takeHarness) {
 				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
