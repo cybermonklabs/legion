@@ -42,9 +42,12 @@
 -- 20261204104442_task_pull_request_kinds, 20261204062900_join_wait,
 -- 20261128145838_idle_decline_claim, 20261128145835_pod_wake_backstop_claim,
 -- 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then this one,
--- in that order where the rollback runs them. Next run 20261205154717_claim_starting_since,
+-- in that order where the rollback runs them. Next come
+-- 20261205224500_pod_releases_issue_suspending, 20261205212853_claim_launch_failure_times and
+-- 20261201154351_admission_rank, then 20261205154717_claim_starting_since,
 -- 20261204085751_cap_prompt, 20261205174728_release_cyber_policy_holds, then the older releases,
--- in that order. Newest means the newest to reach main, not the largest migration stamp.
+-- in that order. The pod-releases index and admission-rank table have no way back and remain in
+-- place. Newest means the newest to reach main, not the largest migration stamp.
 -- The update, the drops and the delete of this
 -- migration's row go together: the delete makes the version the store reports that release's own
 -- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;

@@ -105,7 +105,7 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 	engine := twoStepTasks(t, pool, nil)
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 	})
 	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), []record.MergeForwardMessage{
 		stepTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk)}; !reflect.DeepEqual(got, want) {

@@ -161,7 +161,7 @@ func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
 
 	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 	})
 
 	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleImplementer, "impl-b", record.MergeForwardAsk)}
@@ -252,7 +252,7 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+		return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 	})
 
 	want := []record.MergeForwardMessage{{

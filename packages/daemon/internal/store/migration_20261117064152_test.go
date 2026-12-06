@@ -210,8 +210,9 @@ func (s rollBackStore) recordID(place string) string {
 // 20261128145835_pod_wake_backstop_claim applied, although their release shipped later and the
 // guide runs their ways back before #6947's three. Those two ways back touch only
 // idle_release_declines, pod_wake_backstops and their version rows, which no test here reads.
-// The following eighteen migrations above the phase step key by stamp also remain applied;
+// The following twenty migrations above the phase step key by stamp also remain applied;
 // this is a schema inventory, not a way-back execution sequence:
+// 20261205224500_pod_releases_issue_suspending, 20261205212853_claim_launch_failure_times,
 // 20261205174728_release_cyber_policy_holds, 20261205170634_claim_role_entries,
 // 20261205154717_claim_starting_since, 20261204223521_plan_added,
 // 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
@@ -219,22 +220,27 @@ func (s rollBackStore) recordID(place string) string {
 // 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts,
 // 20261204000200_step_wait, 20261204000100_task_held, 20261203182606_release_suspends_claims,
 // 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and
-// 20261203110224_claim_session_agent, and wayBack leaves their ways back out. The release holds'
-// and the stacked merge snapshots' delete only their version rows, and the cap prompt's and the
-// task pull request kinds' delete the queued rows of their kinds and those kinds' rows of
-// outbox_kinds beside their version rows. The tree run's writes step_run_witness back as
-// 20261117004117_step_starts wrote it, and the rest of what it writes back no test here reads;
-// left out, the witness the step records' way back keeps and the one the roll forward reads are
-// both the tree run's step_run_witness, since the roll forward applies only the two migrations
-// these ways back re-arm. The other thirteen touch only issue_plans, plan_tasks,
-// pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases, the queued supervise
-// starts, task_branch rows and task-join-failed notices, and the function claim_agent_from_steps,
-// which 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way
-// back drops it. None of rollBackStore's tests seeds a supervise, task_branch, notice, cap_prompt,
-// task_pull_requests_close or task_copy_remove row, a pending delivery, a pod resume or a release,
-// or calls the function, and the two ways back here, the roll forward and each test of them read
-// only issues, phases, step_starts, step_starts_rollback and the outbox's step records; and the
-// roll forward then applies only the two migrations these ways back re-arm (rollForward).
+// 20261203110224_claim_session_agent, and wayBack leaves their ways back out. The pod releases'
+// index carries no way back, since a rollback leaves it standing. The claim launch failure times'
+// takes the key readmission off the queued supervise rows and drops two columns of claims, three
+// of issues (issues.readmitted_generation, issues.readmitted_seq and
+// issues.children_wait_readmission) and two of plan_tasks, none of which a test here reads, and
+// its version row. The release holds' and the stacked merge snapshots' delete only their version
+// rows, and the cap prompt's and the task pull request kinds' delete the queued rows of their
+// kinds and those kinds' rows of outbox_kinds beside their version rows. The tree run's writes
+// step_run_witness back as 20261117004117_step_starts wrote it, and the rest of what it writes
+// back no test here reads; left out, the witness the step records' way back keeps and the one the
+// roll forward reads are both the tree run's step_run_witness, since the roll forward applies only
+// the two migrations these ways back re-arm. The other thirteen touch only issue_plans,
+// plan_tasks, pending_task_deliveries, claims, pod_resumes, pod_releases, issue_releases, the
+// queued supervise starts, task_branch rows and task-join-failed notices, and the function
+// claim_agent_from_steps, which 20261203110224_claim_session_agent creates over step_starts and
+// plan_steps and whose way back drops it. None of rollBackStore's tests seeds a supervise,
+// task_branch, notice, cap_prompt, task_pull_requests_close or task_copy_remove row, a pending
+// delivery, a pod resume or a release, or calls the function, and the two ways back here, the roll
+// forward and each test of them read only issues, phases, step_starts, step_starts_rollback and
+// the outbox's step records; and the roll forward then applies only the two migrations these ways
+// back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

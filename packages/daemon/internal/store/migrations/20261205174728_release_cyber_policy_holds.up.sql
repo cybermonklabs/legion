@@ -47,8 +47,11 @@
 -- 20261204062900_join_wait, 20261128145838_idle_decline_claim,
 -- 20261128145835_pod_wake_backstop_claim, 20261203182606_release_suspends_claims,
 -- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent,
+-- 20261205224500_pod_releases_issue_suspending, 20261205212853_claim_launch_failure_times,
+-- 20261201154351_admission_rank,
 -- 20261205154717_claim_starting_since and 20261204085751_cap_prompt, in that order where the
 -- rollback runs them. Run this release-holds way back next, before the older releases.
+-- The pod-releases index and admission-rank table have no way back and remain in place.
 -- Newest means the newest to reach main, not the largest migration stamp.
 --
 -- begin;

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -486,11 +485,11 @@ func zeroSHA(sha string) bool {
 
 // commitRecords hands emit one commit as records: the identities, the commit's other headers, the
 // message, then the added and renamed paths and the added lines. The identities and the message
-// come from the commit itself as git show formats them, and the added and renamed paths from
-// diff-tree's listing of its files, in the shape its number of parents calls for (diffTree). The
-// added lines of a commit of at most one parent come from its blobs (Guard.fileLines), git's own
-// diff deciding whether a file with a zero byte is binary, and a merge's from its combined diff
-// (Guard.addedLines).
+// come from the commit itself as git show formats them, and the added and renamed paths and the
+// added lines from its files, read from their blobs, git's own diff deciding whether a file with a
+// zero byte is binary: a commit of at most one parent's from diff-tree's listing of its files
+// against its parent (Guard.fileLines), and a merge's from the files that differ from every
+// parent's (Guard.mergeLines).
 //
 // A commit publishes every header it holds, and git show formats no other: a merge of a signed
 // tag holds that whole tag object in its mergetag header, the tag's name, its tagger and its
@@ -523,7 +522,7 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 		return fmt.Errorf("commit %s could not be read: %w", short(commit), err)
 	}
 	headers, _, _ := bytes.Cut(object, []byte("\n\n"))
-	parents := len(strings.Fields(parts[3]))
+	parents := strings.Fields(parts[3])
 	label := "commit " + short(commit)
 	for _, record := range []Record{
 		{Label: label + " author", Text: parts[1]},
@@ -546,142 +545,14 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 	if err := emit(Record{Label: label + " message", Text: parts[4]}); err != nil {
 		return err
 	}
-	if err := g.addedPaths(ctx, dir, commit, parents, emit); err != nil {
-		return err
+	if len(parents) > 1 {
+		return g.mergeLines(ctx, dir, commit, parents, emit)
 	}
-	if parents > 1 {
-		return g.addedLines(ctx, dir, commit, parents, emit)
-	}
-	return g.fileLines(ctx, dir, "commit", commit, parents, emit)
-}
-
-// diffTree is a diff-tree of id, a commit or a tree, in the shape its parents call for: a root
-// commit, and a tree, are listed against the tree that holds nothing (emptyTree), so that each file
-// they hold is listed as added, and a merge with -c.
-//
-// -c is the combined diff, which is the merge's own resolution: the lines of the result that
-// stand in none of the parents, and the files modified from all of them. That is what a merge
-// publishes of its own and what no other record of this push holds. Everything else the merge
-// carries came from one of its parents, and a parent is either a commit this same push adds —
-// read as records of its own, since Guard.commits lists every commit the destination does not
-// reach — or a commit the destination already holds. --cc, the dense form, drops more than this
-// (a hunk whose result matches one parent exactly), and -m, the diff against each parent in
-// turn, reads whole branches the destination already has; between the three, -c is the one that
-// reads the resolution and nothing the destination can already read.
-//
-// A git that refuses the option answers a non-zero status, which Guard.git makes an error of and
-// Guard.Push a setup failure: a diff that could not be read refuses the push, and is never a
-// commit read as clean.
-func diffTree(parents int, id string, args ...string) []string {
-	argv := []string{"diff-tree", "-r", "-M", "--no-commit-id"}
-	objects := []string{id}
-	switch {
-	case parents == 0:
-		objects = []string{emptyTree(id), id}
-	case parents > 1:
-		argv = append(argv, "-c")
-	}
-	return append(append(argv, args...), objects...)
-}
-
-// addedPaths hands emit, as a record of each, the paths one commit adds or renames a file to,
-// or one tree holds a file at (a tree's files are listed as a root commit's are, diffTree),
-// which are the paths the destination would hold that it does not hold already. They are read as
-// git writes them, one field at a time (eachField).
-//
-// A merge's combined diff writes one status letter per parent and one path, with no path a
-// rename came from, where an ordinary diff writes one letter and, for a rename, the two paths.
-// Both are read here: a status of as many letters as the commit has parents is the combined
-// shape.
-func (g *Guard) addedPaths(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
-	combined := parents > 1
-	// pending is how many paths of the current entry are still to come; the last is the one the
-	// destination learns. Zero is a field that is a status.
-	pending := 0
-	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
-		return eachField(out, 0, func(field []byte) error {
-			field = bytes.TrimSuffix(field, []byte{0})
-			if pending == 0 {
-				switch status := string(field); {
-				case status == "":
-				case !combined && strings.HasPrefix(status, "R"):
-					// A rename is three fields: the status, the path it was at, and the path it
-					// is at. The destination learns the new path alone.
-					pending = 2
-				default:
-					pending = 1
-				}
-				return nil
-			}
-			pending--
-			if pending > 0 {
-				return nil
-			}
-			path := string(field)
-			return emit(Record{Label: path, Text: path, Path: path})
-		})
-	}, diffTree(parents, commit, "--name-status", "--diff-filter=AR", "-z")...)
-	return err
-}
-
-// addedLines hands emit the lines a merge adds, each as a record of the file it is added to and of
-// the line of that file it stands at (a commit of at most one parent's are read from its blobs,
-// Guard.fileLines). The diff is read with no context lines, so every line of it that a patch marks
-// as added is one, and it is read as git writes it, one line held at a time (eachField).
-//
-// A merge's combined diff marks each line with one column per parent, so a line added against
-// any of them begins with that many characters, one of which is a "+" ("++text" for a line of
-// the resolution's own, in a merge of two). The whole prefix comes off, and a line added against
-// one parent alone is read as added: the destination gains it from this commit whatever a parent
-// holds. The "+++ b/<path>" that names the file is read only where a header stands, between a
-// "diff --" line and the hunk that follows it, so a line of content that reads like one is not
-// mistaken for the name of a file.
-//
-// A line's place is counted from its hunk's header (hunkStart), one up for each line of the hunk
-// that the new file holds: a line none of whose columns is a "-", since a "-" in a column is a
-// line of that parent the result does not hold. A context line would count too, though no context
-// is asked for, and "\ No newline at end of file" is no line of the file at all.
-func (g *Guard) addedLines(ctx context.Context, dir, commit string, parents int, emit func(Record) error) error {
-	width := parents
-	path, header := "", false
-	// next is the line of the new file the hunk's next line of that file stands at.
-	next := 0
-	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
-		return eachField(out, '\n', func(line []byte) error {
-			line = bytes.TrimRight(line, "\r\n")
-			switch {
-			case bytes.HasPrefix(line, []byte("diff --")):
-				path, header = "", true
-			case header && bytes.HasPrefix(line, []byte("+++ ")):
-				path = diffPath(string(line[len("+++ "):]))
-			case bytes.HasPrefix(line, []byte("@@")):
-				header = false
-				start, err := hunkStart(string(line), width)
-				if err != nil {
-					return fmt.Errorf("git diff-tree %s: %w", short(commit), err)
-				}
-				next = start
-			case header || path == "" || len(line) < width:
-			case len(bytes.Trim(line[:width], " +-")) != 0:
-				// "\ No newline at end of file": no line of either side.
-			case bytes.Contains(line[:width], []byte("-")):
-				// A line of a parent that the new file does not hold.
-			default:
-				if text := line[width:]; bytes.Contains(line[:width], []byte("+")) && len(bytes.TrimSpace(text)) != 0 {
-					if err := emit(Record{Label: path, Text: string(text), Path: path, FirstLine: next}); err != nil {
-						return err
-					}
-				}
-				next++
-			}
-			return nil
-		})
-	}, diffTree(parents, commit, "--unified=0", "--no-color")...)
-	return err
+	return g.fileLines(ctx, dir, "commit", commit, len(parents), emit)
 }
 
 // eachField hands each field of r that ends in delim to fn, delim included where it has one, as
-// a slice fn must copy what it keeps of: a line of a diff for '\n', a field of a -z listing for 0.
+// a slice fn must copy what it keeps of: a line of a blob for '\n', a field of a -z listing for 0.
 // It holds one field at a time, however long: a field longer than its buffer is gathered whole
 // before fn sees it. An error of fn stops the read and is the answer.
 func eachField(r io.Reader, delim byte, fn func(field []byte) error) error {
@@ -714,35 +585,6 @@ func eachField(r io.Reader, delim byte, fn func(field []byte) error) error {
 	}
 }
 
-// hunkStart is the line of the new file a hunk header says its first line of that file stands
-// at: in a merge's combined diff the last range of "@@@ -a,b -c,d +e,f @@@", which follows one
-// range for each of the width parents. A count of 1 is left out of a range (git writes "+e" for
-// "+e,1"), and a header that names no such line is refused rather than counted from a guess.
-func hunkStart(header string, width int) (int, error) {
-	fields := strings.Fields(header)
-	if len(fields) > width+1 {
-		if result, ok := strings.CutPrefix(fields[width+1], "+"); ok {
-			first, _, _ := strings.Cut(result, ",")
-			if line, err := strconv.Atoi(first); err == nil && line >= 0 {
-				return line, nil
-			}
-		}
-	}
-	return 0, fmt.Errorf("the hunk header %q names no line of the new file", header)
-}
-
-// diffPath is the path a patch's "+++" line names, with the b/ prefix off and the C quoting a
-// path with a byte git will not print raw undone. A deletion's /dev/null names no file.
-func diffPath(field string) string {
-	if field == "/dev/null" {
-		return ""
-	}
-	if unquoted, err := strconv.Unquote(field); err == nil && strings.HasPrefix(field, `"`) {
-		field = unquoted
-	}
-	return strings.TrimPrefix(field, "b/")
-}
-
 // short is an object, a commit, a tag, a blob or a tree, as a report names it.
 func short(commit string) string {
 	return commit[:min(len(commit), 7)]
@@ -751,16 +593,15 @@ func short(commit string) string {
 // git runs one git command in dir and answers its standard output, failing where git itself does:
 // a record this package could not read is a setup failure, never a push read as clean. A failure
 // quotes only what git wrote on its standard error (gitSaid), never its standard output, which is
-// the push's own content (a merge's diff, a commit's message) and can be large, while git says why
-// it failed on its standard error. Reading the two apart also keeps a warning git writes on its
-// standard error out of the records parsed from its output.
+// the push's own content (a commit's message, the paths of its files) and can be large, while git
+// says why it failed on its standard error. Reading the two apart also keeps a warning git writes
+// on its standard error out of the records parsed from its output.
 func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.gitWith(ctx, dir, nil, args...)
 }
 
 // gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),
-// where stdout is not nil, rather than answered whole: a push's added paths, the listing of a
-// commit's files and a merge's diff are read so.
+// where stdout is not nil, rather than answered whole: the listing of a commit's files is read so.
 func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
 	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
 }
@@ -768,8 +609,11 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 // gitFed runs git with the given child settings. It sets the child's command and captures
 // standard error separately, and writes it to c.stderr too where the caller set that, which reads
 // it once git has ended (gitBatch). Like gitWith, it passes standard output to stdout if set and
-// returns it whole otherwise; where the caller sets c.stdout instead, standard output goes to
-// c.stdout as git writes it, and gitFed then answers none of it (blobBatch).
+// returns it whole otherwise. The diffs of a merge against its parents, which bring a standard
+// input of their own (Guard.mergeLines), and git's line counts of files with a zero byte, which
+// bring an environment of their own (Guard.binaries), are read through it by stdout. Where the
+// caller sets c.stdout instead, standard output goes to c.stdout as git writes it, and gitFed then
+// answers none of it (blobBatch).
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
