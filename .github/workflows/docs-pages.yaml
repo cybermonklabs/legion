@@ -238,6 +238,7 @@ on:
       - 'packages/envoy/internal/dispatch/dashboard/**'
       - 'packages/envoy/internal/dispatch/decisionread/**'
       - 'packages/envoy/internal/dispatch/deliveryaudit/*'
+      - 'packages/envoy/internal/dispatch/deliveryrank/**'
       - 'packages/envoy/internal/dispatch/docs/*'
       - 'packages/envoy/internal/dispatch/duty/**'
       - 'packages/envoy/internal/dispatch/embed/*'

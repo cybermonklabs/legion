@@ -1722,9 +1722,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
   slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
   P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
+  rank: priority first, read 2026-10-03T10:00:00Z
   waiting line: 2
     WIDGETS-14 1 of 2, returned: Its work came back at 2026-10-03T09:58:11Z. It waits at P1, its own priority. It is 1st of 1 issue at P1 whose work came back, and it takes the free slots before the issues at P1 that have not started.
-    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank, and 1 issue at P1 whose work came back stands ahead of all of them.
+    WIDGETS-15 2 of 2, starting: It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, and 1 issue at P1 whose work came back stands ahead of all of them.
   blocked on Dispatch links: none
   admission.held: none
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
@@ -1786,10 +1787,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   It also counts each started parent in `awaiting_children` that holds no slot, from the moment its wait on its children began.
   `wait only for a slot` counts no such parent, since its next start waits on its open children.
 
-  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
-  It counts holders below that issue by priority, then tree root rank, then issue rank.
-  An issue uses its own priority or its tree root's, with no priority after P3.
-  It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else, as Dispatch's current delivery rank decision names it.
+  A holder counts when that decision says that this issue ranks above the holder.
+  A holder with no order against that issue does not count.
+  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while no current decision orders the line, and `--json` then carries no `belowFirstWaiting`.
+  Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
@@ -1817,31 +1820,26 @@ Closing the terminal leaves the project without one, and the daemon logs
   When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
   A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
 
-  The `waiting line` block under it names the issues of `admission.waiting`, in the order the
-  daemon promotes them.
-  It orders them by the priority Dispatch resolves first: P0, P1, P2, P3, and then issues with no
-  priority.
-  With an older Dispatch release that sends no `resolved_priority`, the order falls back to the
-  issue's own priority or its Legion root's for the line alone, and that fallback never makes an
-  issue P0.
-  Within one priority, issues whose work came back stand first, oldest first by the moment it came
-  back.
-  Issues that have not started follow, ordered by the Dispatch rank of each issue's tree root and
-  then its own.
-  A priority change in Dispatch moves the issue at the next admission pass, and priority takes no
-  slot back from work that runs. The order is strict and nothing ages: while a higher priority
-  has an issue that can take a slot, no issue of a lower one, and none with no priority, reaches
-  a free slot, however long it has waited; an entry that waits on another issue is passed over,
-  as Waiting says. Each line gives the issue's key, its place in the line, the part
-  it stands in (`returned` or `starting`) and the daemon's own sentence for that place: what put
-  the issue in the line and when, the priority it waits at and where that priority came from,
-  where it stands among the issues of its own priority and part, and whether
-  it waits for a free slot or already holds its admission slot and resumes whatever the cap
-  says. The block names ten issues at most and then `and <N> more`, because a busy deployment
+  The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
+  If the daemon cannot use the decision, that line gives the reason instead.
+  The `waiting line` block lists `admission.waiting`.
+  Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
+  Within each band, returned work stands before new starts, oldest first.
+  Dispatch orders new starts within the band.
+  The daemon passes over an issue that still waits on another issue.
+  The daemon starts no issue from the line without a current decision.
+  Each line gives the issue's key, place in the list, part and reason.
+  The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
   `waiting line: none` while nothing waits, and
   `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
   this caller no sentence at all, which is what a daemon older than the sentence serves.
+
+  Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
+  Give the deploy time of the reader release in RFC 3339 format.
+  Use a Dispatch bearer that can list all configured projects.
+  The command reads `dispatch_url` and `dispatch_token_file` from `--config` unless you supply `--dispatch-url` and `--dispatch-token-file`.
+  Continue only if the command prints `CLEAR`.
 
   **The experiment lines.** There is one per experiment the project declares, counting the issues
   drawn each arm of that experiment under each mode it was drawn in:
@@ -1895,7 +1893,7 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `roots waiting on a person` line counts the roots in phase `awaiting_person`, each holding
   the slot it took when the daemon started it, how many of them a person
-  answered and the published line still names — each standing within its priority,
+  answered and the published line still names — each standing within its band of Dispatch's delivery rank,
   among the issues whose work came back, oldest first, until the pass that resumes it — and each by key
   with what it waits on (`none` when no root waits). A daemon older than contract 58 serves no
   `waitingLine`, so that count reads 0 against one, which is the true answer for a caller that
@@ -2039,15 +2037,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   `part`, `returned` for an issue whose work came back or `starting` for one that has not
   started; `kind`, `returning`, `answered`, `queued_root`, `first_phase` or `waiting_on_issue` (a started
   issue that gave its slot back to wait on another issue,
-  [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)); `priority`, the
-  priority that placed the issue in the line (the priority Dispatch resolves for it, 0 for P0 to
-  3 for P3, or null for an issue that waits after P3; with an older Dispatch release that sends
-  no `resolved_priority`, its own priority or its Legion root's for line order alone); `partPlace` and
-  `partLength`, its place among the issues of its own priority and part and how many they are; `holdsSlot`,
-  true for an issue that already holds its admission slot and so takes no free one; `since`,
-  the moment a `returned` issue's work came back; `rootRank`, `ownRank` and `rootKey`, the two
-  Dispatch ranks that placed a `starting` issue and the key of its tree root; and `reason`, the
-  sentence the block above prints. Beside them, on every issue that is not working now,
+  [Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+  `priority` gives the band under priority first: 0 for P0 through 3 for P3, or null for none.
+  Under board rank alone there is one band, and `priority` is absent.
+  `partPlace` and `partLength` count within the same band and part.
+  `holdsSlot` is true when the issue already holds an admission slot.
+  Returned work carries `since`, when it came back.
+  A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
+  `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
   in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an

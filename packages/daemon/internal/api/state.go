@@ -709,12 +709,11 @@ type Admission struct {
 	// releases a slot. In particular, under the daemon's rule a wait in accepting, retro or
 	// merging gives no slot back (blockers.waitsOf).
 	Active []string `json:"active"`
-	// Waiting is the admission line, in the line's own order: by priority first (the priority
-	// Dispatch resolves for each issue, or with an older Dispatch release its own priority else
-	// its tree root's for line order alone, else after P3), and within one priority the issues
-	// whose work came back, oldest first, then the issues whose first phase can start, by their
-	// tree root's Dispatch rank. It carries children as well as roots, for the same reason `active` does. An owed
-	// start in it holds no row and waits for one, as does an issue released for what it waits
+	// Waiting is the admission line. Dispatch's decision orders the bands and the new starts
+	// in each band. Within a band, returned work comes first, oldest first. Without a current
+	// decision the list shows the waiting members but gives no admission order. It includes roots
+	// and children, for the same reason `active` does. An owed start in it holds no row
+	// and waits for one, as does an issue released for what it waits
 	// on; an issue in it that holds a row already (the kinds record.LineEntry.Holds names)
 	// stands in both lists until the pass that promotes it, which takes no second row.
 	Waiting []string `json:"waiting"`
@@ -742,6 +741,8 @@ type Admission struct {
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
+	// Rank is the last decision read from Dispatch and why it cannot be used, if it cannot.
+	Rank *AdmissionRankView `json:"rank,omitempty"`
 	// Slots is what the slots in use are spent on (SlotsReading): the holders counted by what
 	// each is doing (record.HolderState), the two readings of started work that waits without a
 	// slot, the holders that rank below the first issue that waits for one, and the sentence
@@ -760,6 +761,9 @@ type Admission struct {
 	// leaves that key off too.
 	heldHidden bool
 }
+
+// AdmissionRankView is the same rank object the admission pass publishes.
+type AdmissionRankView = record.AdmissionRank
 
 // BlockedIssue is one issue of Blocked and the issues it waits on that are not done. It is
 // record.BlockedIssue: the state's `blocked` and a tick controller notice's are the same list
@@ -814,16 +818,12 @@ func (a Admission) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// AdmissionOf is the block the state route serves: the cap, the P0 holders and the five lists of
-// the block blockers.AdmissionOf builds, field for field (blockers.AdmissionOf says over which
-// judgement each reader builds it), so the block a caller reads here and the block a state event
-// carries are one value, and the two encodings write the same keys
-// (record.AdmissionBlock.MarshalJSON) but `p0Bound`, which the state route reads beside the
-// judgement (P0BoundStateTx) and the event does not carry.
+// AdmissionOf serves the block blockers.AdmissionOf builds, field for field, including rank.
+// The state route adds `p0Bound` from its own read (P0BoundStateTx). The event does not carry it.
 func AdmissionOf(block record.AdmissionBlock) Admission {
 	p0Holders := block.P0Holders
 	return Admission{Cap: block.Cap, P0Holders: &p0Holders, Active: block.Active, Waiting: block.Waiting,
-		Trees: block.Trees, Blocked: block.Blocked, Held: block.Held}
+		Trees: block.Trees, Blocked: block.Blocked, Held: block.Held, Rank: &block.Rank}
 }
 
 type Issue struct {
@@ -847,12 +847,8 @@ type Issue struct {
 	// find the members of a tree that lingers. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
-	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's,
-	// the two keys the line orders its starting part by and a holder is placed against the first
-	// issue that waits for a slot by (record.RankLess over the root's record and then the
-	// issue's), so a reader can check `admission.slots`' count of holders below that issue from
-	// the body alone. Absent where the record holds no rank, and on an issue the workflow does
-	// not record.
+	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's.
+	// Absent where the record holds no rank, and on an issue the workflow does not record.
 	Rank     string `json:"rank,omitempty"`
 	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
@@ -1281,8 +1277,8 @@ type AssignmentView struct {
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
 // which declares its fields. An answered root then stands in admission's waiting line as well,
-// within its priority, among the issues whose work came back, oldest first, until the pass that
-// resumes it (record.Waiting). The state's `waitingOn` and a state event's are the same value read
+// within its band of Dispatch's delivery rank, among the issues whose work came back, oldest
+// first, until the pass that resumes it (record.Waiting). The state's `waitingOn` and a state event's are the same value read
 // two ways (record.ObservationOf), and the view is declared once, under both.
 type WaitingOnView = record.WaitingOnView
 
@@ -1912,13 +1908,11 @@ const MergeWaitField = "mergeWait"
 
 // WaitingLineView is the issue's place in `admission.waiting`, where 1 is first in the line,
 // and the length of that list at this read, beside the waiting line's own fields for a program
-// that acts on the line rather than reading the sentence Reason renders: the priority that placed
-// it, which part the issue waits in within that priority's band and why it waits there
-// (record.LinePart and record.LineKind, whose String methods are the words carried here), its
-// place within its band's part and that part's length, whether it already holds one of the cap's
-// slots, and what placed it there — the moment its work came back for a member of the returned
-// part, the Dispatch ranks and the tree root's key for a member of the starting part. It says
-// where the issue stands, not what holds it: `admission.blocked` names what holds it.
+// that acts on the line rather than reading Reason: which part the issue waits in and why
+// (record.LinePart and record.LineKind), whether it already holds an admission slot, and
+// when its work came back or its own board rank and tree key if it has not started. When the
+// decision is current, PartPlace and PartLength count within the same band and part.
+// The view says where the issue stands. `admission.blocked` names what holds it.
 //
 // Every field beside Place and Length is omitempty, for two readers at once: a member carries
 // the fields of its own part alone, so a returned member's body names no rank and a starting
@@ -1940,21 +1934,31 @@ type WaitingLineView struct {
 	// field of this contract is to appear at all.
 	HoldsSlot *bool      `json:"holdsSlot,omitempty"`
 	Since     *time.Time `json:"since,omitempty"`
-	RootRank  string     `json:"rootRank,omitempty"`
 	OwnRank   string     `json:"ownRank,omitempty"`
 	RootKey   string     `json:"rootKey,omitempty"`
-	// Priority is the priority that placed the member (record.LineEntry.Priority): the priority
-	// Dispatch resolves for the issue (or, with an older Dispatch release that sends no
-	// `resolved_priority`, the issue's own else its tree root's for line order alone), as a number
-	// from 0 for P0 to 3 for P3, or null for a member with none, whose band stands after P3. It is
-	// the first key of the whole line; Part, PartPlace and PartLength count within its band.
+	// Priority is the decision band's priority, P0 through P3 or null for the band with none.
+	// It is absent under board rank alone and while there is no current decision.
 	Priority *PriorityView `json:"priority,omitempty"`
 	// Reason is the rendered sentence of this member's wait, the one answer a person reads: what
 	// put it in the line and when, where it stands in its own part, and what that place means
-	// for the slot it waits for. The projection renders it from the fields above and the length
-	// of the other part and from nothing else (projection's waitingLineReason), so the sentence
-	// and the fields a program reads say the same thing about the same member.
+	// for the slot it waits for. With no current decision it says why nothing starts from the line.
 	Reason string `json:"reason,omitempty"`
+
+	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
+	LegacyRootRank string `json:"-"`
+	showRootRank   bool
+}
+
+// MarshalJSON restores rootRank only for callers that predate its removal.
+func (v WaitingLineView) MarshalJSON() ([]byte, error) {
+	type wire WaitingLineView
+	if !v.showRootRank {
+		return json.Marshal(wire(v))
+	}
+	return json.Marshal(struct {
+		wire
+		RootRank string `json:"rootRank,omitempty"`
+	}{wire(v), v.LegacyRootRank})
 }
 
 // WhyView is one rendered answer for an issue that is not working now: State, one of the four

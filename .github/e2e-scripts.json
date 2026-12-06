@@ -341,6 +341,17 @@
       "jj": true
     },
     {
+      "script": "delivery-rank.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main for the base in a shallow checkout and builds both releases locally. No agents or deployed services.",
+      "jj": true
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],

@@ -161,6 +161,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/projects/{key}/delivery-rank"],
+      ["POST", "/api/v2/projects/{key}/delivery-rank"],
+    ]),
+    fields: exclusions([
+      "holding.[] returned.[] starting.[] waiting.[]",
+      "issue keys of a read-only rank request",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),

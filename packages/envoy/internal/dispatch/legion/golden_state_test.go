@@ -131,6 +131,10 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++
+				if observation.Field == FieldAdmission {
+					got := goldenAdmission(t, []byte(`{"admission":`+string(observation.Value)+`}`))
+					assertAdmissionRankJSON(t, got["rank"], goldenAdmission(t, body)["rank"])
+				}
 			}
 			for _, field := range []string{FieldAdmission, FieldSettings} {
 				if fields[field] != 1 {

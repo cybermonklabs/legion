@@ -14516,6 +14516,89 @@
         }
       }
     },
+    "/api/v2/legion/admission-blocks": {
+      "get": {
+        "description": "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+        "operationId": "getApiV2LegionAdmissionBlocks",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegionAdmissionBlocksResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
     "/api/v2/limit-set": {
       "get": {
         "description": "The bounds a write is held to, each read from the constant that enforces it: block_units, how long one block of a body may be; item_blocks, how many blocks a body may hold; ask_options and ask_units, how many options an ask may have and how long its question and options are together; event_body_units, how long a body an event carries whole may be; and request_bytes, document_bytes and handoff_bytes, the bytes a request, a document and a handoff body may hold.",
@@ -20285,6 +20368,121 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/projects/{key}/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "operationId": "postApiV2ProjectsByKeyDeliveryRank",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankDecision"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_BODY": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "LOGIN_CHANGED": 409,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/projects/{key}/issues": {
       "get": {
         "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist.",
@@ -23698,6 +23896,116 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Admission": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "blocked": {
+            "items": {
+              "$ref": "#/components/schemas/BlockedIssue"
+            },
+            "type": "array"
+          },
+          "cap": {
+            "type": "integer"
+          },
+          "p0Holders": {
+            "type": "integer"
+          },
+          "rank": {
+            "$ref": "#/components/schemas/AdmissionRank"
+          },
+          "trees": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "AdmissionBlock": {
+        "additionalProperties": false,
+        "properties": {
+          "admission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Admission"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "admission",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "AdmissionRank": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "readAt": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "setting": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RankUnread"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "order",
+          "readAt",
+          "unread"
+        ],
         "type": "object"
       },
       "AdviceAsk": {
@@ -27133,6 +27441,40 @@
         ],
         "type": "object"
       },
+      "BandEntries": {
+        "additionalProperties": false,
+        "properties": {
+          "band": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3",
+              "none",
+              "all"
+            ],
+            "type": "string"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "band",
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
       "BasisLearnedAt": {
         "additionalProperties": false,
         "properties": {
@@ -27442,6 +27784,24 @@
           "id",
           "index",
           "cells"
+        ],
+        "type": "object"
+      },
+      "BlockedIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "blockedBy": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue"
         ],
         "type": "object"
       },
@@ -31393,6 +31753,114 @@
         ],
         "type": "object"
       },
+      "DeliveryRankDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/BandEntries"
+            },
+            "type": "array"
+          },
+          "first": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "hidden_inputs": {
+            "type": "boolean"
+          },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/Holder"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_set": {
+            "$ref": "#/components/schemas/ReadSet"
+          }
+        },
+        "required": [
+          "project",
+          "rank_order",
+          "bands",
+          "first",
+          "holders",
+          "read_set",
+          "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankRequest": {
+        "properties": {
+          "holding": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "project",
+          "unread",
+          "read_at"
+        ],
+        "type": "object"
+      },
       "DeliveryRun": {
         "additionalProperties": false,
         "properties": {
@@ -33751,6 +34219,22 @@
         ],
         "type": "object"
       },
+      "Holder": {
+        "additionalProperties": false,
+        "properties": {
+          "below_first": {
+            "type": "boolean"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "below_first"
+        ],
+        "type": "object"
+      },
       "InboxDocument": {
         "additionalProperties": false,
         "properties": {
@@ -35868,6 +36352,21 @@
           "first_commit_to_production",
           "opened_to_production",
           "opened_to_merge"
+        ],
+        "type": "object"
+      },
+      "LegionAdmissionBlocksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/AdmissionBlock"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
         ],
         "type": "object"
       },
@@ -41010,6 +41509,13 @@
           },
           "proven_sessions": {
             "type": "boolean"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -41144,6 +41650,47 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "RankUnread": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "since"
+        ],
+        "type": "object"
+      },
+      "ReadSet": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "projects": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "issues",
+          "projects"
         ],
         "type": "object"
       },
@@ -44632,6 +45179,26 @@
         "required": [
           "count",
           "examples"
+        ],
+        "type": "object"
+      },
+      "Unread": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "RANK_BOUND",
+              "RANK_INPUT_MISSING"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
         ],
         "type": "object"
       },

@@ -614,17 +614,14 @@ const legionSlotView = z.object({
 /** `api.WaitingLineView` — where the issue stands in `admission.waiting`: `place`, 1 being first
  * in the line, and `length`, how long that list was at this read, beside the line's own fields
  * for a program that acts on the line rather than reading the sentence `reason` renders:
- * `priority`, the Dispatch priority band the issue waits in: the priority Dispatch resolves for
- * it (or, with an older Dispatch release that sends no `resolved_priority`, its own priority else
- * its tree root's for line order alone), 0 for P0 to 3 for P3, or null for an issue placed after
- * P3; `part`, which of the two parts of its band the issue waits in, and
- * `kind`, why it waits there; `partPlace` and `partLength`, its place within its own band and
- * part and that part's length in that band; `holdsSlot`, whether it already holds one of the
- * cap's slots; and what placed it within its part — `since`, the moment its work came back, for
- * a member of the `returned` part, and `rootRank`, `ownRank` and `rootKey`, the Dispatch ranks
- * and the tree root's key, for a member of the `starting` part. The line is ordered by band
- * first, P0 to P3 and then the band of no priority, and by part and its key within one band. It
- * says where the issue stands, not what holds it, which `admission.blocked` names.
+ * `priority`, the decision's band: 0 for P0 to 3 for P3, or null for the band after P3.
+ * The delivery-rank entry (20261204042728) leaves it absent under board rank alone or while
+ * no decision is current. `part` and `kind` say which part the issue waits in and why;
+ * `partPlace` and `partLength` count within that band and part. `holdsSlot` says whether the
+ * issue already holds an admission slot. The returned part carries `since`, when work came
+ * back. The starting part carries `ownRank`, the issue's own board rank, and `rootKey`, its
+ * tree root. Older daemons also send `rootRank`. The line reports where the issue stands.
+ * `admission.blocked` names what holds it.
  *
  * Every member below `length` is optional, for two readers at once: a member carries the fields of
  * its own part alone, so a returned member names no rank and a starting member no `since`; and a
@@ -735,8 +732,8 @@ export const LEGION_WAIT_ANSWERS = [
 /** The fields every `waitingOn` shape shares: `since`, Dispatch's time of the hand-back the wait
  * began at (absent when unknown), and `answeredAt` with `answeredBy` once the wait was answered
  * (`answeredBy` names how, not always by a person), when the answered root stands in admission's
- * waiting line, within its priority, among the issues whose work came back, oldest first, until
- * the pass that resumes it. */
+ * waiting line, within its band of Dispatch's delivery rank, among the issues whose work came
+ * back, oldest first, until the pass that resumes it. */
 const legionWaitTimes = {
   since: timestamp.optional(),
   answeredAt: timestamp.optional(),
@@ -1383,12 +1380,15 @@ const legionStateCount = z.object({
  * included; the two readings of started work that waits without a slot,
  * `waitOnlyForSlot` (the line's returned members holding no slot and in no row of `blocked`) and
  * `startedWithoutSlot` (every returned member holding no slot, and each started parent in
- * `awaiting_children` that holds no slot); `belowFirstWaiting`, how many
- * holders rank below the first issue that waits for a slot and that issue's key as `first`, absent
- * where none waits; and `line`, the reading as the one sentence `legion state` prints after its
+ * `awaiting_children` that holds no slot); `belowFirstWaiting`, how many holders rank below the
+ * first issue that waits for a slot, as `count`, and that issue's key as `first`, absent where
+ * none waits; and `line`, the reading as the one sentence `legion state` prints after its
  * admission count line and the tick notice carries too, which gives the P0 holders after the
- * slots in use (`slots: 160 of 157 in use (3 P0): …`). A caller below the slots-reading entry is
- * served no reading (`withoutSlotsReading`). */
+ * slots in use (`slots: 160 of 157 in use (3 P0): …`). `belowFirstWaiting` is absent while the
+ * count waits for Dispatch's decision, that is while no current delivery rank decision orders the
+ * line (the delivery-rank entry, 20261204042728); a caller below that entry is served
+ * `{count: 0}` in its place (`withBelowFirstWaitingCount`). A caller below the slots-reading entry
+ * is served no reading (`withoutSlotsReading`). */
 const legionSlotsReading = z.object({
   inUse: z.number().int().nonnegative().optional(),
   cap: z.number().int().nonnegative().optional(),
@@ -1498,7 +1498,13 @@ const legionP0Bound = z.object({
  * the cap, so the cap counts the other holders of `active` alone;
  * `p0Bound` is the P0 bound in force (`legionP0Bound`). A daemon at the P0 start's contract entry writes both on
  * every state, and both are optional here because the route strips them for a caller below the entry
- * (`api.stateFor`, `withoutP0Start`). */
+ * (`api.stateFor`, `withoutP0Start`).
+ * The delivery-rank entry (20261204042728) adds `rank`, the last decision from Dispatch.
+ * `order` is an array even before the first read, when `setting` is absent and `readAt` is
+ * null. `unread` says why the daemon cannot use a decision and since when, or is null.
+ * Older daemons and bodies served below the entry omit `rank` (`withoutDeliveryRank`), and every
+ * field of it is optional here because no plugin reads it, so a daemon that stops serving one is
+ * still read. */
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
@@ -1508,6 +1514,17 @@ const legionAdmission = z.object({
   trees: z.array(issueKey).optional(),
   blocked: z.array(legionBlockedIssue).optional(),
   held: z.array(legionHeldIssue).optional(),
+  rank: z
+    .object({
+      setting: z.enum(["priority_first", "board_rank_alone"]).optional(),
+      order: z.array(issueKey).optional(),
+      readAt: timestamp.nullable().optional(),
+      unread: z
+        .object({ reason: nonEmptyString.optional(), since: timestamp.optional() })
+        .nullable()
+        .optional(),
+    })
+    .optional(),
   slots: legionSlotsReading.optional(),
 });
 

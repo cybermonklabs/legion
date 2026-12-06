@@ -47,6 +47,26 @@ The daemon's Dispatch client keeps each attribute of each block of a version rea
 
 Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`): the owner of the issue writes each task of the top level, and the sub-owner of a task writes the parts of that task. The sub-owner is the agent in the role that the `owner` of the task's block names. `plan.OwnershipRefusals` refuses a version of the plan for each task the version adds, changes or removes whose writer, in the plan held or in the version, is not the one that gives the version (`plan.Giver`: the owner, or the id of the task whose sub-owner gives it). A change of a part's text alone is a change of the part (`ChangedTasks`). Where the held plan is empty, each task of the version is a change, so `OwnershipRefusals` refuses each part of a version that the owner gives. A part removed together with the task it is a part of, directly or through the tasks above it, goes with it and is refused nothing. Each refusal names the task and who writes it. A sub-owner's prompt (`prompts.Composer.ComposeSubOwner`) is the shared parts that `Compose` gives the role its task names, the sub-architect's for `architect`, then the owners' part `go/architect-common.md`, then `go/sub-owner.md`; it holds neither the role's own daemon part nor `go/worker-common.md`. The role is architect, planner, implementer, tester or reviewer, and any other role is refused. `Compose` reads each role's parts from one list, whose roles `prompts.ComposedRoles` answers. The claim role of a sub-owner is `sub-owner` (`claim.RoleSubOwner`, `daemon-identity`). No launch calls `ComposeSubOwner` or makes a claim on `claim.RoleSubOwner`, and no `register_plan` calls `OwnershipRefusals` or `WriterOf` yet, so the daemon starts no sub-owner.
 
+Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own.
+`record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order.
+`internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line, the project's current slot holders and the issues of the line that wait for a slot alone (`blockers.SlotWaiters`) once the fact commits.
+The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
+Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
+The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
+Without a current decision it starts nothing from the line.
+The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
+Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
+`admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
+`legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon.
+`scripts/e2e/delivery-rank.sh` is the live proof.
+
+The daemon records when it sends the request on its own clock. That time sets the 60-second expiry for decisions with hidden inputs. The `readAt` field in state still reports Dispatch's snapshot time.
+
+The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that used its setting.
+It reads the same line again after adding subjects. This covers changes made before the durable heard those subjects.
+If the subscription fails, the reader marks the rank unread and retries.
+After admission takes a decision, the reader keeps only the extra project subjects that decision uses.
+
 `internal/leakguard`'s `TokenChildKeeps(environ, source, token)` is which variables a program that carries a GitHub token keeps: gh run with `cmd/legion`'s `ghChildEnviron` (`legion gh`, and the guard's in-process read, `ghGuardRead`), the guard's curl read and the git credential's fork read. For a gh directory's token under an `HTTPS_PROXY` that names the secrets broker's airlock it drops the airlock and keeps no trust store, so no proxy and CA a caller names together get a real token. A token that starts with `agent-secrets-placeholder-` (`cipheraddr.PlaceholderPrefix`, which the broker's own `placeholder.Prefix` is) is the exception: only the airlock swaps it for a token, so the program keeps the airlock proxy and `SSL_CERT_FILE` and `GIT_SSL_CAINFO`, its CA bundle, which gh and curl, and the git gh starts, verify the airlock with.
 
 `scripts/e2e/dispatch-live-stop.sh` drives Stop from Chromium against real Oh My Pi sessions, Dispatch, the Envoy listener and NATS.

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1175,13 +1176,14 @@ func (r *keptRun) restart() {
 	if !first {
 		r.sup.stop()
 	}
+	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	sup := newSupervisor(r.ctx, nil, "legion", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		// The daemon's own readings of whether a root architect's task may be sent and of what that
 		// task says now (workflowRuntime.rootHears, rootTask), over this run's pool and store.
-		RootHears:      (&workflowRuntime{pool: r.pool, records: r.records}).rootHears,
-		RootTask:       (&workflowRuntime{pool: r.pool, records: r.records}).rootTask,
+		RootHears:      answers.rootHears,
+		RootTask:       answers.rootTask,
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
@@ -1892,6 +1894,9 @@ func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
 	}
+	if err := r.readRank(); err != nil {
+		return err
+	}
 	carried := r.issueRecord(member.key)
 	if carried == nil || carried.Tree != member.key {
 		return fmt.Errorf("the handed-over member %s = %+v, want a tree of its own", member.key, carried)
@@ -1962,6 +1967,9 @@ func (r *keptRun) orphanChildErr() error {
 		r.engine, r.admission); err != nil {
 		return fmt.Errorf("apply the person's todo that orphans %s: %w", keptChild, err)
 	}
+	if err := r.readRank(); err != nil {
+		return err
+	}
 	orphan := r.issueRecord(keptChild)
 	if orphan == nil || orphan.Tree != keptChild {
 		return fmt.Errorf("the orphaned child = %+v, want a tree of its own", orphan)
@@ -2020,6 +2028,9 @@ func (r *keptRun) adoptQueued() {
 		r.engine, r.admission); err != nil {
 		r.fatalf("apply the person's re-parenting of %s under %s: %v", keptQueued, target.key, err)
 	}
+	if err := r.readRank(); err != nil {
+		r.fatalf("rank the re-parented line: %v", err)
+	}
 	joined := r.issueRecord(keptQueued)
 	if joined == nil {
 		r.fatalf("%s has no record after its re-parenting", keptQueued)
@@ -2071,6 +2082,9 @@ func (r *keptRun) closeTree() {
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
 		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
 		r.fatalf("expire the linger of %s at generation %d: %v", keptRoot, generation, err)
+	}
+	if err := r.readRank(); err != nil {
+		r.fatalf("rank the line after the linger ended: %v", err)
 	}
 	logged := r.closeLog.since(mark)
 	r.counts.closes++
@@ -3463,12 +3477,20 @@ func (r *keptRun) unblockAndPromote() {
 		intake.ControllerTick{}, r.engine, r.admission); err != nil {
 		r.fatalf("promote the roots the line held out: %v", err)
 	}
+	if err := r.readRank(); err != nil {
+		r.fatalf("rank the line after the blocker closed: %v", err)
+	}
 	for _, tree := range r.roots {
 		if stored := r.issueRecord(tree.key); stored != nil {
 			tree.issue = *stored
 		}
 	}
 	r.tracef("quiesce: %s is finished and the line promoted; last-row=%d", keptBlocker, r.lastRow())
+}
+
+// readRank answers admission's committed request without running an extra modeled step.
+func (r *keptRun) readRank() error {
+	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
 }
 
 // relaunchAfterRefusal ends one refusal the run met: the architect whose catch-up a holder's

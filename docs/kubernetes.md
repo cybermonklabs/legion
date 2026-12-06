@@ -5733,6 +5733,7 @@ The way back also deletes the `retro_bound` rows and the supervise starts queued
 A retro running at the rollback loses its report.
 A retro after the close of a done issue, and a retro of an earlier run, stay as they are, with what they queued, rows ended by `return` or `next_change` among them (a `next_change` row is always an earlier run's, since the next change raised its issue's generation); the way back leaves `run_retros_ended_by_check` admitting `return` and `next_change` so those kept rows stay valid while the release before writes only the four causes it knows, reads `ended_by` as text without rejecting either (its `scanRunRetro`), and names either end "by its report" in a refusal of a late report.
 A hold from merging for another reason stays as it is: escalated, task-stopped, or a failed worker's hold, which names no reason, since the release before writes and releases each such hold itself.
+20261201154351_admission_rank, of dispatch://INFRA-7240, adds the table `admission_rank`, which stores each project's last delivery rank decision and any unread reason, and touches none of the six, so the block holds over it and leaves the table standing, which an earlier release names in no statement.
 20261201022639_project_controller_publish adds the controller publication outbox kind and allows one pending publication per project.
 20261201022640_controller_publication_revision adds the revision of a controller publication.
 The phase-entry rollback leaves both migrations in place.
