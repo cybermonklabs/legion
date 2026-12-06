@@ -3011,13 +3011,13 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
-	// The listener's first connection comes before the pass: Postgres delivers a notification only
-	// to a connection that has already issued its LISTEN, so the pass's delivery_freshness
-	// notification sent before then never reaches the hub, and nothing takes the reconcile time in
-	// again when the listener connects: the intake's connected case catches the change log up and
-	// marks the Legion views, and a view's read after the generation's first changes no freshness
-	// it holds but the unfetchable count. It is waited for ahead of the settle below, so what that
-	// connection causes runs out with the rest.
+	// Wait for the listener's first connection before recording the pass so its delivery_freshness
+	// notification reaches the hub on a listening connection, the path this test covers. Postgres
+	// delivers a notification only to a connection that has already issued its LISTEN. The intake's
+	// connected case calls readFreshness to read the reconcile time again at each connect, so a pass
+	// recorded before the first LISTEN still reaches the hub through that read, not its notification.
+	// Wait ahead of the settle below so the connection's change log catch-up, marks on Legion views
+	// and freshness read run out with the rest.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	// Past the quiet: the recompute the relay's feed asked for (applyFeed) runs out, and the clock
 	// stands past the first pass, so the hub hearing the second below is told from its having heard
