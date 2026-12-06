@@ -136,7 +136,7 @@ var readCorpusBuilt readCorpusCensus
 // (readCorpusCensus.hold). A clone copies the template's files, so it holds the statistics and
 // the visibility map the template's vacuum (analyze) wrote, and its planner reads the corpus as
 // the template's would; what a test writes stays in its clone.
-func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
+func seedPrioritiesReadCorpus(t testing.TB) readCorpus {
 	t.Helper()
 	database := storetest.OpenFrom(t, readCorpusTemplate, func(databaseURL string) error {
 		return buildPrioritiesReadCorpus(t, databaseURL)
@@ -151,7 +151,7 @@ func seedPrioritiesReadCorpus(t *testing.T) readCorpus {
 // release has migrated it and its boot has filled it, settles it (settleSpeedCorpus) and reads
 // its counts into readCorpusBuilt. It closes its pool before it returns, as storetest.OpenFrom
 // requires of a template.
-func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
+func buildPrioritiesReadCorpus(t testing.TB, databaseURL string) error {
 	t.Helper()
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -217,7 +217,7 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 // rows its own `unfilled` term takes, those whose last_seq names an event their pair does not.
 // The file writes the pair of every issue it writes, so these are the issues the caller wrote by
 // COPY, and the census reports the count so a corpus that left the fill nothing to do says so.
-func newestEventPairsOwed(t *testing.T, database *store.Store) int {
+func newestEventPairsOwed(t testing.TB, database *store.Store) int {
 	t.Helper()
 	var owed int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -232,7 +232,7 @@ func newestEventPairsOwed(t *testing.T, database *store.Store) int {
 // never pays (benchtime.Open). Every pool the readings open is opened from this one's
 // configuration (storetest.Reopened, storetest.Traced), so every connection they read on runs
 // with it too, which requireReadCorpusJITOff reads back before anything is read.
-func withJITOff(t *testing.T, database *store.Store) *store.Store {
+func withJITOff(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
@@ -304,7 +304,7 @@ func (c readCorpusCensus) String() string {
 // stores to its issue's with no row differing, and their fill to done, so the read reads them. The
 // total events, the collation the keys are compared under and the database's size are read and
 // printed (String) and held to nothing.
-func (c readCorpusCensus) hold(t *testing.T) {
+func (c readCorpusCensus) hold(t testing.TB) {
 	t.Helper()
 	faults := []string{}
 	for _, count := range []struct {
@@ -443,7 +443,7 @@ select (select count(*) from issues),
        (select done from priority_members_fields_fill),
        pg_database_size(current_database())`
 
-func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
+func readCorpusCensusOf(t testing.TB, database *store.Store) readCorpusCensus {
 	t.Helper()
 	var c readCorpusCensus
 	if err := database.Pool.QueryRow(context.Background(), readCorpusCensusQuery).Scan(

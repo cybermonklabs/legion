@@ -27,7 +27,7 @@ const (
 
 // applyStoreMigration applies one migration of the store's set, as the runner applies it: the
 // whole file in one statement batch.
-func applyStoreMigration(t *testing.T, database *store.Store, name string) {
+func applyStoreMigration(t testing.TB, database *store.Store, name string) {
 	t.Helper()
 	sql, err := os.ReadFile("../store/migrations/" + name)
 	if err != nil {

@@ -290,7 +290,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // taken before it and one taken after are readings of two different plans. With the corpus's few
 // thousand rows, ANALYZE reads every row rather than a sample, so the statistics, and the plans
 // made from them, are the same on every run.
-func settleSpeedCorpus(t *testing.T, database *store.Store) {
+func settleSpeedCorpus(t testing.TB, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
 		t.Fatalf("vacuum and analyze the corpus: %v", err)

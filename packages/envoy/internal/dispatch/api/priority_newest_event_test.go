@@ -498,12 +498,12 @@ func TestPriorityNewestEventReadsOneEventOfEachMember(t *testing.T) {
 // last_seq, where it probes that one.
 var newestEventStates = []struct {
 	name   string
-	setup  func(t *testing.T, database *store.Store)
+	setup  func(t testing.TB, database *store.Store)
 	probes func(members newestEventMembers) int
 }{
 	{"before the fill", nil, func(members newestEventMembers) int { return members.withEvents }},
 	{"after the fill", fillNewestEventPairs, func(newestEventMembers) int { return 0 }},
-	{"with one pair behind its last_seq", func(t *testing.T, database *store.Store) {
+	{"with one pair behind its last_seq", func(t testing.TB, database *store.Store) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(), `update issues set last_event_at_seq = last_seq - 1
 			where key = (

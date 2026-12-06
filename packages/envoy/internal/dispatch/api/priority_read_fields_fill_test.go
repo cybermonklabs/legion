@@ -202,7 +202,7 @@ func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 // resetFieldsFill sets the record of the fill of the fields (priority_members_fields_fill) back to
 // its start: no cursor, not done, never completed, and a migration_xid of 0, so the next
 // store.FillPriorityMembersFields waits for no transaction before its first batch.
-func resetFieldsFill(t *testing.T, database *store.Store) {
+func resetFieldsFill(t testing.TB, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {

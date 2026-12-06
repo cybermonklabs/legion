@@ -60,6 +60,9 @@ variables:
     class: set
     jobs: [broker-multiprocess, envoy-go, envoy-go-race, envoy-go-race-api]
     why: The Postgres server the broker's store tests make their databases on, a service of each job that runs them.
+  DISPATCH_APPEND_COST:
+    class: tool
+    why: A person sets it to 1 to time appends against the fill batches, minutes of wall clock; the benchmark reads it, and no job runs it.
   DISPATCH_ASOF_CORPUS_URL:
     class: tool
     why: The database holding a copy of production's event log that BenchmarkAsOfCostOnACorpusCopy times reads at a cut on, which the person running it makes and hands it.

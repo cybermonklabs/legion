@@ -178,7 +178,7 @@ const issuesLastEventAtFillMigration = "20261125144002_issues_last_event_at_back
 // (applyStoreMigration), so a test runs the fill as a deployment does rather than a copy of it. A
 // corpus written by COPY holds the pair null, as a deployment's rows do before the migration
 // runs; a corpus that runs this stands as a deployment does after it.
-func fillNewestEventPairs(t *testing.T, database *store.Store) {
+func fillNewestEventPairs(t testing.TB, database *store.Store) {
 	t.Helper()
 	applyStoreMigration(t, database, issuesLastEventAtFillMigration)
 }
