@@ -304,7 +304,7 @@ R8 turns off every hold that keeps a request out of the queue while the reposito
 - `MergeOrder` / `IssueMergeCompletion`: the relation between two issues, whether it was read, and whether an issue's merge work has completed or could not be read are represented. The gaps, named under "Explicit merge order", are the sequence numbers, the separate apply-order relation, the peer repositories' snapshots (`Snapshot.Peers`), and the rules observation that decides whether an order may be written and enforced (`RulesObservation`, `CoverageOf`, the `coverage_lost` notice).
 - `HeadVerdict`: aggregation and the passing or failing conclusion are modeled. `ConflictsWithBase` and `MergeGroup` success verdicts, titles, summaries, truncation and GitHub check-run identifiers are gaps. A shared head keeps separate member numbers, and a shared head with no queued member can fail.
 - `Needed`: relevant pairs are read from the abstract answer relation. Worker-query batching and evaluation order are not checked against the Go query planner.
-- GitHub's group results are chosen freely, not proved from CI execution. These are gaps: batch timers, minimum group sizes, rebuilding optimizations, actual Git trees, GitHub's removal of a request that stops meeting another requirement, and the special merge-group check run. The no-dequeue property proves only that the window removes nothing directly, not that GitHub removes nothing.
+- GitHub's group results are chosen freely, not proved from CI execution. These are gaps: batch timers, minimum group sizes, rebuilding optimizations, actual Git trees, GitHub's removal of a request that stops meeting another requirement, and the special merge-group check run. `windowNeverDequeues` permits the one modeled tail removal when the cap first applies. It forbids other direct window removals, not GitHub's external removals.
 - Every connection to production is a gap until its Go binding test exists. Passing model checks do not prove that the evaluator runs, that the reconcile timer fires, or that the GitHub adapter makes no dequeue call.
 
 Events and the reconcile are coarser than the code in these ways. Each names the property it weakens:
@@ -361,7 +361,14 @@ These agree with the code, read for the review of the model at `dd481897`:
 
 ## Interface to a larger system model
 
-Consumed observations are issue identity and resolved rank, pull-request identity and head, approval and check facts at heads, conflict answers at a base, and queue events. Several of them can be stale, absent or reordered. An approval can be at an older head, head-scoped facts can be unread, and a GitHub event can be delayed, or lost until the reconcile reads GitHub. Rank and issue links are Dispatch's own records. Environment actions may occur in any enabled order. Cached input snapshots and overlapping or reordered posting passes are outside this atomic evaluator boundary.
+Consumed observations are issue identity and resolved rank, the rank setting, pull-request identity and head, approval and check facts at heads, conflict answers at a base, queue events, explicit merge orders, predecessor completions, the repository's queue cap and its complete-read age.
+Several observations can be stale, absent or reordered.
+An approval can be at an older head, head-scoped facts and predecessor completions can be unread, and a GitHub event can be delayed or lost until the reconcile reads GitHub.
+Rank, issue links, merge orders and predecessor completions are Dispatch's records.
+Rank order and queue caps are deployment settings.
+
+Environment actions may occur in any enabled order.
+Cached input snapshots and overlapping or reordered posting passes are outside this atomic evaluator boundary.
 
 Emitted observations are one posted verdict per head, with each member's number, kind, conflict holders (entries already in the queue among them), order holders, unread reasons, unenforced orders, the cap's wait (the queue's length, its cap, how many wait above) and the lower layer waited for; a give-way verdict passes and names the unread fact `repository`. The merger can enter a request on a passing **posted** verdict before it is recomputed. The window emits one removal: the queue's tail, once, when a cap first applies. GitHub emits group creation, group results, and queue exits with causes. Under weak fairness, lag is finite but unbounded in steps; without it, the model permits indefinite lag.
 
