@@ -4645,10 +4645,10 @@ Holding that offset can change `scrollTop` to compensate for the height inserted
 Each window records its baseline one animation frame after the driver's scroll.
 An `inside-send` baseline also requires the geometry above.
 For each insertion, the watch records the Send element and focus immediately.
-It samples the reader's place two animation frames later, against the window's existing baseline.
+It samples the reader's place in a task after the second animation frame's layout and ResizeObserver phase, against the window's existing baseline.
 A row is unchecked if it arrived before that baseline, or if its window changed before the sample.
 Ending the watch records pending insertions and waits for their samples.
-It reads the final place two frames later.
+It reads the final place in a task after the second animation frame's layout and ResizeObserver phase.
 `report.json`'s `sendWatch` contains:
 
 - `readerTarget` and whether the view could scroll.

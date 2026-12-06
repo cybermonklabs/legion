@@ -41,8 +41,8 @@ type Insertion = {
   /**
    * The window whose baseline the row is checked against, or null: that window had no baseline
    * when the row was drawn, or Dispatch accepted the Send before the row's place was read.
-   * `anchorTop` (the anchor's offset) and `scrollTop` are read two frames after the row was
-   * drawn, once the page's resize observer has run.
+   * `anchorTop` (the anchor's offset) and `scrollTop` are read in a task after the layout and
+   * resize observers of the second frame after the row was drawn.
    */
   window: SendWindow | null;
   anchorTop: number | null;
@@ -62,6 +62,8 @@ type SendWatchWindow = Window & {
     record: Omit<SendWatch, "finalPlace">;
     /** The reads of recorded rows' places that have not run yet. */
     samples: Set<Promise<void>>;
+    /** Resolves in a task after the layout and resize observers of the second frame from now. */
+    afterLayout: () => Promise<void>;
     place: () => SendWatch["finalPlace"];
     stop: () => void;
   };
@@ -288,6 +290,23 @@ export class ConversationPage {
             scrollTop: anchor === null ? null : viewport.scrollTop,
           };
         };
+        // A frame callback runs before that frame's layout and resize observers. A task posted from
+        // the second frame's callback runs once that frame's rendering update has finished.
+        const afterLayout = () => {
+          const laidOut = Promise.withResolvers<void>();
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = () => {
+                channel.port1.close();
+                channel.port2.close();
+                laidOut.resolve();
+              };
+              channel.port2.postMessage(null);
+            })
+          );
+          return laidOut.promise;
+        };
         const onRows = (mutations: MutationRecord[]) => {
           const added = new Set<Element>();
           for (const mutation of mutations) {
@@ -334,11 +353,9 @@ export class ConversationPage {
           }
           // Checked only against a place the reader had settled into before these rows came. This
           // callback runs before the page's resize observer can hold the reader's place, so read
-          // the place two frames later, and only in the window the rows came in.
+          // the place after the second frame's layout, and only in the window the rows came in.
           if (rows.length > 0 && anchors[at] !== null) {
-            const frames = Promise.withResolvers<void>();
-            requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-            const sample = frames.promise.then(() => {
+            const sample = afterLayout().then(() => {
               if (windowNow() !== at) return;
               const settled = place();
               for (const insertion of rows) Object.assign(insertion, settled);
@@ -377,6 +394,7 @@ export class ConversationPage {
         const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
           record,
           samples,
+          afterLayout,
           place,
           stop: () => {
             stopped = true;
@@ -430,9 +448,7 @@ export class ConversationPage {
       state.stop();
       await Promise.all(state.samples);
       // A resize or frame callback queued after the last insertion can still move the reader.
-      const frames = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-      await frames.promise;
+      await state.afterLayout();
       const finalPlace = state.place();
       delete host.__liveConversationSendWatch;
       viewport.scrollTop = viewport.scrollHeight;
