@@ -88,7 +88,19 @@ Run the loop again for the day it stopped on: an hour exported twice is the same
 The collection reads Dispatch at the base URL `--dispatch-url` names, which `DISPATCH_URL` sets.
 It sends the token in the file `--dispatch-token-file` names, which `DISPATCH_TOKEN_FILE` sets.
 
-It reads GitHub with one token for each owner whose repositories the window touches.
+A pod whose Dispatch credential comes from the secrets broker (`DISPATCH_TOKEN_BROKER=1`) holds no token file.
+There, run the collection under `dispatch proxy`, which sends each of its reads on to Dispatch with the session's broker token:
+
+```sh
+dispatch proxy --socket "$(mktemp -d)/sock" -- "$TMPDIR/legion-sim" collect …
+```
+
+The proxy runs the command with `DISPATCH_PROXY_SOCKET` set to its socket, which `--dispatch-proxy-socket` defaults to.
+The collection then sends each read to that socket with no token, and the proxy sends it to the Dispatch its session resolves, so `--dispatch-url` is not read.
+The collection refuses a token file beside the socket.
+Put `dispatch proxy --socket "$(mktemp -d)/sock" --` in front of each command below that reads Dispatch, `collect git-wants` in step 3 and the collection in step 6, ahead of the scripts of this step.
+
+The collection reads GitHub with one token for each owner whose repositories the window touches.
 The secrets broker releases the token of one owner in a run, so each owner takes a run of its own, nested around the command.
 Write one script for each level, so that no token is ever an argument and none is printed:
 

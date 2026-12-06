@@ -30,6 +30,7 @@ type collectFlags struct {
 
 	dispatchURL   string
 	tokenFile     string
+	proxySocket   string
 	concurrency   int
 	githubAPI     string
 	githubTokenIn []string
@@ -72,6 +73,9 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringVar(&f.dispatchURL, "dispatch-url", os.Getenv("DISPATCH_URL"), "the base URL of Dispatch (DISPATCH_URL)")
 	set.StringVar(&f.tokenFile, "dispatch-token-file", os.Getenv("DISPATCH_TOKEN_FILE"),
 		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
+	set.StringVar(&f.proxySocket, "dispatch-proxy-socket", os.Getenv("DISPATCH_PROXY_SOCKET"),
+		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token, in place of "+
+			"--dispatch-url and --dispatch-token-file (DISPATCH_PROXY_SOCKET)")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
@@ -105,12 +109,12 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
-// reads the Dispatch token from the file and a GitHub token from each environment variable the
-// flags name, none of which it prints anywhere.
+// reads the Dispatch token from the file where no proxy socket is named and a GitHub token from
+// each environment variable the flags name, none of which it prints anywhere.
 func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
-		DispatchURL: f.dispatchURL, Concurrency: f.concurrency,
+		DispatchURL: f.dispatchURL, DispatchProxySocket: f.proxySocket, Concurrency: f.concurrency,
 		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
@@ -126,8 +130,15 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	switch {
-	case f.tokenFile == "":
-		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in the environment")}
+	case f.tokenFile != "" && f.proxySocket != "":
+		return collect.Config{}, usageError{errors.New("--dispatch-token-file (or DISPATCH_TOKEN_FILE) and " +
+			"--dispatch-proxy-socket (or DISPATCH_PROXY_SOCKET) are both given: the collection reads Dispatch with the " +
+			"token the file holds or through the socket of a dispatch proxy, never both")}
+	case f.tokenFile == "" && f.proxySocket == "":
+		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in " +
+			"the environment; or else --dispatch-proxy-socket, or DISPATCH_PROXY_SOCKET in the environment, which " +
+			"`dispatch proxy --socket <path> -- legion-sim collect ...` sets where the secrets broker holds the " +
+			"Dispatch credential")}
 	case len(f.githubTokenIn) == 0:
 		return collect.Config{}, usageError{errors.New(
 			"--github-token-env is required: the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>")}
@@ -142,12 +153,14 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	case f.collector == "":
 		return collect.Config{}, usageError{errors.New("--collector is required: the commit the collection runs from")}
 	}
-	token, err := os.ReadFile(f.tokenFile)
-	if err != nil {
-		return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
-	}
-	if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
-		return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+	if f.proxySocket == "" {
+		token, err := os.ReadFile(f.tokenFile)
+		if err != nil {
+			return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
+		}
+		if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
+			return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+		}
 	}
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err

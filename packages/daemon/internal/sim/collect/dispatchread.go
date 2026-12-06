@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -31,8 +32,10 @@ const (
 // pull request GitHub does not have.
 var errNotFound = errors.New("the server answered 404 Not Found")
 
-// dispatchReader reads Dispatch's API with GET alone: the token goes in the Authorization header
-// of each request and nowhere else.
+// dispatchReader reads Dispatch's API with GET alone: at Dispatch's URL, the token in the
+// Authorization header of each request and nowhere else, or through the unix socket of a
+// `dispatch proxy`, which sends each request on with its session's own credential, so the reader
+// sends none.
 type dispatchReader struct {
 	base   string
 	token  string
@@ -42,9 +45,13 @@ type dispatchReader struct {
 	mu     *sync.Mutex
 }
 
+// proxyBase is the base of each request the reader sends through a proxy's socket: the proxy
+// reads no host of a URL, only the path and the query written after it.
+const proxyBase = "http://dispatch"
+
 // newDispatchReader is the reader of the Dispatch cfg names, counting its reads under mu.
 func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
-	return &dispatchReader{
+	r := &dispatchReader{
 		base:   strings.TrimRight(cfg.DispatchURL, "/"),
 		token:  cfg.DispatchToken,
 		client: &http.Client{Timeout: time.Minute},
@@ -52,6 +59,19 @@ func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
 		reads:  reads,
 		mu:     mu,
 	}
+	if socket := cfg.DispatchProxySocket; socket != "" {
+		r.base, r.token = proxyBase, ""
+		// A transport of its own rather than the default one, which sends a request through the
+		// HTTP proxy the environment names with the whole URL as its target: `dispatch proxy`
+		// refuses a target that names a host.
+		var dialer net.Dialer
+		r.client.Transport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", socket)
+			},
+		}
+	}
+	return r
 }
 
 // get reads target, a path of Dispatch's API with its query, into into. A read Dispatch refuses
@@ -84,7 +104,9 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+r.token)
+	if r.token != "" {
+		request.Header.Set("Authorization", "Bearer "+r.token)
+	}
 	r.mu.Lock()
 	*r.reads++
 	r.mu.Unlock()

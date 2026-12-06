@@ -56,8 +56,12 @@ type Config struct {
 
 	// DispatchURL is the base URL of the Dispatch the issues' events and the project's settings
 	// are read from, and DispatchToken the token each read sends as its Authorization header, and
-	// which is written nowhere.
+	// which is written nowhere. DispatchProxySocket, where set, is the unix socket of a
+	// `dispatch proxy` the reads go through in their place: the proxy sends each read on to its
+	// session's Dispatch with that session's own credential, so the collection holds none and
+	// reads neither DispatchURL nor DispatchToken.
 	DispatchURL, DispatchToken string
+	DispatchProxySocket        string
 	// Concurrency bounds how many issues are read from Dispatch at once; 0 is DefaultConcurrency.
 	Concurrency int
 
@@ -471,8 +475,8 @@ func (cfg Config) check() error {
 			"the guard kills every command it runs", cfg.MemoryCap)
 	case len(cfg.Logs) == 0:
 		return errors.New("collect: no file of the daemon's lines is named")
-	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
-		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
+	case cfg.DispatchProxySocket == "" && (cfg.DispatchURL == "" || cfg.DispatchToken == ""):
+		return errors.New("collect: no Dispatch proxy socket is given, and no Dispatch URL or no Dispatch token")
 	case len(cfg.GitHubTokens) == 0:
 		return errors.New("collect: no GitHub token is given")
 	case cfg.Collector == "":
