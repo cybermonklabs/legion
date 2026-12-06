@@ -50,7 +50,7 @@ import (
 // It times the create and the drop as testdbcost spans of t's (packages/envoy/testdbcost): the
 // create from before its connection until the turn of JIT off, and the drop in the cleanup. The
 // create span sends no statement; where the drop span records, it first reads the database's
-// writes (ReadWrites; measurement only, INFRA-7830).
+// writes (ReadWrites; diagnostic only).
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	return databaseOn(t, nil, adminURL, template, prefix, set...)
@@ -425,8 +425,8 @@ const (
 // A read that fails records writes = "not read: <why>" beside what it read before, and the caller
 // drops the database as it would have.
 //
-// Measurement only (INFRA-7830, a branch that never merges): its caller reads only where the drop
-// span records, so a recorder-set run sends statements an unset run does not, which
+// Diagnostic only (a branch that never merges): its caller reads only where the drop span
+// records, on purpose, so a recorder-set run sends statements an unset run does not, which
 // docs/testing.md's set-and-unset rule forbids. It gates nothing.
 func ReadWrites(ctx context.Context, admin Querier, databaseURL, name string) []testdbcost.Attr {
 	ctx, cancel := context.WithTimeout(ctx, writesBound)

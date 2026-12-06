@@ -182,25 +182,25 @@ daemon-go / daemon-go-race (leg 3): other work holds it over the bar: its runs t
 
 | package | cost | part | seconds | wall share s | S6 outcome | disposition |
 | --- | --- | --- | --- | --- | --- | --- |
-| packages/daemon/internal/admit | clones | test database | 130.91 | 130.88 | carried part | carried by #7111 (INFRA-7856) |
+| packages/daemon/internal/admit | clones | test database | 130.91 | 130.88 | carried part | carried by #7111 (ACME-7856) |
 | packages/daemon/internal/workflow | clones | test database | 370.54 | 107.10 | no cost needed | TBD |
 | packages/daemon/internal/api | clones | test database | 100.05 | 100.05 | no cost needed | TBD |
 | packages/daemon/internal/runtime/sandbox | migrations | template | 24.10 | 24.10 | no cost needed | TBD |
 | packages/daemon/internal/api | migrations | template | 4.55 | 4.55 | no cost needed | TBD |
 | packages/daemon/internal/workflow | migrations | template | 3.78 | 3.78 | no cost needed | TBD |
-| packages/daemon/internal/admit | migrations | template | 3.67 | 3.67 | carried part | carried by #7111 (INFRA-7856) |
-| packages/daemon/internal/admit | seeds | test database | 1.73 | 1.73 | carried part | carried by #7111 (INFRA-7856) |
+| packages/daemon/internal/admit | migrations | template | 3.67 | 3.67 | carried part | carried by #7111 (ACME-7856) |
+| packages/daemon/internal/admit | seeds | test database | 1.73 | 1.73 | carried part | carried by #7111 (ACME-7856) |
 | packages/daemon/internal/supervise | migrations | template | 1.44 | 1.44 | no cost needed | TBD |
 | packages/daemon/internal/workflow | seeds | test database | 1.98 | 0.57 | no cost needed | TBD |
-| packages/daemon/internal/admit | migrations | test database | 0.55 | 0.55 | carried part | carried by #7111 (INFRA-7856) |
+| packages/daemon/internal/admit | migrations | test database | 0.55 | 0.55 | carried part | carried by #7111 (ACME-7856) |
 | packages/daemon/internal/workflow | migrations | test database | 1.49 | 0.43 | no cost needed | TBD |
-| packages/daemon/internal/admit | templates | template | 0.15 | 0.15 | carried part | carried by #7111 (INFRA-7856) |
+| packages/daemon/internal/admit | templates | template | 0.15 | 0.15 | carried part | carried by #7111 (ACME-7856) |
 | packages/daemon/internal/runtime/sandbox | clones | test database | 0.95 | 0.13 | no cost needed | TBD |
 | packages/daemon/internal/runtime/sandbox | drops | template | 0.13 | 0.13 | no cost needed | TBD |
 | packages/daemon/internal/runtime/sandbox | templates | template | 0.12 | 0.12 | no cost needed | TBD |
 | packages/daemon/internal/api | templates | template | 0.11 | 0.11 | no cost needed | TBD |
 | packages/daemon/internal/api | drops | template | 0.09 | 0.09 | no cost needed | TBD |
-| packages/daemon/internal/admit | drops | template | 0.08 | 0.08 | carried part | carried by #7111 (INFRA-7856) |
+| packages/daemon/internal/admit | drops | template | 0.08 | 0.08 | carried part | carried by #7111 (ACME-7856) |
 | packages/daemon/internal/workflow | drops | template | 0.08 | 0.08 | no cost needed | TBD |
 | packages/daemon/internal/supervise | templates | template | 0.05 | 0.05 | no cost needed | TBD |
 | packages/daemon/internal/workflow | drops | test database | 0.15 | 0.04 | no cost needed | TBD |
@@ -263,15 +263,15 @@ The table "Tests on pi-legion whose spans explain less than half their elapsed" 
 | --- | --- | --- | --- | --- | --- | --- |
 | packages/envoy/internal/dispatch/api | seeds | corpus template | 122.01 | 122.01 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/api | clones | test database | 22.88 | 22.86 | no cost needed | TBD |
-| packages/envoy/internal/dispatch/api | migrations | template | 12.85 | 12.85 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/api | migrations | template | 12.85 | 12.85 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/api | templates | corpus template | 11.44 | 11.44 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/api | seeds | test database | 6.11 | 6.11 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/api | migrations | corpus template | 5.27 | 5.27 | no cost needed | TBD |
-| packages/envoy/internal/dispatch/docs | migrations | template | 5.21 | 5.21 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/docs | migrations | template | 5.21 | 5.21 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/api | migrations | test database | 4.09 | 4.09 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/docs | clones | test database | 0.69 | 0.64 | no cost needed | TBD |
-| packages/envoy/internal/dispatch/api | templates | template | 0.23 | 0.23 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/docs | templates | template | 0.07 | 0.07 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/api | templates | template | 0.23 | 0.23 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/docs | templates | template | 0.07 | 0.07 | carried part | carried by #6073 (ACME-6363) |
 
 envoy-go / envoy-go (race-impossible): the time that decides is the slower of its chains in the two runs, 492.00 s; less the 18.36 s of wall share that open pull requests carry, 473.64 s. It is within 480 s: no cost is needed. Database work decides it: its runs took 488.00 s here and 492.00 s in the second attempt, so its time is 492.00 s; without all 190.78 s of its database wall share it would take 301.22 s, at most 480 s. With each cost it takes taken it would still take 492.00 s, over 480 s: 18.36 s carried, 0.00 s the tests' subject, 172.42 s it need not take and 301.22 s not database work.
 
@@ -280,44 +280,44 @@ envoy-go / envoy-go (race-impossible): the time that decides is the slower of it
 | package | cost | part | seconds | wall share s | S6 outcome | disposition |
 | --- | --- | --- | --- | --- | --- | --- |
 | packages/envoy/internal/dispatch/api | templates | corpus template | 65.01 | 65.01 | take | TBD |
-| packages/envoy/internal/dispatch/docs | migrations | template | 5.77 | 5.77 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/api | migrations | template | 5.62 | 5.62 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/delivery | migrations | template | 5.61 | 5.61 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/embedqueue | migrations | template | 5.58 | 5.58 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/outbox | migrations | template | 5.56 | 5.56 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/textversions | migrations | template | 5.55 | 5.55 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/architecture | migrations | template | 5.51 | 5.51 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/duty | migrations | template | 5.48 | 5.48 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/cmd/dispatch | migrations | template | 5.45 | 5.45 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/pglisten | migrations | template | 5.33 | 5.33 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/api | seeds | template | 3.48 | 3.48 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/docs | migrations | template | 5.77 | 5.77 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/api | migrations | template | 5.62 | 5.62 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/delivery | migrations | template | 5.61 | 5.61 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/embedqueue | migrations | template | 5.58 | 5.58 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/outbox | migrations | template | 5.56 | 5.56 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/textversions | migrations | template | 5.55 | 5.55 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/architecture | migrations | template | 5.51 | 5.51 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/duty | migrations | template | 5.48 | 5.48 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/cmd/dispatch | migrations | template | 5.45 | 5.45 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/pglisten | migrations | template | 5.33 | 5.33 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/api | seeds | template | 3.48 | 3.48 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/api | clones | test database | 2.28 | 2.28 | take | TBD |
 | packages/envoy/internal/dispatch/api | migrations | corpus template | 1.80 | 1.80 | take | TBD |
-| packages/envoy/internal/dispatch/docs | seeds | template | 1.50 | 1.50 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/docs | seeds | template | 1.50 | 1.50 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/docs | clones | test database | 0.84 | 0.84 | take | TBD |
 | packages/envoy/internal/dispatch/outbox | clones | test database | 0.46 | 0.46 | no cost needed | TBD |
 | packages/envoy/cmd/dispatch | clones | test database | 0.40 | 0.40 | no cost needed | TBD |
-| packages/envoy/cmd/cipher | migrations | template | 0.27 | 0.27 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/cmd/cipher | migrations | template | 0.27 | 0.27 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/embedqueue | clones | test database | 0.21 | 0.21 | no cost needed | TBD |
-| packages/envoy/internal/dispatch/api | templates | template | 0.19 | 0.19 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/textversions | templates | template | 0.13 | 0.13 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/api | templates | template | 0.19 | 0.19 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/textversions | templates | template | 0.13 | 0.13 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/store/storetest | clones | test database | 0.11 | 0.11 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/textversions | clones | test database | 0.09 | 0.09 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/architecture | clones | test database | 0.08 | 0.08 | no cost needed | TBD |
 | packages/envoy/internal/dispatch/delivery | clones | test database | 0.08 | 0.08 | no cost needed | TBD |
-| packages/envoy/internal/dispatch/docs | templates | template | 0.08 | 0.08 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/dispatch/docs | templates | template | 0.08 | 0.08 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/duty | clones | test database | 0.08 | 0.08 | no cost needed | TBD |
 | packages/envoy/internal/pglisten | clones | test database | 0.04 | 0.04 | no cost needed | TBD |
-| packages/envoy/cmd/dispatch | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/architecture | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/delivery | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/duty | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/embedqueue | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
-| packages/envoy/internal/dispatch/outbox | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/cmd/dispatch | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/architecture | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/delivery | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/duty | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/embedqueue | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
+| packages/envoy/internal/dispatch/outbox | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/internal/dispatch/textversions | seeds | test database | 0.03 | 0.03 | no cost needed | TBD |
-| packages/envoy/internal/pglisten | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/internal/pglisten | templates | template | 0.03 | 0.03 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/cmd/cipher | clones | test database | 0.02 | 0.02 | no cost needed | TBD |
-| packages/envoy/cmd/cipher | templates | template | 0.02 | 0.02 | carried part | carried by #6073 (INFRA-6363) |
+| packages/envoy/cmd/cipher | templates | template | 0.02 | 0.02 | carried part | carried by #6073 (ACME-6363) |
 | packages/envoy/cmd/cipher | drops | test database | 0.01 | 0.01 | no cost needed | TBD |
 
 envoy-go / envoy-go (alone): the time that decides is the slower of its chains in the two runs, 611.00 s; less the 61.34 s of wall share that open pull requests carry, 549.66 s. It passes 480 s, so the next cost to take is packages/envoy/internal/dispatch/api templates (corpus template) (65.01 s of wall). Taking each cost marked take brings it to 479.73 s. Database work decides it: its runs took 611.00 s here and 600.00 s in the second attempt, so its time is 611.00 s; without all 132.88 s of its database wall share it would take 478.12 s, at most 480 s. With each cost it takes taken it would still take 541.07 s, over 480 s: 61.34 s carried, 0.00 s the tests' subject, 1.61 s it need not take and 478.12 s not database work.

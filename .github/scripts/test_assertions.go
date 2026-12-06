@@ -1,5 +1,5 @@
 // The failure calls of each changed Go test file, at a base revision and at the head, held against
-// each other, so that a change keeps every assertion its tests made (INFRA-7830, S9.3 of the
+// each other, so that a change keeps every assertion its tests made (#7215, S9.3 of the
 // db-cost plan, rows M5ab).
 //
 // Each file is read with go/parser. For each Test function of the file, and for each function of

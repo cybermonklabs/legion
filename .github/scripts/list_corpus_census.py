@@ -3,7 +3,7 @@
 
     list_corpus_census.py --before <path> --after <path>
 
-It is C5d of the db-cost plan of INFRA-7830 (its S7.5 and its Trace table): C5 builds the corpus
+It is C5d of the db-cost plan of #7215 (its S7.5 and its Trace table): C5 builds the corpus
 of packages/envoy/internal/dispatch/api/priority_list_corpus_test.go with six side-table
 triggers paused, and the corpus the five tests read must be the one the head before it built.
 Its tests are in list_corpus_census.test.sh, beside it.

@@ -11,7 +11,7 @@ that document to the run's artifacts.
         [--detail <file>]
     database_cost.py kept --before <dir> --after <dir> --package <p> --job <j> [--repo <dir>]
 
-It is the reader of the db-cost task of INFRA-7830 (its plan, S4). Its tests are in
+It is the reader of the db-cost task of #7215 (its plan, S4). Its tests are in
 database_cost.test.sh, beside it.
 
 `collect` reads run <id>'s attempt <n> of cybermonklabs/legion through gh and writes into <dir>:

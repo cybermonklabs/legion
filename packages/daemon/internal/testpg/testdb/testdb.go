@@ -219,9 +219,9 @@ func Drop(ctx context.Context, admin Execer, name string) error {
 // for), the database's name and how many forced drops it sent (attempts): from before its first
 // forced drop until its last attempt ended, whatever it answered.
 //
-// Measurement only (INFRA-7830, a branch that never merges): where the span records and the
-// database is a test's (database=test), it first reads what the database took in writes and puts
-// that on the span (readWrites). That read is statements only a recorder-set run sends, which
+// Diagnostic only (a branch that never merges): where the span records and the database is a
+// test's (database=test), it first reads what the database took in writes and puts that on the
+// span (readWrites). That read is, on purpose, statements only a recorder-set run sends, which
 // docs/testing.md's set-and-unset rule forbids; it gates nothing, and the drop after it is the drop
 // a run without it sends.
 func dropDatabase(ctx context.Context, t testing.TB, admin Execer, name, key string, attrs ...testdbcost.Attr) (err error) {
@@ -325,7 +325,7 @@ const (
 )
 
 // readWrites reads what the database name took in writes, as attributes of its drop span, before
-// the drop (dropDatabase; measurement only, INFRA-7830):
+// the drop (dropDatabase; diagnostic only):
 //
 //   - backends_left: the backends still attached once it has polled pg_stat_activity every
 //     writesPoll for writesWait at most, 0 normally. A backend writes its statistics before it

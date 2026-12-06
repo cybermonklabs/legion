@@ -10,4 +10,4 @@ body: |-
   letters, digits, `_` and `-`.
 time: 2026-12-05T21:29:46Z
 custom:
-  Issue: INFRA-7830
+  Issue: pr7215
