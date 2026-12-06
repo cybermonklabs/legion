@@ -772,7 +772,8 @@ func TestTheSearchTableWorkerGoesOnFromItsCursorAfterARestart(t *testing.T) {
 // An item changed twice before a batch is written once, in its newest state: a comment is
 // written and edited, each with its event, while no worker runs, and the first batch of the
 // worker that then starts reads both events, claims the comment once, and writes its edited body.
-// An item claimed twice would fail the batch's upsert (a row affected a second time).
+// An item claimed twice would fail the batch's upsert (a row affected a second time). The worker
+// logs its batch after the commit, so the test waits for that line.
 //
 // Negative control: a batch that claims an item once per event (claims.add's check of seen taken
 // out) fails every batch on the upsert; seen failing so.
@@ -788,6 +789,7 @@ func TestTheSearchTableWorkerWritesAnItemsNewestState(t *testing.T) {
 	if !strings.Contains(state.text, "narwhal") {
 		t.Fatalf("the comment's row holds %q, not its newest body", state.text)
 	}
+	logtest.AwaitLogged(t, w.logs, "the worker to log its first batch", searchItemsIndexBatchLineForTest)
 	if line := w.logs.Lines(searchItemsIndexBatchLineForTest); !strings.Contains(line, "events=2 marks=0 queued=0 items=1 ") {
 		t.Errorf("the worker's first batch did not read both events and claim the comment once:\n%s", line)
 	}
