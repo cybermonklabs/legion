@@ -23,7 +23,7 @@ import {
   PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { NamedFailedReadLines } from "../slots/failed-read-line";
 import { CycleLine, cycleIds, PlanChart } from "./PlanChart";
 import { chartPlaces, planChart, planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
 
@@ -260,16 +260,11 @@ export function PlanFilterBody({
           reader's own Retry takes away with the focus in it hands the focus on inside the view,
           and one a read nobody asked for takes away leaves it on the page's body
           (`slots/stage.tsx`'s `StageBox`). */}
-      {failedLines.map((line) => (
-        <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
-          <FailedReadLine
-            failure={line.failure}
-            message={line.message}
-            onRetry={line.retry}
-            retrying={line.retrying}
-          />
-        </div>
-      ))}
+      <NamedFailedReadLines
+        className="mb-2.5"
+        lines={failedLines}
+        nameAttribute="data-plan-unreadable"
+      />
       {empty ? null : (
         <PlanHeader chain={chart.end} onShow={show} steps={inView.size} stepsShown={steps} />
       )}

@@ -29,7 +29,7 @@ import {
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
-import { issueAddress, presetPath } from "../issue-address";
+import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
@@ -255,6 +255,21 @@ export function readerRowOf(state: unknown): string | undefined {
 export function recordedRowOf(state: unknown): ReaderRow | undefined {
   const readerRow = readerRowOf(state);
   return readerRow === undefined ? undefined : { readerRow, readerTop: readerTopOf(state) };
+}
+
+/** What a view with an index reads of the address the reader is at, for `issue` and `route`: what
+ *  the address opens (`issueAddress`), and the row the entry of the reader's history records they
+ *  had there (`recordedRowOf`), which the view lands on, where it draws it, before what the
+ *  address names: Back from a press of a line of the view's index or of a Contents entry. */
+export function useViewAddress({ issue, route }: SlotProps): {
+  readonly address: IssueAddress;
+  readonly readerRow: ReaderRow | undefined;
+} {
+  const { hash, search, state } = useLocation();
+  return {
+    address: issueAddress(route, search, hash, primarySpec(issue)?.slug),
+    readerRow: recordedRowOf(state),
+  };
 }
 
 /** Whether the history state `state` records that the reader had the page's very top

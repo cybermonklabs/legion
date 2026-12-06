@@ -107,3 +107,38 @@ export function FailedReadLine({
     </div>
   );
 }
+
+/**
+ * Each failed read's line of a view (`lines`), in the order given: a `FailedReadLine`, each in an
+ * element of its own that names its read, by `nameAttribute` set to the line's `key`, so one read's
+ * line is found by that name. The Plan view and the Verification view draw their lines by it.
+ */
+export function NamedFailedReadLines({
+  className,
+  lines,
+  nameAttribute,
+}: {
+  /** The classes of the element each line stands in, which has none where this is undefined. */
+  readonly className?: string;
+  /** Each line: the key that names its read, and what its `FailedReadLine` says and asks. */
+  readonly lines: readonly {
+    readonly failure: number;
+    readonly key: string;
+    readonly message: string;
+    readonly retry: () => void;
+    readonly retrying: boolean;
+  }[];
+  /** The attribute of the element each line stands in that names its read. */
+  readonly nameAttribute: `data-${string}`;
+}): ReactNode {
+  return lines.map((line) => (
+    <div className={className} {...{ [nameAttribute]: line.key }} key={line.key}>
+      <FailedReadLine
+        failure={line.failure}
+        message={line.message}
+        onRetry={line.retry}
+        retrying={line.retrying}
+      />
+    </div>
+  ));
+}

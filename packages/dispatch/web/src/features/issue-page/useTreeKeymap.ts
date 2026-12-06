@@ -248,6 +248,20 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const { elements, rows } = drawn();
     return rows[at(elements)];
   };
+  /** The focused row, with its place among the rows (`at`) and those rows, for Right and Left,
+   *  which unfold or fold the row or move from it: it clears whatever a key reported, as both keys
+   *  do once they have a row, and is undefined, with the report left standing, where the focus is
+   *  on no row. */
+  const rowToStepFrom = ():
+    | { readonly on: number; readonly row: DrawnRow; readonly rows: readonly DrawnRow[] }
+    | undefined => {
+    const { elements, rows } = drawn();
+    const on = at(elements);
+    const row = rows[on];
+    if (row === undefined) return undefined;
+    tree.onReport("");
+    return { on, row, rows };
+  };
   /** The element of the focused row, or null where the focus is on no row. */
   const rowElement = (): HTMLElement | null => {
     const { elements } = drawn();
@@ -356,11 +370,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       label: "Unfold the focused row, or move into it",
       palette: false,
       run: () => {
-        const { elements, rows } = drawn();
-        const on = at(elements);
-        const row = rows[on];
-        if (row === undefined) return;
-        tree.onReport("");
+        const focused = rowToStepFrom();
+        if (focused === undefined) return;
+        const { on, row, rows } = focused;
         // A row with nothing under it gives the key nowhere to go, the row the tree is zoomed to
         // as much as any other, and the key says so at the row.
         if (row.expanded === undefined) {
@@ -383,11 +395,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       label: "Fold the focused row, or move to its parent",
       palette: false,
       run: () => {
-        const { elements, rows } = drawn();
-        const on = at(elements);
-        const row = rows[on];
-        if (row === undefined) return;
-        tree.onReport("");
+        const focused = rowToStepFrom();
+        if (focused === undefined) return;
+        const { on, row, rows } = focused;
         // The row the tree is zoomed to stays open over what it holds and its parent is above
         // the zoom, which no row draws: the key has nowhere to go, and says so at the row.
         if (row.node.id === tree.zoom) {

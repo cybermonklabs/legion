@@ -84,10 +84,7 @@ export function useAddressLanding({
   readerRow?: ReaderRow | undefined;
   tree: RefObject<HTMLElement | null>;
 }): RefObject<AbortController | undefined> {
-  const held = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => held.current?.abort(), []);
-  const following = useFollowing();
-  const taken = useRef<string | undefined>(undefined);
+  const { following, held, taken } = useLandingKeep();
   // Where `id` is the row the entry records, whether the reader had the page's very top there;
   // undefined where `id` is the node the address names.
   const hadTop =
@@ -95,21 +92,17 @@ export function useAddressLanding({
       ? readerRow.readerTop === true
       : undefined;
   useEffect(() => {
-    if (id === undefined || drawn === "") {
-      if (taken.current?.startsWith(`${following}:`) !== true) taken.current = `${following}:`;
-      return;
-    }
-    const landingKey = `${following}:${id}`;
-    if (taken.current === landingKey) return;
+    const due = dueLanding(taken, following, id, drawn);
+    if (due === undefined) return;
     const container = tree.current;
-    const item = treeItemOf(container, id);
+    const item = treeItemOf(container, due.id);
     if (container === null || item === null) return;
-    taken.current = landingKey;
+    taken.current = due.key;
     // The landing ends as it starts: the reader has acted since the following, and the page
     // stays as they left it.
     if (acts?.current?.signal.aborted === true) return;
     if (hadTop === undefined) landOnRow(item, held);
-    else landOnReadersRow(container, id, held, hadTop);
+    else landOnReadersRow(container, due.id, held, hadTop);
   }, [acts, drawn, following, hadTop, id, tree]);
   return held;
 }
@@ -301,20 +294,13 @@ export function useGroupLanding({
   id: string | undefined;
   tree: RefObject<HTMLElement | null>;
 }): void {
-  const held = useRef<AbortController | undefined>(undefined);
-  useEffect(() => () => held.current?.abort(), []);
-  const following = useFollowing();
-  const taken = useRef<string | undefined>(undefined);
+  const { following, held, taken } = useLandingKeep();
   useEffect(() => {
-    if (id === undefined || drawn === "") {
-      if (taken.current?.startsWith(`${following}:`) !== true) taken.current = `${following}:`;
-      return;
-    }
-    const landingKey = `${following}:${id}`;
-    if (taken.current === landingKey) return;
-    const group = tree.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"]`);
+    const due = dueLanding(taken, following, id, drawn);
+    if (due === undefined) return;
+    const group = tree.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(due.id)}"]`);
     if (group === null || group === undefined) return;
-    taken.current = landingKey;
+    taken.current = due.key;
     if (acts?.current?.signal.aborted === true) return;
     held.current?.abort();
     const landing = abortOnReaderAct();
@@ -331,4 +317,43 @@ export function useGroupLanding({
     });
     landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
   }, [acts, drawn, following, id, tree]);
+}
+
+/**
+ * What a landing keeps across the renders of its view, which `useAddressLanding` and
+ * `useGroupLanding` share: the hold of what it landed on (`held`), which the view leaving the page
+ * ends; the following of the address (`useFollowing`); and the key of the landing it took last
+ * (`taken`), which `dueLanding` reads and writes.
+ */
+function useLandingKeep(): {
+  readonly following: string;
+  readonly held: RefObject<AbortController | undefined>;
+  readonly taken: RefObject<string | undefined>;
+} {
+  const held = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => held.current?.abort(), []);
+  const following = useFollowing();
+  const taken = useRef<string | undefined>(undefined);
+  return { following, held, taken };
+}
+
+/**
+ * The landing on `id` under `following` that is still to be taken, by the rule both landings are
+ * keyed by: its id, and its key, `${following}:${id}`, which the landing writes to `taken` once it
+ * finds what it lands on. Where it has nothing to land on - no `id`, or no row drawn (`drawn`
+ * empty) - the following is kept as taken with no target, `${following}:`, unless a landing under
+ * it was taken already, and there is none; there is none too where `taken` holds this landing.
+ */
+function dueLanding(
+  taken: RefObject<string | undefined>,
+  following: string,
+  id: string | undefined,
+  drawn: string
+): { readonly id: string; readonly key: string } | undefined {
+  if (id === undefined || drawn === "") {
+    if (taken.current?.startsWith(`${following}:`) !== true) taken.current = `${following}:`;
+    return undefined;
+  }
+  const key = `${following}:${id}`;
+  return taken.current === key ? undefined : { id, key };
 }

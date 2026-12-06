@@ -116,11 +116,7 @@ export function bringOnScreen(element: HTMLElement): void {
     element.scrollIntoView({ block: "nearest" });
     return;
   }
-  const published = getComputedStyle(document.documentElement);
-  const height = (property: string) => {
-    const value = Number.parseFloat(published.getPropertyValue(property));
-    return Number.isFinite(value) ? value : 0;
-  };
+  const height = publishedHeights();
   const clear =
     height(IDENTITY_HEIGHT_PROPERTY) +
     (underHeadingLine(element) ? height(HEADING_LINE_HEIGHT_PROPERTY) : 0);
@@ -135,6 +131,17 @@ export function bringOnScreen(element: HTMLElement): void {
       ? box.bottom - floor + CLEARANCE
       : box.top - clear - CLEARANCE
   );
+}
+
+/** A reader of the heights the page publishes on the document element, such as
+ *  `IDENTITY_HEIGHT_PROPERTY` and `FOOT_HEIGHT_PROPERTY`, from one read of its computed style:
+ *  each in px, and 0 where it is unset or no finite number. */
+export function publishedHeights(): (property: string) => number {
+  const published = getComputedStyle(document.documentElement);
+  return (property) => {
+    const value = Number.parseFloat(published.getPropertyValue(property));
+    return Number.isFinite(value) ? value : 0;
+  };
 }
 
 /**
