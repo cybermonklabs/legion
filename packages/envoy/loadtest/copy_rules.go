@@ -230,6 +230,31 @@ var copyRules = map[string]copyTableRule{
 			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
 			"guard, and deletes the row once done",
 	},
+	"issue_resolved_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
+			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
+			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
+			"listing on the walk. On a clone whose production already ran the fill, done stays true and " +
+			"every replica's row came from issues_issue_resolved_insert and issue_components_issue_resolved " +
+			"during replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillIssueResolved) recomputes every issue in key " +
+			"order, replicas included, until done is true; the listings read the walk until then",
+	},
+	"priority_members_fields_fill": {
+		Table: copyRuleGlobal,
+		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
+			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
+			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
+			"fill for good and keeps the priorities read on the values of issues. On a clone whose " +
+			"production already ran the fill, done stays true and every replica's row came with its " +
+			"replica issue's values from priority_members_recompute, which the three triggers of " +
+			"priority_members call during replication. On a clone that the copy's own migrations brought " +
+			"to this release, done stays false and the server's boot fill " +
+			"(store.FillPriorityMembersFields) writes each issue's values onto its rows in place, replicas " +
+			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
+			"read takes the values from issues until then",
+	},
 
 	// -------------------------------------------------------------------------
 	// Omit tables (emptied by the copy): credentials, request keys, leases and
@@ -692,13 +717,29 @@ var copyRules = map[string]copyTableRule{
 	// parent_key is never deferred to writeDeferred: every replica's parent_key is written in the
 	// issues insert transaction itself, before priority_tuples commits and fires
 	// priority_tuples_priority_members over the full replica subtree.
+	//
+	// Each row also holds seven values of its member issue (migration 20261206010100): project_key,
+	// status, closed_at, claimed, last_seq, last_event_at and last_event_at_seq.
+	// priority_members_recompute, the function of the three triggers above, writes them with each row
+	// from the issue as it reads it at the commit, so a replica's rows take the replica issue's values
+	// as the copy wrote them: project_key is the replica issue's project, its source's (a replica issue
+	// is in its source's project), and status is a state, so both stay as the issue holds them.
+	// issues_priority_members_fields and issues_priority_members_pair (20261206010101) write the values
+	// onto an issue's rows when an update of the issue changes one, and no write of the copy does: the
+	// scrub updates an issue's title, labels and repo, and artifact_versions_issues_search its search.
+	// The time shift moves closed_at and last_event_at once, by priority_members' own update: issues'
+	// update runs with every trigger of issues off, those two included (shiftTableTimes takes them, as
+	// constraint triggers are pg_trigger user triggers enabled 'O'), so neither writes the shifted
+	// issue's times onto its rows before priority_members' update moves them again.
 	"priority_members": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		IDCols:      []string{"priority_id"},
-		PKCols:      []string{"priority_id", "issue_key"},
-		KeptBy:      "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		IDCols:        []string{"priority_id"},
+		MetaTextCols:  []string{"status"},
+		PKCols:        []string{"priority_id", "issue_key"},
+		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
 	},
 	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
 	// earliest created_at, kept by the deferred constraint triggers on events (migration
@@ -720,6 +761,69 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"session_id"},
 		PKCols:       []string{"issue_key", "session_id"},
 		KeptBy:       "events_issue_sessions_inserted",
+	},
+	// issue_resolved holds what each issue resolves by its parent chain (its repository, its priority
+	// and that priority's source, the owner of its component attachment), kept by the deferred
+	// constraint triggers on issues and issue_components (migrations 20261205103100 and
+	// 20261205103101) through issue_resolved_recompute, the table's one writer. The copy writes each
+	// replica with triggers on, one transaction per table and replica: at the commit of a replica's
+	// issues, issues_issue_resolved_insert writes each replica issue's row from the replica's own
+	// chain, whose parent_key that insert writes (see priority_members); at the commit of the
+	// replica's issue_components, which their foreign key to issues orders after them,
+	// issue_components_issue_resolved recomputes the subtree of each issue that holds one, which
+	// writes the component owners. priority_source and component_owner are read from the replica's
+	// chain, so they are the replica's issue keys. repo is a MetaTextCols column although issues.repo
+	// is a TextCols one: the scrub's update of issues.repo fires issues_issue_resolved_update, which
+	// writes the replaced repository into the row of the issue and of each issue below it that
+	// resolves it, so the copy writes no row of this table, in the scrub as in the multiply. The
+	// table has no time column for the shift to move.
+	"issue_resolved": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key", "priority_source", "component_owner"},
+		MetaTextCols: []string{"repo"},
+		PKCols:       []string{"issue_key"},
+		KeptBy:       "issues_issue_resolved_insert, issue_components_issue_resolved",
+	},
+	// The question-map revisions (migration 20261203165018): for each key a question map is made of,
+	// a number that rises with every write of it, the sum of the weights of the key's rows (0 where it
+	// has none), which GET /api/v1/references/questions seals into its ETag and compares to answer 304
+	// (api/question_map_etag.go, refs/question_map.go), and for each stored version the stamp the
+	// parsed-blocks cache keys on (refs/question_blocks_cache.go). Only that migration's plain row
+	// triggers write them, after the writes of artifact_versions, artifacts, asks, comments,
+	// document_blocks, graph_nodes, graph_tuples, messages, project_access and projects. The copy
+	// writes each replica with triggers on, so the insert triggers each rule's KeptBy names bump a
+	// replica document's, version's and primary spec's issue's keys as the copy writes the replica's
+	// rows, read from the replica row the trigger fires on; the copy writes none of these rows itself
+	// and keeps the clone's. A replica's revision need not equal its source's, which production's
+	// updates and deletes also moved: each is a counter compared only with itself on one database, so
+	// a replica's tag opens and answers 304 as its source's does. None of the tables has a time column.
+	"question_document_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy: "artifact_versions_question_revisions_written, asks_question_revisions_written, " +
+			"document_blocks_question_revisions_inserted, graph_nodes_question_revisions_inserted, " +
+			"graph_tuples_question_revisions_inserted",
+	},
+	"question_owner_revisions": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id"},
+		KeptBy:      "artifacts_question_revisions_inserted, graph_nodes_question_revisions_inserted",
+	},
+	"question_version_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy:   "artifact_versions_question_revisions_written",
+	},
+	"question_project_revisions": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		Why: "each project's question-map revision (migration 20261203165018), kept by the triggers on " +
+			"project_access and projects, neither of which the copy multiplies; kept once with the " +
+			"projects it is keyed by (decision 3), as project_access is",
 	},
 	"user_threads": {
 		Table:         copyRuleReplicate,
@@ -769,6 +873,15 @@ var copyRules = map[string]copyTableRule{
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
 		Why:      "each document's excerpt freshness (migration 20261204150510), written with the replica's document id beside the replica's versions and refs rows, whose version numbers and excerpt_version stamps the copy keeps; a replica document with no row would have every mention stamped below its latest version owed again by the reconciliation's first refs.MarkStaleExcerpts",
+	},
+	"reference_excerpt_owed": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why: "each document owed its excerpts whole at a version (migration 20261205112557), which " +
+			"refs.OweExcerpts writes from Go and no trigger keeps; written, as reference_excerpt_freshness " +
+			"is, with the replica's document id beside the replica's versions, refs rows and freshness, " +
+			"whose numbers the copy keeps, so a replica document is owed whole while its source is " +
+			"(refs.documentOwedWhole) and the server's excerpt pass records it as it records its source",
 	},
 	"comment_block_state": {
 		Table:        copyRuleReplicate,
@@ -1129,6 +1242,12 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"node_kind"},
 		PKCols:       []string{"ask_id", "session_id"},
 	},
+	// send_request_key (migration 20261204090404) is the Idempotency-Key a browser's direct Send
+	// carried, a client token of contracts.IdempotencyKeyPattern rather than text a person wrote,
+	// which the server stores with the message and returns to its author alone (api/messages.go,
+	// ownsSendRequestKey) and by which it looks no message up. A replica keeps its source's, as
+	// MetaTextCols. What a retry of that key reads back is request_keys' row, which the copy empties
+	// (its omit rule), so no replica's or clone's key answers a retry on the copy.
 	"messages": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -1136,7 +1255,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "in_reply_to", "broadcast_id"},
 		IDCols:       []string{"target", "replies_to_block"},
 		TextCols:     []string{"body", "replies_to_quote"},
-		MetaTextCols: []string{"author", "search", "deleted_by"},
+		MetaTextCols: []string{"author", "search", "deleted_by", "send_request_key"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))

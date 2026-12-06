@@ -531,6 +531,7 @@ var familyTable = []struct {
 		"GET /api/v2/settings/text-model",
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
+		"GET /api/v2/source-maps/{file}",
 		"GET /api/v1/users",
 		"GET /api/v2/users",
 		"GET /api/v1/whoami",
