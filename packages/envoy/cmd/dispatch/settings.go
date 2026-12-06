@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -256,6 +257,18 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 		}
 	}
 	return repos, nil
+}
+
+// mergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot takes it, each repository
+// one of repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it
+// (mergewindow.ParseQueueCaps): unset, no repository has a cap, and a refused entry refuses the
+// start, naming the setting.
+func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueCaps, error) {
+	caps, err := mergewindow.ParseQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return caps, nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing

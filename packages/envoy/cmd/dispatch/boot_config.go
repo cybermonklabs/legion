@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -49,6 +50,10 @@ type bootConfig struct {
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
+	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's queue cap, the
+	// most entries its merge queue holds before the window's evaluator frees no more pull requests
+	// (mergeWindowQueueCaps); a repository it does not name has no cap.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	IdentityHeader       string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
