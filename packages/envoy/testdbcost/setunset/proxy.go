@@ -25,8 +25,10 @@ const (
 const startupPacketLimit = 10_000
 
 // proxy is a PostgreSQL wire-protocol proxy on 127.0.0.1 that forwards each client connection to
-// upstream, a host:port, and records, for each connection and in its order, the SQL text of every
-// Query ('Q') and Parse ('P') message the client sends. It answers an SSLRequest or a
+// upstream, a host:port, and records, for each connection and in its order, the work the client
+// asks of the server (session): each Query's SQL text, each Parse's, each execution of a prepared
+// statement with the values it was bound with and its row limit, each Bind never executed, each
+// FunctionCall, and the length and SHA-256 of each COPY's data. It answers an SSLRequest or a
 // GSSENCRequest with 'N' itself and forwards every other byte unchanged in both directions: the
 // startup message, authentication, COPY data and every other message the client sends, and all
 // the server sends.
@@ -41,11 +43,11 @@ type proxy struct {
 	handlers    sync.WaitGroup
 }
 
-// connection is what the proxy recorded of one client connection: the SQL text of each Query and
-// Parse message, in the order the client sent them.
+// connection is what the proxy recorded of one client connection: the work its client asked for, in
+// the order the client sent it (session).
 type connection struct {
-	mu         sync.Mutex
-	statements []string
+	mu      sync.Mutex
+	records []string
 }
 
 // startProxy starts a proxy to upstream on a port of 127.0.0.1 the system picks.
@@ -88,7 +90,7 @@ func (p *proxy) serve() {
 }
 
 // close stops accepting connections and waits, up to bound, for every connection the proxy took
-// to close, and answers each connection's statements, in the order the proxy accepted them. It
+// to close, and answers each connection's records, in the order the proxy accepted them. It
 // fails where a connection is still open at bound, and where the proxy could not reach upstream
 // for one.
 func (p *proxy) close(bound time.Duration) ([][]string, error) {
@@ -118,26 +120,26 @@ func (p *proxy) close(bound time.Duration) ([][]string, error) {
 	return recorded, nil
 }
 
-// recorded is a copy of the statements c recorded so far.
+// recorded is a copy of what c recorded so far.
 func (c *connection) recorded() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]string(nil), c.statements...)
+	return append([]string(nil), c.records...)
 }
 
-// record keeps one statement c's client sent.
-func (c *connection) record(statement string) {
+// record keeps one record of the work c's client asked for.
+func (c *connection) record(record string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.statements = append(c.statements, statement)
+	c.records = append(c.records, record)
 }
 
 // handle serves one client connection until either side closes it: it answers the client's
 // SSLRequest and GSSENCRequest packets with 'N', dials upstream once the client sends its startup
 // message (or a CancelRequest), forwards that packet, and then copies the server's bytes to the
 // client as they come and the client's messages to the server one whole message at a time,
-// recording each Query's and each Parse's SQL text. It answers an error only where it could not
-// reach upstream; a side that closes ends the connection, which is how every connection ends.
+// recording the work each asks for. It answers an error only where it could not reach upstream; a
+// side that closes ends the connection, which is how every connection ends.
 func (p *proxy) handle(client net.Conn, c *connection) error {
 	defer client.Close()
 	reader := bufio.NewReader(client)
@@ -199,11 +201,13 @@ func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
 }
 
 // forwardMessages forwards the client's typed messages from reader to server until either side
-// fails, recording on c the SQL text of each Query and Parse message. A message is its type byte,
-// a four-byte length that counts itself, and its body; it is forwarded byte for byte, and written
-// once nothing more of the client's is buffered, so the messages the client sent together go to
-// the server together.
+// fails, recording on c the work each asks for (session) and, at the end, what the end leaves. A
+// message is its type byte, a four-byte length that counts itself, and its body; it is forwarded
+// byte for byte, and written once nothing more of the client's is buffered, so the messages the
+// client sent together go to the server together.
 func forwardMessages(reader *bufio.Reader, server net.Conn, c *connection) {
+	s := newSession(c)
+	defer s.finish()
 	writer := bufio.NewWriter(server)
 	var header [5]byte
 	var body []byte
@@ -225,16 +229,7 @@ func forwardMessages(reader *bufio.Reader, server net.Conn, c *connection) {
 			writer.Flush()
 			return
 		}
-		switch header[0] {
-		case 'Q':
-			// Query: the SQL text, ended by a zero byte.
-			c.record(cString(body))
-		case 'P':
-			// Parse: the prepared statement's name, then the SQL text, each ended by a zero byte,
-			// then the parameter types.
-			name := cString(body)
-			c.record(cString(body[min(len(name)+1, len(body)):]))
-		}
+		s.observe(header[0], body)
 		if _, err := writer.Write(header[:]); err != nil {
 			return
 		}
@@ -247,14 +242,4 @@ func forwardMessages(reader *bufio.Reader, server net.Conn, c *connection) {
 			}
 		}
 	}
-}
-
-// cString is the text of b up to its first zero byte, or all of b where it holds none.
-func cString(b []byte) string {
-	for i, x := range b {
-		if x == 0 {
-			return string(b[:i])
-		}
-	}
-	return string(b)
 }

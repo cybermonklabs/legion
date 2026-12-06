@@ -9,21 +9,26 @@
 // In each copy the scenario runs as the binary normally runs, its TestMain included, so the
 // package's own helpers, the teardown its TestMain runs among them, do their work in the copy.
 // The scenario prints the values and errors it gets through Value. The proxy records, for each
-// connection and in its order, the SQL text of every Query and Parse message the copy's clients
-// send, and changes no byte it forwards. Once the copy has exited and every connection through the
-// proxy has closed, Run compares the two modes' value lines exactly, and their statements, each
-// normalized (Normalize), as the sorted multiset of each connection's sequence, since connections
-// that run beside each other can open in either order. No statement is omitted.
-// Any difference fails the test, naming the first value or statement that differs and both modes'
+// connection and in its order, the work the copy's clients ask of the server: the SQL text of each
+// Query and each Parse; each Execute, with the SQL text of the statement its portal binds, each
+// parameter value with its format (a NULL apart from any value), the result formats and the row
+// limit; each Bind the client never executes; each FunctionCall; and the length and SHA-256 of each
+// COPY's data, whatever messages carried it. It changes no byte it forwards. Once the copy has
+// exited and every connection through the proxy has closed, Run compares the two modes' value lines
+// exactly, and their records, each normalized (Normalize), as the sorted multiset of each
+// connection's sequence, since connections that run beside each other can open in either order.
+// No record is omitted and no repetition collapsed.
+// Any difference fails the test, naming the first value or record that differs and both modes'
 // text; so does a copy that fails, prints no value, or, with the recorder set, records no span of
 // a helper the scenario names.
 //
-// A statement the proxy records is one the server parsed: a statement pgx prepared once on a
-// connection is recorded once, however many times the connection runs it again, so a poll that
-// runs one prepared statement until a fact holds is one statement whatever its count. A scenario
-// keeps each connection's work in one order from run to run: it runs its steps one after another,
-// and waits for background work a step started (a drop) before the next, where two such pieces of
-// work would otherwise share a pool's connections in an order the clock decides.
+// A statement prepared once on a connection and run again is recorded at each run, with the values
+// it was bound with, so a helper's poll that runs a number of times the clock decides is a
+// difference; only a wait of the scenario's own, which is no helper's work, goes to the server
+// itself (Upstream), where the comparison does not read it. A scenario keeps each connection's
+// work in one order from run to run: it runs its steps one after another, and waits for background
+// work a step started (a drop) before the next, where two such pieces of work would otherwise share
+// a pool's connections in an order the clock decides.
 //
 // The package imports the standard library alone, as testdbcost does.
 package setunset

@@ -14,9 +14,10 @@ body: |-
   reports the whole server's WAL during each binary's window beside its overlap count, and each
   job's service WAL separately. It never adds overlapping windows. Missing, invalid or restarted
   server readings stay unobserved, not zero. `testdbcost/setunset` proves, from a test in a
-  helper's own package, that the helper gives the same values and errors and sends the same
-  statements in the same order with the recorder set and unset: it runs the test in two copies of
-  its binary, each through a Postgres wire-protocol proxy that records every statement.
+  helper's own package, that the helper gives the same values and errors and asks the same work
+  of the server with the recorder set and unset: it runs the test in two copies of its binary,
+  each through a Postgres wire-protocol proxy that records each query, each execution of a
+  prepared statement with its bound values, and the size and SHA-256 of each COPY's data.
 time: 2026-12-05T21:29:46Z
 custom:
   Issue: INFRA-7830

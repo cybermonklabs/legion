@@ -10,7 +10,8 @@ import (
 )
 
 // run is what one copy of the test binary gave in one mode: the value lines its scenario printed,
-// in order, and for each connection through the proxy the statements its client sent, raw.
+// in order, and for each connection through the proxy the records of the work its client asked
+// for (session), raw.
 type run struct {
 	mode        string
 	pid         int
@@ -94,8 +95,9 @@ func digit(c byte) bool { return '0' <= c && c <= '9' }
 
 func alphanumeric(c byte) bool { return digit(c) || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
-// sequences normalizes every statement and sorts the per-connection sequences. It retains empty
-// connections and liveness queries: no statement is exempt from the comparison.
+// sequences normalizes every record and sorts the per-connection sequences. It retains empty
+// connections, liveness queries and each repeated execution: no record is exempt from the
+// comparison.
 func (r run) sequences() [][]string {
 	var sequences [][]string
 	for _, statements := range r.connections {

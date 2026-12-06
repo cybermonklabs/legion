@@ -3,8 +3,10 @@ package setunset
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -15,6 +17,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/sjawhar/envoy/testdbcost"
 )
@@ -66,16 +70,17 @@ func startupCode(conn net.Conn, code uint32) (byte, error) {
 	return answer[0], err
 }
 
-// The proxy records, for each connection and in its order, the SQL text of each Query and Parse
-// message a pgx client sends, and forwards every byte else as it is. One client, asked for TLS
-// where the server allows it (sslmode=prefer), sends an SSLRequest the proxy refuses with 'N', and
-// pgx then connects again in the clear, so its first connection sends nothing. On its second it
-// runs a statement with no argument, which pgx sends as a Query; a statement with arguments, which
-// it prepares (Parse) once and then runs again with no Parse; a statement prepared under a name, a
-// Parse recorded by its SQL text, not its name; a COPY of two rows, whose column read is a Parse and
-// whose copy is a Query, the COPY data recorded nowhere; and a read in the simple protocol, a Query,
-// which reads back every row and the sum the copied rows carry. A second client asks for GSS
-// encryption and then TLS before its startup message, is refused each time, and goes on in the
+// The proxy records, for each connection and in its order, the work a pgx client asks of the
+// server, and forwards every byte as it is. One client, asked for TLS where the server allows it
+// (sslmode=prefer), sends an SSLRequest the proxy refuses with 'N', and pgx then connects again in
+// the clear, so its first connection sends nothing. On its second it runs a statement with no
+// argument, which pgx sends as a Query; a statement with arguments twice, which pgx prepares
+// (Parse) once and executes at each run, each execution recorded with its run's values, an int4 in
+// binary and a text; a statement prepared under a name, a Parse recorded by its SQL text, not its
+// name, and executed by that name; a COPY of two rows, whose column read is a Parse, whose copy is
+// a Query, and whose data is recorded by its length and SHA-256; and a read in the simple protocol,
+// a Query, which reads back every row and the sum the copied rows carry. A second client asks for
+// GSS encryption and then TLS before its startup message, is refused each time, and goes on in the
 // clear on that one connection.
 func TestTheProxyRecordsEveryStatementAKnownClientSends(t *testing.T) {
 	t.Parallel()
@@ -94,8 +99,11 @@ func TestTheProxyRecordsEveryStatementAKnownClientSends(t *testing.T) {
 	if _, err := conn.Exec(ctx, "create temp table proxied (n int, s text)"); err != nil {
 		t.Fatal(err)
 	}
-	for n, s := range map[int]string{1: "one", 2: "two"} {
-		if _, err := conn.Exec(ctx, "insert into proxied values ($1, $2)", n, s); err != nil {
+	for _, row := range []struct {
+		n int
+		s string
+	}{{1, "one"}, {2, "two"}} {
+		if _, err := conn.Exec(ctx, "insert into proxied values ($1, $2)", row.n, row.s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,35 +163,173 @@ func TestTheProxyRecordsEveryStatementAKnownClientSends(t *testing.T) {
 	want := [][]string{
 		nil,
 		{
-			"create temp table proxied (n int, s text)",
-			"insert into proxied values ($1, $2)",
-			"select s from proxied where n = $1",
-			`select "n", "s" from "proxied"`,
-			`copy "proxied" ( "n", "s" ) from stdin binary;`,
-			"select count(*), sum(n) from proxied",
+			"query: create temp table proxied (n int, s text)",
+			"parse: insert into proxied values ($1, $2)",
+			`execute ($1 = binary 4 bytes 1, $2 = "one"): insert into proxied values ($1, $2)`,
+			`execute ($1 = binary 4 bytes 2, $2 = "two"): insert into proxied values ($1, $2)`,
+			"parse: select s from proxied where n = $1",
+			"execute ($1 = binary 4 bytes 2): select s from proxied where n = $1",
+			`parse: select "n", "s" from "proxied"`,
+			`query: copy "proxied" ( "n", "s" ) from stdin binary;`,
+			copyRecord([][]byte{int4(3), []byte("three")}, [][]byte{int4(4), []byte("four")}),
+			"query: select count(*), sum(n) from proxied",
 		},
-		{"select 1"},
+		{"query: select 1"},
 	}
 	if !slices.EqualFunc(recorded, want, slices.Equal) {
 		t.Fatalf("the proxy recorded, by connection:\n%q\nwant:\n%q", recorded, want)
 	}
 }
 
+// copyRecord is what the proxy records of the data of a binary COPY of rows that pgx sends, each
+// row its fields in binary: the stream's header, then each row's count of fields and each field's
+// length and bytes, as pgx's CopyFrom writes it, by its length and SHA-256.
+func copyRecord(rows ...[][]byte) string {
+	stream := append([]byte("PGCOPY\n\377\r\n\000"), 0, 0, 0, 0, 0, 0, 0, 0)
+	for _, row := range rows {
+		stream = binary.BigEndian.AppendUint16(stream, uint16(len(row)))
+		for _, field := range row {
+			stream = binary.BigEndian.AppendUint32(stream, uint32(len(field)))
+			stream = append(stream, field...)
+		}
+	}
+	return fmt.Sprintf("copy in: %d bytes, sha256 %x, done", len(stream), sha256.Sum256(stream))
+}
+
+// int4 is n as an int4 in binary.
+func int4(n int32) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
+
+// The proxy records each execution with what it ran. Through pgconn, a client runs one statement
+// with an int8 in binary, a text and a NULL, and again with the int8 in text, each run a Parse of
+// the unnamed statement and an execution whose values keep the int8's digits and its format. Then,
+// in messages of its own on that connection, it prepares a statement under a name, binds a portal
+// of it to an int4 in binary with binary results and executes the portal twice for at most two
+// rows, each execution recorded with its limit; binds the unnamed portal to the statement and binds
+// it again before executing it, the first Bind recorded as never executed; and closes the
+// statement and binds and executes it again, which the server refuses and the proxy records as an
+// execution of no statement.
+func TestTheProxyRecordsEachExecutionWithItsValuesAndRowLimit(t *testing.T) {
+	t.Parallel()
+	address, server := serverAddress(t)
+	p, err := startProxy(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close(0)
+	ctx := context.Background()
+
+	conn, err := pgconn.Connect(ctx, throughProxy(server, p, "disable"))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	const typed = "select $1::int8, $2::text, $3::int8"
+	for _, run := range []struct {
+		values  [][]byte
+		formats []int16
+	}{
+		{[][]byte{binary.BigEndian.AppendUint64(nil, 20261206010203), []byte("seven"), nil}, []int16{1, 0, 1}},
+		{[][]byte{[]byte("20261206010203"), []byte("seven"), nil}, []int16{0}},
+	} {
+		result := conn.ExecParams(ctx, typed, run.values, nil, run.formats, nil).Read()
+		if result.Err != nil || len(result.Rows) != 1 || string(result.Rows[0][0]) != "20261206010203" || string(result.Rows[0][1]) != "seven" || result.Rows[0][2] != nil {
+			t.Fatalf("the typed read through the proxy answered %q, %v; want 20261206010203, seven and NULL", result.Rows, result.Err)
+		}
+	}
+
+	hijacked, err := conn.Hijack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hijacked.Conn.Close()
+	frontend := hijacked.Frontend
+	const series = "select g from generate_series(1, $1::int4) g"
+	for _, message := range []pgproto3.FrontendMessage{
+		&pgproto3.Parse{Name: "series", Query: series},
+		&pgproto3.Bind{DestinationPortal: "rows", PreparedStatement: "series", ParameterFormatCodes: []int16{1}, Parameters: [][]byte{int4(3)}, ResultFormatCodes: []int16{1}},
+		&pgproto3.Execute{Portal: "rows", MaxRows: 2},
+		&pgproto3.Execute{Portal: "rows", MaxRows: 2},
+		&pgproto3.Bind{PreparedStatement: "series", Parameters: [][]byte{[]byte("4")}},
+		&pgproto3.Bind{PreparedStatement: "series", Parameters: [][]byte{[]byte("5")}},
+		&pgproto3.Execute{},
+		&pgproto3.Sync{},
+		&pgproto3.Close{ObjectType: 'S', Name: "series"},
+		&pgproto3.Bind{PreparedStatement: "series", Parameters: [][]byte{[]byte("6")}},
+		&pgproto3.Execute{},
+		&pgproto3.Sync{},
+	} {
+		frontend.Send(message)
+	}
+	if err := frontend.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	var refusals []string
+	for ready := 0; ready < 2; {
+		message, err := frontend.Receive()
+		if err != nil {
+			t.Fatalf("read the server's answers through the proxy: %v", err)
+		}
+		switch message := message.(type) {
+		case *pgproto3.DataRow:
+			rows++
+		case *pgproto3.ErrorResponse:
+			refusals = append(refusals, message.Message)
+		case *pgproto3.ReadyForQuery:
+			ready++
+		}
+	}
+	if wantRefusals := []string{`prepared statement "series" does not exist`}; rows != 8 || !slices.Equal(refusals, wantRefusals) {
+		t.Fatalf("the server answered %d rows and the refusals %q; want 8 rows, 2 and 1 of the portal and 5 of the unnamed one, and the refusals %q", rows, refusals, wantRefusals)
+	}
+	frontend.Send(&pgproto3.Terminate{})
+	if err := frontend.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	hijacked.Conn.Close()
+
+	recorded, err := p.close(connectionsBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{
+		"parse: " + typed,
+		`execute ($1 = binary 8 bytes 20261206010203, $2 = "seven", $3 = null): ` + typed,
+		"parse: " + typed,
+		`execute ($1 = "20261206010203", $2 = "seven", $3 = null): ` + typed,
+		"parse: " + series,
+		"execute ($1 = binary 4 bytes 3) results binary limit 2: " + series,
+		"execute ($1 = binary 4 bytes 3) results binary limit 2: " + series,
+		`bind, never executed ($1 = "4"): ` + series,
+		`execute ($1 = "5"): ` + series,
+		`execute ($1 = "6") of no statement "series"`,
+	}}
+	if !slices.EqualFunc(recorded, want, slices.Equal) {
+		t.Fatalf("the proxy recorded, by connection:\n%q\nwant:\n%q", recorded, want)
+	}
+}
+
 // The comparison finds no difference between two runs that did the same work: the same value lines,
-// and the same statements on each connection, where only random names, a time and a quoted pid
-// differ and connections open in another order, including connections with no statements and
-// pgx's liveness queries. It fails, naming the first difference and both modes'
-// text, on a value line that differs or that one run lacks, a statement one run's connection adds,
-// statements of a connection in another order, statements split over other connections, a
-// connection one run adds, and statements that differ in a number no placeholder covers, a quoted
-// pid of the other run's process included.
+// and the same records on each connection, where only random names, a time and a quoted pid
+// differ, a random name bound as a value among them, and connections open in another order,
+// including connections with no records and pgx's liveness queries. It fails, naming the first
+// difference and both modes' text, on a value line that differs or that one run lacks, a
+// statement one run's connection adds, statements of a connection in another order, statements
+// split over other connections, a connection one run adds, statements that differ in a number no
+// placeholder covers, a quoted pid of the other run's process included, an execution one run's
+// connection runs again, one that binds another value, a binary number or a text whose version
+// digits differ, or that asks for another row limit, and a COPY whose data differs.
 func TestTheComparisonFailsOnAValueOrAStatementThatDiffers(t *testing.T) {
 	t.Parallel()
+	const (
+		exists   = `execute ($1 = "dispatch_test_0f3a5b6c7d8e9f01") limit 1: select exists (select from pg_database where datname = $1)`
+		recorded = `execute ($1 = binary 8 bytes 20261206010203, $2 = "20261206010203_add_issues.up.sql"): insert into schema_migrations (version, name) values ($1, $2)`
+		copied   = "copy in: 39 bytes, sha256 0f3a5b6c7d8e9f010f3a5b6c7d8e9f010f3a5b6c7d8e9f010f3a5b6c7d8e9f01, done"
+	)
 	base := func() run {
 		return run{mode: modeSet, pid: 4242, values: []string{"migrations 12", "jit off"}, connections: [][]string{
 			{"create table dispatch_test_0f3a5b6c7d8e9f01 (like dispatch_template_1122334455667788)",
 				"-- ping", "alter table dispatch_test_0f3a5b6c7d8e9f01 set (autovacuum_enabled = false)",
-				"select pg_advisory_lock(hashtext($1))"},
+				"select pg_advisory_lock(hashtext($1))", exists, recorded, copied},
 			{"set application_name = 'storetest admin 4242'", "select '2026-12-06 01:02:03.456+00'::timestamptz", "select count(*) from issues limit 200"},
 			{"drop table dispatch_test_0f3a5b6c7d8e9f01"},
 			{},
@@ -200,7 +346,7 @@ func TestTheComparisonFailsOnAValueOrAStatementThatDiffers(t *testing.T) {
 			{"-- ping"},
 			{"create table dispatch_test_a1b2c3d4e5f60718 (like dispatch_template_99aabbccddeeff00)",
 				"-- ping", "alter table dispatch_test_a1b2c3d4e5f60718 set (autovacuum_enabled = false)",
-				"select pg_advisory_lock(hashtext($1))"},
+				"select pg_advisory_lock(hashtext($1))", strings.ReplaceAll(exists, "0f3a5b6c7d8e9f01", "a1b2c3d4e5f60718"), recorded, copied},
 		}
 		return r
 	}
@@ -240,6 +386,21 @@ func TestTheComparisonFailsOnAValueOrAStatementThatDiffers(t *testing.T) {
 		{"an empty connection is added", func(r *run) {
 			r.connections = append(r.connections, nil)
 		}, []string{"recorder unset, 1 connection(s)", "<none>"}},
+		{"an execution runs again", func(r *run) {
+			r.connections[4] = slices.Insert(r.connections[4], 5, r.connections[4][4])
+		}, []string{"from statement 6", strconv.Quote(normalize(exists, 0)), strconv.Quote(recorded)}},
+		{"an execution binds another binary number", func(r *run) {
+			r.connections[4][5] = strings.Replace(recorded, "binary 8 bytes 20261206010203", "binary 8 bytes 20261206010204", 1)
+		}, []string{"binary 8 bytes 20261206010203", "binary 8 bytes 20261206010204"}},
+		{"an execution binds a text whose version differs", func(r *run) {
+			r.connections[4][5] = strings.Replace(recorded, `"20261206010203_add_issues.up.sql"`, `"20261206010204_add_issues.up.sql"`, 1)
+		}, []string{`20261206010203_add_issues.up.sql`, `20261206010204_add_issues.up.sql`}},
+		{"an execution asks for another row limit", func(r *run) {
+			r.connections[4][4] = strings.Replace(r.connections[4][4], " limit 1:", " limit 2:", 1)
+		}, []string{"limit 1:", "limit 2:"}},
+		{"a copy sends other data", func(r *run) {
+			r.connections[4][6] = strings.Replace(copied, "sha256 0f3a", "sha256 0f3b", 1)
+		}, []string{"sha256 0f3a5b6c", "sha256 0f3b5b6c"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			changed := same()
@@ -282,19 +443,28 @@ func TestNormalizeReplacesOnlyWhatDiffersFromRunToRun(t *testing.T) {
 func inCopy() bool { return os.Getenv(modeEnv) != "" }
 
 // The ways the end-to-end scenario below can go wrong, each only in the mode with the recorder set.
+// The first four change no value the scenario prints, so only the records of its work tell them.
 const (
 	noDefect         = ""
 	addsAStatement   = "adds a statement"
+	executesAgain    = "executes again"
+	bindsAnotherKey  = "binds another key"
+	copiesOtherRows  = "copies other rows"
 	changesAValue    = "changes a value"
 	printsNoValue    = "prints no value"
 	failsItsTest     = "fails its test"
 	recordsNoSpanFor = "records no span"
 )
 
+// scenarioKey is the key the scenario counts the rows of, bound as an int8 in binary; no row holds
+// it, nor scenarioKey+1, which the scenario binds instead where its defect is bindsAnotherKey.
+const scenarioKey = 20261206010203
+
 // scenarioWith is a scenario that does a helper's kind of database work through the proxy, in a
 // temporary table of a random name on serverEnv's server, times it as a span (key
-// setunset.scenario), and prints what it read; defect names what it does otherwise, only while its
-// span records.
+// setunset.scenario), and prints what it read: it inserts two rows with bound values, copies two
+// rows that sum to zero, counts the rows that hold scenarioKey and reads the sum. defect names what
+// it does otherwise, only while its span records.
 func scenarioWith(defect string) Scenario {
 	return Scenario{
 		Variables: []string{serverEnv},
@@ -322,14 +492,40 @@ func scenarioWith(defect string) Scenario {
 			if _, err := conn.Exec(ctx, "insert into "+table+" values ($1), ($2)", 3, 4); err != nil {
 				t.Fatal(err)
 			}
+			// Rows that sum to zero, so the sum printed is the inserted rows'; another pair of the
+			// same count and sum where the defect is copiesOtherRows.
+			rows := [][]any{{-1}, {1}}
+			if defect == copiesOtherRows && span != nil {
+				rows = [][]any{{-2}, {2}}
+			}
+			copied, err := conn.CopyFrom(ctx, pgx.Identifier{table}, []string{"n"}, pgx.CopyFromRows(rows))
+			if err != nil {
+				t.Fatal(err)
+			}
 			if defect == addsAStatement && span != nil {
 				if _, err := conn.Exec(ctx, "select 1"); err != nil {
 					t.Fatal(err)
 				}
 			}
+			bound := int64(scenarioKey)
+			if defect == bindsAnotherKey && span != nil {
+				bound++
+			}
+			var keyed int
+			if err := conn.QueryRow(ctx, "select count(*) from "+table+" where n = $1::int8", bound).Scan(&keyed); err != nil {
+				t.Fatal(err)
+			}
 			var sum int
 			if err := conn.QueryRow(ctx, "select sum(n) from "+table).Scan(&sum); err != nil {
 				t.Fatal(err)
+			}
+			if defect == executesAgain && span != nil {
+				// The read again, which pgx prepared above and so executes with no Parse; it answers
+				// the same sum, which the scenario does not print again.
+				var again int
+				if err := conn.QueryRow(ctx, "select sum(n) from "+table).Scan(&again); err != nil {
+					t.Fatal(err)
+				}
 			}
 			span.End(nil)
 			if defect == failsItsTest && span != nil {
@@ -342,6 +538,7 @@ func scenarioWith(defect string) Scenario {
 				sum++
 			}
 			Value(t, "the sum of %s is %d", Normalize(table), sum)
+			Value(t, "%d rows copied, %d rows hold the key", copied, keyed)
 			Value(t, "the server at %s answered", os.Getenv(proxiesEnv))
 		},
 	}
@@ -360,7 +557,8 @@ func proveScenario(t *testing.T, defect string) error {
 }
 
 // Run finds no difference where a scenario does the same work in both modes: the same values, a
-// random table name and the proxy's address among them, and the same statements.
+// random table name and the proxy's address among them, and the same records, the same executions
+// with the same values and the same COPY data among them.
 func TestRunFindsNoDifferenceWhereTheModesDoTheSameWork(t *testing.T) {
 	t.Parallel()
 	if err := proveScenario(t, noDefect); err != nil {
@@ -375,8 +573,60 @@ func TestRunFailsWhereTheRecorderAddsAStatement(t *testing.T) {
 	if inCopy() {
 		return
 	}
-	if err == nil || !strings.Contains(err.Error(), `"select 1"`) {
+	if err == nil || !strings.Contains(err.Error(), `"query: select 1"`) {
 		t.Fatalf("a scenario that sends select 1 only with the recorder set: prove answered %v, want a failure naming the statement", err)
+	}
+}
+
+// Run fails a scenario that, only while its span records, runs once more a read its connection
+// already prepared, which pgx executes with no Parse, though every value it prints is the same;
+// the failure names the extra execution.
+func TestRunFailsWhereTheRecorderExecutesAPreparedStatementAgain(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, executesAgain)
+	if inCopy() {
+		return
+	}
+	want := strconv.Quote("execute results binary: select sum(n) from setunset_<hex>")
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a scenario that executes its prepared read once more only with the recorder set: prove answered %v, want a failure naming %s", err, want)
+	}
+}
+
+// Run fails a scenario that, only while its span records, binds another key to its count, an int8
+// in binary no row holds, with the same SQL, the same executions and the same values printed; the
+// failure names both keys, whose digits no normalizing makes one.
+func TestRunFailsWhereTheRecorderBindsAnotherValue(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, bindsAnotherKey)
+	if inCopy() {
+		return
+	}
+	for _, want := range []string{
+		fmt.Sprintf("binary 8 bytes %d) results binary: select count(*) from setunset_<hex> where n = $1::int8", scenarioKey+1),
+		fmt.Sprintf("binary 8 bytes %d) results binary: select count(*) from setunset_<hex> where n = $1::int8", scenarioKey),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("a scenario that binds another key only with the recorder set: prove answered %v, want a failure naming %q", err, want)
+		}
+	}
+}
+
+// Run fails a scenario that, only while its span records, copies other rows, with the same COPY
+// statement, the same number of rows and the same sum printed; the failure names both copies' data.
+func TestRunFailsWhereTheRecorderCopiesOtherRows(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, copiesOtherRows)
+	if inCopy() {
+		return
+	}
+	for _, want := range []string{
+		strconv.Quote(copyRecord([][]byte{int4(-2)}, [][]byte{int4(2)})),
+		strconv.Quote(copyRecord([][]byte{int4(-1)}, [][]byte{int4(1)})),
+	} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("a scenario that copies other rows only with the recorder set: prove answered %v, want a failure naming %s", err, want)
+		}
 	}
 }
 
