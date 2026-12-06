@@ -773,8 +773,9 @@ also tells the architect which review is missing. Nothing holds the head that me
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
 the merger merges it once the checks the repository requires pass. Where the base's own rules
-require an approving review and drop an approval on a push, or require an approval of the last
-push, the merger asks the reviewer for that approval and merges once it is given.
+require an approving review and drop an approval on a push, require an approval of the last push,
+or start a required check only after an approval, the merger asks the reviewer for that approval
+and merges once it is given.
 
 When a merge fails, the decision is the merger's, on GitHub's own answer: wait for what GitHub
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
@@ -784,7 +785,10 @@ A conflict with the base, and a check the base's newer code breaks, are the merg
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
+uses, runs again what the merge can reach, and pushes. It records each `before_merge` check at
+the new head itself: it runs again each check the merge can affect, carries each earlier pass the
+merge cannot affect with the reason, and asks no other role for a result. The daemon asks it
+when two reads find the
 head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
 once the checks the repository requires pass. It may ask the implementer, the tester or the
 reviewer what they know over Envoy. For the merge itself, it sends the issue back with
@@ -807,8 +811,9 @@ group, or with a merge group on which a required check failed. Then no removal c
 state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. A head that conflicts with the tip of the base, which the merger fetches alone
-with an explicit refspec and tests with `git merge-tree`: the merger takes the entry out, merges
-the base forward as above, and queues the new head once the required checks pass. A required check
+with an explicit refspec and tests with `git merge-tree`: the merger keeps the entry in the queue,
+merges the base forward as above and pushes; GitHub takes out the entry whose head changed, and
+the merger queues the new head once the required reviews and checks pass. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes the entry out and decides it as a check that failed. A
 failed `merge-window` there is the merge window's verdict, not a check that failed: it takes
