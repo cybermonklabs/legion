@@ -280,8 +280,9 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 // generation whose pull request the per-issue read judges, its branch (record.PlanTask.BranchOf)
 // and whether it has one (judgedTask); whether the issue has plan rows at its generation; and each
 // pull request of the issue, by task, as its row alone (record.Store.TaskPullRequestRows). A read
-// of one branch (issueRecordOnBranch, onBranch) holds that branch, the task it holds, and the row
-// of that branch alone.
+// of one branch (issueRecordOnBranch, onBranch) holds that branch and the row of that branch
+// alone, and holds the task the branch holds and whether the issue has plan rows only when that
+// row is missing or not open.
 type issueRecords struct {
 	issue    *record.Issue
 	task     record.TaskID
@@ -375,16 +376,29 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // issueRecordOnBranch reads key's records for the pull request on branch, in one read-only
 // transaction: the row of that branch, the record's key for a pull request
 // (record.Store.PullRequestRowOnBranch), whatever task the branch holds or none, so each pull
-// request of an issue whose branch names no plan task is read on its own, as each task's is. Its
-// task is the one the branch holds (record.StoredPlan.TaskOfBranch), the zero TaskID for a branch
-// no task holds and for a run with no plan rows. It reads no implementer row and selects no task.
-// The pull request is its row alone, as issueRecord reads them.
+// request of an issue whose branch names no plan task is read on its own, as each task's is. It
+// reads the plan only when that row is missing or not open, since only a read that finds no open
+// pull request reads the task and the plan rows (issuePullRequestFromRecord: tellMissing,
+// implementing): then its task is the one the branch holds (record.StoredPlan.TaskOfBranch), the
+// zero TaskID for a branch no task holds and for a run with no plan rows, and planned says whether
+// the issue has plan rows. A read whose row is open holds neither. It reads no implementer row and
+// selects no task. The pull request is its row alone, as issueRecord reads them.
 func issueRecordOnBranch(ctx context.Context, pool *store.Pool, records record.Store, key, branch string) (issueRecords, error) {
 	read := issueRecords{branch: branch, judged: true, onBranch: true}
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if read.issue, err = records.Issue(ctx, tx, key); err != nil || read.issue == nil {
 			return err
+		}
+		pr, err := records.PullRequestRowOnBranch(ctx, tx, key, branch)
+		if err != nil {
+			return err
+		}
+		if pr != nil {
+			read.prs = []record.PullRequest{*pr}
+			if pr.State == record.PullRequestOpen {
+				return nil
+			}
 		}
 		stored, err := records.Plan(ctx, tx, key, read.issue.Generation)
 		if err != nil {
@@ -393,11 +407,7 @@ func issueRecordOnBranch(ctx context.Context, pool *store.Pool, records record.S
 		if read.planned = stored != nil; read.planned {
 			read.task, _ = stored.TaskOfBranch(key, branch)
 		}
-		pr, err := records.PullRequestRowOnBranch(ctx, tx, key, branch)
-		if pr != nil {
-			read.prs = []record.PullRequest{*pr}
-		}
-		return err
+		return nil
 	}); err != nil {
 		return issueRecords{}, fmt.Errorf("read the record of %s on %s: %w", key, branch, err)
 	}
@@ -540,7 +550,7 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, read taskRead) {
 }
 
 // ladderAtStart queues the ladder of reads for target, the pull request whose start read found
-// GitHub still computing its head's merge (readIssuesAtStart, queueMergeState): `unknown`,
+// GitHub still computing its head's merge (readIssuesAtStart, queueMergeStateFollow): `unknown`,
 // `mergeable` null, or a `blocked` answer missing part of what the round decides it on
 // (answerIncomplete). It queues none when that read was the one read the pull request is owed: it
 // reads the record of target's issue once more, as it stands after the start read applied what it
@@ -557,14 +567,14 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, target mergeTarget)
 			w.log.Warn("read the record of an issue whose start read found GitHub still computing its merge state; a ladder reads the pull request again",
 				"issue", target.issue, "branch", target.branch, "error", err)
 		}
-		w.queueMergeState(target.issue, target.branch)
+		w.queueMergeStateFollow(target, nil)
 	case recorded != nil && classify.MergeStateReadOnce(*recorded):
 		w.log.Info("github: the start read found GitHub still computing the merge state of an issue in merging, whose head sits in the merge queue; that read was its one read",
 			"issue", target.issue, "branch", target.branch)
 	default:
 		w.log.Info("github: the start read found GitHub still computing the merge state; a ladder reads the pull request again",
 			"issue", target.issue, "branch", target.branch)
-		w.queueMergeState(target.issue, target.branch)
+		w.queueMergeStateFollow(target, nil)
 	}
 }
 

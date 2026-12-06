@@ -98,10 +98,10 @@ func compareMergeTargets(a, b mergeTarget) int {
 // names the pull request by its issue and its branch: a review round the fact leaves waiting on
 // GitHub's answer for the head, or ended by an approval the fact did not move on, a recorded
 // technical review on a confirmed conflicting head, or a head move on an active issue. A push to a
-// base asks for its reads all at once instead (queueBaseMergeStates). The daemon's start asks for a
-// ladder for each pull request outside merging whose start read found GitHub still computing the
-// merge state (readIssuesAtStart, ladderAtStart). It queues a ladder of reads for that pull request
-// (mergeTarget) that starts with a climb (queueMergeStateFollow, with no pull request to follow).
+// base asks for its reads all at once instead (queueBaseMergeStates). It queues a ladder of reads
+// for that pull request (mergeTarget) that starts with a climb (queueMergeStateFollow, with no pull
+// request to follow), as the daemon's start does for each pull request outside merging whose start
+// read found GitHub still computing the merge state (readIssuesAtStart, ladderAtStart).
 // It only records the target and wakes the reader, so the fact's own transaction waits for no
 // GitHub call, and a second fact of the same pull request queued before the reader takes it is one
 // ladder rather than two. A runtime with no reader - the API-only daemon, and a test that drives
@@ -113,8 +113,8 @@ func (w *workflowRuntime) queueMergeState(issue, branch string) {
 // queueMergeStateFollow records that target is owed a ladder (mergeStateQueued) and wakes the
 // reader (readMergeStates): follow is the pull request the ladder hands to the reads of its base
 // at once (followOnBase), as the read that hands it over held it - its repository, its base and
-// the head that read was made at - and nil for a ladder that starts with a climb
-// (queueMergeState). A pull request is what the second read of a conflicting head hands over once
+// the head that read was made at - and nil for a ladder that starts with a climb (queueMergeState,
+// ladderAtStart). A pull request is what the second read of a conflicting head hands over once
 // its last attempt read no answer, GitHub's UNKNOWN or a read that failed, and released the first
 // read (conflict_confirm.go's conflictConfirm, which attach hands this): reads of its head that
 // follow GitHub's merge state as the reads after a climb that ended on `unknown` do (followBase),
@@ -160,7 +160,7 @@ func (w *workflowRuntime) queueMergeStateFollow(target mergeTarget, follow *reco
 // marked as asked again instead, whichever kind of ladder it asked for: the running ladder climbs
 // once more when its climb ends (mergeStateLadder), so the fact that asked is answered by a read
 // made after it, which a ladder already past its last read would not be. Dropping the request
-// outright left the pull request standing at whatever the running ladder's last answer was,
+// outright would leave the pull request standing at whatever the running ladder's last answer is,
 // though the fact behind it - a check that concluded, a push, a review - is exactly what changes
 // GitHub's answer.
 //

@@ -82,8 +82,8 @@ func TestTypedTaskSelectorsDoNotSelectUnnamedWork(t *testing.T) {
 	b, _ := record.TaskOf("b")
 	const key = "LEGION-208"
 	prs := []record.PullRequest{{Issue: key, Branch: claim.IssueBranch(key), Number: 40},
-		{Issue: key, Task: "a", Branch: claim.IssueBranch(key) + ".a", Number: 41},
-		{Issue: key, Task: "b", Branch: claim.IssueBranch(key) + ".b", Number: 42}}
+		{Issue: key, Task: "a", Branch: claim.TaskBranch(key, "a"), Number: 41},
+		{Issue: key, Task: "b", Branch: claim.TaskBranch(key, "b"), Number: 42}}
 	if got := pullRequestOfTaskIn(prs, record.TaskID{}); got != nil {
 		t.Fatalf("the zero task selects %+v, want no pull request", got)
 	}

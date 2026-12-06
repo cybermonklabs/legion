@@ -25,6 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// issueTarget is the merge-state target of issue's pull request on the issue's own branch
+// (claim.IssueBranch).
+func issueTarget(issue string) mergeTarget {
+	return mergeTarget{issue: issue, branch: claim.IssueBranch(issue)}
+}
+
 // countingPullStandIn is GitHub's REST API for acme/widgets answering pull request 86 with the
 // merge state named, and counting every read of it.
 func countingPullStandIn(t *testing.T, state string, reads *atomic.Int32) *httptest.Server {
@@ -537,7 +543,7 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 	testwait.Eventually(t, "the request reached the ladder that is running", func() bool {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
-		run := w.mergeStateRunning[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+		run := w.mergeStateRunning[issueTarget("CAPTURE-1")]
 		return run != nil && run.asked
 	})
 	release <- struct{}{}
@@ -801,7 +807,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		rig.w.queueBaseMergeStates("acme/widgets", "main", []workflow.BaseRead{{Issue: "CAPTURE-1", Branch: "legion/CAPTURE-1"}})
 	}
 	follow := func(rig *readRig) {
-		rig.w.queueBaseReads(acme, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "code"}}, false)
+		rig.w.queueBaseReads(acme, "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "code"}}, false)
 	}
 	// placed waits until CAPTURE-1's place in its base's batch holds what holds reads.
 	placed := func(t *testing.T, rig *readRig, what string, holds func(baseOwed) bool) {
@@ -809,17 +815,17 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		testwait.Eventually(t, what, func() bool {
 			rig.w.mergeStateMu.Lock()
 			defer rig.w.mergeStateMu.Unlock()
-			read := rig.w.baseReads[rig.w.baseReadOf[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]]
+			read := rig.w.baseReads[rig.w.baseReadOf[issueTarget("CAPTURE-1")]]
 			if read == nil {
 				return false
 			}
-			place, owed := read.owed[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+			place, owed := read.owed[issueTarget("CAPTURE-1")]
 			return owed && holds(place)
 		})
 	}
 	// askedNow is the number of the request CAPTURE-1's place in its batch stands under.
 	askedNow := func(rig *readRig) uint64 {
-		_, asked := rig.w.heldUnder(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"})
+		_, asked := rig.w.heldUnder(issueTarget("CAPTURE-1"))
 		return asked
 	}
 	// heldFirst answers GitHub's first read only once released, and every other as answer says.
@@ -953,12 +959,12 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		captureInTesting(t, pool)
 		w := readRuntime(pool, api, quietLogger())
-		state, _, _, err := w.readMergeState(context.Background(), mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"})
+		state, _, _, err := w.readMergeState(context.Background(), issueTarget("CAPTURE-1"))
 		if err != nil || state != record.MergeStateBlocked {
 			t.Fatalf("the first read answered %s, %v; want blocked", state, err)
 		}
 		first := recordedPull(t, pool, "CAPTURE-1")
-		state, _, pr, err := w.readMergeState(context.Background(), mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"})
+		state, _, pr, err := w.readMergeState(context.Background(), issueTarget("CAPTURE-1"))
 		if err != nil || state != record.MergeStateBlocked || pr == nil || pr.HeadSHA != "code" {
 			t.Fatalf("the read answered 304 answered %s of %+v, %v; want the blocked of the answer it kept, at code", state, pr, err)
 		}

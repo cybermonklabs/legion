@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -46,8 +45,8 @@ type baseRead struct {
 // read that took the pull request up before a later request changes nothing that request put;
 // alone, whether a query that asked for it alone failed, which has it asked for alone until GitHub
 // answers it, so a pull request GitHub cannot answer in time costs no other its read; and its own
-// ladder of reads after its climb or its handover, as one pull request's follow was: attempt, the
-// reads on that ladder so far, wait, the wait before the next one, and due, when that one is due.
+// ladder of reads after its climb or its handover: attempt, the reads on that ladder so far, wait,
+// the wait before the next one, and due, when that one is due.
 // A pull request is read on its ladder no sooner than it is due, and a climb of other pull
 // requests leaves its ladder as it is. once is a place owed one
 // read and no more: a push to the base of an issue in merging (classify.MergeStateReadOnce), whose
@@ -92,7 +91,7 @@ func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workfl
 	repository, err := ghrepo.Parse("the pushed repository", repo)
 	if err != nil {
 		w.log.Warn("github: a push to a base names no repository the daemon can read; its pull requests are read at their next event",
-			"repo", repo, "base", base, "reads", fmt.Sprintf("%+v", reads), "error", err)
+			"repo", repo, "base", base, "reads", reads, "error", err)
 		return
 	}
 	requests := make([]baseRequest, len(reads))

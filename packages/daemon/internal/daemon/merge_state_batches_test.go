@@ -679,11 +679,11 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	}, forever)
 	armed := &armedFailure{}
 	rig.w.records = failingPullRecords{Store: rig.w.records, armed: armed}
-	rig.w.readOnceOnBase(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, *recordedPull(t, rig.pool, "CAPTURE-1"))
+	rig.w.readOnceOnBase(issueTarget("CAPTURE-1"), *recordedPull(t, rig.pool, "CAPTURE-1"))
 
 	ctx := context.Background()
 	key := baseReadKey(ghrepo.MustParse("acme/widgets"), "main")
-	if held, _ := rig.w.heldUnder(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}); held != key {
+	if held, _ := rig.w.heldUnder(issueTarget("CAPTURE-1")); held != key {
 		t.Fatalf("CAPTURE-1 is held by %q, want %q before its read", held, key)
 	}
 	armed.on.Store(true)
@@ -695,7 +695,7 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	if got := rig.reads.Load(); got != 1 {
 		t.Fatalf("GitHub was read %d times after the record recovered, want the one read still owed", got)
 	}
-	if held, _ := rig.w.heldUnder(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}); held != "" {
+	if held, _ := rig.w.heldUnder(issueTarget("CAPTURE-1")); held != "" {
 		t.Fatalf("CAPTURE-1 is still held by %q after its one read, want no batch", held)
 	}
 }
@@ -761,7 +761,7 @@ func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 		t.Fatalf("the batch logged %d moves %v, want one move to release and none back", len(moved), moved)
 	}
 	rig.w.mergeStateMu.Lock()
-	held := rig.w.baseReadOf[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+	held := rig.w.baseReadOf[issueTarget("CAPTURE-1")]
 	rig.w.mergeStateMu.Unlock()
 	if want := baseReadKey(ghrepo.MustParse("acme/widgets"), "release"); held != want {
 		t.Fatalf("CAPTURE-1 is followed by %q, want %q", held, want)
@@ -799,9 +799,9 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
 
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "head-86"}}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "head-86"}}, false)
 	testwait.Eventually(t, "86's third read after its handover", func() bool { return len(followsOf("CAPTURE-1")) >= 3 })
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-2", branch: "legion/CAPTURE-2"}, head: "head-87"}}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-2"), head: "head-87"}}, false)
 	testwait.Eventually(t, "87's two reads and 86's fourth", func() bool {
 		return len(followsOf("CAPTURE-2")) >= 2 && len(followsOf("CAPTURE-1")) >= 4
 	})
@@ -842,8 +842,8 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 			w.baseReadOf = map[mergeTarget]string{}
 		}
 		w.baseAsks++
-		w.baseReads[key].owed[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}] = baseOwed{head: "head-86", asked: w.baseAsks, wait: wait, due: time.Now().UTC().Add(wait)}
-		w.baseReadOf[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}] = key
+		w.baseReads[key].owed[issueTarget("CAPTURE-1")] = baseOwed{head: "head-86", asked: w.baseAsks, wait: wait, due: time.Now().UTC().Add(wait)}
+		w.baseReadOf[issueTarget("CAPTURE-1")] = key
 	}
 	waited := func() (bool, time.Duration) {
 		t.Helper()
@@ -863,7 +863,7 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	due()
 	go func() {
 		time.Sleep(wait / 4)
-		w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-3", branch: "legion/CAPTURE-3"}}}, true)
+		w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-3")}}, true)
 	}()
 	if read, took := waited(); read || took >= wait {
 		t.Fatalf("with a climb asked during it, the follow's wait answered read %t after %s, want it ended before its %s", read, took, wait)
@@ -873,7 +873,7 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	}
 	w.mergeStateMu.Lock()
 	for _, issue := range []string{"CAPTURE-1", "CAPTURE-3"} {
-		w.leaveBaseLocked(mergeTarget{issue: issue, branch: "legion/" + issue})
+		w.leaveBaseLocked(issueTarget(issue))
 	}
 	w.mergeStateMu.Unlock()
 	if _, goes := w.baseLadderNext(ctx, key); goes {
@@ -895,6 +895,7 @@ func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 // them, which lost the newer head before the two were made one step.
 func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 	t.Parallel()
+	target := issueTarget("CAPTURE-1")
 	w := readRuntime(nil, "", quietLogger())
 	repo := ghrepo.MustParse("acme/widgets")
 	from, to := baseReadKey(repo, "main"), baseReadKey(repo, "release")
@@ -906,32 +907,32 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 		w.baseAsks++
 		place := baseOwed{head: "old", asked: w.baseAsks}
 		w.baseReads = map[string]*baseRead{from: {repo: repo, base: "main", wake: make(chan struct{}, 1),
-			owed: map[mergeTarget]baseOwed{{issue: "CAPTURE-1"}: place}}}
-		w.baseReadOf = map[mergeTarget]string{{issue: "CAPTURE-1"}: from}
+			owed: map[mergeTarget]baseOwed{target: place}}}
+		w.baseReadOf = map[mergeTarget]string{target: from}
 		return place
 	}
 	handOver := func() {
-		w.queueBaseReads(repo, "release", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "newer"}}, false)
+		w.queueBaseReads(repo, "release", []baseRequest{{target: target, head: "newer"}}, false)
 	}
 	followed := func() (string, string) {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
-		held := w.baseReadOf[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+		held := w.baseReadOf[target]
 		if read := w.baseReads[held]; read != nil {
-			return held, read.owed[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}].head
+			return held, read.owed[target].head
 		}
 		return held, ""
 	}
 
 	place := owedOnMain()
 	handOver()
-	w.moveBase(from, mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, place, repo, "release")
+	w.moveBase(from, target, place, repo, "release")
 	if held, head := followed(); held != to || head != "newer" {
 		t.Fatalf("after the newer handover and then the older move, CAPTURE-1 is followed by %q at %q; want release's batch at newer", held, head)
 	}
 
 	place = owedOnMain()
-	w.moveBase(from, mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, place, repo, "release")
+	w.moveBase(from, target, place, repo, "release")
 	handOver()
 	if held, head := followed(); held != to || head != "newer" {
 		t.Fatalf("after the older move and then the newer handover, CAPTURE-1 is followed by %q at %q; want release's batch at newer", held, head)
@@ -946,7 +947,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 			defer both.Done()
 			<-start
 			runtime.Gosched()
-			w.moveBase(from, mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, place, repo, "release")
+			w.moveBase(from, target, place, repo, "release")
 		}()
 		go func() {
 			defer both.Done()
@@ -1259,10 +1260,10 @@ func TestAFollowerIsReadNoSoonerThanItIsDue(t *testing.T) {
 	repo := ghrepo.MustParse("acme/widgets")
 	handed := map[int]time.Time{}
 	handed[86] = time.Now()
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "head-86"}}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "head-86"}}, false)
 	time.Sleep(unit)
 	handed[87] = time.Now()
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-2", branch: "legion/CAPTURE-2"}, head: "head-87"}}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-2"), head: "head-87"}}, false)
 	followsOf := func(issue string) []map[string]any {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
@@ -1312,9 +1313,9 @@ func TestAClimbLeavesTheOtherFollowersOnTheirLadders(t *testing.T) {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
 
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "head-86"}}, false)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "head-86"}}, false)
 	testwait.Eventually(t, "86's second read on its ladder", func() bool { return len(followsOf("CAPTURE-1")) >= 2 })
-	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-2", branch: "legion/CAPTURE-2"}}}, true)
+	rig.w.queueBaseReads(repo, "main", []baseRequest{{target: issueTarget("CAPTURE-2")}}, true)
 	testwait.Eventually(t, "87 answered and 86's fourth read", func() bool {
 		return recordedPull(t, pool, "CAPTURE-2").MergeState == record.MergeStateBlocked && len(followsOf("CAPTURE-1")) >= 4
 	})

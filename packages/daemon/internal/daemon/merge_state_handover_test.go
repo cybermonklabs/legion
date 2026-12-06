@@ -176,7 +176,7 @@ func TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase(t *testing.T) {
 	testwait.Eventually(t, "the climb to hand the head to its base", func() bool {
 		rig.w.mergeStateMu.Lock()
 		defer rig.w.mergeStateMu.Unlock()
-		return rig.w.baseReadOf[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}] != ""
+		return rig.w.baseReadOf[issueTarget("CAPTURE-1")] != ""
 	})
 	// The head's next CI settlement asks for a read of its own (workflow's askMergeState), and
 	// GitHub refuses that climb's first read.
@@ -238,7 +238,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 	climbing := func(w *workflowRuntime) bool {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
-		_, running := w.mergeStateRunning[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+		_, running := w.mergeStateRunning[issueTarget("CAPTURE-1")]
 		return running
 	}
 	batched := func(w *workflowRuntime) bool {
@@ -274,9 +274,9 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 						if batch := w.baseReads[key]; batch == nil {
 							t.Errorf("no batch of main holds CAPTURE-1 as the climb's first read runs, want the one the hand-over made")
 						} else {
-							place := batch.owed[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}]
+							place := batch.owed[issueTarget("CAPTURE-1")]
 							place.due = time.Now().UTC()
-							batch.owed[mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}] = place
+							batch.owed[issueTarget("CAPTURE-1")] = place
 							nudge(batch.wake)
 						}
 						w.mergeStateMu.Unlock()
@@ -303,10 +303,10 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 			t.Cleanup(cancel)
 			go rig.w.readMergeStates(ctx)
 			if tc.handed {
-				rig.w.queueBaseReads(acme, "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "code"}}, false)
+				rig.w.queueBaseReads(acme, "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "code"}}, false)
 				// The climb notes this batch and this request as it begins: nothing else puts the
 				// issue anywhere before it, and the follow's first read is two hours on.
-				if held, asked := rig.w.heldUnder(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}); held != key || asked == 0 {
+				if held, asked := rig.w.heldUnder(issueTarget("CAPTURE-1")); held != key || asked == 0 {
 					t.Fatalf("the base's batch holds CAPTURE-1 as %q under request %d, want main's batch under a request of its own", held, asked)
 				}
 			}
@@ -341,7 +341,7 @@ func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{target: mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}, head: "code"}}, false)
+	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{target: issueTarget("CAPTURE-1"), head: "code"}}, false)
 	rig.w.queueMergeState("CAPTURE-1", "legion/CAPTURE-1")
 
 	testwait.Eventually(t, "the climb's read, and the climb and the base's batch to end", func() bool {
@@ -351,7 +351,7 @@ func TestAClimbsFirstReadTakesTheIssueOutOfItsBase(t *testing.T) {
 	if got := rig.reads.Load(); got != 1 {
 		t.Fatalf("GitHub was read %d times, want the climb's one read", got)
 	}
-	if held, _ := rig.w.heldUnder(mergeTarget{issue: "CAPTURE-1", branch: "legion/CAPTURE-1"}); held != "" {
+	if held, _ := rig.w.heldUnder(issueTarget("CAPTURE-1")); held != "" {
 		t.Fatalf("CAPTURE-1 is held by %q after the climb read it, want no batch", held)
 	}
 }

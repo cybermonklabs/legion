@@ -151,7 +151,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 			}
 			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool {
 				if stored == nil {
-					return pr.Branch == claim.IssueBranch(key)
+					return pr.NamesNoTask()
 				}
 				return pr.Task == pos.task.String()
 			}); at >= 0 {

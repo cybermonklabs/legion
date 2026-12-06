@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -60,11 +61,7 @@ func newBranchPullsStandIn(t *testing.T, pulls map[int]string, computing int) *b
 func (s *branchPullsStandIn) reads() map[int]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	counted := map[int]int{}
-	for number, n := range s.read {
-		counted[number] = n
-	}
-	return counted
+	return maps.Clone(s.read)
 }
 
 // The daemon's start reads each open pull request it lists by its branch, the record's key for it
@@ -115,7 +112,7 @@ func TestTheStartReadReadsEachPullRequestItListsByItsBranch(t *testing.T) {
 
 			w.readIssuesAtStart(ctx)
 			testwait.Eventually(t, "the ladders the start read queued to end", func() bool { return mergeReadsSettled(w) })
-			if got := github.reads(); fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			if got := github.reads(); !maps.Equal(got, tc.want) {
 				t.Fatalf("the start read each pull request %v times, want %v", got, tc.want)
 			}
 		})

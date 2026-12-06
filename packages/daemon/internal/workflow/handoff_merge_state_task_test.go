@@ -51,17 +51,7 @@ func TestAReviewersCompletionAsksAMergeStateReadOfItsTasksPullRequest(t *testing
 		HandoffRecord: "review-a", HandoffVersion: 1, HandoffCommit: "head-a"})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	var asked [][]string
-	// Capture the callback's string arguments without giving the test its signature: the handler
-	// must supply both the issue and the branch, not merely an issue a reader must choose on.
-	callback := reflect.ValueOf(&engine.cfg.ReadMergeState).Elem()
-	callback.Set(reflect.MakeFunc(callback.Type(), func(args []reflect.Value) []reflect.Value {
-		var call []string
-		for _, arg := range args {
-			call = append(call, arg.String())
-		}
-		asked = append(asked, call)
-		return nil
-	}))
+	engine.cfg.ReadMergeState = func(issue, branch string) { asked = append(asked, []string{issue, branch}) }
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.askMergeState(ctx, tx, intake.HandoffComplete{Issue: "LEGION-209", Generation: 1,
 			Role: claim.RoleReviewer, Task: "a", Commit: "head-a", HandoffRecord: "review-a", HandoffVersion: 1})
