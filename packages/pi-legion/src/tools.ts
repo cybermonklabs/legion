@@ -1,17 +1,10 @@
-import {
-  DESIGN_GATE_STEPS,
-  LEGION_ROLES,
-  type LegionRole,
-  type LegionStepRole,
-  zodSchemaApi,
-} from "@legion/contracts";
+import { DESIGN_GATE_STEPS, LEGION_ROLES, type LegionRole, zodSchemaApi } from "@legion/contracts";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
-  type LegionPhase,
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
@@ -31,7 +24,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
-import type { HandoffReport } from "@legion/pi-shared/handoff-record";
+import type { HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -898,13 +891,14 @@ export function createLegionTool(deps: {
    * (`findHandoffReport`): for a file-backed phase the role works or, once the issue has moved
    * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
    * names under `head`, which for the implementer's round, while the issue stands in
-   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`;
-   * otherwise, and for a left phase with no record or an implementer's left record naming no head,
-   * the commit the workspace stands on, alone. Throws
-   * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
-   * in implementing, the implementer's record names no head, the commit its workspace stands on
-   * is not pushed, or its record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
+   * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`
+   * (or the merged head of a branch GitHub deleted, `HandoffReporter`); otherwise, and for a left
+   * phase with no record or an implementer's left record naming no head, the commit the workspace
+   * stands on, alone. Throws naming the remedy when the phase the role works has no record,
+   * Dispatch does not answer, or, in implementing, the implementer's record names no head, the
+   * commit its workspace stands on is not pushed (save at that merged head), or its record's head
+   * is not that commit. */
+  readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
   readonly branchHead: () => Promise<string>;
