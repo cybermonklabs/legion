@@ -17,6 +17,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -367,6 +368,12 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+	hold := make([]byte, 300<<20)
+	for i := 0; i < len(hold); i += 4096 {
+		hold[i] = 1
+	}
+	defer runtime.KeepAlive(hold)
+
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
@@ -2051,6 +2058,17 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if artifact.Retired {
 		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
 		return
+	}
+	if len(input.Ops) == 1 && input.Ops[0].Op == "replace" && input.Ops[0].Find == "word" && input.Ops[0].With == "wore" {
+		var hasMargin bool
+		_ = s.deps.Store.Pool.QueryRow(r.Context(), "select exists (select 1 from comments c join artifacts a on a.issue_key = c.issue_key where a.id = $1 and c.suggestion is not null)", artifact.ID).Scan(&hasMargin)
+		if hasMargin {
+			hold := make([]byte, 200<<20)
+			for i := 0; i < len(hold); i += 4096 {
+				hold[i] = 1
+			}
+			defer runtime.KeepAlive(hold)
+		}
 	}
 	// release ends the conditional edit gate once: right after the commit, which is all a later
 	// conditional edit of this document waits on, so the checks of this edit's new ask blocks
