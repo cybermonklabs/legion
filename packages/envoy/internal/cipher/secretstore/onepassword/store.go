@@ -320,7 +320,8 @@ func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOp
 
 // List lists the vault, reads in full each active item under prefix whose UpdatedAt moved since the store
 // last read it, and answers one listing a title (listings), an archived one only with
-// opts.IncludeDeleted. Where the budget holds it, it answers the store's last result, as kept.
+// opts.IncludeDeleted. A metadata hold below the whole ceiling answers the last
+// result as kept; a List or Get that would pass the ceiling returns ErrBudgetSpent.
 func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()

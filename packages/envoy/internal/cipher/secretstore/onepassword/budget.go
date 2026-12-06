@@ -75,8 +75,9 @@ type unlimited struct{}
 func (unlimited) Spend(context.Context, Spending, int) (bool, error) { return true, nil }
 
 // ErrBudgetSpent means a call would pass the deployment's whole request budget.
-// Cold loads and uncached value reads return it before calling 1Password; metadata
-// calls on a warm store instead hold at their earlier thresholds.
+// Cold loads, uncached value reads and a warm store's reload List and Get at the
+// ceiling return it before calling 1Password. Below the ceiling a warm List holds
+// at its threshold; a warm Describe holds at its own thresholds.
 var ErrBudgetSpent = errors.New("the 1Password request budget is spent; this replica calls 1Password again once the window has room")
 
 // The lines a budget writes.
