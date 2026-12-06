@@ -161,6 +161,22 @@ func (c *Cluster) Member(name string) int {
 	return -1
 }
 
+// WithoutInterest is the server_name of each running member that holds no interest in subject in
+// its global account: no subscription of its own clients matches it, and none its routes carry.
+// A subscription made on one member reaches the others over the cluster's routes after that member
+// processes it, so for a moment the others route nothing to it: a message they publish on subject
+// reaches no subscriber. The read is each member's account in this process, so it needs no
+// connection and no credential.
+func (c *Cluster) WithoutInterest(subject string) []string {
+	var without []string
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && !srv.GlobalAccount().SubscriptionInterest(subject) {
+			without = append(without, c.Name(i))
+		}
+	}
+	return without
+}
+
 // URLs are the members' client URLs, each the same for the test's life.
 func (c *Cluster) URLs() []string {
 	urls := make([]string, len(c.Servers))
@@ -303,6 +319,29 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 		}
 	}
 	return routed, nil
+}
+
+// AwaitInterest waits until every running member of the cluster holds interest in subject in its
+// global account, each member until the end of a wait on a server's own fact (testDeadline): a
+// subscription of one of its own clients, or one another member's route carried to it. A member
+// hears a subscription made through another member only over the one route connection its
+// account's pool index names (nats-server v2.15.1 updateRouteSubscriptionMap,
+// server/route.go:2640-2684), which carries it when the subscription is made, or later, when that
+// connection comes up (sendSubsToRoute, route.go:2430); AwaitReady reads the system account's
+// routes and says nothing of the global account's. Until a member has heard it, a message it
+// publishes on subject reaches no one.
+func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s", c.Name(i), subject), func() (string, bool) {
+			srv := server.natsServer()
+			held := srv != nil && srv.GlobalAccount().SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", held), held
+		})
+	}
 }
 
 // awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it

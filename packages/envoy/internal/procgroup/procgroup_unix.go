@@ -30,8 +30,6 @@ func Prepare(cmd *exec.Cmd) {
 	}
 }
 
-// Kill kills the process group the child, pid, leads (Prepare); a group that is gone already is
-// no error.
 func Kill(pid int) {
 	_ = signalGroup(pid, syscall.SIGKILL)
 }

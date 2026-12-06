@@ -2,9 +2,11 @@
 // and the daemon's worker stream. The shim always dials the daemon — the stream is the daemon's
 // listener, never the shim's — authenticates with the pane's boot token, and spawns OMP only
 // once the daemon has acked it. From then on it carries OMP's stdio NDJSON to the stream and
-// back. It answers the frames that are its own: `shutdown`, `adopt-working-copy`, a repeated
-// delivery, and a read of its launch's model totals. It outlives any one connection. A dropped
-// stream is redialled, and what OMP says meanwhile waits in a bounded backlog.
+// back. It answers the frames that are its own (fromDaemon): `shutdown`, `adopt-working-copy`,
+// `workspace-work`, `start-at-branch`, `agent-secrets-enrollment`, `agent-secrets-token`, a
+// repeated delivery, and a read of its launch's model totals (`model_totals`). It outlives any one
+// connection. A dropped stream is redialled, and what OMP says meanwhile waits in a bounded
+// backlog.
 //
 // The behaviour was ported from the TypeScript shim's `--connect` mode, which LEGION-223 removed; a
 // `worker-shim.ts:N` citation at a rule names its source in this repository's history. The wire
@@ -117,15 +119,20 @@ type Config struct {
 	// Argv is the wrapped OMP invocation.
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the adoption command inherit it,
-	// and the adoption rewrites the workspace its LEGION_WORKSPACE names.
+	// OMP's with the preload a microVM pod's launcher names added (shimwire.PreloadedAgentEnv), and
+	// the adoption rewrites the working copy of the step's task: the workspace its LEGION_WORKSPACE
+	// names, or a task's working copy beside it (runAdoption).
 	Env []string
-	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir).
+	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir), over Env, but
+	// for the agent preload's two names, which only the launcher and the shim set
+	// (shimwire.PreloadedAgentEnv).
 	ProviderEnv []string
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
 	AgentSecrets *AgentSecrets
 	// WarmCodegraph, when set, is started once with the workspace the shim's LEGION_WORKSPACE
-	// names, on the first line the wrapped process writes: Oh My Pi's `ready` frame comes once its
+	// names, on the first line the wrapped process writes, and once with each task's working copy
+	// beside it, on the first adoption there: Oh My Pi's `ready` frame comes once its
 	// extensions are loaded and its RPC loop serves, so the index build the pod needs starts
 	// behind the launch, never on it (`legion worker-shim --warm-codegraph`,
 	// workspace.WarmCodegraphIndex). It runs in its own goroutine under a context the shim ends
@@ -165,7 +172,8 @@ type Config struct {
 	//
 	// Every child the shim starts and waits for itself starts through one guard (s.children),
 	// whether or not this is set, so the reaper never takes the exit of Oh My Pi, of the secrets
-	// keygen or renewer, of a command the daemon asked for, or of the warm-up's codegraph.
+	// keygen or renewer, of a command the daemon asked for, of the git and jj that make a task's
+	// working copy, or of the warm-up's codegraph.
 	// TestEveryChildTheShimWaitsForStartsThroughItsGuard reads every start the shim's process
 	// reaches.
 	ReapOrphans bool
@@ -266,8 +274,9 @@ type shim struct {
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
-	// daemon asked for (openWorkspace) and the warm-up's codegraph (warmCodegraph). Under
-	// Config.ReapOrphans its reaper passes each of them over until its own wait has read its exit.
+	// daemon asked for (openWorkspace), the git and jj that make a task's working copy
+	// (adoptionDir) and the warm-up's codegraph (warmCodegraph). Under Config.ReapOrphans its
+	// reaper passes each of them over until its own wait has read its exit.
 	children *subreaper.Guard
 
 	// loop ends with the shim: every dial, connection, and backoff is bound to it.
@@ -333,14 +342,19 @@ type shim struct {
 	// Run's deferred Wait before it returns.
 	renewers sync.WaitGroup
 
-	// warmed guards cfg.WarmCodegraph: called on the child's first line and never again, not for
-	// a later frame and not when a redialled connection finds the child already running. warmUps
-	// is that one goroutine, which Run waits for (drainWarmUp) before returning. warmStarted is
-	// set once by warmCodegraph before its goroutine starts and read by drainWarmUp, which
-	// otherwise returns at once, so a shim that never warmed registers no wait on its clock.
-	warmed      sync.Once
-	warmUps     sync.WaitGroup
-	warmStarted atomic.Bool
+	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never
+	// again, not for a later frame and not when a redialled connection finds the child already
+	// running. The working copy of each task the shim adopts in is warmed once more, on its first
+	// adoption (warmCodegraphOf). warmUps is those goroutines, which Run waits for (drainWarmUp)
+	// before returning. warmMu holds warmedDirs, each directory a warm-up was started for, which
+	// drainWarmUp reads so that a shim that never warmed registers no wait on its clock, and
+	// warmsOver, which drainWarmUp sets before it waits, so no warm-up starts once that wait has
+	// begun.
+	warmed     sync.Once
+	warmUps    sync.WaitGroup
+	warmMu     sync.Mutex
+	warmedDirs map[string]bool
+	warmsOver  bool
 
 	once sync.Once
 	code int
@@ -435,7 +449,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeWorkspaceWork, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeAdoptWorkingCopy, shimwire.TypeWorkspaceWork, shimwire.TypeStartAtBranch, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
 			// The daemon is its only sender, and it is never OMP's to read.
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
@@ -452,6 +466,9 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.WorkspaceWork:
 		s.answer(func() { s.workspaceWork(f) })
+		return
+	case shimwire.StartAtBranch:
+		s.answer(func() { s.startAtBranch(f) })
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
@@ -567,14 +584,17 @@ func (s *shim) spawnOnce() bool {
 		return false
 	}
 	if check != "" {
-		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", envValue(s.cfg.Env, leakguard.TagVariable), check)
-		if envValue(s.cfg.Env, leakguard.CheckVar) == "" {
+		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", shimwire.EnvValue(s.cfg.Env, leakguard.TagVariable), check)
+		if shimwire.EnvValue(s.cfg.Env, leakguard.CheckVar) == "" {
 			s.log.Printf("[worker-shim] %s is unset, so the installed check %s is what this role's writes are checked against", leakguard.CheckVar, check)
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(s.cfg.Env), s.cfg.ProviderEnv...)
+	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
+	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
+	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
+	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -649,8 +669,8 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 	}
 }
 
-// harnessFrames is the pump's join of the harness's rpc_chunk sequences. It keeps the sequence in
-// hand, and its chunk lines read so far, which the pump holds until the sequence is whole.
+// harnessFrames keeps the reassembler and the raw lines of the one sequence it is building.
+// The pump never keeps lines of a sequence the reassembler is skipping.
 type harnessFrames struct {
 	chunks shimwire.Reassembler
 	held   [][]byte
@@ -663,9 +683,8 @@ func (h *harnessFrames) take() [][]byte {
 	return held
 }
 
-// harnessLine takes one line of the harness's stdout. A sequence the harness broke or abandoned
-// goes on as it came, as every line did before the pump joined them. The daemon's reader drops it
-// too.
+// harnessLine forwards abandoned chunk lines before a new sequence or a plain frame. It holds
+// a new sequence until it completes and sends skipped chunks as they arrive.
 func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -680,26 +699,29 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 		return
 	}
 	chunk, isChunk := frame.(shimwire.RPCChunk)
+	if (!isChunk || chunk.Index == 0) && len(h.held) != 0 {
+		s.out.send(h.take())
+	}
 	if !isChunk {
-		if h.chunks.Interrupt() != nil {
-			s.out.send(h.take())
-		}
+		_ = h.chunks.Interrupt()
 		s.harnessFrame(frame, [][]byte{line}, len(line))
 		return
 	}
-	h.held = append(h.held, line)
-	whole, err := h.chunks.Push(chunk)
-	switch {
-	case err != nil:
-		s.out.send(h.take())
-	case whole != nil:
-		joined, err := shimwire.Decode(whole)
-		if err != nil {
-			s.out.send(h.take())
+	// Push can report an abandoned sequence and still be building the new one. Building, not
+	// the error, tells the pump whether to hold this line. The daemon's reader logs the errors.
+	whole, _ := h.chunks.Push(chunk)
+	if h.chunks.Building() {
+		h.held = append(h.held, line)
+		return
+	}
+	lines := append(h.take(), line)
+	if whole != nil {
+		if joined, err := shimwire.Decode(whole); err == nil {
+			s.harnessFrame(joined, lines, len(whole))
 			return
 		}
-		s.harnessFrame(joined, h.take(), len(whole))
 	}
+	s.out.send(lines)
 }
 
 // harnessFrame takes one whole frame of the harness, of size bytes, and the lines that carried
@@ -757,20 +779,37 @@ func (s *shim) ownAnswer(response shimwire.Response, size int) {
 }
 
 // warmCodegraph starts cfg.WarmCodegraph for the workspace LEGION_WORKSPACE names, once the
-// wrapped process has written its first line (pump), under s.warm: the warm-up's build ends when
-// the child is told to stop or has exited, and Run waits for its return (drainWarmUp). The command
-// refuses --warm-codegraph without the variable (cmd/legion/worker_shim.go), so an empty value
-// here is a Config built by hand.
+// wrapped process has written its first line (pump). The command refuses --warm-codegraph without
+// the variable (cmd/legion/worker_shim.go), so an empty value here is a Config built by hand.
 func (s *shim) warmCodegraph() {
 	if s.cfg.WarmCodegraph == nil {
 		return
 	}
-	dir := envValue(s.cfg.Env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
 		s.log.Printf("[worker-shim] no CodeGraph warm-up: LEGION_WORKSPACE is unset")
 		return
 	}
-	s.warmStarted.Store(true)
+	s.warmCodegraphOf(dir)
+}
+
+// warmCodegraphOf starts cfg.WarmCodegraph for the working copy at dir, in a goroutine of its own
+// under s.warm, once for each directory over the shim's life: the build ends when the child is
+// told to stop or has exited, and Run waits for its return (drainWarmUp). A warm-up asked for
+// once that wait has begun is not started.
+func (s *shim) warmCodegraphOf(dir string) {
+	if s.cfg.WarmCodegraph == nil {
+		return
+	}
+	s.warmMu.Lock()
+	defer s.warmMu.Unlock()
+	if s.warmsOver || s.warmedDirs[dir] {
+		return
+	}
+	if s.warmedDirs == nil {
+		s.warmedDirs = map[string]bool{}
+	}
+	s.warmedDirs[dir] = true
 	s.warmUps.Add(1)
 	go func() {
 		defer s.warmUps.Done()
@@ -778,7 +817,7 @@ func (s *shim) warmCodegraph() {
 	}()
 }
 
-// drainWarmUp waits for the warm-up warmCodegraph started, if any, to return — its codegraph
+// drainWarmUp waits for each warm-up warmCodegraphOf started, if any, to return — its codegraph
 // child ended by s.warm's end, its lease released — before Run returns the agent's exit status,
 // so a role stopped mid-build leaves no lease its relaunch would read as a live build. The wait is
 // bounded by warmUpDrain — what the role's stop grace leaves, never under MinWarmUpDrain: a
@@ -786,7 +825,11 @@ func (s *shim) warmCodegraph() {
 // before the launcher's kill. A shim whose warm-up never started has nothing to drain and
 // registers no wait on its clock.
 func (s *shim) drainWarmUp() {
-	if !s.warmStarted.Load() {
+	s.warmMu.Lock()
+	s.warmsOver = true
+	started := len(s.warmedDirs) > 0
+	s.warmMu.Unlock()
+	if !started {
 		return
 	}
 	drained := make(chan struct{})
@@ -891,17 +934,6 @@ func (s *shim) finish(code int, err error) {
 		s.code, s.err = code, err
 		s.stop()
 	})
-}
-
-// envValue is name's value in env, the last assignment winning as it does for a process started
-// with env; empty when env assigns none.
-func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 // summarize is the one line the pane shows for a frame worth a human's glance, or nothing

@@ -1,16 +1,18 @@
-// The listener's record of one inbound send or publish: the fixed outcome vocabulary and the
-// requestRecord through which both handlers write each answer and its one log line together.
+// The listener's caller record and outcome vocabulary for inbound sends and publishes.
 
 package main
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -22,10 +24,15 @@ import (
 type requestOutcome string
 
 const (
-	outcomeAccepted       requestOutcome = "accepted"
-	outcomeInvalidRequest requestOutcome = "invalid_request"
-	outcomeTooLarge       requestOutcome = "too_large"
-	outcomeBusUnavailable requestOutcome = "bus_unavailable"
+	outcomeAccepted           requestOutcome = "accepted"
+	outcomeInvalidRequest     requestOutcome = "invalid_request"
+	outcomeTooLarge           requestOutcome = "too_large"
+	outcomeAuthRefused        requestOutcome = "auth_refused"
+	outcomeAuthUnavailable    requestOutcome = "auth_unavailable"
+	outcomeAuthRateLimited    requestOutcome = "auth_rate_limited"
+	outcomePreHandlerResponse requestOutcome = "pre_handler_response"
+	outcomeStarting           requestOutcome = "starting"
+	outcomeBusUnavailable     requestOutcome = "bus_unavailable"
 	// outcomeNoLiveSession belongs to the send route alone: the session registry holds no entry
 	// of the target within the gone horizon and the known-session store no record of it, so
 	// nothing of it is live and nothing of it is known. outcomeSessionStopped is that route's 409
@@ -76,8 +83,8 @@ const (
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
 	// session, resolved a role, reported a wake or stored anything, so no other record holds the
-	// message. It is not the 429 apiauth.go answers a broker token's check with, whose reason is
-	// rate_limited: this one is about how fast a session sends, not about its credential.
+	// message. It is not outcomeAuthRateLimited, which is for checking a broker token rather
+	// than sending a message.
 	outcomeSenderRateLimited requestOutcome = "sender_rate_limited"
 	// outcomeNotInProject belongs to the publish route of an edge listener alone: a topic that is
 	// no role subject of the token's projects, refused 403 topic_not_published (project_scope.go,
@@ -98,39 +105,24 @@ const (
 	outcomeSubjectNotDeployed requestOutcome = "subject_not_deployed"
 )
 
-// requestRecord is this listener's record of one inbound send or publish, and the only way either
-// handler answers one. Until it existed the log held what arrived from the bus and nothing of what
-// was asked of this listener, so a send that timed out left no server-side trace at all and "never
-// attempted", "attempted and lost" and "attempted and refused" could not be told apart afterwards.
-// A request refused before it reaches the bus is the one message no other system holds -- nothing
-// was published, so no "listener received" line (delivery.go) and no stream entry will ever name
-// it -- which is why the record carries the same short payload summary that arrival line carries:
-// the message stays identifiable from this one line.
-//
-// Every return path of sendHandler and publishHandler answers through one of the methods below,
-// which write the response and the record together. A status answered with no record, or a record
-// whose outcome has drifted from the status actually written, is therefore not expressible.
-//
-// Two refusals are deliberately outside this record, because neither reaches a handler: a request
-// the API auth wrapper refuses with 401 before the route is entered (apiauth.go), and a caller the
-// starting gate turns away while the routes are still opening, which writes its own "request
-// refused while starting" line (main.go).
+const (
+	sendRoute    = "/v1/messages/send"
+	publishRoute = "/v1/messages/publish"
+)
+
+// requestRecord starts before the startup and auth gates. The route adds decoded metadata and
+// records its business outcome when it answers. The record never carries the payload or token.
 type requestRecord struct {
 	logger *logging.Logger
-	// line is the record's message, "listener send" or "listener publish", and laneKey the name
-	// of the destination field that route is addressed by, "target_session" or "topic". lane is
-	// that destination, empty until the body has been decoded far enough to know it.
-	line    string
-	laneKey string
-	lane    string
-	// item is the envelope the handler built, taken by pointer rather than copied, and nil on a
-	// request refused before the envelope exists (an undecodable body): that request still gets
-	// its line, with the envelope's four fields empty rather than no line at all. A route that
-	// answers a copy another request stored keeps the envelope it built in asked, whose source,
-	// source_session and payload_summary the line names, and that copy's event_id in held, which
-	// the line names whatever the answer carries (answerStored).
+
+	line, route, requestID      string
+	peer, credential, principal string
+	laneKey, lane, role         string
+	source, sourceSession       string
+	logged                      bool
+	// item supplies metadata until a stored copy replaces it (answerStored). Then held is the
+	// stored event ID and source and sourceSession still name the requesting sender.
 	item   *contracts.Envelope
-	asked  *contracts.Envelope
 	held   string
 	holder string
 	// charge is the message's take from its sender's count (senderLimit.admit), nil for a message
@@ -141,6 +133,90 @@ type requestRecord struct {
 	charge  *senderCharge
 	refused *senderRefusal
 }
+
+type requestRecordKey struct{}
+
+func requestRecordOf(r *http.Request) *requestRecord {
+	rec, _ := r.Context().Value(requestRecordKey{}).(*requestRecord)
+	return rec
+}
+
+func (rec *requestRecord) start(r *http.Request, logger *logging.Logger, route string) {
+	rec.logger, rec.route, rec.requestID, rec.peer = logger, route, id.New(), r.RemoteAddr
+	if route == sendRoute {
+		rec.line, rec.laneKey = "listener send", "target_session"
+	} else {
+		rec.line, rec.laneKey = "listener publish", "topic"
+	}
+}
+
+// Keep the native writer for the body reader: http.MaxBytesReader uses a private net/http
+// interface to tell the server not to reuse a connection whose body exceeds the limit.
+func beginMessageRoute(w http.ResponseWriter, r *http.Request, logger *logging.Logger, route string) (*requestRecord, http.ResponseWriter) {
+	if captured, ok := w.(*recordedResponse); ok {
+		w = captured.ResponseWriter
+	}
+	rec := requestRecordOf(r)
+	if rec == nil {
+		rec = new(requestRecord)
+		rec.start(r, logger, route)
+	}
+	return rec, w
+}
+
+// recordMessageRequests sees answers before the route is reached without reading the body.
+func recordMessageRequests(logger *logging.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := r.URL.Path
+		// ServeMux splits the escaped path before decoding each segment. A decoded
+		// route with an escaped slash is not the same route.
+		if (route != sendRoute && route != publishRoute) ||
+			(r.URL.RawPath != "" && strings.Count(r.URL.EscapedPath(), "/") != strings.Count(route, "/")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		answer := &recordedResponse{ResponseWriter: w}
+		rec := &answer.record
+		rec.start(r, logger, route)
+		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), requestRecordKey{}, rec)))
+		if rec.logged {
+			return
+		}
+		status := answer.status
+		if status == 0 {
+			status = http.StatusOK // net/http's implicit answer on return
+		}
+		outcome := outcomePreHandlerResponse
+		switch status {
+		case http.StatusBadRequest, http.StatusUnsupportedMediaType, http.StatusMisdirectedRequest:
+			outcome = outcomeInvalidRequest
+		case http.StatusUnauthorized, http.StatusForbidden:
+			outcome = outcomeAuthRefused
+		case http.StatusServiceUnavailable:
+			outcome = outcomeAuthUnavailable
+		case http.StatusTooManyRequests:
+			outcome = outcomeAuthRateLimited
+		}
+		rec.write(status, outcome)
+	})
+}
+
+type recordedResponse struct {
+	http.ResponseWriter
+	record requestRecord
+	status int
+}
+
+// The startup, auth and mux answers set their status before writing. Only observe
+// headers here. The native writer sends every body.
+func (w *recordedResponse) WriteHeader(status int) {
+	if w.status == 0 && status >= http.StatusOK {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *recordedResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // accept writes the handler's 200 and records the request as accepted.
 func (rec *requestRecord) accept(w http.ResponseWriter, value interface{}) {
@@ -276,29 +352,29 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 }
 
 // write emits the one line, INFO for a request this listener took and WARN for one it refused.
-// Its event_id is the envelope the request was answered with (item), or the stored copy a route
-// answered for it (held), and its source, source_session and payload_summary are the request's own
-// (asked, where a route answered a copy another request stored), so a repeat of another sender's
-// key is logged as who made it.
+// A repeat records the stored copy's event_id but names the sender who made this request.
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
-	var eventID, source, sourceSession, payloadSummary string
+	rec.logged = true
+	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {
-		eventID, source = rec.item.EventID, rec.item.Source
-		sourceSession, payloadSummary = rec.item.SourceSession, rec.item.PayloadSummary
+		eventID, source, sourceSession = rec.item.EventID, rec.item.Source, rec.item.SourceSession
 	}
-	if rec.asked != nil {
-		eventID = rec.held
-		source, sourceSession, payloadSummary = rec.asked.Source, rec.asked.SourceSession, rec.asked.PayloadSummary
-	}
-	attrs := make([]slog.Attr, 0, 9)
+	attrs := make([]slog.Attr, 0, 14)
 	attrs = append(attrs,
+		slog.String("request_id", rec.requestID),
+		slog.String("route", rec.route),
+		slog.String("credential", rec.credential),
+		slog.String("principal", rec.principal),
+		slog.String("peer", rec.peer),
 		slog.String(rec.laneKey, rec.lane),
 		slog.String("event_id", eventID),
 		slog.String("source", source),
 		slog.String("source_session", sourceSession),
-		slog.String("payload_summary", payloadSummary),
 		slog.String("outcome", string(outcome)),
 		slog.Int("status", status))
+	if rec.laneKey == "target_session" {
+		attrs = append(attrs, slog.String("role", rec.role))
+	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))
 	}

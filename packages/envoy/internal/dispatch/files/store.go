@@ -35,7 +35,6 @@ const (
 	healthTimeout = 2 * time.Second
 )
 
-// ErrNotFound is Get's answer for a hash the store holds no object under.
 var ErrNotFound = errors.New("file not found")
 
 // Object is one stored file open for reading. The caller reads Body to its end and closes it;
@@ -66,7 +65,6 @@ func Key(sha string) string {
 	return "files/sha256/" + sha
 }
 
-// SHA256 is the hex SHA-256 of body, the hash a version row records and a Store keys by.
 func SHA256(body []byte) string {
 	sum := sha256.Sum256(body)
 	return hex.EncodeToString(sum[:])
@@ -92,7 +90,6 @@ type VerifyingReader struct {
 	err  error
 }
 
-// NewVerifyingReader wraps body, size bytes long, which must hash to sha.
 func NewVerifyingReader(body io.ReadCloser, sha string, size int64) *VerifyingReader {
 	return &VerifyingReader{body: body, sha: sha, size: size, hash: sha256.New(), buffer: make([]byte, 32<<10)}
 }
@@ -154,8 +151,6 @@ func (r *VerifyingReader) Close() error {
 	return r.body.Close()
 }
 
-// Verify reads sha back from store to its end and checks the bytes against the hash: the
-// read-back the backfill does before it clears a row, and the whole of its verify-only pass.
 func Verify(ctx context.Context, store Store, sha string) error {
 	object, err := store.Get(ctx, sha)
 	if err != nil {
@@ -166,8 +161,6 @@ func Verify(ctx context.Context, store Store, sha string) error {
 	return err
 }
 
-// ReadAll reads the object under sha whole: the backfill's restore, which writes the bytes back
-// into a row. Verified by the body's reader as every Get is.
 func ReadAll(ctx context.Context, store Store, sha string) ([]byte, error) {
 	object, err := store.Get(ctx, sha)
 	if err != nil {

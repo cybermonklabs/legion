@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -45,7 +47,7 @@ esac
 func secretsStub(t *testing.T) (environ []string, stubDir string) {
 	t.Helper()
 	stubDir = t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return []string{
@@ -254,6 +256,16 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 			}
 		})
 	}
+	t.Run("session REST budget under either runtime", func(t *testing.T) {
+		for _, body := range []string{minimalFile, kubernetesFile} {
+			name := ghconfig.SessionRESTBudgetVariable
+			_, err := LoadForValidation(writeConfigFile(t, body+"provider_keys:\n  "+name+": BUDGET_TESTS\n"), noEnv)
+			want := "provider_keys names " + name + ", which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name"
+			if err == nil || err.Error() != want {
+				t.Fatalf("LoadForValidation = %v, want %q", err, want)
+			}
+		}
+	})
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  GEMINI_API_KEY: GEMINI_API_KEY_TESTS\n"), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation with a provider key of another name: %v", err)
@@ -412,7 +424,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 		}, "{entry}: the secrets command is not on PATH, so the secretsd key it names cannot be read", "", false},
 		{"a secrets command that cannot start", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+			if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			environ[0] = "PATH=" + bin

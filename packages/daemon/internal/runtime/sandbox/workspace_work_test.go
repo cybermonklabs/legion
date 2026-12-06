@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -70,5 +71,57 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 	reads := conn.WorkspaceWorkReads()
 	if len(reads) != 1 || reads[0].Issue != testTree || reads[0].Timeout != testSlowCommandTimeout {
 		t.Fatalf("the shim was asked %+v, want one read of %s within %v, the runtime's SlowCommandTimeout", reads, testTree, testSlowCommandTimeout)
+	}
+}
+
+// The reviewer works in a clone of its own (workspace.ReviewLocation), and a role's shim reads the
+// workspace its LEGION_WORKSPACE names, so the reviewer's shim cannot see the working copy or the
+// local commits of the issue workspace that every other role shares. A read of that workspace
+// through the reviewer — the idle release's and a left pod's close in reviewing, whose phase
+// worker is the reviewer, and a pod round's through a reviewer's process — is made by the launcher
+// of the pod the reviewer's process runs in, which reads the issue workspace
+// (launcherWorkspaceWork). Here the tester left a change in the issue's working copy and the
+// reviewer's own clone is clean: the read through the reviewer finds the change and names the
+// reviewer's pod, so a release that reads it declines, and the reviewer's shim is asked nothing.
+// The control is the read through the tester, which the tester's own shim makes.
+func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
+	issueHead, cloneHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: issueHead, Changed: true}))
+	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	if reviewer.Sandbox.PodUID != tester.Sandbox.PodUID {
+		t.Fatalf("the reviewer runs in pod %s and the tester in %s, want the issue's one pod", reviewer.Sandbox.PodUID, tester.Sandbox.PodUID)
+	}
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{
+		{Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &tester},
+		{Token: otherToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
+	}
+	g.store.mu.Unlock()
+	clone, shared := fake.NewConn(), fake.NewConn()
+	clone.SetWorkspaceWork(runtime.WorkspaceWork{Head: cloneHead})
+	shared.SetWorkspaceWork(runtime.WorkspaceWork{Head: issueHead, Changed: true})
+	g.conns.Register(otherToken, clone)
+	g.conns.Register(workerToken, shared)
+
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	if err != nil {
+		t.Fatalf("the read through the reviewer: %v", err)
+	}
+	if !work.HoldsWork() || !work.Changed || work.Head != issueHead || work.PodUID != reviewer.Sandbox.PodUID {
+		t.Fatalf("the read through the reviewer = %+v, want the tester's change in the issue workspace at %s, read in pod %s",
+			work, issueHead, reviewer.Sandbox.PodUID)
+	}
+	if reads := clone.WorkspaceWorkReads(); len(reads) != 0 {
+		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
+	}
+
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	if err != nil || !work.Changed || work.Head != issueHead {
+		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's reading of the change at %s", work, err, issueHead)
+	}
+	if reads := shared.WorkspaceWorkReads(); len(reads) != 1 {
+		t.Fatalf("control: the tester's shim was asked %+v, want one read", reads)
 	}
 }

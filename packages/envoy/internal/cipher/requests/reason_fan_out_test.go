@@ -21,7 +21,7 @@ import (
 )
 
 // dispatchListWindow is how long Dispatch waits for the broker's answer to a list: its broker
-// client's defaultTimeout (internal/dispatch/cipher, client.go), which Pending and Grants use.
+// client's CallTimeout (internal/dispatch/cipher, client.go), which Pending and Grants use.
 const dispatchListWindow = 5 * time.Second
 
 // densestReason is a reason naming n distinct projects with the shortest keys the key pattern

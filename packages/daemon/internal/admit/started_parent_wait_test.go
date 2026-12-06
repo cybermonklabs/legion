@@ -39,6 +39,12 @@ const spMergeLine = "`children merged: full test round`"
 // does (intake.ApplyFact).
 func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
+	spPassBeforeRank(t, pool, admission)
+	drainRank(t, pool, admission)
+}
+
+func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := admission.promote(ctx, tx); err != nil {
@@ -305,10 +311,11 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 		var held []record.HeldIssue
 		inTx(t, pool, func(tx pgx.Tx) {
-			var err error
-			if held, _, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
+			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
+			held = reading.held
 		})
 		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
 		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {

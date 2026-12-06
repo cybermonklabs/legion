@@ -271,15 +271,16 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 
 // A read of the client's connection state holds no lock of the client's while it waits for
 // nats.go's connection lock, so a bounded send made beside it during a reconnect's handshake
-// answers at its bound. Client.Connected, SubOK and a recovery's subscriptionsHealthy each read the
-// connection's status, which waits for nats.go's lock, and none holds the client's lock across that
-// read. Every send takes the client's lock to read its connection (ensureConnWithContext,
-// Connection). A read that held the client's lock across the status read would make a keeper pass,
-// a /healthz read or a recovery during a handshake hold every bounded send until the attempt ends,
-// at the client's connect timeout (connectTimeout, 5 s).
+// answers at its bound. SubOK and a recovery's subscriptionsHealthy each read the connection's
+// status, which waits for nats.go's lock, and neither holds the client's lock across that read.
+// Client.Connected waits on neither lock: it reads the flag the connection's events keep
+// (connected_test.go). Every send takes the client's lock to read its connection
+// (ensureConnWithContext, Connection). A read that held the client's lock across the status read
+// would make a /healthz read or a recovery during a handshake hold every bounded send until the
+// attempt ends, at the client's connect timeout (connectTimeout, 5 s).
 //
 // The row holds one handshake under a connect timeout of the test's own (HoldReconnectUntilEnded),
-// so the attempt ends only when the row releases the hold, and starts the three reads, each on a
+// so the attempt ends only when the row releases the hold, and starts the two reads, each on a
 // goroutine whose id it notes. It waits until each of those goroutines waits for nats.go's
 // connection lock (waitsForConnLock), and then makes three bounded sends at once, each under a ctx
 // bounded at 300 ms: ensureConnWithContext, Bounded on the connection Connection reads, and
@@ -288,13 +289,13 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 // within the handshake attempt held when the sends began (answerByName). The Bounded call never
 // starts.
 //
-// The controls: before the hold the client reads its connection as connected; the three reads are
+// The controls: before the hold the client reads its connection as connected; the two reads are
 // still waiting when the sends have answered, so the sends answered beside them; and each read
 // answers once the hold is released. The negative control holds the client's lock across the
-// status read of each of the three reads: then a read that waits for nats.go's lock holds the
+// status read of each of the two reads: then a read that waits for nats.go's lock holds the
 // client's, and every send or read that needs the client's lock waits behind it until the row
 // releases the hold. A read held there never comes to wait for nats.go's lock, so the wait for the
-// three to do so gives up, its last reading naming the read that waits for a lock of the client's
+// two to do so gives up, its last reading naming the read that waits for a lock of the client's
 // instead; were every read to reach nats.go's lock, the sends would wait for the client's, and the
 // wait for their answers would give up, naming the first.
 func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) {
@@ -310,7 +311,6 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "Connected", read: client.Connected},
 		{what: "SubOK", read: client.SubOK},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
@@ -339,7 +339,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 	for range reads {
 		reading = append(reading, testwait.Receive(t, "control: a read of the client's connection state to start", readers))
 	}
-	testwait.Until(t, "the three reads to wait for nats.go's connection lock, which the held handshake holds (the reading is each read's state)", func() (string, bool) {
+	testwait.Until(t, "the two reads to wait for nats.go's connection lock, which the held handshake holds (the reading is each read's state)", func() (string, bool) {
 		stillWaiting("before the sends began")
 		states := make([]string, len(reading))
 		waiting := true
@@ -737,7 +737,7 @@ func (d *doneWatch) Done() <-chan struct{} {
 // answered after ctx ended rather than leaving the publish unsent at the floor. The negative
 // control has publishConfirmed read ctx only before the read: then it publishes.
 func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
-	// Serial (busTestParallelism): it changes readFloor, which every readWithin in the process reads.
+	// Not parallel: it changes readFloor, which every readWithin in the process reads.
 	const raisedFloor = 3 * time.Second
 	floor := readFloor.Swap(int64(raisedFloor))
 	t.Cleanup(func() { readFloor.Store(floor) })
@@ -811,7 +811,9 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // request read from its own ctx once the read had not answered, so it answered only once its
 // 300 ms had passed. That deadline is the request's own on the wall clock (window.request,
 // observeToSend), the bound under test, which bounds the read before the send and which no clock
-// of a test's reaches. Nothing reaches the subject's subscriber: once the hold is released, the
+// of a test's reaches. The window's requestDeadlineSet seam reports that deadline when the
+// request sets it, before the read, so a request that answered with no deadline set never began
+// its read. Nothing reaches the subject's subscriber: once the hold is released, the
 // inbox the request left is gone, and a marker the client then publishes on the same connection
 // is the first message the subscriber gets, since NATS hands a subscriber one connection's
 // messages in the order that connection sent them.
@@ -865,7 +867,10 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		close(subscribed)
 		<-goOn
 	}
+	var deadline time.Time
+	deadlineSet := func(at time.Time) { deadline = at }
 	w.requestSubscribed.Store(&stop)
+	w.requestDeadlineSet.Store(&deadlineSet)
 	type requested struct {
 		wait func() error
 		err  error
@@ -890,8 +895,12 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		request = <-requests
 		return request.err
 	})
+	w.requestDeadlineSet.Store(nil)
 	if request.wait != nil {
 		t.Fatal("the request was sent although its read of the connection's state met a held handshake")
+	}
+	if deadline.IsZero() {
+		t.Fatal("the request answered before it set its deadline: its read of the connection's state never began")
 	}
 	if err := request.err; !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != "bus: "+ErrReconnecting.Error() {
 		t.Errorf("the request whose read met a held handshake answered %v, want `bus: NATS is reconnecting` wrapping ErrUnavailable and its deadline's error", err)

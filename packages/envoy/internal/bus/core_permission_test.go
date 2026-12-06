@@ -137,43 +137,18 @@ func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Clie
 	return jetStreamClientAllowing(t, nil, options...)
 }
 
-// publishRefusalsOf returns a channel that takes the server's refusal of each publish to subject
-// that client's connection reports, once the client's own handler of it has returned. That handler
-// records the refusal under its subject (onAsyncError), for the publish that earned it to name
-// (deniedPublish), so a refusal taken here is one the client has recorded.
-func publishRefusalsOf(client *bus.Client, subject string) <-chan error {
-	conn := client.Connection()
-	refused := make(chan error, 4)
-	handled := conn.ErrorHandler()
-	conn.SetErrorHandler(func(nc *natsgo.Conn, sub *natsgo.Subscription, err error) {
-		handled(nc, sub, err)
-		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `Permissions Violation for Publish to "`+subject+`"`) {
-			select {
-			case refused <- err:
-			default:
-			}
-		}
-	})
-	return refused
-}
-
 // A JetStream publish the server denies returns the denial, naming the subject, rather than an
 // unreachable NATS: the stream acknowledges a denied publish with nothing, so a publisher reading
 // the acknowledgement alone meets the window running out and reports an outage. A publish of the
 // same stream subject under a grant that covers it is accepted and retained.
 //
-// The denied publish names its denial once its wait for the acknowledgement has ended, at its
-// bound (publishBound, 5 s): Publish arms that bound on the client's clock (WithClock), and the
-// stored publish under it arms the same bound again on its acknowledgement clock
-// (WithPublishAcknowledgementClock), whose deadline is later by the time between the two, so the
-// first ends the wait. The row hands both options one clocktest.Fake (which holds every client
-// timer), so neither bound runs on the wall clock, and waits until the server's refusal of the
-// publish has reached the client and the client's handler has recorded it (publishRefusalsOf), then
-// until both bounds are armed on the fake, and moves the fake to them, which ends the wait. Each of
-// those two waits reads the publish's answer too (failIfReturned), so a publish that returned
-// before them fails the row at once and prints that answer, where a wait for the fact alone would
-// run on until testwait gives up near the test binary's deadline. Each wait is the shared one's,
-// and the row reads no duration.
+// The denied publish names its denial as soon as the client records the server's refusal of it
+// (sendStored, deniedPublish), and not at the end of its bound (publishBound, 5 s), which Publish
+// arms on the client's clock (WithClock) and the stored publish under it arms again on its
+// acknowledgement clock (WithPublishAcknowledgementClock). The row hands both options one fake it
+// never moves (clocktest.Held), which holds every client timer, so no bound ends the publish and
+// only the refusal can answer it; the row waits for the publish to return through the shared wait
+// (testwait.Returns), which names a publish that does not, and reads no duration.
 //
 // The granted publish is answered by the stream alone: its client hands both options a fake the
 // row never moves (clocktest.Held), which holds every client timer, so neither arm of its bound
@@ -193,35 +168,12 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	start := time.Now()
-	fake := clocktest.New(start)
-	denied := deniedJetStreamClient(t, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake))
-	refused := publishRefusalsOf(denied, topic)
-	answered := make(chan error, 1)
-	go func() { answered <- denied.Publish(envelope) }()
-	testwait.Until(t, "control: the server's refusal of the denied publish, recorded by the client", func() (struct{}, bool) {
-		failIfReturned(t, "the denied publish", "the client recorded the server's refusal of it", answered)
-		select {
-		case <-refused:
-			return struct{}{}, true
-		default:
-			return struct{}{}, false
-		}
+	held := clocktest.Held()
+	denied := deniedJetStreamClient(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
+	var err error
+	testwait.Returns(t, "the denied publish to return, on a client whose clocks the row never moves", func() {
+		err = denied.Publish(envelope)
 	})
-	end := start.Add(bus.PublishBound)
-	testwait.Until(t, "the denied publish's bound to be armed on the client's clock and on its acknowledgement clock (the last read is the deadlines armed on the fake)", func() ([]time.Time, bool) {
-		failIfReturned(t, "the denied publish", "its bound was armed on both clocks", answered)
-		armed := fake.Armed()
-		atEnd := 0
-		for _, at := range armed {
-			if at.Equal(end) {
-				atEnd++
-			}
-		}
-		return armed, atEnd >= 2
-	})
-	fake.Set(end)
-	err := testwait.Receive(t, "the denied publish to answer once its bound ended", answered)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied JetStream publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -232,7 +184,6 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied JetStream publish error %q does not carry the server's violation for %s", err, topic)
 	}
 
-	held := clocktest.Held()
 	granted := jetStreamClientAllowing(t, []string{"notifications.dispatch.>"}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
 	testwait.Returns(t, "the granted JetStream publish to return, on a client whose clocks the row never moves", func() {
 		err = granted.Publish(envelope)
@@ -396,10 +347,12 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 
 // A reload that takes the grant away revokes the core subscription the server had accepted, and
 // the server says so in a refusal of its own form (`Permissions Violation for Subscription to
-// "<subject>" (sid "<sid>")`), naming no queue group: CoreSubOK reads it as refused while the
-// connection stays up, though nats.go keeps the subscription valid and leaves the refusal of a
-// queue subscription unrecorded. A restart onto a configuration that grants it again, to which the
-// client re-sends the subscription, makes it OK again. The row waits for that reconnect's effect.
+// "<subject>" using queue "<queue>" (sid "<sid>")`, which from nats-server v2.15.0 names the
+// queue group a revoked queue subscription has and before it named none): CoreSubOK reads it as
+// refused while the connection stays up, though nats.go keeps the subscription valid and leaves
+// the refusal of a queue subscription unrecorded. A restart onto a configuration that grants it
+// again, to which the client re-sends the subscription, makes it OK again. The row waits for that
+// reconnect's effect.
 func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	t.Parallel()
 	const (
@@ -607,7 +560,7 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 
 // A refusal of the session before a reconnect is not answered. Once nats.go has reconnected, it has
 // sent the subscription again to the new server, but the mark it set on the old session stays until
-// the reconnect callback clears it (onReconnect). A send in that gap sent a second SUB and
+// the reconnect callback clears it (countConnectionEvent). A send in that gap sent a second SUB and
 // unsubscribed the one the new server had just accepted. Here a disconnect hook holds nats.go's
 // callback goroutine, so the reconnect callback waits while the client is connected to the
 // restarted server, which grants the subscription: ResendRefusedCore sends nothing, and the server

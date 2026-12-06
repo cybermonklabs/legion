@@ -55,7 +55,7 @@ import (
 // first revision, and the stream would hold a message on the publish's topic besides the one sent
 // again.
 //
-// A KV write whose caller holds a deadline waits for the connection within it (bus.Bounded); the
+// A KV write whose caller holds a deadline waits for the connection within it (bus.BoundedOn); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	t.Parallel()

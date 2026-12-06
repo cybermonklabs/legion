@@ -76,7 +76,7 @@ const (
 )
 
 // walkClock is the clock a walk times its passes after the first on, against maxCatchUp: the real
-// clock. Only a test of this package replaces it (HoldWalkClockForTest), so that the catch-up bound
+// clock. Only a test of this package replaces it (holdWalkClock), so that the catch-up bound
 // does not end a walk whose pass bound the test reads.
 var walkClock = clock.Real()
 

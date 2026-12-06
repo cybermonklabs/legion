@@ -148,6 +148,7 @@ func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	if _, err := b.Login(context.Background(), r.srv.Hostname); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.cred.Load() != old })
 	fresh := b.cred.Load()
 	open() // the broker refuses the old credential's enroll
@@ -284,17 +285,18 @@ func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	expect("logged in, still enrolling", CodeNotEnrolled)
 
 	// The broker refuses the credential (401 LAUNCHER_INVALID) on the next enroll, the session
-	// key's or the session's own loop's, whichever comes first; either way the helper holds none
-	// afterwards.
+	// key's or the session's own loop's, whichever comes first. When the loop takes it, the loop's
+	// clear can come after the enroll-session-key call has returned, so the row waits for the clear.
 	r.fake.mu.Lock()
 	r.fake.enrollUnauthorizedNext = 1
 	r.fake.mu.Unlock()
 	if key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}); key.OK {
 		t.Fatalf("enroll-session-key with a refused credential: %+v", key)
 	}
-	if r.srv.Broker.HasCredential() {
-		t.Fatal("a refused credential must be cleared")
-	}
+	testwait.Until(t, "the clear of the credential the broker refused with 401 LAUNCHER_INVALID", func() (bool, bool) {
+		held := r.srv.Broker.HasCredential()
+		return held, !held
+	})
 	expect("after the broker refused the credential", CodeNoCredential)
 }
 

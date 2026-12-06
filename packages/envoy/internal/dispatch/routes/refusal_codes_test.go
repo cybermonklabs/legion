@@ -75,9 +75,11 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Run("a callback with an expired state", func(t *testing.T) {
 		rig := newSignInRig(t, "")
 		rig.issuer.SignInAs(personClaims(rigGroup))
+		// Read the state as of the start request, before the router signs it.
+		started := time.Now()
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())
-		signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, time.Now())
+		signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, started)
 		if !ok {
 			t.Fatalf("the start's state cookie %q does not verify", stateCookie.Value)
 		}

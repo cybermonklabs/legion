@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -106,7 +107,7 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runSelfHealthMonitor(ctx, logging.NewWithWriter("test", logs),
+				runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", logs),
 					probe,
 					func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, nil) },
 					client.Connected,
