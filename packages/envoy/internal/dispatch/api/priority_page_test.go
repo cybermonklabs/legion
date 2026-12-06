@@ -222,7 +222,8 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) m
 // compared again. Last, three members of the third priority are given a status the lifecycle does
 // not hold, as only a direct write of the database leaves one, which sorts after every status of
 // it; the pages from four rows before the end, one at a time, are compared, so the walk crosses a
-// cursor of a row in the lifecycle and two of rows outside it (priorityPageAfterOutside).
+// cursor of a row in the lifecycle and two of rows outside it, whose status's place is
+// issueStatusOutsidePlace on the page and null in the listing's text.
 //
 // Negative control: priorityPageQuery ordering the page by `m.created_at` before the rank, which no
 // row of the corpus ties, answers its pages in another order than the listing's, and the test fails
@@ -433,10 +434,12 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	status := 4
 	cursor := priorityPageCursorOf(model.IssueSummary{Key: "REF-1", Status: model.IssueStatuses[status-1], Rank: "U", CreatedAt: time.Now()})
 	undecoded := map[string]string{
-		"no base64":       "not a cursor!",
-		"no JSON":         base64.RawURLEncoding.EncodeToString([]byte("rank U")),
-		"no key":          base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z"}`)),
-		"a status past 9": base64.RawURLEncoding.EncodeToString([]byte(`{"s":10,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"no base64":        "not a cursor!",
+		"no JSON":          base64.RawURLEncoding.EncodeToString([]byte("rank U")),
+		"no key":           base64.RawURLEncoding.EncodeToString([]byte(`{"s":4,"r":"U","c":"2026-12-06T00:00:00Z"}`)),
+		"no status":        base64.RawURLEncoding.EncodeToString([]byte(`{"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a status past 10": base64.RawURLEncoding.EncodeToString([]byte(`{"s":11,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
+		"a status of 0":    base64.RawURLEncoding.EncodeToString([]byte(`{"s":0,"r":"U","c":"2026-12-06T00:00:00Z","k":"REF-1"}`)),
 	}
 	refusals := []struct {
 		name, target, message string

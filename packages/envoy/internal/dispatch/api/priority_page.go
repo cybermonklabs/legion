@@ -81,11 +81,12 @@ const (
 
 // priorityPageCursor is where a page of one priority's issues resumes: the place in the listing's
 // order of the last row the page before it answered, which is the key of priority_members_order
-// after the priority: the status's place in the lifecycle (issueStatusOrderSQL), null for a status
-// outside it, the rank, the creation time and the key. The answer carries it as an opaque URL-safe
-// string (priorityPageCursorOf), base64 of its JSON, which only this route reads.
+// after the priority: the status's place (priorityPageStatusOrder), 1 to 9 in the lifecycle and
+// issueStatusOutsidePlace for a status outside it, the rank, the creation time and the key. The
+// answer carries it as an opaque URL-safe string (priorityPageCursorOf), base64 of its JSON, which
+// only this route reads.
 type priorityPageCursor struct {
-	Status    *int      `json:"s"`
+	Status    int       `json:"s"`
 	Rank      string    `json:"r"`
 	CreatedAt time.Time `json:"c"`
 	Key       string    `json:"k"`
@@ -93,10 +94,9 @@ type priorityPageCursor struct {
 
 // priorityPageCursorOf is the cursor of the page that ends on issue, which next_after carries.
 func priorityPageCursorOf(issue model.IssueSummary) string {
-	cursor := priorityPageCursor{Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
+	cursor := priorityPageCursor{Status: issueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
-		order := place + 1
-		cursor.Status = &order
+		cursor.Status = place + 1
 	}
 	encoded, err := json.Marshal(cursor)
 	if err != nil {
@@ -106,7 +106,7 @@ func priorityPageCursorOf(issue model.IssueSummary) string {
 }
 
 // parsePriorityPageCursor reads `after`, one value that priorityPageCursorOf wrote: a status place
-// of the lifecycle or null, a rank, a creation time and a key. Anything else is refused.
+// from 1 to issueStatusOutsidePlace, a rank, a creation time and a key. Anything else is refused.
 func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	refusal := errorf(apicode.InvalidQuery, priorityPageAfterUndecoded)
 	if len(values) != 1 {
@@ -122,21 +122,24 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 		CreatedAt *time.Time `json:"c"`
 		Key       *string    `json:"k"`
 	}
-	if err := json.Unmarshal(raw, &read); err != nil || read.Rank == nil || read.CreatedAt == nil || read.Key == nil || *read.Key == "" {
+	if err := json.Unmarshal(raw, &read); err != nil || read.Status == nil || read.Rank == nil || read.CreatedAt == nil || read.Key == nil || *read.Key == "" {
 		return nil, refusal
 	}
-	if read.Status != nil && (*read.Status < 1 || *read.Status > len(model.IssueStatuses)) {
+	if *read.Status < 1 || *read.Status > issueStatusOutsidePlace {
 		return nil, refusal
 	}
-	return &priorityPageCursor{Status: read.Status, Rank: *read.Rank, CreatedAt: *read.CreatedAt, Key: *read.Key}, nil
+	return &priorityPageCursor{Status: *read.Status, Rank: *read.Rank, CreatedAt: *read.CreatedAt, Key: *read.Key}, nil
 }
 
 // priorityPageStatusOrder is the listing's status order over the status priority_members stores,
-// the expression priority_members_order indexes, and priorityPageOrder the whole of the listing's
-// order over the stored row: the status, the rank, the creation time and the key, in the
-// collations the index holds them in, which are the listing's (migration 20261206095645).
+// with issueStatusOutsidePlace for a status outside the lifecycle, the expression
+// priority_members_order indexes, and priorityPageOrder the whole of the listing's order over the
+// stored row: the status, the rank, the creation time and the key, in the collations the index
+// holds them in, which are the listing's (migration 20261206095645). The listing's own order leaves
+// a status outside the lifecycle null (issueStatusCase), which sorts after every place of it as
+// issueStatusOutsidePlace does, so the two order every row alike.
 var (
-	priorityPageStatusOrder = issueStatusOrderSQL("m.status")
+	priorityPageStatusOrder = issueStatusOrderSQL("m.status", true)
 	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
 )
 
@@ -151,21 +154,19 @@ const (
 )
 
 // priorityPageFrom is where a page of one priority's issues starts: at an offset, or after a
-// cursor's row (priorityPageCursor) whose status is of the lifecycle, or after one whose status is
-// outside it, which sorts last.
+// cursor's row (priorityPageCursor).
 type priorityPageFrom int
 
 const (
 	priorityPageAtOffset priorityPageFrom = iota
 	priorityPageAfter
-	priorityPageAfterOutside
 )
 
 // priorityPageQuery writes the statement of a page of one priority's issues that starts from
 // from, with each row's values read as source reads them (listingReadsOf, stored or resolved). $1 is
 // the priority, $2 whether the page lists open issues alone and $3 its limit; $4 is the offset at
 // priorityPageAtOffset, and the cursor's status place, rank, creation time and key are $4 to $7
-// after a row of the lifecycle, and its rank, creation time and key $4 to $6 after one outside it.
+// after a cursor's row.
 //
 // `priority_page` is the page's own rows: the priority's entries of priority_members_order in the
 // index's order, which is the listing's (priorityPageOrder), from the offset or from the cursor's
@@ -184,13 +185,9 @@ const (
 func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
 	reads := listingReadsOf(source, listingPageSeed)
 	cursor, offset, end := "", "\n\t\toffset $4", "$4 + $3"
-	switch from {
-	case priorityPageAfter:
+	if from == priorityPageAfter {
 		cursor, offset, end = `
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "$3"
-	case priorityPageAfterOutside:
-		cursor, offset, end = `
-		  and (`+priorityPageStatusOrder+`) is null and (m.rank, m.created_at, m.issue_key) > ($4::text, $5::timestamptz, $6::text)`, "", "$3"
 	}
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
@@ -224,17 +221,16 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 // null as a listing without it does, and the statement binds no parameter of the move's gate.
 var priorityPageMovedJoin = backlogMoveLateral("i", "false")
 
-// priorityPageShapes are the three texts of one source a page of one priority's issues picks from
+// priorityPageShapes are the two texts of one source a page of one priority's issues picks from
 // by where it starts (priorityPageFrom).
 type priorityPageShapes struct {
-	atOffset, after, afterOutside string
+	atOffset, after string
 }
 
 func priorityPageShapesOf(source issueListingSource) priorityPageShapes {
 	return priorityPageShapes{
-		atOffset:     priorityPageQuery(source, priorityPageAtOffset),
-		after:        priorityPageQuery(source, priorityPageAfter),
-		afterOutside: priorityPageQuery(source, priorityPageAfterOutside),
+		atOffset: priorityPageQuery(source, priorityPageAtOffset),
+		after:    priorityPageQuery(source, priorityPageAfter),
 	}
 }
 
@@ -246,7 +242,7 @@ type priorityPageSources struct {
 
 var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
 
-// of is the three texts of source: the resolved ones, or the stored ones.
+// of is the two texts of source: the resolved ones, or the stored ones.
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
 		return sources.resolved
@@ -259,14 +255,10 @@ func (sources priorityPageSources) of(source issueListingSource) priorityPageSha
 func priorityPageStatement(source issueListingSource, priority string, open bool, page issuePage) (string, []any) {
 	texts := priorityPageTexts.of(source)
 	arguments := []any{priority, open, page.limit}
-	switch after := page.after; {
-	case after == nil:
-		return texts.atOffset, append(arguments, page.offset)
-	case after.Status == nil:
-		return texts.afterOutside, append(arguments, after.Rank, after.CreatedAt, after.Key)
-	default:
-		return texts.after, append(arguments, *after.Status, after.Rank, after.CreatedAt, after.Key)
+	if after := page.after; after != nil {
+		return texts.after, append(arguments, after.Status, after.Rank, after.CreatedAt, after.Key)
 	}
+	return texts.atOffset, append(arguments, page.offset)
 }
 
 // listPriorityPage answers page of priority's issues, open ones alone where open, from its own

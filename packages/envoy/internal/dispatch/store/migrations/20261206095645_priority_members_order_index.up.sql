@@ -13,12 +13,15 @@
 -- the table once the table is vacuumed.
 --
 -- `<status order>` is the listing's own expression over the status, the CASE that
--- issueStatusOrderSQL writes from model.IssueStatuses, in its order: Postgres reads an expression
--- index only for a query that writes the same expression, so a change to that list needs a new
--- index whose expression holds the new list, and TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex
--- fails naming the sort a plan then makes. `rank` is `collate "C"` (20261206095642), the byte order
--- `issues.rank` compares in, and `issue_key` the database's collation, as `issues.key`, so the
--- index's order is the listing's.
+-- issueStatusOrderSQL writes from model.IssueStatuses, in its order, with the place 10 for a status
+-- outside it (issueStatusOutsidePlace): the listing's own CASE leaves such a status null, which
+-- sorts after 1 to 9 as 10 does, so the index's order is still the listing's, and a cursor's row
+-- comparison (api/priority_page.go, priorityPageQuery) orders such a row where a null place would
+-- compare as unknown and drop it. Postgres reads an expression index only for a query that writes
+-- the same expression, so a change to that list needs a new index whose expression holds the new
+-- list, and TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex fails naming the sort a plan
+-- then makes. `rank` is `collate "C"` (20261206095642), the byte order `issues.rank` compares in,
+-- and `issue_key` the database's collation, as `issues.key`, so the index's order is the listing's.
 --
 -- 20261206095642 stores `rank` and `created_at` and 20261206010100 the status and the close of
 -- each member issue, which the triggers of 20261206010101 and 20261206095643 keep, so every write
@@ -43,6 +46,7 @@ create index concurrently if not exists priority_members_order on priority_membe
         when 'needs_review' then 7
         when 'retro' then 8
         when 'done' then 9
+        else 10
     end),
     rank,
     created_at,

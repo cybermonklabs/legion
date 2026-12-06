@@ -34,7 +34,7 @@ import (
 // priority_members (the stored texts, which the server sends once that fill is done, and only for
 // a request that names an `advances` key), and as read from priority_members and issue_resolved
 // (the resolved texts, which it sends in their place once the fill of issue_resolved is done too);
-// and the six of a page of one priority's issues (priorityPageTexts), which /api/v1 sends in place
+// and the four of a page of one priority's issues (priorityPageTexts), which /api/v1 sends in place
 // of its paged text for such a page once the fills of priority_members' fields and order are done.
 var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
 
@@ -47,11 +47,11 @@ func (texts listingTexts) statements() []string {
 	return all
 }
 
-// statements are sources' six texts, the three starts of each source.
+// statements are sources' four texts, the two starts of each source.
 func (sources priorityPageSources) statements() []string {
 	var all []string
 	for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
-		all = append(all, shapes.atOffset, shapes.after, shapes.afterOutside)
+		all = append(all, shapes.atOffset, shapes.after)
 	}
 	return all
 }

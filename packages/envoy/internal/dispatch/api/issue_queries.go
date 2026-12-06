@@ -26,21 +26,30 @@ import (
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
 // column holding an issue's status: each status of model.IssueStatuses its place from 1, and any
-// other null, which sorts last. The listing writes it over the issue aliased `i`
-// (issueStatusCase), and a page of one priority's issues over the status priority_members stores
+// other null, which sorts last, or, where placeOutside, issueStatusOutsidePlace, which sorts last
+// too. The listing writes it over the issue aliased `i` with no place outside (issueStatusCase),
+// and a page of one priority's issues over the status priority_members stores with one
 // (priorityPageStatusOrder), the expression priority_members_order (migration 20261206095645)
-// indexes.
-func issueStatusOrderSQL(column string) string {
+// indexes: there a status outside the lifecycle has a place a cursor can name and a row comparison
+// can order, where a null place compares as unknown.
+func issueStatusOrderSQL(column string, placeOutside bool) string {
 	var order strings.Builder
 	order.WriteString("case " + column)
 	for index, status := range model.IssueStatuses {
 		fmt.Fprintf(&order, "\n\t\twhen '%s' then %d", status, index+1)
 	}
+	if placeOutside {
+		fmt.Fprintf(&order, "\n\t\telse %d", issueStatusOutsidePlace)
+	}
 	order.WriteString("\n\t\tend")
 	return order.String()
 }
 
-var issueStatusCase = issueStatusOrderSQL("i.status")
+// issueStatusOutsidePlace is the place a page of one priority's issues gives a status outside the
+// lifecycle (issueStatusOrderSQL): after every status of it, as the listing's null sorts.
+var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
+
+var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
 // The listing has four statement texts: unpaged and paged, each of them pinned or not
 // (issueSummaryQuery writes them). A request that names a page and no route_status filter runs
