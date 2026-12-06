@@ -2431,7 +2431,7 @@ for (const witness of witnesses) {
     const trace: string[] = [];
     const run = newRun(trace);
     let state = start(
-      journals[witness.journal ?? "turns"],
+      journals["journal" in witness ? (witness.journal ?? "turns") : "turns"],
       true,
       witness.pageSize,
       ("initialTurns" in witness ? witness.initialTurns : undefined) ?? 2,
