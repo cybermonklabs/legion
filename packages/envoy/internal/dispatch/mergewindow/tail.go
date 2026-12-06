@@ -17,8 +17,8 @@ type TailPlan struct {
 	Building []QueuePlace
 }
 
-// queuedState is the one state of a merge queue entry GitHub builds no merge group for.
-const queuedState = "QUEUED"
+// QueuedState is the one state of a merge queue entry GitHub builds no merge group for.
+const QueuedState = "QUEUED"
 
 // TailRemovals plans the one removal of a queue's tail that comes when a cap first applies to
 // a repository: every entry behind the hindmost one whose merge group GitHub is building, tail
@@ -49,7 +49,7 @@ func TailRemovals(s Snapshot) TailPlan {
 		switch {
 		case entry.State == "":
 			return TailPlan{Refused: fmt.Sprintf("the state of the merge queue entry at place %d was not recorded", k+1)}
-		case entry.State != queuedState:
+		case entry.State != QueuedState:
 			plan.Building = append(plan.Building, QueuePlace{Place: k + 1, QueueEntry: entry})
 			hindmost = k
 		}

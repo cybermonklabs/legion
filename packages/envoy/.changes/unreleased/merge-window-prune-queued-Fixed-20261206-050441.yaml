@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge window marked a merge group whose destroyed webhook it missed as destroyed only when
+  every merge queue entry had a head commit. GitHub gives none to an entry it holds `QUEUED`, so on
+  a busy queue such a group stayed open for good and the window kept treating it as live. Now a
+  `QUEUED` entry whose pull request the queue read names no longer holds that back.
+time: 2026-12-06T05:04:41Z
+custom:
+  Issue: merge-window-prune-queued
