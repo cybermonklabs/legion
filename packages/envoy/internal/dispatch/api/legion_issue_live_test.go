@@ -687,7 +687,11 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key, benchtime.EveryRun)
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
+	// Before the store, the listener holds its LISTEN, so the store's notification is heard, and
+	// the hub has run the recompute that connection and the event feed owe (settleLegionHub), so
+	// that notification makes the only mark still to come, as passLegionQuietWindow requires.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
 
 	phased := read.At.Add(time.Minute)
 	seedLegionObservation(t, rig.database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
@@ -703,8 +707,12 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 // the store's notification, on channel with payload, since from (its "notified" note), the marks
 // that notification makes are made (onNotify), and an advance of the hub's clock by viewQuiet makes
 // their recompute due at once: it fires the timer the hub armed for it, or the arm that follows
-// finds its moment reached (fakeHubClock). A notification heard late, or one more after it, costs
-// the row only the quiet window it would have waited anyway. These rows prove nothing by the quiet
+// finds its moment reached (fakeHubClock). A mark made after the advance (another notification,
+// the event feed's apply, a reconnection) restarts the quiet window from the moment the clock was
+// moved to, which a clock standing still never reaches, so the recompute never runs. So a row calls
+// this only where its store's one notification makes the only mark still to come: its hub settled
+// (settleLegionHub) before the first store, and each earlier row's recompute has run. The wait for
+// the "notified" note covers a notification heard late. These rows prove nothing by the quiet
 // window, which TestABurstCoalescesIntoOneRecompute holds. hub names the hub in a failure.
 func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, channel, payload string) {
 	t.Helper()
