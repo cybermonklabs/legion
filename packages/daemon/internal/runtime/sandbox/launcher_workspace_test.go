@@ -267,8 +267,6 @@ func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	}
 }
 
-// headsOverTheBound is one merged head more than a workspace-work frame carries
-// (shimwire.MaxWorkspaceWorkMergedHeads), each a commit id of its own.
 func headsOverTheBound() []string {
 	over := make([]string, shimwire.MaxWorkspaceWorkMergedHeads+1)
 	for i := range over {

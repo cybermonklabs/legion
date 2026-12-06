@@ -20,7 +20,6 @@ import (
 // whose records carry the Dispatch key it lowercases ("LEGION").
 const mergedHeadsProject = "legion"
 
-// mergedHead is a commit id of one repeated hex digit, a head the record can name.
 func mergedHead(digit string) string { return strings.Repeat(digit, 40) }
 
 // mergedHeadsRecord writes, through the record's and the store's own writes, what an issue's
@@ -30,7 +29,6 @@ type mergedHeadsRecord struct {
 	st *Store
 }
 
-// write runs write in a transaction of the record, failing the test on its error.
 func (r mergedHeadsRecord) write(what string, write func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	r.t.Helper()
 	if err := Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -40,14 +38,12 @@ func (r mergedHeadsRecord) write(what string, write func(ctx context.Context, tx
 	}
 }
 
-// issue records key in tree, in implementing.
 func (r mergedHeadsRecord) issue(key, tree string) {
 	r.t.Helper()
 	putRunIssue(r.t, r.st, record.Issue{Key: key, Project: "LEGION", Tree: tree, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
 		DefaultBranch: "main", Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 }
 
-// merged writes the merge snapshot of key: pull request number merged at head.
 func (r mergedHeadsRecord) merged(key string, number int, head string) {
 	r.t.Helper()
 	r.write("record the merge of "+key, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -56,7 +52,6 @@ func (r mergedHeadsRecord) merged(key string, number int, head string) {
 	})
 }
 
-// pullRequest writes key's pull request number on branch at head, in state.
 func (r mergedHeadsRecord) pullRequest(key, branch string, number int, head string, state record.PullRequestState) {
 	r.t.Helper()
 	r.write("record pull request #"+branch, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {

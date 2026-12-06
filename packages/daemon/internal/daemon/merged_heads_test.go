@@ -1,9 +1,9 @@
 package daemon
 
-// INFRA-8057: a squash merge leaves a pull request's final head on no branch of origin once GitHub
-// deletes the branch, while the pod's clone keeps it visible, so the daemon sends every read of an
-// issue's workspace the merged heads the issue's record names (store.Store.MergedHeads), which the
-// read leaves out with their ancestors. These are the daemon's callers of that read — the idle
+// A squash merge leaves a pull request's final head on no branch of origin once GitHub deletes the
+// branch, while the pod's clone keeps it visible, so the daemon sends every read of an issue's
+// workspace the merged heads the issue's record names (store.Store.MergedHeads), which the read
+// leaves out with their ancestors. These are the daemon's callers of that read — the idle
 // release's check through a role, the read of a pod no claim owns, the read of every head of a
 // disk a pause held, a pod update round's read and a launch's spec — each sending what the record
 // names, and the decline's and the keep's lines naming the commits the read found and the heads it
@@ -43,8 +43,6 @@ var (
 	openHead     = strings.Repeat("4", 40)
 )
 
-// recordMergeSnapshot writes issue's merge snapshot: its pull request #number merged at head
-// (record.Merge.Head), as the merge fact records it.
 func recordMergeSnapshot(t *testing.T, pool *store.Pool, records record.Store, issue string, number int, head string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -56,7 +54,6 @@ func recordMergeSnapshot(t *testing.T, pool *store.Pool, records record.Store, i
 	}
 }
 
-// recordPullRequest writes issue's pull request #number on branch at head, in state.
 func recordPullRequest(t *testing.T, pool *store.Pool, records record.Store, issue, branch string, number int, head string, state record.PullRequestState) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -99,8 +96,6 @@ func (r *idleRig) startsAt(t *testing.T, head string) {
 	}
 }
 
-// mergedHeadsSent is the merged heads each read of method the rig's runtime was asked for was
-// sent, in order.
 func mergedHeadsSent(rt *releaseRuntime, method string) [][]string {
 	var sent [][]string
 	for _, call := range rt.CallsOf(method) {
@@ -243,7 +238,7 @@ func TestAFailedReadOfTheMergedHeadsKeepsThePodAsAnUnreadDecline(t *testing.T) {
 	}
 }
 
-// R3: the log line of a declined release and its hold record (pod_holds.detail) name the work
+// The log line of a declined release and its hold record (pod_holds.detail) name the work
 // commits the read answered, the listed ones and the whole count, which is more than the read
 // lists, and the merged heads its frame carried, so a reader can tell which commits held the pod
 // and against which heads. The control is a record that names no merged head, whose line says so.
@@ -271,7 +266,7 @@ func TestADeclinedReleaseNamesItsCommitsAndTheMergedHeadsItsReadWasSent(t *testi
 			rig.w.releaseIdlePods(context.Background())
 			rig.drain(t)
 
-			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads left out %s",
+			want := fmt.Sprintf("25 commit(s) not on origin, working-copy change false, head %s, commits [%s %s], merged heads sent %s",
 				head, first, second, tc.heads)
 			lines := loggedMessages(t, logs.String(), "outbox: the release of an issue's pod is declined")
 			if len(lines) != 1 || lines[0]["reason"] != want {

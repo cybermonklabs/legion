@@ -84,7 +84,6 @@ func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error
 	return changed, work
 }
 
-// sameCommits is whether got and want list the same commits, in any order.
 func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
@@ -93,8 +92,8 @@ func sameCommits(got, want []string) bool {
 // GitHub squash-merged that pull request and deleted its branch and a role fetched, holds no
 // work: H is on no branch of origin, but its change is on main. Given H, both reads answer no work
 // and no change, as they answer for a head the clone holds and one it does not; given no head they
-// answer H, as the read before the merged heads did, and a head the clone does not hold, which jj
-// and Git both refuse when named bare, leaves H counted and fails nothing.
+// answer H, and a head the clone does not hold, which jj and Git both refuse when named bare, leaves
+// H counted and fails nothing.
 func TestAReadGivenThePullRequestsMergedHeadCountsNoWorkOnIt(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -196,6 +195,59 @@ func TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds(t *testing.T) {
 	}
 	if changed, work := f.readIn(ReadAllWork, merged); changed || len(work) != 0 {
 		t.Errorf("ReadAllWork given the merged head says changed %v and lists %v, want no change and no work", changed, work)
+	}
+}
+
+// jj takes a bare symbol as a tag, then a bookmark, then a Git ref, and as a commit id only after
+// those; Git takes 40 hexadecimal digits as an object id before any ref. A role can name a bookmark
+// or a Git ref with a merged head's id. On H's squash merge, W, a commit over H that origin does
+// not hold, stands under a bookmark of its own and under a bookmark named with H's id, and G, a
+// commit over H that only Git holds, under a Git ref of its own and a Git ref named with H's id:
+// given H, both reads count W, and the all-head read counts G too. Once the bookmark named with H's
+// id stands on a changed working copy over W, both reads answer that change and count that commit
+// beside W.
+func TestARefNamedWithAMergedHeadsIDLeavesOutNoWork(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	merged := pushRemoteBranch(t, run.remote, Bookmark("WIDGETS-42"), "feature.txt")
+	f := newMergedFixture(t, run, merged)
+	f.squashMerge(Bookmark("WIDGETS-42"), "feature.txt")
+	f.fetch()
+	writeFiles(t, f.issue.Dir, map[string]string{"next.txt": "the next change\n"})
+	runSetup(t, f.issue.Dir, "jj", "commit", "-m", "the next change", "-R", f.issue.Dir)
+	over := commitOf(t, f.issue.Dir, "@-")
+	gitOnly := strings.TrimSpace(runSetup(t, f.issue.Clone, "git", "commit-tree", merged+"^{tree}", "-p", merged, "-m", "work only Git holds"))
+	runSetup(t, f.issue.Dir, "jj", "bookmark", "create", "next", "-r", over, "-R", f.issue.Dir)
+	runSetup(t, f.issue.Dir, "jj", "bookmark", "create", merged, "-r", over, "-R", f.issue.Dir)
+	runSetup(t, f.issue.Clone, "git", "update-ref", "refs/archive/next", gitOnly)
+	runSetup(t, f.issue.Clone, "git", "update-ref", "refs/"+merged, gitOnly)
+	if named := commitOf(t, f.issue.Dir, merged); named != over {
+		t.Fatalf("jj takes %s, bare, as %s, want the bookmark named with it, at %s", merged, named, over)
+	}
+	for _, read := range mergedReads {
+		want := []string{over}
+		if read.name == "ReadAllWork" {
+			want = append(want, gitOnly)
+		}
+		if changed, work := f.readIn(read.read, merged); changed || !sameCommits(work, want) {
+			t.Errorf("%s given the merged head says changed %v and lists %v, want no change and %v", read.name, changed, work, want)
+		}
+	}
+
+	writeFiles(t, f.issue.Dir, map[string]string{"after.txt": "a change over the next one\n"})
+	runSetup(t, f.issue.Dir, "jj", "bookmark", "set", merged, "-r", "@", "-R", f.issue.Dir)
+	edited := commitOf(t, f.issue.Dir, "@")
+	if named := commitOf(t, f.issue.Dir, merged); named != edited {
+		t.Fatalf("jj takes %s, bare, as %s, want the bookmark named with it, at the working copy %s", merged, named, edited)
+	}
+	for _, read := range mergedReads {
+		want := []string{edited, over}
+		if read.name == "ReadAllWork" {
+			want = append(want, gitOnly)
+		}
+		if changed, work := f.readIn(read.read, merged); !changed || !sameCommits(work, want) {
+			t.Errorf("%s given the merged head says changed %v and lists %v, want the changed working copy and %v", read.name, changed, work, want)
+		}
 	}
 }
 

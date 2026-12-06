@@ -206,7 +206,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 	noReadSent(t, g, workerToken, otherToken)
 }
 
-// INFRA-8057: the read a launch's own replacement makes through the pod's launcher (launchTaken)
+// The read a launch's own replacement makes through the pod's launcher (launchTaken)
 // sends the merged heads the launch's spec carries (runtime.SpawnSpec.MergedHeads), which the
 // daemon reads from the issue's record, so the launcher leaves each and its ancestors out and the
 // daemon is not told that the replacement took a merged pull request's final head. A spec that

@@ -1041,7 +1041,7 @@ type WorkspaceWork struct {
 	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
 	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
 	// the field off the wire, and a shim or launcher built before the field ignores it, as JSON
-	// decoding ignores a member it does not know, and reads as it always has.
+	// decoding ignores a member it does not know.
 	MergedHeads []string `json:"mergedHeads,omitempty"`
 }
 
@@ -1454,7 +1454,7 @@ var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
 // head is put into the read's jj revset and git command line (workspace.ReadWork,
 // workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
-// MaxWorkspaceWorkMergedHeads of them; a frame with none validates as it always has.
+// MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":

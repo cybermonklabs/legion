@@ -11900,7 +11900,7 @@ The read leaves each such head and its ancestors out (`shimwire.WorkspaceWork.Me
 A check whose merged heads the daemon cannot read from its store makes no read and declines as a read that failed.
 The read's answer names the working-copy commit and the commits it found, and the daemon takes an answer only where each is 40 lowercase hexadecimal digits:
 the ids come from the pod's jj, and the daemon writes them into the hold record, the decline's log line and the role's message.
-The hold record and the log line name the count, the working-copy change and commit, the commits the read listed (the first 20) and the merged heads the read was sent, `none` for an empty list (`..., commits [<id> <id>], merged heads left out [<head>]`).
+The hold record and the log line name the count, the working-copy change and commit, the commits the read listed (the first 20) and the merged heads the read was sent, `none` for an empty list (`..., commits [<id> <id>], merged heads sent [<head>]`).
 A read that finds work declines the release:
 the daemon cancels it, so the pod stays with the work in it, and the role the release read through
 — the worker of the issue's open phase where it is live, else the first live role

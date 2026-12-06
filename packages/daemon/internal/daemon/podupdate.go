@@ -2101,11 +2101,8 @@ var (
 // after that reading, or while the read runs, is a turn after it (the Legion reviewer's point 1).
 // A runtime that cannot make the read, a claim that names no role, and a launcher's read of
 // another pod than the round's are each a read that failed. The read is sent the merged heads the
-// issue's record names, read from the store right before it (mergedHeadsOf), and leaves each and
-// its ancestors out of the work it counts; the work of a read that succeeded carries them
-// (runtime.WorkspaceWork.MergedHeads). A store that cannot answer them is a read that failed too,
-// and none is made, since a read without them could count a merged pull request's final head as
-// work. The read is bounded by
+// issue's record names (readWithMergedHeads), and a store that cannot answer them is a read that
+// failed too. The read is bounded by
 // slow_command_timeout_seconds, the budget the runtime gives the role's shim or the pod's launcher
 // (the adoption's, which snapshots the same working copy), and one sweep interval more for the
 // request and its answer; a read its bound ends is a read that failed. A read holds its caller for
@@ -2129,15 +2126,9 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 			return read
 		}
 		read.role = claim.Role(slot)
-		heads, err := mergedHeadsOf(limited, s.supervisor.store, s.plan.project, issue)
-		if err != nil {
-			read.err = err
-			return read
-		}
-		read.work, read.err = reader.WorkspaceWork(limited, issue, read.role, heads)
-		if read.err == nil {
-			read.work.MergedHeads = heads
-		}
+		read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
+			return reader.WorkspaceWork(limited, issue, read.role, heads)
+		})
 		return read
 	}
 	reader, ok := s.runtime.(runtime.PodWorkspaceReader)
@@ -2145,15 +2136,9 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		read.err = errNoLauncherReader
 		return read
 	}
-	heads, err := mergedHeadsOf(limited, s.supervisor.store, s.plan.project, issue)
-	if err != nil {
-		read.err = err
-		return read
-	}
-	read.work, read.err = reader.PodWorkspaceWork(limited, issue, allHeads, heads)
-	if read.err == nil {
-		read.work.MergedHeads = heads
-	}
+	read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
+		return reader.PodWorkspaceWork(limited, issue, allHeads, heads)
+	})
 	if pod := strings.TrimPrefix(round, supervise.PodRoundPrefix); read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)
 	}
@@ -2163,9 +2148,8 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 // attrs is the read as the replacement's line names it (replacePodForRound) and as the line of a
 // round that keeps its pod names it (keepPodForRound): who made it, the role or the pod's
 // launcher, and what it found — the working-copy commit, whether it held a change, the first work
-// commits and how many there are in all — and the merged heads its frame carried, which it left
-// out with their ancestors, so a reader can tell which commits kept the pod and against which
-// heads; or the error it failed with.
+// commits and how many there are in all — and the merged heads the read was sent, so a reader can
+// tell which commits kept the pod and against which heads; or the error it failed with.
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {

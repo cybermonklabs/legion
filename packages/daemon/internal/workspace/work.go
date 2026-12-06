@@ -56,8 +56,7 @@ const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() 
 // lessMerged is revset, the work a read counts, given mergedHeads, the final head of each of the
 // issue's merged pull requests as the daemon recorded it: revset less each head and every ancestor
 // of one (mergedAncestry), which for WorkRevset is each head subtracted beside origin's branches and
-// tags. With no head it is revset itself, the read a caller that names none makes. readWork lists
-// through it the work of ReadWork (WorkRevset) and the jj half of ReadAllWork's (allWorkRevset).
+// tags.
 //
 // A merged pull request's commits are not work: their change is on the base, and it belongs to the
 // pull request, not to this workspace. Origin's branches do not say so after a squash merge, which
@@ -75,18 +74,20 @@ func lessMerged(revset string, mergedHeads []string) string {
 }
 
 // mergedAncestry is the revset of every merged head and every ancestor of one,
-// `::(present(<head>) | …)`, for one or more heads CheckMergedHeads has passed. Each head is named
-// through present(), as leftBehindRevset names its merged head and for the same reason: a clone can
-// lack a head, as a fresh pod's clone does after a squash merge that deleted the branch, since its
-// fetch finds the head on no branch; a bare ::<head> would make jj answer
-// `Revision "<id>" doesn't exist` and the read fail, while present() answers none for a commit the
-// clone does not hold. A head jj holds hidden still names its commit, and jj takes that commit and
-// its ancestors as visible in the one revset that names it, all() included, where the subtraction
-// takes them out again (TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds).
+// `::(present(commit_id(<head>)) | …)`, for one or more heads CheckMergedHeads has passed. jj takes
+// a bare symbol as a tag, then a bookmark, then a Git ref, and as a commit id only after those, and
+// a role can give a bookmark or a tag any name: under a bookmark named with a head's id, a bare
+// ::<head> would be the ancestry of that bookmark's commit and subtract the work under it.
+// commit_id() names the commit alone. present() answers none for a commit the clone does not hold,
+// as a fresh pod's clone lacks a head its fetch found on no branch after a squash merge deleted the
+// branch, where jj would answer `Revision "<id>" doesn't exist` and the read fail. A head jj holds
+// hidden still names its commit, and jj takes that commit and its ancestors as visible in the one
+// revset that names it, all() included, where the subtraction takes them out again
+// (TestTheAllHeadReadLeavesOutAMergedHeadOnlyGitHolds).
 func mergedAncestry(mergedHeads []string) string {
 	named := make([]string, len(mergedHeads))
 	for i, head := range mergedHeads {
-		named[i] = "present(" + head + ")"
+		named[i] = "present(commit_id(" + head + "))"
 	}
 	return "::(" + strings.Join(named, " | ") + ")"
 }
@@ -122,17 +123,13 @@ func CheckMergedHeads(mergedHeads []string) error {
 // writes on the base: a squash merge's head is a commit the branch no longer reaches, which no
 // bookmark holds once a fetch has moved the branch off it, but its work is on the base and belongs
 // to the merged pull request, not to this workspace, so the start must not name it. mergedHead is a
-// commit id the caller has already validated, named through present() so it is a revset symbol
-// wherever the clone holds it: a fresh pod clone after a release fetches origin's branches, and
-// after a squash merge that deleted or moved the branch no branch holds the merged head, so the
-// clone lacks that commit; a bare ::<mergedHead> would make jj answer `Revision "<id>" doesn't
-// exist` and the read error at every start, while present() answers none for a commit the clone
-// does not hold. A start needs the merged head — without it the start cannot tell the merged pull
-// request's commits from work only this workspace holds — so an empty mergedHead is refused before
-// the revset is built (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where
-// the read takes no head as no merged pull request to leave out.
+// commit id the caller has already validated, named as mergedAncestry names a merged head. A start
+// needs the merged head — without it the start cannot tell the merged pull request's commits from
+// work only this workspace holds — so an empty mergedHead is refused before the revset is built
+// (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where the read takes no head
+// as no merged pull request to leave out.
 func leftBehindRevset(mergedHead string) string {
-	return fmt.Sprintf(`(::@ ~ ::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @) | present(%s))) ~ (empty() & description(exact:""))`, mergedHead)
+	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }
 
 // ReadWork runs the read's jj commands in the workspace dir with jj, through run, which runs
@@ -307,7 +304,9 @@ func stashReflog(git func(args ...string) (string, error)) ([]string, error) {
 // --no-walk --ignore-missing` prints each named commit and skips a name Git does not hold, where
 // the walk ReadAllWork makes would fail on it (`fatal: bad object`): a clone lacks a merged head
 // its fetch found on no branch, as mergedAncestry says. An object that is no commit prints nothing
-// either, so the walk is handed commits alone.
+// either, so the walk is handed commits alone. Git takes 40 hexadecimal digits as an object id
+// before any ref, so here and in the walk a head named bare is its commit, whatever ref a role
+// named with its id.
 func heldHeads(git func(args ...string) (string, error), mergedHeads []string) ([]string, error) {
 	if len(mergedHeads) == 0 {
 		return nil, nil
@@ -339,16 +338,10 @@ func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool,
 	return changes != "", nil
 }
 
-// readWork is the jj read ReadWork and ReadAllWork share, the first thing each runs, with revset
-// the work it lists less mergedHeads and their ancestors (lessMerged). It refuses a head that is not
-// a commit id before any command (CheckMergedHeads). Then it reads the working copy's commit and
-// whether it is empty, with the read's one snapshot; where mergedHeads are given and the working
-// copy is not empty, whether its commit is a merged head or an ancestor of one (mergedAncestry),
-// which then holds no change of this workspace's; and the commits it lists, newest first. Each
-// command after the first is --ignore-working-copy, so all read the state the snapshot left. With no
-// head it runs the first command and the listing alone. A check that answers anything but the
-// working copy's commit leaves the change counted, so a reading jj does not answer as expected keeps
-// the pod rather than taking it.
+// readWork is the jj read ReadWork and ReadAllWork share, with revset the work it lists; ReadWork
+// says which commands it runs. A check of the working copy against the merged heads that answers
+// anything but the working copy's commit leaves the change counted, so a reading jj does not answer
+// as expected keeps the pod rather than taking it.
 func readWork(run func(args ...string) (string, error), jj, dir, revset string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
 		return "", false, nil, err

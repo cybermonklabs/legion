@@ -107,54 +107,45 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 // readIssueWorkspace is the workspace check's one read, and the error of a read that could not be
 // made: through the role's shim the check names (runtime.WorkspaceWorkReader), or, for a check of
 // a pod in which no role process runs (payload.Launcher), through the pod's launcher
-// (runtime.PodWorkspaceReader). The read is sent the merged heads the issue's record names, read
-// from the store right before it (mergedHeadsOf), and leaves each and its ancestors out of the work
-// it counts; the work of a read that succeeded carries them (runtime.WorkspaceWork.MergedHeads). A
-// runtime that cannot make the read is such an error, and so is a store that cannot answer the
-// heads: a read without them could count a merged pull request's final head as work, so none is
-// made, and the check declines as for any read that could not be made.
+// (runtime.PodWorkspaceReader), sent the merged heads the issue's record names
+// (readWithMergedHeads). A runtime that cannot make the read is such an error, and so is a store
+// that cannot answer the heads, on which the check declines as for any read that could not be made.
 func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload record.IssueWorkspaceCheck) (runtime.WorkspaceWork, error) {
 	if payload.Launcher {
 		reader, ok := r.supervisor.deps.Runtime.(runtime.PodWorkspaceReader)
 		if !ok {
 			return runtime.WorkspaceWork{}, errors.New("the runtime cannot have the pod's launcher read the issue workspace")
 		}
-		heads, err := mergedHeadsOf(ctx, r.trees, r.project, issue)
-		if err != nil {
-			return runtime.WorkspaceWork{}, err
-		}
-		work, err := reader.PodWorkspaceWork(ctx, issue, payload.AllHeads, heads)
-		if err == nil {
-			work.MergedHeads = heads
-		}
-		return work, err
+		return readWithMergedHeads(ctx, r.trees, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
+			return reader.PodWorkspaceWork(ctx, issue, payload.AllHeads, heads)
+		})
 	}
 	reader, ok := r.supervisor.deps.Runtime.(runtime.WorkspaceWorkReader)
 	if !ok {
 		return runtime.WorkspaceWork{}, errors.New("the runtime cannot read the issue workspace")
 	}
-	heads, err := mergedHeadsOf(ctx, r.trees, r.project, issue)
+	return readWithMergedHeads(ctx, r.trees, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
+		return reader.WorkspaceWork(ctx, issue, payload.Role, heads)
+	})
+}
+
+// readWithMergedHeads makes read, one read of issue's workspace, with the merged heads the record
+// of issue names in project, read through st (store.Store.MergedHeads) right before it, which the
+// read leaves out with their ancestors; the work of a read that succeeded carries them
+// (runtime.WorkspaceWork.MergedHeads). A store that cannot answer them is the read's error, and
+// read is not called: a read without them could count a merged pull request's final head as work.
+func readWithMergedHeads(ctx context.Context, st interface {
+	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
+}, project, issue string, read func(heads []string) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
+	heads, err := st.MergedHeads(ctx, project, issue)
 	if err != nil {
-		return runtime.WorkspaceWork{}, err
+		return runtime.WorkspaceWork{}, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
 	}
-	work, err := reader.WorkspaceWork(ctx, issue, payload.Role, heads)
+	work, err := read(heads)
 	if err == nil {
 		work.MergedHeads = heads
 	}
 	return work, err
-}
-
-// mergedHeadsOf is the merged heads the record of issue names in project, read through st
-// (store.Store.MergedHeads), for a read of the issue's workspace (outbox.readIssueWorkspace,
-// supervision.readPodWorkspace), with an error that says those heads could not be read.
-func mergedHeadsOf(ctx context.Context, st interface {
-	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
-}, project, issue string) ([]string, error) {
-	heads, err := st.MergedHeads(ctx, project, issue)
-	if err != nil {
-		return nil, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
-	}
-	return heads, nil
 }
 
 // readOtherPod is whether a launcher's read of the check (payload.Launcher) was made in another pod
@@ -494,17 +485,15 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 // count of commits on a working copy or a local bookmark that no branch or tag on origin holds, and
 // whether the working copy holds a change, on the working-copy commit the read was made at; then
 // the commits it named, the first shimwire.MaxWorkspaceWorkCommits of that count
-// (runtime.WorkspaceWork.Commits), and the merged heads its frame carried, which it left out with
-// their ancestors (runtime.WorkspaceWork.MergedHeads). So a reader of the log or the record can
-// tell which commits held the pod, and against which heads: a commit that is one of those heads or
-// an ancestor of one is a read that did not leave it out.
+// (runtime.WorkspaceWork.Commits), and the merged heads the read was sent
+// (runtime.WorkspaceWork.MergedHeads). So a reader of the log or the record can tell which commits
+// held the pod, and against which heads: a commit that is one of those heads or an ancestor of one
+// is a read that did not leave it out.
 func declineReason(work runtime.WorkspaceWork) string {
-	return fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads left out %s",
+	return fmt.Sprintf("%d commit(s) not on origin, working-copy change %t, head %s, commits %s, merged heads sent %s",
 		work.Count, work.Changed, work.Head, commitList(work.Commits), commitList(work.MergedHeads))
 }
 
-// commitList is ids as declineReason writes them: "none" for none, else the ids in brackets, in
-// their order, one space between each.
 func commitList(ids []string) string {
 	if len(ids) == 0 {
 		return "none"

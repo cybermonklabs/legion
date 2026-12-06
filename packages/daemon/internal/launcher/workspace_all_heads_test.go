@@ -282,7 +282,7 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 // is the one commit of the disk origin does not hold, under the empty working copy a role left on
 // it (squashMergedHead). The single-role launcher's all-head read, made in its own process
 // (readWith), leaves H out given H, as the daemon sends the merged heads it recorded: no work.
-// Given no head it counts H, as it did before the daemon sent any.
+// Given no head it counts H.
 func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
 	d := newAllHeadsDisk(t)
 	merged := squashMergedHead(t, d.run, d.root, d.ws)

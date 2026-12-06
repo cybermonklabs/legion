@@ -53,7 +53,6 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	}
 }
 
-// commitIDs is n distinct commit ids: the numbers 1 to n, each as 40 hexadecimal digits.
 func commitIDs(n int) []string {
 	ids := make([]string, n)
 	for i := range ids {
@@ -74,9 +73,9 @@ func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
 
 // No rollout updates the daemon and every pod's shim and launcher at once, so the merged heads
 // cross both ways. A request that carries them decodes, through the frame decoder's own body, into
-// the frame a shim or launcher built before the field reads, whole but for the heads, which it
-// reads as the ordinary read it always made; a request with none puts nothing new on the wire. A
-// line from a daemon built before the field decodes into the frame with no head, which validates.
+// the frame a shim or launcher built before the field reads, whole but for the heads; a request
+// with none puts nothing new on the wire. A line from a daemon built before the field decodes into
+// the frame with no head, which validates.
 func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *testing.T) {
 	sent := WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}}
 	line, err := json.Marshal(sent)

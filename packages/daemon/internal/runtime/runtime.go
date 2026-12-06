@@ -692,9 +692,8 @@ type IssueVolumeReader interface {
 // ancestors (shimwire.WorkspaceWork.MergedHeads): a squash merge leaves such a head on no branch of
 // origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working copy
 // left on it would otherwise read as work. More heads than shimwire.MaxWorkspaceWorkMergedHeads, or
-// a head that is not a commit id, is the read's error, never an answer of no work; a read given no
-// head counts as it did before the heads. A runtime whose processes share no workspace implements
-// nothing here.
+// a head that is not a commit id, is the read's error, never an answer of no work. A runtime whose
+// processes share no workspace implements nothing here.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (WorkspaceWork, error)
 }
@@ -739,11 +738,11 @@ type WorkspaceWork struct {
 	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
 	// holds another disk (R6 of #5285, Sol's point 2).
 	PodUID string
-	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads),
-	// which it left out with their ancestors, nil for a read sent none. The daemon sets them on a
-	// read that succeeded, from the heads it sent (internal/daemon's readIssueWorkspace and
-	// readPodWorkspace), so a line that names what the read found names the heads it was weighed
-	// against too (declineReason and workspaceRead.attrs); no reader sets them.
+	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
+	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets
+	// them on a read that succeeded, from the heads it sent (internal/daemon's readWithMergedHeads),
+	// so a line that names what the read found names the heads it was weighed against too
+	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
 }
 
