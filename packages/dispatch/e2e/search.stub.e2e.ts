@@ -12,7 +12,6 @@
 import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
-import { lineOnTop } from "./going-locators";
 import { modKey } from "./keyboard-palette";
 import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
 import { stubbed } from "./stub/stub-test";
@@ -64,10 +63,7 @@ test("the rail Search control opens the palette and Escape returns focus to it @
   await expect(dialog).toBeVisible();
   await expect(search).toBeFocused();
   await search.fill(searchTerm);
-  // Every option of the dialog: the hits, and the command bar's line on top, the option that asks
-  // the words typed and that is no hit.
-  await expect(dialog.locator('[role="option"]')).toHaveCount(scene.hits + 1);
-  await expect(lineOnTop(page)).toHaveCount(1);
+  await expect(dialog.getByRole("option")).toHaveCount(scene.hits);
   await page.screenshot({
     fullPage: true,
     path: testInfo.outputPath(`search-palette-${testInfo.project.name}.png`),
