@@ -4,7 +4,7 @@ body: |-
   which `.omp-pin` names, in place of `v18.18.6-sami.20261205-220237`. The releases since the
   previous pin carry these member changes:
 
-  - `20261206-053824`: adds the R7 admission member (`23243a34`), which carries the cache-places
+  - `20261206-053824`: adds the usage-admission member (`23243a34`), which carries the prompt-cache
     member (`9c9325c3`). An Anthropic session keeps its cached prompt prefix where a request used
     to differ from the one before it: a resumed session sends the failed turns the live requests
     sent, a turn that takes no tool call sends no `tool_choice` unless the provider runs an
@@ -14,7 +14,7 @@ body: |-
     first request. A run that a message starts, and whose handlers return no `systemPrompt`, sends
     the base system prompt.
   - `20261206-144246`: adds a member (`7e97ccff`) that changes test fixtures alone.
-  - `20261206-172929`: adds the session_stop member (`e909a0ce`). A `session_stop` pass that runs
+  - `20261206-172929`: adds the session-stop member (`e909a0ce`). A `session_stop` pass that runs
     after a newer turn started reads its own turn's messages and `turn_id`, and its continuation
     never continues the newer turn; a prompt admitted while a `session_stop` handler runs drops
     that handler's continuation. A compaction continuation that the cost cap refuses counts as
