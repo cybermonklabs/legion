@@ -92,6 +92,10 @@ type workflowRuntime struct {
 	// through the engine (workflow.Engine.CatchUpTheTreesOwed) and is composed under the engine's
 	// own steps, not these. The empty list gates no step (config.Gates.Steps).
 	gatedSteps []record.DesignStep
+	// roleProfile is the project's role_profile, which the resume task's send writes the root
+	// architect's task for (resumeTaskNow, workflow.ResumeAwaitedRootTask), as the engine writes
+	// that task at the resume's raise (workflow.Config.RoleProfile).
+	roleProfile config.RoleProfile
 	// bootRecord is this boot's daemon_boot row, which openWorkflow writes in bootStore before any
 	// fact, in the transaction of the reset after an earlier release's boot (recordBoot). While it
 	// is set the runtime answers for the row's stamp: a boot that returns before run takes the row
@@ -973,6 +977,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
+	w.roleProfile = cfg.Projects[cfg.Project].RoleProfile
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
 	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
@@ -1602,9 +1607,10 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// owner gives no plan runs, its own project's role_profile is what the engine's texts to roles are
+// written for, and its own project's declared experiments are what each issue the engine records
+// is drawn for. hookPrompts are the words boot read for the hooks that name a file (readBoot),
+// which engineHooks puts in the place of each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -1612,6 +1618,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		RoleProfile:         project.RoleProfile,
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -2217,7 +2224,7 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	var task string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps)
+		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps, w.roleProfile)
 		return err
 	}); err != nil {
 		return "", fmt.Errorf("read how the gate of %s stands for its resume task: %w", c.Tree, err)

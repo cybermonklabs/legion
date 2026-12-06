@@ -1884,8 +1884,9 @@ These arrive as messages on the Dispatch issue:
   step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
-  session holding its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
-  again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
+  session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
+  and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
+  notice comes again at each counted round after it. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
   decision that needs your authority. For an issue with a plan, the rounds are one task's: the

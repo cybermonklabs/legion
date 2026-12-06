@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1547,7 +1548,9 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 // version and mark, and no actor, since the row stores no reviewer and the digest's actor is
 // Dispatch's fill; a carried copy's reason names the verdict where it would name a human's
 // approval. On a parked tree an actor that is no person relays nothing to the controller
-// (record.RelayParkedDecision).
+// (record.RelayParkedDecision). Under `role_profile: rebuilt` the design-approved notice tells
+// the architect that it now owns the work (designApproved); a carried copy's notice is no switch,
+// since that tree's design was approved before the carry.
 //
 // The notice tells a person's approval, so it is asked first whether that approval is still the
 // person's word (SupersedingApproval), as every sender of one asks and as the relay of the notice
@@ -1568,7 +1571,7 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 			version, review = approval.Version, approval.Mark
 		}
 	}
-	notice := record.Notice{Kind: "design-approved", Version: version, Actor: actor, Ref: stepRef(key, gate.Step), Review: review, Artifact: gate.ArtifactID}
+	notice := e.designApproved(record.Notice{Kind: "design-approved", Version: version, Actor: actor, Ref: stepRef(key, gate.Step), Review: review, Artifact: gate.ArtifactID})
 	if carried {
 		var reason string
 		if withApproval {
@@ -1586,6 +1589,24 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 		return nil
 	}
 	return e.notice(ctx, tx, key, notice)
+}
+
+// ownsTheWork is what a root's architect under `role_profile: rebuilt` reads where its design gate
+// opens: on the design-approved notice (designApproved) and on the resume task that stands for that
+// notice (resumeTaskFor). The opening is its switch from writing the spec to owning the work
+// (dispatch://INFRA-6331, c-mode-switch). A child's switch is its parent's approving review,
+// which the rebuilt child architect's own text names, so no daemon text carries it.
+const ownsTheWork = "You now own this work: your goal is to deliver it as fast as you can without compromising the spec's goals."
+
+// designApproved is notice, the design-approved notice of a root, as the project's role profile
+// has its architect read it: under rebuilt its reason ends with ownsTheWork, after any reason of
+// its own, and under legacy it is as it was.
+func (e *Engine) designApproved(notice record.Notice) record.Notice {
+	if e.cfg.RoleProfile != config.RoleProfileRebuilt {
+		return notice
+	}
+	notice.Reason = strings.TrimSpace(notice.Reason + " " + ownsTheWork)
+	return notice
 }
 
 // artifactReview is the changes request fact carries, on the document of step, as SupersedingApproval

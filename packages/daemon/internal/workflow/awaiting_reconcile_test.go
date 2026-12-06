@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -408,6 +409,51 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 		if !strings.Contains(control, want) {
 			t.Fatalf("control resume task %q, want it to name %q", control, want)
 		}
+	}
+}
+
+// A root waiting on a person gets no design-approved notice: the resume task that stands for it
+// says so (DesignApprovedWake). Under `role_profile: rebuilt` that resume ends with the message that
+// the architect now owns the work (ownsTheWork), after the task as legacy gives it; under legacy,
+// and with no setting, the task is main's. A resume whose gate a newer version closed again is no
+// design-approved wake, and carries no such message under any profile. The test reads which branch
+// the task took, and leaves the message's words to the constant.
+func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
+	approved := 13
+	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q", Since: record.EventMark{Seq: 8}}
+	open := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 23}}
+	closed := open
+	closed.LatestVersion = 14
+	steps := []record.DesignStep{record.DesignStepSpec}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		wake bool
+	}{
+		{name: "the gate open", gate: open, wake: true},
+		{name: "the gate closed by a newer version", gate: closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gates := specGates(tc.gate)
+			mains := resumeTask("LEGION-208", waiting, record.DesignStepSpec, gates, nil, true)
+			if strings.Contains(mains, DesignApprovedWake) != tc.wake {
+				t.Fatalf("main's resume task %q is the design-approved wake: %t, want %t", mains, !tc.wake, tc.wake)
+			}
+			for _, profile := range []config.RoleProfile{"", config.RoleProfileLegacy} {
+				if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil, profile); got != mains {
+					t.Fatalf("the resume task under %s = %q, want main's %q", profile.Word(), got, mains)
+				}
+			}
+			want := mains
+			if tc.wake {
+				want += " " + ownsTheWork
+			}
+			if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil, config.RoleProfileRebuilt); got != want {
+				t.Fatalf("the resume task under rebuilt = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

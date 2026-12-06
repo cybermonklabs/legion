@@ -1514,11 +1514,12 @@ type PhaseRow struct {
 	// issue already in flight reads counts that add up to less than its Pass.
 	BackwardMoves map[string]int
 	// CapTold is the review_round_cap value this row last posted the cap's message and its
-	// pr-blocked notice for, 0 for a row that has posted none. It is what makes that telling go
-	// once for each value of the cap rather than on every round after the first that reaches it:
-	// the round that tells writes the cap it read here, and a later round compares the two.
-	// A new generation clears it (Store.ClearGeneration), so a tree sent back to the start
-	// tells again from its own first crossing.
+	// prompts for, 0 for a row that has posted none. It is what makes that telling go once for
+	// each value of the cap rather than on every round after the first that reaches it: the round
+	// that tells writes the cap it read here, and a later round compares the two. The architect's
+	// pr-blocked notice reads no mark: it goes at every counted round at or above the cap
+	// (workflow's recordRound). A new generation clears it (Store.ClearGeneration), so a tree sent
+	// back to the start tells again from its own first crossing.
 	CapTold int
 	Verdict string
 	// Summary is what the role reported with its completion, which the architect is told when the

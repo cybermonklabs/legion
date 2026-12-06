@@ -73,6 +73,13 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
+	// RoleProfile is the project's `role_profile` (config.Project.RoleProfile), which decides what
+	// a role on the rebuilt text reads from the workflow and nothing of which phase a move enters:
+	// under rebuilt the pr-blocked notice names skill://legion-stalled-work (recordRound), the
+	// design-approved notice of a root and the resume that stands for it tell its architect that it
+	// now owns the work (ownsTheWork), and an architect's sign_off into the retro or the merge wakes
+	// the controller (tellAccepted). The zero value is legacy, which keeps main's texts.
+	RoleProfile config.RoleProfile
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -3793,6 +3800,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice: noticeFor(trigger, issue, from, row.To, handoff, reason, ended)}); err != nil {
 		return err
 	}
+	// An architect's sign_off that moved the task into its retro or its merge wakes a rebuilt
+	// project's controller (tellAccepted).
+	if trigger == TriggerSignOff {
+		if err := e.tellAccepted(ctx, tx, issue, w, row.To, pr); err != nil {
+			return err
+		}
+	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
@@ -3808,6 +3822,27 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
+}
+
+// tellAccepted wakes the controller of a project under `role_profile: rebuilt` with one
+// issue-accepted notice (record.IssueAcceptedNotice, a wake) where an architect's sign_off moved
+// issue's task, of walk w, into its retro or its merge (into): the acceptance after which the
+// merger enqueues the issue's pull request, which the rebuilt controller keeps at the front of the
+// merge queue when it is the top P0's (dispatch://INFRA-6331, c-p0-front). The notice names the
+// task as every notice of a task does (taskLabel), the issue, the phase and pr, the scope's pull
+// request, where there is one. A sign_off its plan moves to a later step accepts nothing yet and
+// wakes nobody, and so does a sign_off a hold keeps before its retro (holdBeforeRetro), which
+// returns before the move. A legacy project's controller is told nothing, as before the rebuilt
+// roles.
+func (e *Engine) tellAccepted(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, into phase.Phase, pr *record.PullRequest) error {
+	if e.cfg.RoleProfile != config.RoleProfileRebuilt || (into != phase.Retro && into != phase.Merging) {
+		return nil
+	}
+	reason := fmt.Sprintf("%s%s's architect signed it off, which moved it to %s.", taskLabel(w), issue.Key, into)
+	if pr != nil && pr.Number > 0 {
+		reason += fmt.Sprintf(" Its pull request is %s#%d.", pr.Repo, pr.Number)
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.IssueAcceptedNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
 // moveStart is what a caller of startMove says of its move: into, the phase the move entered;
