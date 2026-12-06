@@ -38,7 +38,6 @@ func publishes(r core.Rules, subject string) bool {
 // (internal/dispatch/api/message_queue_publish.go). The listener sets keep the resume and kept
 // lanes.
 func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
-	t.Parallel()
 	const (
 		machine  = "example-host-a"
 		dispatch = "notifications.dispatch.issue.X"
@@ -78,7 +77,6 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHostPermissions may publish the kept lane", core.ListenerHostPermissions, kept, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			if row.grant == nil {
 				t.Fatal("core has no grant for the listener that receives GitHub's webhook")
 			}
