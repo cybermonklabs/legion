@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -49,7 +50,7 @@ type setting struct {
 // text with, the dashboard, the end of /api/v1, and local and test runs.
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
-		Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `stored-order`, `delivery-audit` and `project-owner` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
+		Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `stored-order`, `delivery-audit`, `project-owner` and `merge-window-tail` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
 	{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 		Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 	{Name: "DISPATCH_POOL_SIZE_SHARED", Default: "`64`", Required: "no",
@@ -68,10 +69,6 @@ var settings = []setting{
 		Description: "Display tree fill pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 	{Name: "DISPATCH_POOL_SIZE_LEASES", Default: "the number of lease callers the process's roles declare", Required: "no",
 		Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size for a pool the process's roles do not open refuses startup."},
-	{Name: "DISPATCH_CONNECTION_BUDGET", Required: "no",
-		Description: "The most connections to Postgres that the processes of a role entry may hold together, a positive integer; it needs `DISPATCH_CONNECTION_PROCESSES`, and is set with it. Before it opens any connection, the server multiplies those processes by the connection demand of its roles at its configured pool sizes. It refuses to start when the product is above the budget, naming the budget, the processes, the connections of one process and the product; at or below it, it starts and logs one `dispatch: connection budget` line naming the four. With neither set nothing is checked, and the server logs `dispatch: no connection budget is set` once. Set without `DISPATCH_CONNECTION_PROCESSES`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
-	{Name: "DISPATCH_CONNECTION_PROCESSES", Required: "no",
-		Description: "The most processes of the same role entry that can hold connections to Postgres at one time, a positive integer: during a rolling update, the new replicas, the surge pods and the old pods still in their grace period. It needs `DISPATCH_CONNECTION_BUDGET`, and is set with it: the server refuses to start when these processes, at the demand of its roles and pool sizes, pass that budget. Set without `DISPATCH_CONNECTION_BUDGET`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
 	{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
 		Description: "Bucket uploaded files (images, attachments) are stored in, keyed by their SHA-256. `gs://<bucket>` is a Google Cloud Storage bucket, reached with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `storage.objects.create` and `storage.objects.get` on it and nothing more; any other value is an S3 bucket's name, and the AWS SDK finds its region and credentials itself (`AWS_*`, the shared config files, the task role). `backfill-files` reads it too and opens the same store. Unset, every upload's bytes stay in Postgres, as before the bucket existed."},
 	{Name: "DISPATCH_AGENT_TOKEN", Required: "yes",
@@ -104,6 +101,10 @@ var settings = []setting{
 		Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer."},
 	{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
 		Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer."},
+	{Name: "DISPATCH_CONNECTION_BUDGET", Required: "no",
+		Description: "The most connections to Postgres that the processes of a role entry may hold together, a positive integer; it needs `DISPATCH_CONNECTION_PROCESSES`, and is set with it. Before it opens any connection, the server multiplies those processes by the connection demand of its roles at its configured pool sizes. It refuses to start when the product is above the budget, naming the budget, the processes, the connections of one process and the product; at or below it, it starts and logs one `dispatch: connection budget` line naming the four. With neither set nothing is checked, and the server logs `dispatch: no connection budget is set` once. Set without `DISPATCH_CONNECTION_PROCESSES`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
+	{Name: "DISPATCH_CONNECTION_PROCESSES", Required: "no",
+		Description: "The most processes of the same role entry that can hold connections to Postgres at one time, a positive integer: during a rolling update, the new replicas, the surge pods and the old pods still in their grace period. It needs `DISPATCH_CONNECTION_BUDGET`, and is set with it: the server refuses to start when these processes, at the demand of its roles and pool sizes, pass that budget. Set without `DISPATCH_CONNECTION_BUDGET`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
 	{Name: "XDG_CONFIG_HOME", Default: "`~/.config`", Required: "no",
 		Description: "Directory whose `legion/envoy.json` is the user `envoy.json`, which `DISPATCH_SERVER_URL` and `NATS_URLS` fall back to; set but empty, it is `~/.config` too, and a path that is not absolute refuses startup."},
 	{Name: "DISPATCH_SERVER_URL", Default: "`dispatch.serverUrl` from `envoy.json`", Required: "no",
@@ -136,6 +137,8 @@ var settings = []setting{
 		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
 		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
+	{Name: "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", Default: "no repository has a queue cap", Required: "no",
+		Description: "Comma-separated `owner/name=<cap>` entries, each repository one DISPATCH_MERGE_WINDOW_REPOS names, its name compared without regard to case, and named once, and each cap a whole number of at least 1: the merge window frees a pull request for entry into that repository's merge queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first. A repository with no entry has no cap. Any other entry refuses startup, naming the setting and the entry. `merge-window-tail` reads it too, and `GET /api/v1/merge-window/repos/{owner}/{name}/tail` plans at the cap it sets."},
 	{Name: "DISPATCH_CLOSE_PULL_REQUESTS", Default: "no pull request is closed", Required: "no",
 		Description: "Set to `on` to close attributed pull requests of done issues, issues in backlog for at least 1 hour, and priority issues with no running Legion tree or live or unresponsive session claim after more than 7 days without a GitHub update. Each delivery reconcile pass reads at most 20 pull requests afresh and records at most 5 closes. The GitHub App installation needs `pull_requests: write`; when the close step finds the grant missing, it logs it each pass, makes no write in that repository, and does not fail the pass. Leave unset in test, development and load-run Dispatch so a process with real App credentials and its own store does not close real pull requests. Any set value other than `on` refuses startup."},
 	{Name: "ENVOY_URL", Default: "`" + defaultEnvoyURL + "`", Required: "no",
@@ -496,6 +499,18 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 		}
 	}
 	return repos, nil
+}
+
+// mergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot takes it, each repository
+// one of repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it
+// (mergewindow.ParseQueueCaps): unset, no repository has a cap, and a refused entry refuses the
+// start, naming the setting.
+func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueCaps, error) {
+	caps, err := mergewindow.ParseQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return caps, nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
