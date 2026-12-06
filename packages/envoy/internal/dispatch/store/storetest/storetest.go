@@ -46,6 +46,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -88,8 +89,8 @@ var shared struct {
 	dropping map[string]string
 }
 
-// openKey is the key of the template Open clones, which this tree's runner migrates
-// (migrateWithThisTree).
+// openKey is the key of the template Open clones, which this tree's runner migrates over the
+// embedded set (migrateWith).
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends. It skips
@@ -99,12 +100,14 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
-// autovacuum off for embeddings (embeddingsStatistics): Open's template. It closes its pool before
-// it returns, so the template is left with no connection.
-func migrateWithThisTree(databaseURL string) error {
+// migrateWith migrates the database databaseURL names with this tree's runner over set, a
+// directory laid out as the embedded one (store.Store.MigrateSet), and turns autovacuum off for
+// embeddings (embeddingsStatistics). Open uses the embedded set (store.Migrations); the question
+// revision templates use the sets of their database histories. It closes its pool before it
+// returns, so the template is left with no connection.
+func migrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.Migrate(ctx); err != nil {
+		if err := database.MigrateSet(ctx, set); err != nil {
 			return err
 		}
 		if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
@@ -116,7 +119,7 @@ func migrateWithThisTree(databaseURL string) error {
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTree), and a Filled's Fill, which runs on a second store
+// a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store
 // opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
@@ -591,7 +594,7 @@ func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bo
 // the one place Open's template is defined, for Open, makeFilled and RunEager.
 func makeOpen(end time.Time, bounded bool) (string, error) {
 	return makeTemplate(openKey, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
-		return migrateWithThisTree(databaseURL)
+		return migrateWith(databaseURL, store.Migrations())
 	})
 }
 
@@ -640,7 +643,7 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left
