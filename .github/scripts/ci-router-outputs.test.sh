@@ -762,7 +762,7 @@ fi
 
 echo "case: a generation step that starts before the base step is handed no merge base"
 base_step=$(cat <<'YAML'
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
