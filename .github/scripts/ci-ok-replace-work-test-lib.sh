@@ -54,9 +54,10 @@ cat > "$wk_root/bin/gh" <<'GH'
 #   repos/o/r/actions/runs/<id>/jobs?filter=latest...     latest-jobs/<id>.json, the jobs
 #   repos/o/r/actions/runs/<id>/attempts/1/jobs...        attempt1-jobs/<id>.json, the jobs
 #   repos/o/r/actions/runs/<id>/attempts/1                attempt1/<id>.json, the run object
-#   repos/o/r/actions/runs/<id>/artifacts...              artifacts/<id>.json, the artifacts
+#   repos/o/r/actions/runs/<id>/artifacts...              artifacts/<id>.json, the artifacts, or
+#                                                         with artifacts/<id>.refused GitHub's 502
 #   repos/o/r/actions/runs/<id>                           run/<id>.json
-#   repos/o/r/actions/artifacts/<a>/zip (or its URL)      zips/<a>.zip, the bytes
+#   repos/o/r/actions/artifacts/<a>/zip (or its URL)      zips/<a>.zip, the bytes (none: it fails)
 #   repos/o/r/actions/workflows/ci.yaml/runs...           runlist.json, the runs
 #   repos/o/r/check-runs/<id>/annotations...              annotations/<id>.json (none without it)
 #   repos/o/r/actions/jobs/<id>/logs                      logs/<id>, else logs/<id>.answer's status
@@ -133,6 +134,7 @@ case $1:$method:$path in
   api:GET:repos/o/r/actions/runs/*/artifacts)
     id=${path#repos/o/r/actions/runs/}
     id=${id%%/*}
+    if [ -e "$WK_GH/artifacts/$id.refused" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     list "$WK_GH/artifacts/$id.json" artifacts
     ;;
   api:GET:repos/o/r/actions/runs/*)
@@ -335,21 +337,18 @@ wk_writer() {
   env "${assignments[@]}" CI_OK_WORKFLOW="$wk_checkout" "$wk_dir/changes-outputs.sh" "$file" > /dev/null
 }
 
-# wk_artifact <run id> <artifact id> <created at> [<output>=<value>...]: the run's changes-outputs
-# artifact, F-l's artifact object with its name, id, URL and time made those (a stated mutation),
-# whose zip holds the writer's changes-outputs.json with those outputs.
-wk_artifact() {
-  local run=$1 id=$2 at=$3
-  shift 3
-  mkdir -p "$wk_root/gh/outputs"
-  wk_writer "$wk_root/gh/outputs/$id.json" "$@"
-  python3 - "$wk_root/gh/zips/$id.zip" "$wk_root/gh/outputs/$id.json" <<'PY'
+# wk_listed <run id> <artifact id> <name> <created at> <file> <member>: the run's artifact of that
+# name, F-l's artifact object with its name, id, URL and time made those (a stated mutation), whose
+# zip holds the file as that member; the run's list of artifacts holds it after those before it.
+wk_listed() {
+  local run=$1 id=$2 name=$3 at=$4
+  python3 - "$wk_root/gh/zips/$id.zip" "$5" "$6" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
-    archive.write(sys.argv[2], "changes-outputs.json")
+    archive.write(sys.argv[2], sys.argv[3])
 PY
-  jq -c --argjson id "$id" --arg at "$at" --argjson run "$run" \
-    '.artifacts[0] | .id = $id | .name = "changes-outputs" | .created_at = $at | .updated_at = $at
+  jq -c --argjson id "$id" --arg name "$name" --arg at "$at" --argjson run "$run" \
+    '.artifacts[0] | .id = $id | .name = $name | .created_at = $at | .updated_at = $at
      | .url = "https://api.github.com/repos/o/r/actions/artifacts/\($id)"
      | .archive_download_url = "https://api.github.com/repos/o/r/actions/artifacts/\($id)/zip"
      | .workflow_run.id = $run' "$wk_fixtures/artifacts-47251097814-ci-filters.json" > "$wk_root/gh/artifact.json"
@@ -359,6 +358,25 @@ PY
     jq -c -s . "$wk_root/gh/artifact.json" > "$wk_root/gh/artifacts.next"
   fi
   mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$run.json"
+}
+
+# wk_artifact <run id> <artifact id> <created at> [<output>=<value>...]: the run's changes-outputs
+# artifact (wk_listed), whose zip holds the writer's changes-outputs.json with those outputs.
+wk_artifact() {
+  local run=$1 id=$2 at=$3
+  shift 3
+  mkdir -p "$wk_root/gh/outputs"
+  wk_writer "$wk_root/gh/outputs/$id.json" "$@"
+  wk_listed "$run" "$id" changes-outputs "$at" "$wk_root/gh/outputs/$id.json" changes-outputs.json
+}
+
+# wk_base_artifact <artifact id> <created at> <text>: the run before's changes-base artifact
+# (wk_listed), whose zip holds changes-base.txt with that text on one line, as the base step of
+# changes writes the commit it found.
+wk_base_artifact() {
+  mkdir -p "$wk_root/gh/bases"
+  printf '%s\n' "$3" > "$wk_root/gh/bases/$1.txt"
+  wk_listed "$wk_run_id" "$1" changes-base "$2" "$wk_root/gh/bases/$1.txt" changes-base.txt
 }
 
 # wk_before_artifact [<output>=<value>...]: the run before's changes-outputs artifact, made at

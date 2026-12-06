@@ -250,6 +250,18 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "$sha" > "$RUNNER_TEMP/changes-base.txt"
+      # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+      - name: Keep the base this run measures against
+        if: github.event_name == 'merge_group' && steps.base.outputs.sha
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: changes-base
+          path: ${{ runner.temp }}/changes-base.txt
+          if-no-files-found: error
+          retention-days: 1
       # The base's filters as the push of that commit to main computed them, which the generation
       # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores

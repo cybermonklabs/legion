@@ -794,6 +794,30 @@ for skipped in "--event workflow_dispatch --ref refs/heads/main" "--event schedu
     "$(is "$(outputs $skipped --base "$merge_base" | grep -c -x 'base=')" 1)"
 done
 
+echo "case: changes-base: the step after the base step keeps its commit on a merge group, and on no pull request or dispatch"
+# A merge group's verdict takes the record's base_sha from that artifact where changes did not
+# succeed (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run), so
+# the step runs on a merge group whose base step wrote a sha, right after that step and so before
+# every step that selects on it; a pull request and a dispatch upload nothing.
+keep_base="Keep the base this run measures against"
+printf 'sha=%s\n' "$merge_base" > "$work/base.out"
+printf 'sha=\n' > "$work/no-base.out"
+check "a merge group whose base step wrote a sha runs it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/base.out")" true)"
+check "a merge group whose base step wrote none skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event merge_group --step-outputs base="$work/no-base.out")" false)"
+check "a pull request skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event pull_request --step-outputs base="$work/base.out")" false)"
+check "a dispatch of a branch skips it" \
+  "$(is "$(step_if_of "$ci" "$keep_base" --event workflow_dispatch --ref refs/heads/feature --step-outputs base="$work/base.out")" false)"
+check "it is the step right after the base step" "$(is "$(python3 - "$ci" "$keep_base" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["steps"]
+at = next(i for i, step in enumerate(steps) if step.get("id") == "base")
+print(str(steps[at + 1].get("name") == sys.argv[2]).lower())
+PY
+)" true)"
+
 # concurrency_of <workflow> <argument>...: the run's concurrency group and cancel-in-progress.
 concurrency_of() {
   local workflow=$1
@@ -969,6 +993,7 @@ base_step=$(cat <<YAML
         run: |
           sha=\$(.github/scripts/edited-migrations-base.sh)
           echo "sha=\$sha" >> "\$GITHUB_OUTPUT"
+          echo "\$sha" > "\$RUNNER_TEMP/changes-base.txt"
 YAML
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
