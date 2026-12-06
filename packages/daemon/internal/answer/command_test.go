@@ -176,13 +176,13 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 }
 
 // TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own settings, the --config overlay
-// beside its working directory, for a request that carries the asking agent's fallback chains and
-// for one that carries none, and logs both. With chains they set retry.modelFallback true and hold
-// the request's chains under retry.fallbackChains, the judge's chain empty over the one the request
-// gives it; with none they hold the judge's empty chain alone and no retry.modelFallback. Each keeps
-// the settings every answer shares (mcp.enableProjectConfig and contextPromotion.enabled false, the
-// judge role's models), is 0600, and leaves the agent directory's config.yml, which every answer
-// reads, holding no request's chains.
+// beside its working directory, for requests with chains, no chains, an empty parsed object, an
+// empty chain, and only a judge chain. With non-judge chains they set retry.modelFallback true and
+// hold the request's chains under retry.fallbackChains, the judge's chain empty over the one the
+// request gives it; with none they hold the judge's empty chain alone and no retry.modelFallback.
+// Reusing the parsed JSON's bytes changes none of its chains. Each file keeps the settings every
+// answer shares (mcp.enableProjectConfig and contextPromotion.enabled false, the judge role's
+// models), is 0600, and leaves the shared config.yml holding no request's chains.
 func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	shared := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
@@ -203,15 +203,20 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			Enabled *bool `yaml:"enabled"`
 		} `yaml:"contextPromotion"`
 	}
-	chains := map[string][]string{
-		"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
-		"gateway/*":                 {"anthropic/*"},
-		"default":                   {"anthropic/claude-haiku-5-5"},
-		"judge":                     {"openai/gpt-5.2"},
+	rawChains := []byte(`{
+		"anthropic/claude-opus-5-5": ["anthropic/claude-sonnet-5-5", "openai/gpt-5.2"],
+		"gateway/*": ["anthropic/*"],
+		"default": ["anthropic/claude-haiku-5-5"],
+		"judge": ["openai/gpt-5.2"]
+	}`)
+	chains, err := ParseFallbackChains(rawChains)
+	if err != nil {
+		t.Fatal(err)
 	}
+	clear(rawChains) // The caller may discard or reuse the JSON bytes after parsing.
 	for _, tc := range []struct {
 		name     string
-		chains   map[string][]string
+		chains   FallbackChains
 		fallback bool
 		want     map[string][]string
 	}{
@@ -222,6 +227,9 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			"judge":                     {},
 		}},
 		{name: "a request with none", want: map[string][]string{"judge": {}}},
+		{name: "an empty object", chains: parsedFallbackChains(t, "{} \n"), want: map[string][]string{"judge": {}}},
+		{name: "an empty chain", chains: parsedFallbackChains(t, `{"default":[]}`), fallback: true, want: map[string][]string{"default": {}, "judge": {}}},
+		{name: "only a judge chain", chains: parsedFallbackChains(t, `{"judge":["openai/gpt-5.2"]}`), want: map[string][]string{"judge": {}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, err := e.workDir()
