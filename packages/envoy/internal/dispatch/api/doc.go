@@ -237,7 +237,9 @@
 //
 // Dispatch accepts a retired build’s socket, then closes it with 4002 and reason build retired.
 // The close log message is "dispatch: live socket closed: its page's build is retired".
-// It reports the live entry in live_entry. The upgrade log reports the page entry in web_build.
+// It reports the live build's entry in live_entry and the page's own build in web_build, the
+// upgrade's parameter cut as the request line cuts it, so the line alone says which build's socket
+// was closed.
 //
 // Completing the upgrade lets the browser see the close code. A rejected upgrade only exposes 1006
 // to the page.

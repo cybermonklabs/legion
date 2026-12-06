@@ -76,7 +76,9 @@ var _ = declareRoute(routeDecl{
 		"A known absent merge or an after_merge check without a merge needs no commit lookup. For an earlier " +
 		"after_merge branch only, a non-rate-limit 403 or a 404 means the branch does not carry the commit. " +
 		"Dispatch can then use the default branch. Other failures, including rate limits, server errors and " +
-		"canceled requests, leave the answer unknown if no branch places the commit.\n\n" +
+		"canceled requests, leave the answer unknown if no branch places the commit. GitHub's 422 not_available to a " +
+		"compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the " +
+		"commit, as ahead is, so where no other branch carries the commit the result reads other_commit, not unknown.\n\n" +
 		"If the issue resolves to no repository, an unmatched result reads other_commit unless it is a " +
 		"before_merge result with a stored linked repository. A before_merge result assigned to a linked " +
 		"repository is unknown if the App cannot read that repository. If it is readable and no head matches, " +
@@ -154,7 +156,10 @@ var _ = declareRoute(routeDecl{
 		"yes. state is pass, fail, no_result or unread.\n\n" +
 		"The run conclusion supplies case. success passes. failure, timed_out, action_required, " +
 		"startup_failure, stale and unlisted completed conclusions fail. neutral, skipped, cancelled, " +
-		"not_completed, absent, no_head and not_derived_at give no_result. github_unreadable gives unread for " +
+		"not_completed, absent, no_head and not_derived_at give no_result. The read classes a conclusion as the " +
+		"measures do (delivery.ProofOfCheckRun, measures.OutcomeOf), by githubapp.Conclusion.Class, which gives each " +
+		"conclusion GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, " +
+		"no result, cancelled or not completed. github_unreadable gives unread for " +
 		"a missing App key, token mint failure, HTTP error, rate limit or deadline.\n\n" +
 		routeDescriptionNumbers.Sprintf("detail names the case in at most %d runes. For an HTTP refusal, it gives GitHub's status and any ",
 			ciUnreadDetailRunes) +
