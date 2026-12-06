@@ -361,6 +361,24 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+`e2e/settled.ts` keeps Playwright's normal actionability wait with a trial click before it bounds the real click.
+When a click stalls, a bounded JavaScript probe distinguishes an unresponsive renderer from an unfinished click.
+`clickExpandedControl` also probes the renderer when its expected `aria-expanded` state does not appear.
+
+`setExpanded` clicks only when the control does not already show the requested state.
+`clickExpandedControl` retries once only when Playwright's call log confirms that no input was dispatched.
+`clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
+
+`e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+From the repository root, build the prerequisites, then run that file:
+
+```bash
+cd packages/dispatch
+bun run build:contracts
+bun run build:web
+bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
+```
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,

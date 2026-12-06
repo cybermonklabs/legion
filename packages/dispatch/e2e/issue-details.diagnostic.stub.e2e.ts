@@ -71,6 +71,7 @@ test("Details reports a completed click that leaves Details shut @pr", async ({ 
   await expect(openIssueDetails(page)).rejects.toThrow("the renderer answered the click");
 });
 
+// SLOW(>=2s): The click waits for a button that stays disabled for 1,500 ms.
 test("Details keeps the normal actionability wait before bounding its click @pr", async ({
   page,
 }) => {
@@ -81,7 +82,9 @@ test("Details keeps the normal actionability wait before bounding its click @pr"
     setTimeout(() => element.removeAttribute("disabled"), 1_500);
   });
 
-  await expect(await openIssueDetails(page)).toBeVisible();
+  // The generic helper never clicks again, so only its actionability wait can outlast the delay.
+  await clickWithRendererDiagnosis("Details", button);
+  await expect(page.getByTestId("issue-details")).toBeVisible();
   await expect(button).toHaveAttribute("data-clicks", "1");
 });
 
@@ -188,6 +191,7 @@ test("Details bounds a click promise that ignores Playwright's deadline @pr", as
   await expect(page.getByTestId("issue-details")).toBeVisible();
 });
 
+// SLOW(>=2s): The click handler holds the renderer for 1,500 ms before the last read can answer.
 test("Details reports a failed JavaScript probe without claiming the renderer answers @pr", async ({
   page,
 }) => {
