@@ -20,7 +20,7 @@ func SessionFrom(key *ecdsa.PrivateKey, current func(context.Context) (string, e
 			return nil, err
 		}
 		return &cipherclient.Token{AccessToken: token}, nil
-	}}
+	}, now: time.Now}
 	return credential.option(), credential.sign
 }
 

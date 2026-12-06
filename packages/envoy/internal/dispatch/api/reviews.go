@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -783,11 +784,14 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// created_at column default, which its insert writes explicitly (openApprovalAsk), and reading
 	// it here costs that request no round trip of its own. A request that renews the open one
 	// dates its requester's follow by it (renewApprovalAsk), and one that does neither reads it
-	// for nothing.
+	// for nothing. The spec of the document's issue is read in the same statement: an approval
+	// request names no document of its own beside its owner, so an issue's request is in that
+	// spec (refs.AskScopeOf), the question map its events name (approvalScope).
 	var now time.Time
+	var issueSpec *string
 	batch := &pgx.Batch{}
 	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
-	batch.Queue(`select now()`).QueryRow(func(row pgx.Row) error { return row.Scan(&now) })
+	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -855,13 +859,18 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	ask := open
 	var appended []*model.Event
 	var opened *model.Event
+	// The question map document of the request's events: an approval request is on no block and
+	// has no anchor (openApprovalAsk), so it is the project document that owns it, else its issue's
+	// spec, read above; the open request this one renews is of the same owner, the one its
+	// documents are found under.
+	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
-		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now); err != nil {
+		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	} else {
-		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now); err != nil {
+		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -944,7 +953,8 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 // document a human approved before carries that approval's version, time and approver on the
 // request (approval.approved), so the human reads what the re-approval follows; a first request
 // carries none. The approval named is the first document's, the one the request was opened on.
-// createdAt is the transaction's now(), which the caller read with the approval before the write.
+// createdAt is the transaction's now(), which the caller read with the approval before the write,
+// and scope the request's question map document, read beside it (approvalScope).
 // The event is filled in once Commit has run the write phase (queueLoggedEvent), and so is the
 // ask's OpenedEventID, which its caller takes from the event then.
 func (s *server) openApprovalAsk(
@@ -957,6 +967,7 @@ func (s *server) openApprovalAsk(
 	documents []model.AskApprovalDocument,
 	question string,
 	createdAt time.Time,
+	scope string,
 ) (*model.Ask, *model.Event, error) {
 	// The request's id, drawn here as createAskBlock draws an ask block's, because the node goes
 	// in before the row; the node, its relations and the row are dated by createdAt, the
@@ -1036,7 +1047,7 @@ func (s *server) openApprovalAsk(
 	// The request's thread_logins are read by its event's insert, after the row's own insert and
 	// the user_threads trigger it fires.
 	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
+		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, scope),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		return nil, nil, err
@@ -1066,7 +1077,8 @@ func (s *server) openApprovalAsk(
 // request names, which are added to the open request's, each at its current version. A request
 // that names fewer documents than the open one takes nothing away: the open request's documents
 // stand until it is answered. now is the transaction's now(), which the route read beside the
-// approval.
+// approval, and scope the request's question map document, which its hand-back and follow events
+// name (approvalScope).
 //
 // The turn decides, read once before anything is written. A request waiting on its agent - moved
 // to a later version, or answered in its thread - goes back to the human: a new summary, or a
@@ -1086,6 +1098,7 @@ func (s *server) renewApprovalAsk(
 	documents []model.AskApprovalDocument,
 	summary string,
 	now time.Time,
+	scope string,
 ) ([]*model.Event, error) {
 	openSummary, err := docs.ApprovalAskSummary(*open)
 	if err != nil {
@@ -1114,7 +1127,7 @@ func (s *server) renewApprovalAsk(
 				return nil, err
 			}
 		}
-		handedBack, err := s.handBackApprovalAsk(ledger, open, actor)
+		handedBack, err := s.handBackApprovalAsk(ledger, open, actor, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -1160,7 +1173,7 @@ func (s *server) renewApprovalAsk(
 	heldCause := followCause
 	if len(appended) == 0 && follow.Added {
 		followed, err := s.queueEvent(ledger, ownerOf(open.IssueKey, open.ArtifactID).event(
-			"ask.follower_added", actor, model.AskFollowerEventPayload{AskID: open.ID, SessionID: actor.ID, By: actor},
+			"ask.follower_added", actor, model.AskFollowerEventPayload{AskID: open.ID, SessionID: actor.ID, By: actor, ScopeArtifactID: scope},
 		))
 		if err != nil {
 			return nil, err
@@ -1207,7 +1220,7 @@ func renewedApprovalDocuments(open, requested []model.AskApprovalDocument) []mod
 // after the one recorded and decides the turn, however early its own transaction began. The
 // question is left as it stands: a request that changes it rewords first through
 // docs.RewriteApprovalAsk, which ask.edited records.
-func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor model.Actor) (*model.Event, error) {
+func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor model.Actor, scope string) (*model.Event, error) {
 	for index := range ask.Approval.Documents {
 		ask.Approval.Documents[index].RequestedVersion = ask.Approval.Documents[index].Version
 	}
@@ -1223,7 +1236,7 @@ func (s *server) handBackApprovalAsk(ledger *docs.Ledger, ask *model.Ask, actor 
 		return nil, err
 	}
 	return s.queueEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event(
-		"ask.handed_back", actor, model.NewAskEventPayload(*ask, model.ReferenceChanges{}),
+		"ask.handed_back", actor, model.NewAskEventPayload(*ask, model.ReferenceChanges{}, scope),
 	))
 }
 
