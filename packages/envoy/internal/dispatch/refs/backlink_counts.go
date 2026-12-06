@@ -88,10 +88,12 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 //
 // The acting credential is bound as $3, which every arm's visibility predicate names: an edge
 // whose source who may not see raises no count, by the same test the list of those edges binds
-// (readEdgeRows), so a count and its list cannot disagree. Each arm binds its predicate through
-// the gate, as the list does (authorOnlyGate): only where its source can be reserved for its
-// author. The arms over a document's block keep theirs (gateKeeps), and every count holds them
-// (mentionBacklinkArms), so every statement still names $3, which Postgres must find in it to type.
+// (readEdgeRows), so a count and its list cannot disagree. Each arm binds its source's predicate
+// whole, whatever the source's kind, where the list binds it through the gate (authorOnlyGate):
+// the gate answers what the predicate answers of every row the store's writers store, and the
+// count is held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which
+// tests every source, over whatever rows the tables hold, a row that reserves for its author a
+// node of a kind no writer reserves so among them.
 //
 // A count of one address binds that address itself and not an array of one, which is the
 // statement every page read of a single node runs (the issue read's own count). An array tells
@@ -387,9 +389,8 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // deleted - a block a version no longer holds. The state is the node row's, the projection of
 // its own state tuples, so a block a later version restores holds its edges again. The second
 // is that node kind's predicate from the registry, which keeps an edge whose source the acting
-// person may not see out of the count exactly as it is out of the list (visibility.go). The first
-// is made on every arm; the second only where the gate keeps the predicate of kind (gateKeeps,
-// authorOnlyGate), so a source the store reserves for nobody is read for its state alone.
+// person may not see out of the count exactly as it is out of the list (visibility.go). Both are
+// made on every arm, the second whole, whatever the source's kind (backlinkCountStatement).
 //
 // Written apart - an `exists` over the node's primary key for the state, and the predicate's
 // own scalar subquery over the same key - the arm read that one row twice for every candidate
@@ -403,33 +404,21 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // It is keyed as the view's join is, over the node's own primary key, so the count and the
 // view cannot read one tuple differently.
 func liveVisibleNode(kind, address string) string {
-	visible := "true"
-	if gateKeeps(kind) {
-		visible = VisibleKindRow(kind, "live", backlinkSeen)
-	}
-	return liveNode(`'`+kind+`'`, address, visible)
+	return liveNode(`'`+kind+`'`, address, VisibleKindRow(kind, "live", backlinkSeen))
 }
 
-// liveVisibleNodeOf is liveVisibleNode over an edge whose source kind is a column, kindExpr, of one
-// of kinds: the same one read of the node's row, with the predicate of the row's own kind over it
-// (VisibleRow), which compares each kind's author as that kind's entry states. The arm that binds
-// it keeps only sources of kinds the registry holds (storedSQL), so no row of a kind without a
-// predicate reaches it. The predicate is bound where the gate (authorOnlyGate) keeps the predicate
-// of any of kinds (NodeKinds.gate), and not at all where it keeps none. It is bound whole, never
-// behind the gate in SQL: it reads only columns of the row liveNode already holds, so the gate
-// would spare it no probe and only add to every tuple its own test of the row's kind as the graph
-// addresses it (graphstore.AddressKindSQL).
-func liveVisibleNodeOf(kinds NodeKinds, kindExpr, address string) string {
-	visible := "true"
-	if bind, _ := kinds.gate(); bind {
-		visible = VisibleRow("live", backlinkSeen)
-	}
-	return liveNode(kindExpr, address, visible)
+// liveVisibleNodeOf is liveVisibleNode over an edge whose source kind is a column, kindExpr: the
+// same one read of the node's row, with the predicate of the row's own kind over it (VisibleRow),
+// which compares each kind's author as that kind's entry states, bound whole on every arm as
+// liveVisibleNode binds its own. The arm that binds it keeps only sources of kinds the registry
+// holds (storedSQL), so no row of a kind without a predicate reaches it.
+func liveVisibleNodeOf(kindExpr, address string) string {
+	return liveNode(kindExpr, address, VisibleRow("live", backlinkSeen))
 }
 
 // liveNode is the one read of the node's row that liveVisibleNode and liveVisibleNodeOf make: the
 // row of the node kindExpr and address name, aliased live, whose state is not gone and which
-// visible, a predicate over live, holds: true where the read binds no predicate of the node.
+// visible, the predicate of the node over live, holds.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
@@ -447,9 +436,9 @@ type backlinkArm struct {
 	from string
 	// fromKind and fromID are the node the arm's edge comes from: the kind the view writes as
 	// that arm's from_kind, and the expression that names the node under it. They are what the
-	// arm binds its visibility predicate over, where the gate keeps it (gatedKind), so an edge
-	// whose source the acting person may not see raises no count, exactly as it is no row of the
-	// list (readEdgeRows).
+	// arm binds its visibility predicate over, whole (backlinkCountStatement), so an edge whose
+	// source the acting person may not see raises no count, exactly as it is no row of the list
+	// (readEdgeRows).
 	fromKind string
 	fromID   string
 	// addressIs is the test the view's arm makes of the address itself, written as the tail of
@@ -508,7 +497,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		where += ` and `
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed +
-		` and ` + gatedKind(a.fromKind, a.fromID, backlinkSeen)
+		` and ` + VisibleKind(a.fromKind, a.fromID, backlinkSeen)
 	if a.tupleKind == "" {
 		return read
 	}
@@ -544,8 +533,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 // no finding. Both tests read the relation's key alone, so the read narrows by them. Every kind of
 // storedFrom is one this build resolves, so the count holds no edge whose node the list behind it
 // cannot answer; and a source is counted only while it is not gone and the acting person may see
-// it, by its own kind's predicate, bound through the gate over the kinds of storedFrom
-// (liveVisibleNodeOf).
+// it, by its own kind's predicate (liveVisibleNodeOf).
 func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	stored := make([]string, 0, len(a.storedFrom))
 	for _, kind := range a.storedFrom {
@@ -557,7 +545,7 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 			and ` + graphstore.AddressKindSQL(`t.from_kind`, `t.from_id`) + ` in (` + store.QuoteLiterals(a.storedFrom) + `)`
 	return target.readOnce(func(toIDIs string) string {
 		return currentRelations(target.kind, toIDIs, relations)
-	}, `r.asserted and `+liveVisibleNodeOf(NodeKinds{kinds: a.storedFrom}, `r.from_kind`, `r.from_id`))
+	}, `r.asserted and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`))
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -779,13 +767,12 @@ var backlinkArms = map[string][]backlinkArm{
 // the edge kind is a column, so an exclusion is a predicate and never drops an arm, and an empty
 // list adds nothing.
 //
-// Each arm carries the visibility predicate of the node its mention comes from, bound through the
-// gate (authorOnlyGate): only where that node can be reserved for its author. The refs arm's
-// source kind is a column of the kinds a refs row's source can be (refsSources: a document, an
-// ask, a comment or a message, none of them standing), which the store reserves for nobody, so it
-// binds none (gatedEnd); a document block's arms bind the block predicate (gateKeeps); and the
-// arms over an ask's, a comment's or a message's blocks bind none (gatedKind). The arms over
-// the store's tuples test the source's state on every arm (liveVisibleNode).
+// Each arm carries the visibility predicate of the node its mention comes from, whole
+// (backlinkCountStatement): the refs arm's source kind is a column of the kinds a refs row's source
+// can be (refsSources), so it binds the registry over every one of them at once (VisibleEnd, over
+// the from side's spelling of an id), and each block arm's source is a block of the kind its table
+// holds (VisibleKind). The arms over the store's tuples test the source's state and its predicate
+// out of one read of its row (liveVisibleNode).
 func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string {
 	exclude := ""
 	if len(excludeKinds) > 0 {
@@ -793,7 +780,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	}
 	counted, join, keyed, _ := target.read(`r.to_id`)
 	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from; each is a predicate, source true where it makes none.
+	// from.
 	arm := func(relation, rest, source string) string {
 		return `select ` + counted + ` from ` + relation + join + `
 			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
@@ -808,7 +795,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// the count the moment it leaves the list, with no rewrite of either.
 		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
 			and `+rowNamesNoNode(`r.node_kind`),
-			gatedKind("block", `r.from_node`, backlinkSeen)),
+			VisibleKind("block", `r.from_node`, backlinkSeen)),
 		blockTupleArm(target, excludeKinds),
 	}
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
@@ -825,7 +812,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	// the view's answer rather than correcting it.
 	for _, item := range itemKinds {
 		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
-			gatedKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
 }
@@ -838,9 +825,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 // from_kind as a literal that is none of the four. Its exists probes carry no position filter,
 // as the view's readers do not. The source-kind filter is this arm's alone for the same reason:
 // every other arm's from_kind is a literal, or one of a list of literals (storedSQL), of a kind
-// nodeRegistry resolves, so the filter would drop nothing there. Its source's predicate is bound
-// through the gate over the kinds a refs row's source can be (gatedEnd, refsSources), which binds
-// none where the store reserves none of them for its author.
+// nodeRegistry resolves, so the filter would drop nothing there. Its source's predicate is
+// VisibleEnd's over the kinds a refs row's source can be (refsSources).
 //
 // The rows a block holds are left out before the visibility predicate of their source is read,
 // in a subquery of their own that `offset 0` keeps the planner from merging into the arm: the
@@ -855,7 +841,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
-	}, gatedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
 }
 
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a

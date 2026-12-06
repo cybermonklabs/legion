@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -119,9 +119,9 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 // referenced_by_count as its caller counts it (writtenAskV2's read-back), as the no-op that
 // answers in the write's place and GET /api/v2/asks/{id} count it, so the route never answers
 // two counts of one ask depending on whether it wrote. The ask's one backlink is a mention
-// from a comment reserved for alice, its author, written through the store's own writer as
-// seedPrivateNode writes its private nodes: alice counts it and everyReader, which proves no
-// author, does not, so a read-back made as everyReader answers alice 0 where her read answers 1.
+// from a comment reserved for alice, its author, seeded as the rows a route that asked for
+// `author` would store: alice counts it and everyReader, which proves no author, does not, so a
+// read-back made as everyReader answers alice 0 where her read answers 1.
 func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -135,22 +135,20 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 
 	ctx := t.Context()
 	author := model.Actor{Kind: "user", ID: "alice"}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatalf("reserve the comment for its author: %v", err)
-	}
 	comment := uuid.NewString()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the private comment's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+	// The store's writers take no comment reserved for its author
+	// (graphstore.ErrVisibilityNotAdmitted), so the rows a route that asked for `author` would
+	// store are seeded straight into the store (graphseedtest.SeedAuthorOnly).
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
 		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive,
-		MadeAt: time.Now().UTC(), MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
-		t.Fatalf("write the private comment's node: %v", err)
+		State: graphstore.StateLive, MadeAt: time.Now().UTC(), MadeBy: author, SourceEvent: graphstore.NoEvent,
+	}); err != nil {
+		t.Fatalf("seed the private comment's node: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into comments (id, issue_key, author, body, node_kind, node_address)
