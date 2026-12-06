@@ -28,6 +28,11 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
+// A queue read that the window's former holder began before it lost the lease, and that the
+// successor's read overtook, writes nothing, whether GitHub answered it (late answer) or refused
+// it (late failure): the pull request facts hold #7 out of the queue and #8 in it
+// (windowQueueBasis), the repository record the successor's checks (ReadWindow), and the queue
+// record the successor's #8 alone (LoadWindowSnapshot).
 func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		name := "late answer"
@@ -112,6 +117,10 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 			close(release)
 			if err := testwait.Receive(t, "the former holder finished", done); (err != nil) != failed {
 				t.Fatalf("former holder's pass = %v; want failure: %t", err, failed)
+			}
+			wantQueue := []mergewindow.QueueEntry{{Number: 8, Head: "head-8", Group: "group-8"}}
+			if s, err := LoadWindowSnapshot(ctx, r.pool, repo, time.Now()); err != nil || !slices.Equal(s.Queue, wantQueue) {
+				t.Fatalf("the queue record after the former holder's pass = %+v, %v; want the successor's alone, %+v", s.Queue, err, wantQueue)
 			}
 
 			// A pass can commit its queue before a successor takes over but reach its repository
