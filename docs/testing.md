@@ -1634,6 +1634,20 @@ A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
 
+## The sandbox rig's fake refuses a failed patch test as the API server does
+
+In `packages/daemon/internal/runtime/sandbox`, every reaction that applies a Sandbox patch to a tracker applies it through `applySandboxPatches` (`rig_test.go`).
+That holds for the rig's own reaction and for each one a test prepends, whatever tracker it applies to.
+The helper answers a failed fence as the API server does, with a 422.
+Its doc comment describes client-go's different response.
+Only an Invalid response activates the relabel retry in `ensureSandbox`.
+So under the fake's own answer, a write of the Sandbox between a launch's read and its relabel fails the launch.
+A reaction that answers a patch with an error of its own, such as a made-up refusal or a lost answer, keeps that answer.
+`TestARelabelReadsAgainAfterAConcurrentStatusUpdate` (`busy_test.go`) forces such a write, and fails under the fake's own answer.
+A launch that fails so logs only the failed fence, not the write that moved the resourceVersion.
+A CI log does not identify that write.
+The regression forces one such write.
+
 ## A test that starts jj or git names a working directory
 
 jj searches upward from the directory it runs in for the closest `.jj` and opens that repository, and it has no ceiling option.
