@@ -188,7 +188,7 @@ jobs:
       - name: Install zsh
         if: matrix.lane == 'harness'
         uses: ./.github/actions/install-zsh
-        timeout-minutes: 3 # 44 s + 1.5 × 64 s
+        timeout-minutes: 7 # 280 s + 1.5 × 64 s
       # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
       # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
       # reads its own stack's database", and the rows of replace-blocks-guard.test.ts that need a

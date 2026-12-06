@@ -397,9 +397,9 @@ In the throttled registry control, Bun kept complete archives but started an inc
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
 The 12-minute job limit was set to fit the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace: 695 s, and the 25 s left was not a limit on an individual Docker pull.
-At this head the Zsh step's own limit is 3 minutes and the Bun install's 4 (.github/ci-notes/step-limits.md#the-reading).
-With the remainder they come to 865 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
-The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 32 minutes.
+At this head the Zsh step's own limit is 7 minutes, two whole `ci_tools_curl` ladders and its dpkg work, and the Bun install's 4 (.github/ci-notes/step-limits.md#the-reading).
+With the remainder they come to 1,105 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
+The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 36 minutes.
 
 Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at its site's B.
 The B of each workflow step that runs it is in .github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone.

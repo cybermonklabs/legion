@@ -94,7 +94,7 @@ jobs:
         working-directory: packages/envoy
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
-        timeout-minutes: 8 # 120 s + 1.5 × 214 s
+        timeout-minutes: 14 # 480 s + 1.5 × 214 s
         with:
           consts: packages/envoy/internal/testnats/nats.go HubImage
           images: ${{ steps.base-images.outputs.images }}

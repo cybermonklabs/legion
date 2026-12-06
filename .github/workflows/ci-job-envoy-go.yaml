@@ -773,7 +773,7 @@ jobs:
       # the reason the action gives.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
-        timeout-minutes: 6 # 120 s + 1.5 × 126 s
+        timeout-minutes: 14 # 600 s + 1.5 × 126 s
         with:
           consts: |
             packages/envoy/internal/testnats/nats.go Image

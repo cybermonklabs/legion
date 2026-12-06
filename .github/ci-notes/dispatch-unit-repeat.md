@@ -35,7 +35,7 @@ and 140. The job budget stays a backstop behind the step's, and decides no verdi
 
 Since dispatch://INFRA-7846 the job's other steps carry limits of their own
 (.github/ci-notes/step-limits.md#the-reading): 10 minutes in the web and web-cold lanes (the
-checkout's 2, Bun's setup's 4 and its install's 4) and 13 in the harness lane (zsh's install's 3
+checkout's 2, Bun's setup's 4 and its install's 4) and 17 in the harness lane (zsh's install's 7
 more), above the 2, 2 and 8 minutes each `job_minutes` keeps over its `step_minutes`, which did
 not rise for them.
 So the job budget is a backstop behind the step's only where the other steps take what they were

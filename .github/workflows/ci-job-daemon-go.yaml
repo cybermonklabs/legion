@@ -223,7 +223,7 @@ jobs:
       # starts it.
       - name: Pull the NATS and PgBouncer test container images
         uses: ./.github/actions/pull-test-images
-        timeout-minutes: 8 # 120 s + 1.5 × 214 s
+        timeout-minutes: 10 # 240 s + 1.5 × 214 s
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image
@@ -561,7 +561,7 @@ jobs:
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       - name: Pull the NATS test container images
         uses: ./.github/actions/pull-test-images
-        timeout-minutes: 6 # 120 s + 1.5 × 135 s
+        timeout-minutes: 12 # 480 s + 1.5 × 135 s
         with:
           consts: |
             packages/daemon/internal/testnats/nats.go Image

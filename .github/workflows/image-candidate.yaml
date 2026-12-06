@@ -92,7 +92,7 @@ jobs:
       # why: .github/ci-notes/image-candidate.md#what-the-push-checks
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
-        timeout-minutes: 4 # 120 s + 1.5 × 80 s
+        timeout-minutes: 6 # 240 s + 1.5 × 80 s
         run: |
           if [[ ! $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::the run's head_sha '$HEAD_SHA' is not a full commit sha"
