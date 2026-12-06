@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -57,7 +58,7 @@ var inputsVariants = []inputsVariant{
 // captureVariants runs //:inputs_test in a copy of capture-ws (and capture-ext) once per
 // variant, each changing one input of the baseline, and keeps each run's compact log in
 // bazel/variants/<name>.
-func (o *options) captureVariants(ctx context.Context, session *recorder, stderr io.Writer, out, scratch string) error {
+func (o *options) captureVariants(ctx context.Context, session *recorder, stderr io.Writer, out, scratch string) (err error) {
 	// One Bazel server at a time: the variants' workspace has its own.
 	if err := session.expect(ctx, o.bazelCommand("shutdown"), 0); err != nil {
 		return err
@@ -81,7 +82,9 @@ func (o *options) captureVariants(ctx context.Context, session *recorder, stderr
 	if err := freshDir(disk); err != nil {
 		return err
 	}
-	defer func() { _ = session.expect(context.WithoutCancel(ctx), o.bazelCommandIn(ws, "shutdown"), 0) }()
+	defer func() {
+		err = errors.Join(err, session.expect(context.WithoutCancel(ctx), o.bazelCommandIn(ws, "shutdown"), 0))
+	}()
 	for _, v := range inputsVariants {
 		dir := filepath.Join(out, "variants", v.name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {

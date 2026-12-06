@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,6 +46,15 @@ func architecture() string {
 	return runtime.GOARCH
 }
 
+// captureOrigin is the origin of a captured invocation's manifest: run 1, attempt 1 of the job
+// capture at headSHA, the invocation token <name>-0000.
+func captureOrigin(headSHA, name string) bep.Origin {
+	return bep.Origin{
+		Repository: "cybermonklabs/legion", HeadSHA: headSHA, Event: "capture", RunID: 1, Attempt: 1,
+		Job: "capture", Invocation: name + "-0000", Architecture: architecture(), Command: "test",
+	}
+}
+
 // captureArtifacts runs real invocations of capture-ws and collects each with bep.Bundle into
 // artifacts/<case>/results and artifacts/<case>/cache: executed, served (a remote hit of the
 // executed run's results, which reach bazel-remote the way the uploader puts bazel-new into the
@@ -73,15 +83,10 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 	}
 	defer br.stop()
 
-	origin := func(name string) bep.Origin {
-		return bep.Origin{
-			Repository: "cybermonklabs/legion", HeadSHA: headSHA, Event: "capture", RunID: 1, Attempt: 1,
-			Job: "capture", Invocation: name + "-0000", Architecture: architecture(), Command: "test",
-		}
-	}
 	tests := []string{"//:pass_test", "//:reports_test", "@ext//:ext_test"}
-	// invocation runs one bazel test into scratch/<name> and bundles it into artifacts/<name>.
-	invocation := func(name, header string, diskCache string, setup func(r *recorder) error, flags []string, targets []string, check func(*bep.Manifest) error) (*bep.Manifest, error) {
+	// invocation runs one bazel test into scratch/<name>, bundles it into artifacts/<name>, and
+	// checks the bundle's TestResults.
+	invocation := func(name, header string, diskCache string, setup func(r *recorder) error, flags []string, targets []string, check func(bep.TestResult) error) (*bep.Manifest, error) {
 		r := &recorder{stderr: stderr}
 		defer func() { session.lines = append(session.lines, r.lines...) }()
 		r.note("case %s", name)
@@ -105,17 +110,18 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 		dir := filepath.Join(out, name)
 		in := bep.BundleInput{
 			BEP: filepath.Join(run, "bep.json"), ExecLog: filepath.Join(run, "execution-log.binpb.zst"), DiskCache: diskCache,
-			Origin: origin(name), Results: filepath.Join(dir, "results"), Cache: filepath.Join(dir, "cache"),
+			Origin: captureOrigin(headSHA, name), Results: filepath.Join(dir, "results"), Cache: filepath.Join(dir, "cache"),
 		}
 		r.note("bep.Bundle(%+v)", in)
 		m, err := bep.Bundle(in)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := bep.ReadArtifact(in.Results); err != nil {
+		a, err := bep.ReadArtifact(in.Results)
+		if err != nil {
 			return nil, fmt.Errorf("%s: the bundle does not validate: %w", name, err)
 		}
-		if err := check(m); err != nil {
+		if err := checkResults(a.Stream.TestResults, check); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		return m, r.write(dir, header)
@@ -124,7 +130,7 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 
 	diskExecuted := filepath.Join(scratch, "disk-cache-executed")
 	executed, err := invocation("executed", "The executed case: a cold run of three tests with a CI job's cache flags, the bazel-remote empty, collected by bep.Bundle.",
-		diskExecuted, clean, cacheFlags(diskExecuted, br.grpcURL), tests, requireStrategy(filepath.Join(scratch, "executed"), "linux-sandbox", false))
+		diskExecuted, clean, cacheFlags(diskExecuted, br.grpcURL), tests, requireStrategy("linux-sandbox", false))
 	if err != nil {
 		return err
 	}
@@ -135,7 +141,7 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 				return err
 			}
 			return clean(r)
-		}, cacheFlags(diskServed, br.grpcURL), tests, requireStrategy(filepath.Join(scratch, "served"), "remote cache hit", true))
+		}, cacheFlags(diskServed, br.grpcURL), tests, requireStrategy("remote cache hit", true))
 	if err != nil {
 		return err
 	}
@@ -144,7 +150,7 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 	}
 	diskSharded := filepath.Join(scratch, "disk-cache-sharded")
 	if _, err := invocation("sharded", "The sharded case: a test with shard_count = 2.",
-		diskSharded, nil, cacheFlags(diskSharded, br.grpcURL), []string{"//:sharded_test"}, requireStrategy(filepath.Join(scratch, "sharded"), "linux-sandbox", false)); err != nil {
+		diskSharded, nil, cacheFlags(diskSharded, br.grpcURL), []string{"//:sharded_test"}, requireStrategy("linux-sandbox", false)); err != nil {
 		return err
 	}
 	markers := filepath.Join(scratch, "markers")
@@ -154,22 +160,20 @@ func (o *options) captureArtifacts(ctx context.Context, stdout, stderr io.Writer
 			r.note("empty %s", markers)
 			return freshDir(markers)
 		}, append(cacheFlags(diskRetry, br.grpcURL), "--flaky_test_attempts=2", "--test_env=CAPTURE_MARKER_DIR="+markers, "--sandbox_writable_path="+markers),
-		[]string{"//:flaky_test"}, requireStrategy(filepath.Join(scratch, "retry"), "linux-sandbox", false)); err != nil {
+		[]string{"//:flaky_test"}, requireStrategy("linux-sandbox", false)); err != nil {
 		return err
 	}
 	if _, err := invocation("audit", "The uncached audit case: the daily audit mode (--nocache_test_results --noremote_accept_cached) after bazel clean with no remote and no disk cache, so the test spawns have no action digest and the cache artifact holds invocation-id.txt alone.",
-		"", clean, []string{"--nocache_test_results", "--noremote_accept_cached"}, tests, requireStrategy(filepath.Join(scratch, "audit"), "linux-sandbox", false)); err != nil {
+		"", clean, []string{"--nocache_test_results", "--noremote_accept_cached"}, tests, requireStrategy("linux-sandbox", false)); err != nil {
 		return err
 	}
 	return nil
 }
 
-// requireStrategy checks that each TestResult of the invocation in dir ran with the strategy
-// given.
-func requireStrategy(dir, strategy string, cachedRemotely bool) func(*bep.Manifest) error {
-	return func(*bep.Manifest) error {
-		return requireResults(dir, func(t bepTestResult) error { return t.strategyIs(strategy, cachedRemotely) })
-	}
+// requireStrategy checks that a TestResult ran with the strategy given, served by a remote cache
+// or not.
+func requireStrategy(strategy string, cachedRemotely bool) func(bep.TestResult) error {
+	return func(t bep.TestResult) error { return strategyIs(t, strategy, cachedRemotely) }
 }
 
 // servedProof compares each report the served run names with the executed run's report of the
@@ -206,13 +210,8 @@ func servedProof(out string, executed, served *bep.Manifest, stdout io.Writer) e
 	b.WriteString("# The served-download proof: each report the served run's build events name, saved by bep.Bundle after a remote cache hit\n")
 	b.WriteString("# with --remote_download_minimal --remote_download_regex=.*testlogs/.* --nozip_undeclared_test_outputs, against the executed run's copy.\n")
 	b.WriteString("# label reference bytes executed-sha256 served-sha256 verdict\n")
-	names := make([]string, 0, len(want))
-	for name := range want {
-		names = append(names, name)
-	}
-	slices.Sort(names)
 	var failures []string
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(want)) {
 		w := want[name]
 		g, ok := got[name]
 		verdict := "same"
@@ -227,13 +226,13 @@ func servedProof(out string, executed, served *bep.Manifest, stdout io.Writer) e
 		}
 		fmt.Fprintf(&b, "%s %d %s %s %s\n", name, w.size, w.sha, g.sha, verdict)
 	}
-	for name := range got {
+	for _, name := range slices.Sorted(maps.Keys(got)) {
 		if _, ok := want[name]; !ok {
 			failures = append(failures, name+": named only by the served run")
 			fmt.Fprintf(&b, "%s - - %s ONLY IN THE SERVED RUN\n", name, got[name].sha)
 		}
 	}
-	verdict := fmt.Sprintf("# %d reports compared: all the same\n", len(names))
+	verdict := fmt.Sprintf("# %d reports compared: all the same\n", len(want))
 	if len(failures) > 0 {
 		verdict = fmt.Sprintf("# FAILED: %s\n", strings.Join(failures, "; "))
 	}

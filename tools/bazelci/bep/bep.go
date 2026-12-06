@@ -467,12 +467,3 @@ func attemptTime(start, duration string, startMillis, durationMillis int64) (tim
 	}
 	return t, d, nil
 }
-
-// Result returns the TestResult of the event with ordinal event, or nil.
-func (s *Stream) Result(event int) *TestResult {
-	i, ok := slices.BinarySearchFunc(s.TestResults, event, func(r TestResult, e int) int { return r.Event - e })
-	if !ok {
-		return nil
-	}
-	return &s.TestResults[i]
-}

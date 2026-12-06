@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -245,13 +246,8 @@ type bucketObject struct {
 func (b *recordingBackend) write(dir string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	names := make([]string, 0, len(b.objects))
-	for name := range b.objects {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	list := make([]bucketObject, 0, len(names))
-	for _, name := range names {
+	list := make([]bucketObject, 0, len(b.objects))
+	for _, name := range slices.Sorted(maps.Keys(b.objects)) {
 		data := b.objects[name]
 		sum := sha256.Sum256(data)
 		list = append(list, bucketObject{Name: name, Bytes: len(data), SHA256: hex.EncodeToString(sum[:])})

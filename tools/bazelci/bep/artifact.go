@@ -2,6 +2,7 @@ package bep
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -128,11 +130,11 @@ type Artifact struct {
 	Log      *execlog.Log
 }
 
-// ReadArtifact reads the results directory dir and validates it: the schema and origin; one
-// Bazel UUID across bep.json's BuildStarted, the compact log's Invocation and the manifest; one
-// association per reference of each TestResult, each naming that exact event, result identity,
-// reference ordinal and reference; and each copy inside the artifact, with the digest and length
-// the manifest records, every file of a copied directory listed.
+// ReadArtifact reads the results directory dir and validates it: the schema and origin; a compact
+// log that is whole; one Bazel UUID across bep.json's BuildStarted, the compact log's Invocation
+// and the manifest; one association per reference of each TestResult, each naming that exact
+// event, result identity, reference ordinal and reference; and each copy inside the artifact, with
+// the digest and length the manifest records, every file of a copied directory listed.
 func ReadArtifact(dir string) (*Artifact, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -158,13 +160,17 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	if a.Stream, err = ReadFile(filepath.Join(root, "bep.json")); err != nil {
 		return nil, err
 	}
-	if a.Log, err = execlog.ReadFile(filepath.Join(root, "execution-log.binpb.zst")); err != nil {
+	if a.Log, err = readWholeLog(filepath.Join(root, "execution-log.binpb.zst")); err != nil {
 		return nil, err
 	}
 	if err := sameInvocation(a.Stream, a.Log, m.Origin.BazelUUID); err != nil {
 		return nil, err
 	}
-	v := &validator{root: root, hashIsSHA256: a.Log.Invocation.HashFunctionName == "SHA-256", dirs: map[string]*Directory{}, inDir: map[string]string{}}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	v := &validator{root: root, realRoot: realRoot, hashIsSHA256: a.Log.Invocation.HashFunctionName == "SHA-256", dirs: map[string]*Directory{}, inDir: map[string]string{}}
 	for i := range m.Directories {
 		if err := v.directory(i, &m.Directories[i]); err != nil {
 			return nil, err
@@ -174,6 +180,19 @@ func ReadArtifact(dir string) (*Artifact, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// readWholeLog reads the compact log at path and refuses one cut short: a pair whose log misses
+// the spawns after its cut would let a failed test after the cut go unrecorded, unsaid.
+func readWholeLog(path string) (*execlog.Log, error) {
+	log, err := execlog.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if log.Cut != nil {
+		return nil, fmt.Errorf("%s: %w, so the pair misses each spawn after it", path, log.Cut)
+	}
+	return log, nil
 }
 
 func (o Origin) validate() error {
@@ -218,7 +237,9 @@ func sameInvocation(s *Stream, log *execlog.Log, manifestUUID string) error {
 }
 
 type validator struct {
-	root         string
+	root string
+	// realRoot is root with every symlink on its way resolved.
+	realRoot     string
 	hashIsSHA256 bool
 	dirs         map[string]*Directory
 	// inDir maps each member path to its directory's path.
@@ -294,11 +315,7 @@ func (v *validator) resolve(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, err := filepath.EvalSymlinks(v.root)
-	if err != nil {
-		return "", err
-	}
-	if parent != root && !strings.HasPrefix(parent, root+string(filepath.Separator)) {
+	if parent != v.realRoot && !strings.HasPrefix(parent, v.realRoot+string(filepath.Separator)) {
 		return "", fmt.Errorf("the path %q leaves the artifact through a symlink", rel)
 	}
 	return full, nil
@@ -331,7 +348,7 @@ func (v *validator) check(rel, sha string, size int64, symlink string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", rel)
 	}
-	gotSHA, gotSize, err := fileDigest(full)
+	gotSHA, gotSize, err := FileDigest(full)
 	if err != nil {
 		return err
 	}
@@ -346,7 +363,8 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func fileDigest(path string) (string, int64, error) {
+// FileDigest is the lower-case hex SHA-256 of the file at path, and its length.
+func FileDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -400,8 +418,11 @@ func (v *validator) results(m *Manifest, s *Stream) error {
 			delete(origins, OutputRef{tr.Event, j})
 		}
 	}
-	for o, d := range origins {
-		return fmt.Errorf("%s names the origin %+v, which is no reference's", d, o)
+	if len(origins) > 0 {
+		o := slices.MinFunc(slices.Collect(maps.Keys(origins)), func(a, b OutputRef) int {
+			return cmp.Or(cmp.Compare(a.Event, b.Event), cmp.Compare(a.Output, b.Output))
+		})
+		return fmt.Errorf("%s names the origin %+v, which is no reference's", origins[o], o)
 	}
 	return nil
 }
@@ -456,9 +477,8 @@ func (v *validator) report(tr TestResult, rep Report) error {
 		}
 		return nil
 	}
-	if err := v.check(rep.Path, rep.SHA256, rep.Bytes, rep.SymlinkTarget); err != nil {
-		return err
-	}
+	// directory checked each member's file against the digest, length and target it lists, so a
+	// report that is that member as listed needs no second read.
 	if mem, ok := v.members[rep.Path]; !ok || v.inDir[rep.Path] != d.Path || mem.SHA256 != rep.SHA256 || mem.Bytes != rep.Bytes || mem.SymlinkTarget != rep.SymlinkTarget {
 		return fmt.Errorf("%s is not listed in %s as the report says", rep.Path, d.Path)
 	}

@@ -27,7 +27,8 @@ func main() {
 	os.Exit(status)
 }
 
-// usageError is a command line that names no command or flag the program has; it exits 2.
+// usageError is a command line the program cannot run: a command, argument or flag it does not
+// have, or a flag's value it cannot take; it exits 2.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }

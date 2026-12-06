@@ -111,11 +111,7 @@ func (o *options) captureUploads(ctx context.Context, stderr io.Writer, headSHA 
 		dir := filepath.Join(out, name)
 		in := bep.BundleInput{
 			BEP: filepath.Join(run, "bep.json"), ExecLog: filepath.Join(run, "execution-log.binpb.zst"), DiskCache: disk,
-			Origin: bep.Origin{
-				Repository: "cybermonklabs/legion", HeadSHA: headSHA, Event: "capture", RunID: 1, Attempt: 1,
-				Job: "capture", Invocation: name + "-0000", Architecture: architecture(), Command: "test",
-			},
-			Results: filepath.Join(dir, "results"), Cache: filepath.Join(dir, "cache"),
+			Origin: captureOrigin(headSHA, name), Results: filepath.Join(dir, "results"), Cache: filepath.Join(dir, "cache"),
 		}
 		r.note("bep.Bundle(%+v)", in)
 		if _, err := bep.Bundle(in); err != nil {

@@ -4,9 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -46,12 +47,7 @@ func newRan(stdout io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			labels := make([]string, 0, len(status))
-			for label := range status {
-				labels = append(labels, label)
-			}
-			sort.Strings(labels)
-			for _, label := range labels {
+			for _, label := range slices.Sorted(maps.Keys(status)) {
 				fmt.Fprintf(stdout, "%s %s\n", label, status[label])
 			}
 			if compare == "" {
@@ -142,8 +138,8 @@ func compareRan(out io.Writer, status map[string]string, list string) error {
 			unexpected = append(unexpected, label)
 		}
 	}
-	sort.Strings(missing)
-	sort.Strings(unexpected)
+	slices.Sort(missing)
+	slices.Sort(unexpected)
 	for _, label := range missing {
 		fmt.Fprintf(out, "missing %s\n", label)
 	}

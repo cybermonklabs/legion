@@ -29,7 +29,8 @@ func main() {
 	os.Exit(status)
 }
 
-// usageError is a command line that names no command or flag the program has; it exits 2.
+// usageError is a command line the program cannot run: a command, argument or flag it does not
+// have, a flag it needs and was not given, or a flag's value it cannot take; it exits 2.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
@@ -74,6 +75,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newUpload(stdout), newSweep(stdout), newRan(stdout), newBundle(stdout))
+	root.AddCommand(newUpload(stdout), newRan(stdout), newBundle(stdout))
 	return root
 }

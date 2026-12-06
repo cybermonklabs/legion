@@ -16,8 +16,8 @@ permissions: {}
 jobs:
   sweep:
     runs-on: ubuntu-24.04
-    # The upload's own 20 minutes and a runner's wait for it; the sweep's --limit leaves this job
-    # three minutes for its checkout, its build and its listings.
+    # The upload's own 20 minutes and a runner's wait for it; the sweep's --limit, which its
+    # listings count against, leaves this job three minutes for its checkout and its build.
     timeout-minutes: 30
     # why: .github/ci-notes/cache-sweep.md#what-the-sweep-holds-and-reads
     permissions:
@@ -32,13 +32,16 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
           cache: false
 
-      - name: Build bazel-cache from main's checkout
-        run: go -C tools build -o "$RUNNER_TEMP/bazel-cache" ./bazelci/cmd/bazel-cache
+      # why: .github/ci-notes/cache-sweep.md#what-the-sweep-holds-and-reads
+      - name: Build bazel-sweep from main's checkout
+        run: go -C tools build -o "$RUNNER_TEMP/bazel-sweep" ./bazelci/cmd/bazel-sweep
 
       # why: .github/ci-notes/cache-sweep.md#what-the-sweep-brings-and-what-it-leaves
       - name: Bring each upload that did not succeed to the bucket
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: '"$RUNNER_TEMP/bazel-cache" sweep --workflow cache-upload.yaml --ref main --limit 27m'
+        run: '"$RUNNER_TEMP/bazel-sweep" --workflow cache-upload.yaml --ref main --limit 27m'

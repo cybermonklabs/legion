@@ -67,3 +67,17 @@ func TestBundleWritesThePairedArtifacts(t *testing.T) {
 		t.Errorf("the output names no invocation:\n%s", out.String())
 	}
 }
+
+// A bundle that names no flag it needs is a usage error, and exits 2 as the program's other usage
+// errors do; it writes nothing.
+func TestBundleRefusesAMissingFlagAsAUsageError(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+	status := execute(context.Background(), []string{"bundle", "--bep", filepath.Join(dir, "bep.json"), "--results", filepath.Join(dir, "results")}, &out, &out)
+	if status != 2 || !strings.Contains(out.String(), `required flag(s) "architecture", "cache", "command", "exec-log", "invocation", "job" not set`) {
+		t.Errorf("bazel-cache bundle exited %d, want 2 naming each missing flag:\n%s", status, out.String())
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("the bundle wrote %v (%v)", entries, err)
+	}
+}

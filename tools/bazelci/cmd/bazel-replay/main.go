@@ -73,6 +73,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
 func main() {
@@ -90,7 +92,7 @@ func (u usageError) Error() string { return u.err.Error() }
 func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	line := []string{filepath.Base(argv[0])}
 	for _, a := range argv[1:] {
-		line = append(line, shellQuote(a))
+		line = append(line, shell.Quote(a))
 	}
 	fmt.Fprintln(stdout, strings.Join(line, " "))
 	root := newRoot(stdout, stderr)
@@ -251,7 +253,7 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	pr, mg := counts[eventPullRequest], counts[eventMergeGroup]
 	fmt.Fprintf(stdout, "pull-request runs: %d read, %d mapped to changed files (%d cancelled, %d from forks)\n", pr.read, pr.mapped, pr.cancelled, pr.fork)
 	fmt.Fprintf(stdout, "merge-group builds: %d read, %d mapped to changed files (%d cancelled, %d merged)\n", mg.read, mg.mapped, mg.cancelled, mg.merged)
-	fmt.Fprintf(stdout, "commits GitHub would not serve: %d\n", m.Unfetched)
+	fmt.Fprintf(stdout, "commits that could not be fetched (GitHub serves them no more, or the fetch failed): %d\n", m.Unfetched)
 	if o.dryRun {
 		fmt.Fprintln(stdout, "dry run: no graph, build events or fixed costs read, so no run is simulated")
 		return nil

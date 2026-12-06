@@ -34,6 +34,8 @@ type Object struct {
 }
 
 // Rule is a lifecycle rule: delete the objects under Prefix this many days after their customTime.
+// Prefix is matched against the start of the whole object name; an object with no customTime
+// matches no rule.
 type Rule struct {
 	Prefix              string `json:"prefix"`
 	DaysSinceCustomTime int    `json:"days_since_custom_time"`

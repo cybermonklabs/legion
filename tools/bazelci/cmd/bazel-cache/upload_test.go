@@ -38,7 +38,7 @@ func TestUploadMergeGroupWritesEveryEntry(t *testing.T) {
 
 // A pull request's run takes only the entries of test actions and the blobs they name: the
 // genrule's entry is refused and named, its blob not written, and an entry with a test's outputs
-// planted under the genrule's digest is refused too (c-pr-tests-only).
+// planted under the genrule's digest is refused too (dispatch://INFRA-7803 spec, R3).
 func TestUploadPullRequestWritesOnlyTestEntries(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 102, event: "pull_request", branch: "legion/ACME-1", attempts: oneAttempt("success")})
@@ -135,7 +135,7 @@ func TestUploadTakesEntriesFromAttemptOneOnly(t *testing.T) {
 	h.gh.addPair(121, stage(t, artifacts, "executed", 121, 2), t0.Add(2*time.Hour+10*time.Minute))
 	h.upload(121, 2, "workflow_run").require(t, 0, "failures only")
 	for _, w := range h.fake.Writes() {
-		if w.Kind != string(bucket.KindRow) && w.Kind != string(bucket.KindMarker) {
+		if w.Kind != bucket.KindRow && w.Kind != bucket.KindMarker {
 			t.Errorf("attempt 2's upload wrote %s (%s), and a later attempt writes rows and its marker alone", w.Name, w.Kind)
 		}
 	}
@@ -449,7 +449,7 @@ func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 				t.Errorf("the failure's index row was not written")
 			}
 			for _, w := range h.fake.Writes() {
-				if w.Kind == string(bucket.KindPass) || w.Kind == string(bucket.KindBlob) {
+				if w.Kind == bucket.KindPass || w.Kind == bucket.KindBlob {
 					t.Errorf("the upload wrote %s (%s) with no cache payload", w.Name, w.Kind)
 				}
 			}
@@ -467,13 +467,13 @@ func TestUploadWritesFailuresFirst(t *testing.T) {
 	h.upload(281, 1, "workflow_run").require(t, 0)
 	kinds := h.kinds()
 	failures := 0
-	for failures < len(kinds) && kinds[failures] == string(bucket.KindFailure) {
+	for failures < len(kinds) && kinds[failures] == bucket.KindFailure {
 		failures++
 	}
-	if failures != 2 || slices.Contains(kinds[failures:], string(bucket.KindFailure)) {
+	if failures != 2 || slices.Contains(kinds[failures:], bucket.KindFailure) {
 		t.Errorf("the write log's kinds are %v, want the two failure records first and no failure after them", kinds)
 	}
-	if last := kinds[len(kinds)-1]; last != string(bucket.KindMarker) {
+	if last := kinds[len(kinds)-1]; last != bucket.KindMarker {
 		t.Errorf("the last write is a %s, want the marker", last)
 	}
 }
@@ -571,7 +571,7 @@ func TestUploadRecordsARetriedBrowserRowAsAFailure(t *testing.T) {
 	h.upload(321, 1, "workflow_run").require(t, 0, "failure "+bucket.Shared.AC(d), "passes once its marker exists (failed on try 1)")
 	h.requireFailure(bucket.Shared.AC(d))
 	for _, w := range h.fake.Writes() {
-		if w.Name == bucket.Shared.AC(d) && w.Kind != string(bucket.KindFailure) {
+		if w.Name == bucket.Shared.AC(d) && w.Kind != bucket.KindFailure {
 			t.Errorf("the upload wrote a %s at %s", w.Kind, w.Name)
 		}
 	}
@@ -666,7 +666,7 @@ func TestUploadRecordsEveryBucketRequest(t *testing.T) {
 }
 
 // The program prints the GitHub ID token's issuer, audience and expiry and the access token's
-// expiry, for c-writers, and never either token's value.
+// expiry, and never either token's value.
 func TestUploadPrintsTheCredentialsClaimsAndNoToken(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 371, event: "merge_group", branch: "gh-readonly-queue/main/pr-21-" + strings.Repeat("f", 40), attempts: oneAttempt("success")})

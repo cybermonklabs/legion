@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -83,12 +84,6 @@ func (l *Logs) Add(log *execlog.Log) {
 				}
 			}
 			if rec.test {
-				for _, in := range s.Inputs {
-					if in.Digest != nil && strings.Contains(in.Path, "/testlogs/") && !seen[in.Path] {
-						seen[in.Path] = true
-						rec.outs = append(rec.outs, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes})
-					}
-				}
 				l.tests[rec.label] = append(l.tests[rec.label], idx)
 			}
 			l.byID[id] = idx
@@ -101,6 +96,8 @@ func (l *Logs) Add(log *execlog.Log) {
 			}
 		}
 	}
+	// Each spawn this log adds, at its first place in the log: the files under its testlogs
+	// directory a test spawn reads (outputs too), and the inputs another spawn makes.
 	for i := range log.Spawns {
 		idx := local[i]
 		rec := &l.spawns[idx]
@@ -108,8 +105,21 @@ func (l *Logs) Add(log *execlog.Log) {
 			continue
 		}
 		rec.deps = []dep{}
+		inputs := log.Inputs(&log.Spawns[i])
+		if rec.test {
+			seen := map[string]bool{}
+			for _, b := range rec.outs {
+				seen[b.path] = true
+			}
+			for _, in := range inputs {
+				if in.Digest != nil && strings.Contains(in.Path, "/testlogs/") && !seen[in.Path] {
+					seen[in.Path] = true
+					rec.outs = append(rec.outs, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes})
+				}
+			}
+		}
 		seen := map[string]bool{}
-		for _, in := range log.Spawns[i].Inputs {
+		for _, in := range inputs {
 			if in.Digest == nil || seen[in.Digest.Hash] {
 				continue
 			}
@@ -145,16 +155,7 @@ func (l *Logs) Add(log *execlog.Log) {
 				stack = append(stack, d.producer)
 			}
 		}
-		out := make([]int32, 0, len(need))
-		for n := range need {
-			out = append(out, n)
-		}
-		slices.Sort(out)
-		l.needs[label] = out
-	}
-	for label, ts := range l.tests {
-		slices.Sort(ts)
-		l.tests[label] = slices.Compact(ts)
+		l.needs[label] = slices.Sorted(maps.Keys(need))
 	}
 }
 

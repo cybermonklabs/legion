@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
 const (
@@ -51,7 +53,7 @@ func (c command) environ() []string {
 func (c command) String() string {
 	var b strings.Builder
 	b.WriteString("(cd ")
-	b.WriteString(shellQuote(c.dir))
+	b.WriteString(shell.Quote(c.dir))
 	b.WriteString(" && ")
 	if c.keep != nil {
 		b.WriteString("env -i ")
@@ -65,30 +67,21 @@ func (c command) String() string {
 		name, value, _ := strings.Cut(e, "=")
 		b.WriteString(name)
 		b.WriteString("=")
-		b.WriteString(shellQuote(value))
+		b.WriteString(shell.Quote(value))
 		b.WriteString(" ")
 	}
 	for i, a := range c.args {
 		if i > 0 {
 			b.WriteString(" ")
 		}
-		b.WriteString(shellQuote(a))
+		b.WriteString(shell.Quote(a))
 	}
 	if c.stdout != "" {
 		b.WriteString(" > ")
-		b.WriteString(shellQuote(c.stdout))
+		b.WriteString(shell.Quote(c.stdout))
 	}
 	b.WriteString(")")
 	return b.String()
-}
-
-func shellQuote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,@+%", r))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // recorder runs commands and keeps the line of each, so a fixture's command.txt holds every
@@ -134,18 +127,16 @@ func (r *recorder) run(ctx context.Context, c command) (int, error) {
 	return 0, nil
 }
 
-// expect runs c and fails unless it exits with one of the statuses given.
-func (r *recorder) expect(ctx context.Context, c command, statuses ...int) error {
-	status, err := r.run(ctx, c)
+// expect runs c and fails unless it exits with the status given.
+func (r *recorder) expect(ctx context.Context, c command, status int) error {
+	got, err := r.run(ctx, c)
 	if err != nil {
 		return err
 	}
-	for _, s := range statuses {
-		if status == s {
-			return nil
-		}
+	if got != status {
+		return fmt.Errorf("%s exited %d, and the capture expects %d", c.String(), got, status)
 	}
-	return fmt.Errorf("%s exited %d, and the capture expects %v", c.String(), status, statuses)
+	return nil
 }
 
 // write writes the record into dir/command.txt, after a header that says what the fixture is.

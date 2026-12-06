@@ -3,8 +3,11 @@
 // packages/daemon/internal/repocache/fakegcs is reached in the daemon's tests, so a test runs the
 // real client against it. It answers in the fields and JSON types of Cloud Storage's own answers
 // (packages/daemon/internal/repocache/fakegcs/testdata holds captures of them), and it serves what
-// the upload and the daily comparison call and nothing else, refusing with 400 a parameter it does
-// not implement rather than ignore it:
+// the upload and the daily comparison call and nothing else. It refuses with 400, rather than
+// ignore, the parameters of those calls that would change the answer and that it does not
+// implement: a list's delimiter, offsets, glob, versions, soft-deleted objects and folders, an
+// upload's conditions other than ifGenerationMatch and any uploadType but multipart, and an
+// object's resource asked for with an alt other than json. It serves:
 //
 //   - a multipart upload (POST /upload/storage/v1/b/<bucket>/o?uploadType=multipart) with
 //     ifGenerationMatch, 0 for an object that must not exist: 412 where the condition does not
@@ -29,10 +32,12 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +45,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/gibtime"
 )
 
 // Object is one object the stand-in holds.
@@ -61,7 +67,7 @@ type Object struct {
 type Write struct {
 	Op          string
 	Name        string
-	Kind        string
+	Kind        bucket.Kind
 	Generation  int64
 	Conditional bool
 	Time        time.Time
@@ -153,12 +159,7 @@ func (s *Server) Object(name string) (Object, bool) {
 func (s *Server) Names() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	names := make([]string, 0, len(s.objects))
-	for name := range s.objects {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(s.objects))
 }
 
 // Writes answers the write log so far.
@@ -179,7 +180,7 @@ func (s *Server) Requests() []bucket.RequestRecord {
 // Lifecycle applies the rules as of now: it deletes each object under a rule's prefix whose
 // customTime is at least the rule's days before now, and answers their names. An object with no
 // customTime matches no rule.
-func (s *Server) Lifecycle(rules []bucket.Rule, now time.Time) []string {
+func (s *Server) Lifecycle(rules []gibtime.Rule, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var deleted []string
@@ -563,7 +564,7 @@ func (s *Server) patch(w http.ResponseWriter, r *http.Request, name string) {
 	o.CustomTime = customTime
 	o.Metageneration++
 	o.Updated = s.now().UTC()
-	s.writes = append(s.writes, Write{Op: "update", Name: name, Kind: o.Metadata[bucket.MetaKind], Generation: o.Generation, Time: o.Updated})
+	s.writes = append(s.writes, Write{Op: "update", Name: name, Kind: bucket.Kind(o.Metadata[bucket.MetaKind]), Generation: o.Generation, Time: o.Updated})
 	res := s.resource(o)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, res)
@@ -625,7 +626,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		op = "overwrite"
 	}
 	o := s.install(name, data, meta.Metadata, customTime)
-	s.writes = append(s.writes, Write{Op: op, Name: name, Kind: meta.Metadata[bucket.MetaKind], Generation: o.Generation, Conditional: match >= 0, Time: o.Created})
+	s.writes = append(s.writes, Write{Op: op, Name: name, Kind: bucket.Kind(meta.Metadata[bucket.MetaKind]), Generation: o.Generation, Conditional: match >= 0, Time: o.Created})
 	res := s.resource(o)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, res)

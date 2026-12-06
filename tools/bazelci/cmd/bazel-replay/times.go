@@ -61,12 +61,11 @@ func ReadResults(dir string) (Times, Sizes, *Logs, resultsRead, error) {
 			return err
 		}
 		read.Streams++
-		logPath := filepath.Join(filepath.Dir(p), "execution-log.binpb.zst")
-		if _, serr := os.Stat(logPath); serr == nil {
-			l, err := execlog.ReadFile(logPath)
-			if err != nil {
-				return err
-			}
+		switch l, err := execlog.ReadFile(filepath.Join(filepath.Dir(p), "execution-log.binpb.zst")); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		default:
 			logs.Add(l)
 			read.Logs++
 		}

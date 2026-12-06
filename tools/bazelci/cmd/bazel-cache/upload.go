@@ -2,26 +2,27 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
 // ciYAML is the one workflow whose runs the upload takes.
@@ -86,10 +87,6 @@ func newUpload(stdout io.Writer) *cobra.Command {
 			return o.upload(cmd.Context(), stdout)
 		},
 	}
-	api := os.Getenv("GITHUB_API_URL")
-	if api == "" {
-		api = "https://api.github.com"
-	}
 	f := cmd.Flags()
 	f.Int64Var(&o.run, "run", 0, "the ci.yaml run's id")
 	f.IntVar(&o.attempt, "attempt", 0, "the run's attempt")
@@ -102,17 +99,18 @@ func newUpload(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.bucketName, "bucket", "", "the bucket")
 	f.DurationVar(&o.deadline, "deadline", 15*time.Minute, "the upload's own time limit: at it the upload fails and names the run")
 	f.StringVar(&o.repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository of the run (owner/name)")
-	f.StringVar(&o.githubAPI, "github-api", api, "GitHub's REST API")
+	f.StringVar(&o.githubAPI, "github-api", github.DefaultAPI(), "GitHub's REST API")
 	f.StringVar(&o.record, "request-record", "", "the JSONL file every request to the bucket is recorded into (bucket.RequestRecord)")
 	f.StringVar(&o.audience, "id-token-audience", "", "the audience of the GitHub ID token whose claims the upload prints")
 	f.StringVar(&o.tokeninfoURL, "tokeninfo-url", "https://oauth2.googleapis.com/tokeninfo", "Google's tokeninfo endpoint, which says when the access token expires")
 	f.DurationVar(&o.retry.Initial, "retry-initial", o.retry.Initial, "the wait before a write's second try")
 	f.DurationVar(&o.retry.Max, "retry-max", o.retry.Max, "the longest wait between two tries")
 	f.DurationVar(&o.retry.TryTimeout, "try-timeout", o.retry.TryTimeout, "the time one try waits for the bucket's answer")
-	// 16 requests at once: a full run brings thousands of entries and more blobs, two requests each
-	// (a read, then a create), and one at a time at tens of milliseconds each would pass the
-	// 15-minute deadline; GCS takes many more per bucket, and the job's runner has 4 cores.
-	f.IntVar(&o.writers, "writers", 16, "the requests the upload sends the bucket at once")
+	// 16 requests at once: a full run brings thousands of entries and more blobs (a blob takes a
+	// read, then a create or a customTime update; an entry its create), and one at a time at tens
+	// of milliseconds each would pass the 15-minute deadline; GCS takes many more per bucket, and
+	// the job's runner has 4 cores. The downloads of a run's artifacts take the same bound.
+	f.IntVar(&o.writers, "writers", 16, "the requests the upload sends the bucket at once, and the artifacts it downloads at once")
 	for _, hidden := range []string{"tokeninfo-url", "retry-initial", "retry-max", "try-timeout", "writers"} {
 		_ = f.MarkHidden(hidden)
 	}
@@ -128,7 +126,7 @@ type scope struct {
 }
 
 // classify reads a run's scope from GitHub's record of it (R3).
-func classify(run *apiRun) scope {
+func classify(run *github.Run) scope {
 	switch {
 	case run.Event == "merge_group":
 		return scope{bucket.Shared, true, "a merge group's run"}
@@ -141,7 +139,7 @@ func classify(run *apiRun) scope {
 }
 
 // fork says the run's head repository is another than the repository's own.
-func fork(run *apiRun) bool {
+func fork(run *github.Run) bool {
 	return run.HeadRepository == nil || run.HeadRepository.ID != run.Repository.ID || run.HeadRepository.FullName != run.Repository.FullName
 }
 
@@ -151,10 +149,10 @@ type uploader struct {
 	out   io.Writer
 	logMu sync.Mutex
 
-	gh    *github
+	gh    *github.Client
 	b     bucket.Bucket
-	run   *apiRun
-	att   *apiRun
+	run   *github.Run
+	att   *github.Run
 	scope scope
 	now   time.Time
 	work  string
@@ -188,12 +186,12 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, o.deadline)
 	defer cancel()
 	u := &uploader{o: o, out: out, now: time.Now().UTC().Truncate(time.Millisecond)}
-	u.gh = &github{base: strings.TrimSuffix(o.githubAPI, "/"), repo: o.repository, token: os.Getenv("GITHUB_TOKEN"), http: &http.Client{}}
+	u.gh = github.NewClient(o.githubAPI, o.repository, os.Getenv("GITHUB_TOKEN"))
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("upload of run %d attempt %d: %s; nothing written", o.run, o.attempt, fmt.Sprintf(format, args...))
 	}
-	run, err := u.gh.run(ctx, o.run)
-	if errors.Is(err, errNotFound) {
+	run, err := u.gh.Run(ctx, o.run)
+	if errors.Is(err, github.ErrNotFound) {
 		return refuse("%s has no run %d", o.repository, o.run)
 	}
 	if err != nil {
@@ -215,8 +213,8 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 		}
 		return refuse("%s", what)
 	}
-	att, err := u.gh.attempt(ctx, o.run, o.attempt)
-	if errors.Is(err, errNotFound) {
+	att, err := u.gh.Attempt(ctx, o.run, o.attempt)
+	if errors.Is(err, github.ErrNotFound) {
 		return refuse("run %d has no attempt %d", o.run, o.attempt)
 	}
 	if err != nil {
@@ -236,7 +234,7 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	}
 	u.logf("upload of run %d attempt %d: %s on %s at %s, ended %s (%s); namespace %s; %s", run.ID, o.attempt, run.Event, run.HeadBranch, run.HeadSHA, att.Conclusion, u.scope.what, u.scope.namespace, takes)
 
-	list, err := u.gh.artifacts(ctx, o.run)
+	list, err := u.gh.Artifacts(ctx, o.run)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -264,7 +262,7 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	retry.Log = u.logf
 	u.b = bucket.WithRetry(g, retry)
 	if u.work, err = os.MkdirTemp("", "bazel-cache-upload-"); err != nil {
-		return err
+		return errors.Join(err, g.Close(), rec.Close())
 	}
 	err = u.write(ctx, sel.pairs)
 	err = errors.Join(err, os.RemoveAll(u.work), g.Close(), rec.Close())
@@ -278,6 +276,8 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	u.logf("upload of run %d attempt %d: %d failure records, %d blobs written and %d found, %d pass entries written, %d entries that existed, %d refused, %d index rows",
 		o.run, o.attempt, u.failures.Load(), u.blobsWritten.Load(), u.blobsFound.Load(), u.passes.Load(), u.existed.Load(), u.refused.Load(), u.rows.Load())
 	if len(u.problems) > 0 {
+		// The artifacts are downloaded and read at once, so the problems come in no set order.
+		slices.Sort(u.problems)
 		return fmt.Errorf("upload of run %d attempt %d refused what it cannot trust, and wrote no marker:\n  %s", o.run, o.attempt, strings.Join(u.problems, "\n  "))
 	}
 	return nil
@@ -294,14 +294,22 @@ type invocationFacts struct {
 // write downloads and reads the selected pairs and writes the bucket in the order of the
 // package's comment.
 func (u *uploader) write(ctx context.Context, pairs []pair) error {
+	read := make([]*invocationFacts, len(pairs))
+	for i, p := range pairs {
+		read[i] = &invocationFacts{pair: p}
+	}
+	err := parallel(ctx, u.o.writers, read, func(ctx context.Context, inv *invocationFacts) error {
+		var err error
+		inv.facts, err = u.readResults(ctx, inv.pair)
+		return err
+	})
+	if err != nil {
+		return err
+	}
 	var invocations []*invocationFacts
-	for _, p := range pairs {
-		f, err := u.readResults(ctx, p)
-		if err != nil {
-			return err
-		}
-		if f != nil {
-			invocations = append(invocations, f)
+	for _, inv := range read {
+		if inv.facts != nil {
+			invocations = append(invocations, inv)
 		}
 	}
 	failed, err := u.writeFailures(ctx, invocations)
@@ -365,13 +373,17 @@ func (u *uploader) meta(kind bucket.Kind, customTime bool) bucket.Meta {
 // readResults downloads and validates a pair's results artifact, whose origin must be the
 // selected run and attempt as GitHub's API names them. It answers nil, with a problem, for one
 // it cannot trust.
-func (u *uploader) readResults(ctx context.Context, p pair) (*invocationFacts, error) {
+func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
 	dir := filepath.Join(u.work, p.results.Name)
 	archive := dir + ".zip"
-	if err := u.gh.download(ctx, p.results.apiArtifact, archive); err != nil {
+	if err := u.gh.Download(ctx, p.results.Artifact, archive); err != nil {
 		return nil, err
 	}
-	if _, err := extract(archive, dir, extraction{}); err != nil {
+	_, err := extract(archive, dir, extraction{})
+	if rerr := os.Remove(archive); rerr != nil {
+		return nil, rerr
+	}
+	if err != nil {
 		u.problem("the results artifact %s (%d): %v", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
@@ -384,7 +396,7 @@ func (u *uploader) readResults(ctx context.Context, p pair) (*invocationFacts, e
 		u.problem("the results artifact %s (%d) names run %d attempt %d of %s, and GitHub lists it for run %d attempt %d of %s", p.results.Name, p.results.ID, o.RunID, o.Attempt, o.Repository, u.run.ID, u.o.attempt, u.run.Repository.FullName)
 		return nil, nil
 	}
-	return &invocationFacts{pair: p, facts: analyze(p.results.Name, a)}, nil
+	return analyze(a), nil
 }
 
 // failure is one digest's failure record and why.
@@ -433,64 +445,79 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 			}
 		}
 	}
-	digests := make([]string, 0, len(failed))
-	for d := range failed {
-		digests = append(digests, d)
-	}
-	sort.Strings(digests)
-	for _, d := range digests {
+	err := parallel(ctx, u.o.writers, slices.Sorted(maps.Keys(failed)), func(ctx context.Context, d string) error {
 		f := failed[d]
 		if err := u.b.Put(ctx, ns.AC(d), bucket.Bytes(bucket.FailureEntry(f.exitCode)), u.meta(bucket.KindFailure, false)); err != nil {
-			return nil, u.bucketCall(err)
+			return u.bucketCall(err)
 		}
 		u.failures.Add(1)
 		u.logf("failure %s: %s", ns.AC(d), strings.Join(f.where, "; "))
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return failed, nil
 }
 
 // readPayloads downloads and extracts the cache artifact of each pair whose results validated,
 // after checking its invocation-id.txt against the results' Bazel UUID, and refuses every blob of
-// a run whose blobs pass maxRunBlobBytes.
+// a run whose blobs pass maxRunBlobBytes. Each archive is removed once it is extracted, so the
+// runner's disk holds no archive beside its payload.
 func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFacts) error {
 	terminal := u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
-	var archives []string
-	var total uint64
+	// download is one cache artifact's archive and the bytes of blobs its headers give.
+	type download struct {
+		inv     *invocationFacts
+		archive string
+		blobs   uint64
+	}
+	var downloads []*download
 	for _, inv := range invocations {
 		if inv.pair.cache == nil {
-			name := cachePrefix + inv.pair.suffix
+			name := github.CachePrefix + inv.pair.results.Suffix
 			if terminal {
 				u.missing = append(u.missing, name)
 			} else {
 				u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", inv.pair.results.Name, name, u.o.attempt, u.att.Conclusion)
 			}
-			archives = append(archives, "")
 			continue
 		}
-		archive := filepath.Join(u.work, inv.pair.cache.Name+".zip")
-		if err := u.gh.download(ctx, inv.pair.cache.apiArtifact, archive); err != nil {
+		downloads = append(downloads, &download{inv: inv})
+	}
+	err := parallel(ctx, u.o.writers, downloads, func(ctx context.Context, d *download) error {
+		c := d.inv.pair.cache
+		archive := filepath.Join(u.work, c.Name+".zip")
+		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
 		}
 		n, err := casBytes(archive)
 		if err != nil {
-			u.problem("the cache artifact %s (%d): %v", inv.pair.cache.Name, inv.pair.cache.ID, err)
-			archive = ""
+			u.problem("the cache artifact %s (%d): %v", c.Name, c.ID, err)
+			return os.Remove(archive)
 		}
-		total += n
-		archives = append(archives, archive)
+		d.archive, d.blobs = archive, n
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var total uint64
+	for _, d := range downloads {
+		total += d.blobs
 	}
 	if total > maxRunBlobBytes {
 		u.logf("refused every blob and pass entry of the run: its cache artifacts hold %d bytes of blobs, over the %d a run may bring", total, uint64(maxRunBlobBytes))
 		u.refused.Add(1)
 		return nil
 	}
-	for i, inv := range invocations {
-		if archives[i] == "" {
+	for _, d := range downloads {
+		if d.archive == "" {
 			continue
 		}
-		c := inv.pair.cache
+		inv, c := d.inv, d.inv.pair.cache
 		dir := filepath.Join(u.work, c.Name)
-		skipped, err := extract(archives[i], dir, extraction{skip: func(name string, size uint64) string {
+		skipped, err := extract(d.archive, dir, extraction{skip: func(name string, size uint64) string {
 			switch {
 			case !strings.HasPrefix(name, "bazel-new/ac/") && !strings.HasPrefix(name, "bazel-new/cas/") && name != "invocation-id.txt":
 				return "ignored " + name
@@ -499,6 +526,9 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 			}
 			return ""
 		}})
+		if rerr := os.Remove(d.archive); rerr != nil {
+			return rerr
+		}
 		if err != nil {
 			u.problem("the cache artifact %s (%d): %v", c.Name, c.ID, err)
 			continue
@@ -557,8 +587,8 @@ func (e *entry) refuse(u *uploader, why string) {
 // outputs") name the outputs alone: the outputs' shape is what Bazel itself checks (it refuses an
 // entry that lacks the action's declared outputs, so a test-shaped entry cannot stand in for a
 // link), and the spawn's mnemonic, from the same invocation's compact log, also keeps out a
-// test-shaped entry planted under a build action's digest, which c-pr-tests-only expects Bazel to
-// refuse but which the upload need not carry at all.
+// test-shaped entry planted under a build action's digest, which Bazel would refuse but which the
+// upload need not carry at all.
 func testEntry(s *execlog.Spawn, a *bucket.ActionResult) string {
 	if s.Mnemonic != execlog.TestRunnerMnemonic {
 		return fmt.Sprintf("a run of a branch's own code uploads the entries of test actions alone, and this is a %s action's", s.Mnemonic)
@@ -678,7 +708,9 @@ func (u *uploader) blobsOf(ctx context.Context, e *entry, a *bucket.ActionResult
 		digests = append(digests, files...)
 	}
 	for _, d := range digests {
-		if d.Hash == bucket.EmptySHA256 && d.SizeBytes == 0 {
+		// The Remote Execution API takes the empty blob to exist in every CAS: an entry may name
+		// it, and no store need hold it.
+		if d.Hash == execlog.EmptySHA256 && d.SizeBytes == 0 {
 			continue
 		}
 		if d.SizeBytes > maxBlobBytes {
@@ -705,19 +737,11 @@ func verify(file string, d bucket.Digest, checked map[string]string) string {
 		return why
 	}
 	why := ""
-	f, err := os.Open(file)
-	if err != nil {
+	switch sum, n, err := bep.FileDigest(file); {
+	case err != nil:
 		why = fmt.Sprintf("its blob %s cannot be read: %v", d.Hash, err)
-	} else {
-		h := sha256.New()
-		n, err := io.Copy(h, f)
-		f.Close()
-		switch sum := hex.EncodeToString(h.Sum(nil)); {
-		case err != nil:
-			why = fmt.Sprintf("its blob %s cannot be read: %v", d.Hash, err)
-		case sum != d.Hash || n != d.SizeBytes:
-			why = fmt.Sprintf("the blob %s in the cache artifact holds %d bytes whose SHA-256 is %s, and the entry names %d bytes", d.Hash, n, sum, d.SizeBytes)
-		}
+	case sum != d.Hash || n != d.SizeBytes:
+		why = fmt.Sprintf("the blob %s in the cache artifact holds %d bytes whose SHA-256 is %s, and the entry names %d bytes", d.Hash, n, sum, d.SizeBytes)
 	}
 	checked[file] = why
 	return why
@@ -726,34 +750,15 @@ func verify(file string, d bucket.Digest, checked map[string]string) string {
 // parallel calls fn for each item with at most n calls at once, and answers the first error,
 // after which it starts no more.
 func parallel[T any](ctx context.Context, n int, items []T, fn func(context.Context, T) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var (
-		wg    sync.WaitGroup
-		once  sync.Once
-		first error
-		next  = make(chan T)
-	)
-	for range min(n, len(items)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for item := range next {
-				if err := fn(ctx, item); err != nil {
-					once.Do(func() { first = err; cancel() })
-				}
-			}
-		}()
-	}
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(n)
 	for _, item := range items {
 		if ctx.Err() != nil {
 			break
 		}
-		next <- item
+		g.Go(func() error { return fn(ctx, item) })
 	}
-	close(next)
-	wg.Wait()
-	return first
+	return g.Wait()
 }
 
 // writeBlobs writes step 2: each blob of an entry not refused, once.
@@ -779,12 +784,12 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	ns := u.scope.namespace
 	err := parallel(ctx, u.o.writers, blobs, func(ctx context.Context, b *blob) error {
 		name := ns.CAS(b.digest.Hash)
-		_, err := u.b.Attrs(ctx, name)
+		a, err := u.b.Attrs(ctx, name)
 		switch {
 		case err == nil:
 			b.ok = true
 			u.blobsFound.Add(1)
-			return u.moveForward(ctx, name)
+			return u.moveForward(ctx, name, a)
 		case !errors.Is(err, bucket.ErrNotExist):
 			return u.bucketCall(err)
 		case b.path == "":
@@ -800,7 +805,10 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 		case errors.Is(err, bucket.ErrExists):
 			b.ok = true
 			u.blobsFound.Add(1)
-			return u.moveForward(ctx, name)
+			if a, err = u.b.Attrs(ctx, name); err != nil {
+				return u.bucketCall(err)
+			}
+			return u.moveForward(ctx, name, a)
 		}
 		return u.bucketCall(err)
 	})
@@ -817,17 +825,14 @@ func (u *uploader) writeBlobs(ctx context.Context, entries []*entry) error {
 	return nil
 }
 
-// moveForward sets an existing blob's customTime to the upload's time where it is earlier, so
-// the blob lives at least as long as the pass entry that names it.
-func (u *uploader) moveForward(ctx context.Context, name string) error {
-	a, err := u.b.Attrs(ctx, name)
-	if err != nil {
-		return u.bucketCall(err)
-	}
+// moveForward sets the customTime of an existing blob, whose attributes a are as the upload read
+// them, to the upload's time where it is earlier, so the blob lives at least as long as the pass
+// entry that names it.
+func (u *uploader) moveForward(ctx context.Context, name string, a bucket.Attrs) error {
 	if !a.CustomTime.Before(u.now) {
 		return nil
 	}
-	err = u.b.SetCustomTime(ctx, name, u.now)
+	err := u.b.SetCustomTime(ctx, name, u.now)
 	var status *bucket.HTTPError
 	if errors.As(err, &status) && status.Code == http.StatusBadRequest {
 		// Another upload moved it past this one's time between the read and the update.
@@ -838,7 +843,8 @@ func (u *uploader) moveForward(ctx context.Context, name string) error {
 	return u.bucketCall(err)
 }
 
-// writePasses writes step 3: each entry not refused, where the bucket holds no entry of its digest.
+// writePasses writes step 3: each entry not refused, as a conditional create that the bucket
+// refuses (412) where it holds an entry of the digest.
 func (u *uploader) writePasses(ctx context.Context, entries []*entry) error {
 	var todo []*entry
 	for _, e := range entries {
@@ -849,16 +855,7 @@ func (u *uploader) writePasses(ctx context.Context, entries []*entry) error {
 	ns := u.scope.namespace
 	return parallel(ctx, u.o.writers, todo, func(ctx context.Context, e *entry) error {
 		name := ns.AC(e.digest)
-		_, err := u.b.Attrs(ctx, name)
-		if err == nil {
-			u.existed.Add(1)
-			u.logf("entry exists at %s: the pass of %s (%s) is not written", name, e.label, e.mnemonic)
-			return nil
-		}
-		if !errors.Is(err, bucket.ErrNotExist) {
-			return u.bucketCall(err)
-		}
-		err = u.b.Create(ctx, name, bucket.File(e.file), u.meta(bucket.KindPass, true))
+		err := u.b.Create(ctx, name, bucket.File(e.file), u.meta(bucket.KindPass, true))
 		if errors.Is(err, bucket.ErrExists) {
 			u.existed.Add(1)
 			u.logf("entry exists at %s (412 on its create): the pass of %s (%s) is not written", name, e.label, e.mnemonic)

@@ -178,10 +178,9 @@ func (r *Result) printCost(w io.Writer) {
 	}
 	fmt.Fprintf(w, "  prices: storage $%.9f a GiB-hour, class A $%g and class B $%g per 1,000 operations, downloads $%g a GiB (internet egress to the runners); an answer of 404 or 412 is not charged\n",
 		storagePerGiBHour, classAPerThousand, classBPerThousand, egressPerGiB)
-	fmt.Fprintln(w, "  storage: each entry (its ActionResults and blobs, one write record) from its write to the window's end; the replay's bucket starts empty and keeps what it writes")
+	fmt.Fprintln(w, "  storage: each entry (its ActionResults and blobs, one write record) from its write to the window's end; the replay's bucket starts empty and keeps what it writes, so no lifecycle rule deletes an entry inside the window")
 	for _, p := range paths {
-		s := r.Paths[p].Storage
-		fmt.Fprintf(w, "  %s: %d entries written, %d of them deleted by a lifecycle rule inside the window and counted as a range\n", pathLabel(p), s.Objects, s.Ranged)
+		fmt.Fprintf(w, "  %s: %d entries written\n", pathLabel(p), r.Paths[p].Storage.Objects)
 	}
 	fmt.Fprintln(w, "  cold: no lookup hits, and the upload job writes every executed entry; a merge-group build's upload writes every entry, a pull-request run's its tests' alone (R3); a fork's run has no remote cache and writes nothing")
 	fmt.Fprintf(w, "the cache's requests and bytes over the window (sizes from the compact execution logs, from a manifest where a test has no log; each ActionResult %d bytes):\n", actionResultBytes)
@@ -193,9 +192,9 @@ func (r *Result) printCost(w io.Writer) {
 		c := r.Paths[p].Cost
 		fmt.Fprintf(w, "  %s: the jobs made %d read requests (%d of them misses, answered 404) and downloaded %d bytes; the upload job made %d writes (%d more refused, answered 412); the bucket gained %d bytes in %d objects\n",
 			pathLabel(p), c.Reads, c.Misses, c.Downloaded, c.Writes, c.Refused, c.StoredBytes, c.StoredObjects)
-		for _, name := range r.Jobs {
-			j := r.Paths[p].Jobs[name]
-			fmt.Fprintf(w, "    job %s: %d read requests (%d of them misses), %d bytes\n", name, j.Reads, j.Misses, j.Downloaded)
+		for _, js := range r.Sizes {
+			j := r.Paths[p].Jobs[js.Name]
+			fmt.Fprintf(w, "    job %s: %d read requests (%d of them misses), %d bytes\n", js.Name, j.Reads, j.Misses, j.Downloaded)
 		}
 	}
 }

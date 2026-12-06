@@ -16,8 +16,9 @@ import (
 )
 
 // The state of D's entry (dispatch://INFRA-7803 plan, "The state of D's entry"): each row of the
-// table is a test here, on //:flaky_test's one digest D, whose real runs pass (flip-pass), fail
-// (flip-fail) and fail in the daily audit mode (daily-fail) for the same digest and input key.
+// table is a test here, on //:flaky_test's one digest D, whose real runs pass (flip-pass) and fail
+// (flip-fail) for D, and fail in the daily audit mode (daily-fail) with no digest and the same
+// input key.
 
 // flipRun uploads one fixture of //:flaky_test as attempt of a new merge-group run.
 func flipRun(t *testing.T, h *harness, id int64, name string, attempt int) result {

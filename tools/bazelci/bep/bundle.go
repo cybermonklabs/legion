@@ -1,6 +1,8 @@
 package bep
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // BundleInput is what Bundle reads and where it writes, after one invocation.
@@ -59,14 +59,15 @@ type plannedDir struct {
 // testlogs directory that holds a test.log it references (each source once, a symlink kept as a
 // symlink and not followed, inline contents written as a file), writes manifest.json, and
 // writes invocation-id.txt and the disk cache's ac/ and cas/. It reads no action digest, so a
-// result whose spawn has none (the uncached audit) is collected like any other. A reference whose
-// file is unavailable is an error, after which no manifest.json is written.
+// result whose spawn has none (the uncached audit) is collected like any other. A compact log cut
+// short, and a reference whose file is unavailable, are errors, after which no manifest.json is
+// written.
 func Bundle(in BundleInput) (*Manifest, error) {
 	stream, err := ReadFile(in.BEP)
 	if err != nil {
 		return nil, err
 	}
-	log, err := execlog.ReadFile(in.ExecLog)
+	log, err := readWholeLog(in.ExecLog)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +85,7 @@ func Bundle(in BundleInput) (*Manifest, error) {
 		return nil, err
 	}
 	for _, f := range [][2]string{{in.BEP, "bep.json"}, {in.ExecLog, "execution-log.binpb.zst"}} {
-		if err := copyFile(f[0], filepath.Join(in.Results, f[1])); err != nil {
+		if _, err := copyFile(f[0], filepath.Join(in.Results, f[1]), nil); err != nil {
 			return nil, err
 		}
 	}
@@ -152,7 +153,8 @@ func Bundle(in BundleInput) (*Manifest, error) {
 			if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			if _, err := copyTree(src, filepath.Join(in.Cache, "bazel-new", kind), ""); err != nil {
+			// The cache artifact lists no member: its entries are read by their names.
+			if _, err := copyTree(src, filepath.Join(in.Cache, "bazel-new", kind), "", false); err != nil {
 				return nil, err
 			}
 		}
@@ -261,7 +263,7 @@ func plan(stream *Stream) ([]*reference, []plannedDir, error) {
 
 // copyWhole copies the directory's source tree into dst and records its members.
 func (d *plannedDir) copyWhole(dst, rel string) error {
-	members, err := copyTree(d.source, dst, rel)
+	members, err := copyTree(d.source, dst, rel, true)
 	d.members = append(d.members, members...)
 	return err
 }
@@ -286,7 +288,7 @@ func (r *reference) collect(results string, dirs []plannedDir) (Report, error) {
 		d.members = append(d.members, Member{Path: rel, SymlinkTarget: r.file.SymlinkTargetPath})
 	case FileURI:
 		if !d.whole && !slices.ContainsFunc(d.members, func(m Member) bool { return m.Path == rel }) {
-			members, err := copyTree(r.source, dst, rel)
+			members, err := copyTree(r.source, dst, rel, true)
 			if err != nil {
 				return rep, err
 			}
@@ -314,9 +316,10 @@ func (r *reference) collect(results string, dirs []plannedDir) (Report, error) {
 	return rep, nil
 }
 
-// copyTree copies the file, symlink or directory tree at src to dst, a symlink as a symlink, and
-// returns a member for each file and symlink, its path rel joined with the path within src.
-func copyTree(src, dst, rel string) ([]Member, error) {
+// copyTree copies the file, symlink or directory tree at src to dst, a symlink as a symlink. With
+// record, it returns a member for each file and symlink, its path rel joined with the path within
+// src, and each file's SHA-256 taken from the bytes as they are copied; without, it returns none.
+func copyTree(src, dst, rel string, record bool) ([]Member, error) {
 	var members []Member
 	err := filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
@@ -337,19 +340,23 @@ func copyTree(src, dst, rel string) ([]Member, error) {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
-			members = append(members, Member{Path: memberPath, SymlinkTarget: link})
+			if record {
+				members = append(members, Member{Path: memberPath, SymlinkTarget: link})
+			}
 			return os.Symlink(link, target)
 		case e.IsDir():
 			return os.MkdirAll(target, 0o755)
 		case e.Type().IsRegular():
-			if err := copyFile(p, target); err != nil {
+			if !record {
+				_, err := copyFile(p, target, nil)
 				return err
 			}
-			sha, size, err := fileDigest(target)
+			h := sha256.New()
+			size, err := copyFile(p, target, h)
 			if err != nil {
 				return err
 			}
-			members = append(members, Member{Path: memberPath, SHA256: sha, Bytes: size})
+			members = append(members, Member{Path: memberPath, SHA256: hex.EncodeToString(h.Sum(nil)), Bytes: size})
 			return nil
 		default:
 			return fmt.Errorf("%s is neither a file, a directory nor a symlink", p)
@@ -358,22 +365,29 @@ func copyTree(src, dst, rel string) ([]Member, error) {
 	return members, err
 }
 
-func copyFile(src, dst string) error {
+// copyFile copies the file src to dst, a file it creates, and answers the bytes it copied; where
+// sum is not nil, every byte copied is written to it too.
+func copyFile(src, dst string, sum io.Writer) (int64, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var w io.Writer = out
+	if sum != nil {
+		w = io.MultiWriter(out, sum)
+	}
+	n, err := io.Copy(w, in)
+	if err != nil {
 		out.Close()
-		return err
+		return 0, err
 	}
-	return out.Close()
+	return n, out.Close()
 }

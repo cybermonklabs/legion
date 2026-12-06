@@ -2,6 +2,7 @@ package main
 
 import (
 	"container/heap"
+	"encoding/binary"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -72,7 +73,6 @@ type RunResult struct {
 
 // PathResult is the replay under one write path.
 type PathResult struct {
-	Path writePath
 	// Runs has one entry per replayed run, in start order.
 	Runs []RunResult
 	// Executed is each requested target's executed seconds over every run.
@@ -83,6 +83,15 @@ type PathResult struct {
 	Jobs    map[string]*JobCost
 	Storage gibtime.Reading
 }
+
+// sizeSource is where a test target's sizes come from.
+type sizeSource int
+
+const (
+	fromLogs sizeSource = iota
+	fromManifest
+	fromNothing
+)
 
 // JobSizes says where a job's sizes come from: its test targets sized from execution logs (and
 // how many of their files only a manifest gave), from a manifest alone, or from nothing, and the
@@ -104,10 +113,8 @@ type Result struct {
 	Skipped int
 	// Untimed counts the requested targets the build events give no time for.
 	Untimed int
-	// Jobs are the jobs' names, in the plan's order, and where their sizes come from.
-	Jobs  []string
+	// Sizes are the jobs, in the plan's order, and where their sizes come from.
 	Sizes []JobSizes
-	index *readIndex
 }
 
 // Path returns the result under p.
@@ -182,9 +189,8 @@ func (rp *Replay) Run() (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res.index = x
 	units := make([][]unit, len(res.Targets))
-	src := make([]int, len(res.Targets)) // 0 logs, 1 manifest, 2 none
+	src := make([]sizeSource, len(res.Targets))
 	manifestFiles := make([]int, len(res.Targets))
 	for i, t := range res.Targets {
 		_, tags, _ := rp.Graph.Rule(t)
@@ -194,7 +200,7 @@ func (rp *Replay) Run() (*Result, error) {
 			res.Untimed++
 			shards = []float64{0}
 		}
-		src[i] = 2
+		src[i] = fromNothing
 		for s, secs := range shards {
 			u := unit{target: int32(i), shard: int32(s + 1), seconds: secs, exclusive: exclusive, acs: 1}
 			var man *Size
@@ -203,7 +209,7 @@ func (rp *Replay) Run() (*Result, error) {
 			}
 			switch sp := logs.testSpawns(t, int32(s+1)); {
 			case len(sp) > 0:
-				src[i] = 0
+				src[i] = fromLogs
 				u.acs = int32(len(sp))
 				seen := map[string]bool{}
 				for _, si := range sp {
@@ -227,22 +233,21 @@ func (rp *Replay) Run() (*Result, error) {
 					}
 				}
 			case man != nil:
-				src[i] = min(src[i], 1)
+				src[i] = min(src[i], fromManifest)
 				u.blobs, u.bytes = int32(man.Blobs), man.Bytes
 			}
 			units[i] = append(units[i], u)
 		}
 	}
 	for _, j := range rp.Jobs {
-		res.Jobs = append(res.Jobs, j.Name)
 		js := JobSizes{Name: j.Name, Builds: len(logs.builds(j.Targets, nil))}
 		for _, t := range j.Targets {
 			i := pos[t]
 			switch src[i] {
-			case 0:
+			case fromLogs:
 				js.FromLogs++
 				js.ManifestFiles += manifestFiles[i]
-			case 1:
+			case fromManifest:
 				js.Manifest++
 			default:
 				js.None++
@@ -346,7 +351,6 @@ type runState struct {
 	keys []key
 	// pending are the entries the upload job writes at the run's end.
 	pending []pending
-	writes  bool
 }
 
 // pending is an executed entry the upload job writes: a unit's, or a build spawn's (build >= 0).
@@ -440,7 +444,7 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 }
 
 func (s *sim) run(runs []*Run, targets int) PathResult {
-	s.out = PathResult{Path: s.path, Runs: make([]RunResult, len(runs)), Executed: make([]float64, targets), Jobs: map[string]*JobCost{}}
+	s.out = PathResult{Runs: make([]RunResult, len(runs)), Executed: make([]float64, targets), Jobs: map[string]*JobCost{}}
 	for _, j := range s.rp.Jobs {
 		s.out.Jobs[j.Name] = &JobCost{}
 	}
@@ -455,7 +459,7 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 	}
 	first := math.Inf(1)
 	for i, r := range runs {
-		rs := &runState{run: r, res: &s.out.Runs[i], start: seconds(r.Start), cut: math.Inf(1), writes: !r.Fork}
+		rs := &runState{run: r, res: &s.out.Runs[i], start: seconds(r.Start), cut: math.Inf(1)}
 		first = min(first, rs.start)
 		rs.res.Run = r
 		if r.Cancelled() {
@@ -497,8 +501,8 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		}
 	}
 	// The bucket starts empty in the replay and keeps every object it writes: the writes are
-	// the end listing too.
-	s.out.Storage = gibtime.Compute(since, until, nil, s.records, s.records, lifecycle)
+	// the end listing too, so no lifecycle rule deletes one inside the window.
+	s.out.Storage = gibtime.Compute(since, until, nil, s.records, s.records, nil)
 	return s.out
 }
 
@@ -520,12 +524,7 @@ func fileHash(p, blob string) key {
 	h.Write([]byte(blob))
 	var sum [16]byte
 	h.Sum(sum[:0])
-	var d key
-	for i := range 8 {
-		d[0] = d[0]<<8 | uint64(sum[i])
-		d[1] = d[1]<<8 | uint64(sum[8+i])
-	}
-	return d
+	return key{binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:])}
 }
 
 // spread adds d to the key of each target that reads p.
@@ -673,7 +672,7 @@ func (s *sim) build(rs *runState, j *jobRun, t float64) {
 	}
 	for _, b := range executed {
 		s.fetch(j, s.logs.spawns[b].deps)
-		if !rs.writes || rs.run.Event == eventPullRequest {
+		if rs.run.Fork || rs.run.Event == eventPullRequest {
 			continue
 		}
 		ck := cacheKey{target: -1 - b, key: keys[s.spawnLabel[b]]}
@@ -713,7 +712,7 @@ func (s *sim) done(e *event) {
 	if e.again {
 		rs.res.RanAgain += secs
 	}
-	if !e.cut && rs.writes {
+	if !e.cut && !rs.run.Fork {
 		switch s.path {
 		case pathPerTest:
 			s.store(e.ck, e.unit, e.t)

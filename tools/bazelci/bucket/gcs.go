@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
@@ -29,7 +30,7 @@ type GCS struct {
 func NewGCS(ctx context.Context, name, token string, rec *Recorder) (*GCS, error) {
 	var transport http.RoundTripper = RecordingTransport(http.DefaultTransport.(*http.Transport).Clone(), rec)
 	if token != "" {
-		transport = &bearer{base: transport, token: token}
+		transport = &oauth2.Transport{Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}), Base: transport}
 	}
 	client, err := storage.NewClient(ctx, option.WithHTTPClient(&http.Client{Transport: transport}), option.WithoutAuthentication())
 	if err != nil {
@@ -37,18 +38,6 @@ func NewGCS(ctx context.Context, name, token string, rec *Recorder) (*GCS, error
 	}
 	client.SetRetry(storage.WithPolicy(storage.RetryNever))
 	return &GCS{client: client, bucket: client.Bucket(name)}, nil
-}
-
-// bearer adds the access token to each request.
-type bearer struct {
-	base  http.RoundTripper
-	token string
-}
-
-func (b *bearer) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	req.Header.Set("Authorization", "Bearer "+b.token)
-	return b.base.RoundTrip(req)
 }
 
 // Close closes the client.

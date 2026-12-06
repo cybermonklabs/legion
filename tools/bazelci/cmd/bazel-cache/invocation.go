@@ -15,7 +15,6 @@ import (
 
 // facts is what one validated results artifact says of its invocation's executed spawns.
 type facts struct {
-	name     string
 	artifact *bep.Artifact
 	// tests are the executed test spawns, one group for each test directory (the target, its
 	// configuration, Bazel's run and shard) and action digest, with each try of it.
@@ -97,8 +96,8 @@ type resultKey struct {
 // of its tests (a failure is a test spawn that ended with a status other than a pass on any try, a
 // timeout included, so a pass on a later try is a failure of its digest; dispatch://INFRA-7803 spec,
 // "What a failure is").
-func analyze(name string, a *bep.Artifact) *facts {
-	f := &facts{name: name, artifact: a}
+func analyze(a *bep.Artifact) *facts {
+	f := &facts{artifact: a}
 	results := map[resultKey][]*bep.TestResult{}
 	for i := range a.Stream.TestResults {
 		r := &a.Stream.TestResults[i]

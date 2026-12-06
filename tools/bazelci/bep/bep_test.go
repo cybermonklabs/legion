@@ -188,7 +188,8 @@ func TestResultIdentityKeepsConfigurationRunShardAndAttempt(t *testing.T) {
 	}
 }
 
-// The replay (tools/bazelci/cmd/bazel-replay) takes each test's time from these two fields.
+// The replay (tools/bazelci/cmd/bazel-replay) takes each test's time from its duration; the start
+// is kept beside it.
 func TestResultKeepsAttemptStartAndDuration(t *testing.T) {
 	t.Parallel()
 	s := readShape(t, "cold")

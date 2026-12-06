@@ -87,13 +87,17 @@ func editManifest(t *testing.T, dir string, edit func(*bep.Manifest)) {
 	}
 }
 
-func requireRefused(t *testing.T, dir, why string) {
+// requireRefused fails unless ReadArtifact refuses dir with an error that holds want, the check
+// the case is for.
+func requireRefused(t *testing.T, dir, why, want string) {
 	t.Helper()
 	a, err := bep.ReadArtifact(dir)
 	if err == nil {
 		t.Fatalf("an artifact with %s was accepted: %d results", why, len(a.Manifest.Results))
 	}
-	t.Logf("refused (%s): %v", why, err)
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("an artifact with %s was refused for another reason than %q: %v", why, want, err)
+	}
 }
 
 // reportsByName maps label and reference name to the report's copied bytes.
@@ -186,16 +190,17 @@ func TestArtifactRejectsInvocationMismatch(t *testing.T) {
 	rows := []struct {
 		name   string
 		break_ func(t *testing.T, dir string)
+		want   string
 	}{
 		{"the manifest's UUID", func(t *testing.T, dir string) {
 			editManifest(t, dir, func(m *bep.Manifest) { m.Origin.BazelUUID = "00000000-0000-0000-0000-000000000000" })
-		}},
+		}, "manifest.json's bazel_uuid 00000000-0000-0000-0000-000000000000 is not the invocation's"},
 		{"another invocation's compact log", func(t *testing.T, dir string) {
 			copyTree(t, filepath.Join(served, "execution-log.binpb.zst"), filepath.Join(dir, "execution-log.binpb.zst.new"))
 			if err := os.Rename(filepath.Join(dir, "execution-log.binpb.zst.new"), filepath.Join(dir, "execution-log.binpb.zst")); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, "they are two invocations"},
 		{"another invocation's build events", func(t *testing.T, dir string) {
 			data, err := os.ReadFile(filepath.Join(served, "bep.json"))
 			if err != nil {
@@ -204,12 +209,15 @@ func TestArtifactRejectsInvocationMismatch(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "bep.json"), data, 0o644); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, "they are two invocations"},
 		{"no compact log", func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "execution-log.binpb.zst")); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, "execution-log.binpb.zst: no such file or directory"},
+		{"a compact log cut short", func(t *testing.T, dir string) {
+			cutLog(t, filepath.Join(dir, "execution-log.binpb.zst"))
+		}, "the log is cut after"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -219,8 +227,21 @@ func TestArtifactRejectsInvocationMismatch(t *testing.T) {
 				t.Fatalf("the copy before the change is refused: %v", err)
 			}
 			row.break_(t, dir)
-			requireRefused(t, dir, row.name)
+			requireRefused(t, dir, row.name, row.want)
 		})
+	}
+}
+
+// cutLog cuts the compact log at path short, inside its zstd stream, as a runner that stopped
+// leaves it.
+func cutLog(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data[:len(data)/2], 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -229,28 +250,29 @@ func TestArtifactRejectsWrongReportAssociation(t *testing.T) {
 	rows := []struct {
 		name string
 		edit func(m *bep.Manifest)
+		want string
 	}{
 		{"a report moved to the other shard's result", func(m *bep.Manifest) {
 			moved := m.Results[0].Reports[0]
 			m.Results[0].Reports = m.Results[0].Reports[1:]
 			m.Results[1].Reports = append(m.Results[1].Reports, moved)
-		}},
+		}, "reports for its"},
 		{"the shards' test.log associations exchanged whole", func(m *bep.Manifest) {
 			m.Results[0].Reports[0], m.Results[1].Reports[0] = m.Results[1].Reports[0], m.Results[0].Reports[0]
-		}},
+		}, "and the event's reference 0 is"},
 		{"the two shards' test.log copies swapped", func(m *bep.Manifest) {
 			a, b := &m.Results[0].Reports[0], &m.Results[1].Reports[0]
 			a.Path, b.Path = b.Path, a.Path
 			a.Directory, b.Directory = b.Directory, a.Directory
 			a.SHA256, b.SHA256 = b.SHA256, a.SHA256
 			a.Bytes, b.Bytes = b.Bytes, a.Bytes
-		}},
-		{"a result moved to another event", func(m *bep.Manifest) { m.Results[0].Event, m.Results[1].Event = m.Results[1].Event, m.Results[0].Event }},
-		{"the other shard's identity", func(m *bep.Manifest) { m.Results[0].Result.Shard = m.Results[1].Result.Shard }},
-		{"another output ordinal", func(m *bep.Manifest) { m.Results[0].Reports[0].Output = 1 }},
-		{"a wrong digest", func(m *bep.Manifest) { m.Results[0].Reports[0].SHA256 = strings.Repeat("0", 64) }},
-		{"a path out of the artifact", func(m *bep.Manifest) { m.Results[0].Reports[0].Path = "../" + m.Results[0].Reports[0].Path }},
-		{"a dropped report", func(m *bep.Manifest) { m.Results[0].Reports = m.Results[0].Reports[1:] }},
+		}, "is no copy of"},
+		{"a result moved to another event", func(m *bep.Manifest) { m.Results[0].Event, m.Results[1].Event = m.Results[1].Event, m.Results[0].Event }, "names event"},
+		{"the other shard's identity", func(m *bep.Manifest) { m.Results[0].Result.Shard = m.Results[1].Result.Shard }, "and event"},
+		{"another output ordinal", func(m *bep.Manifest) { m.Results[0].Reports[0].Output = 1 }, "report 0 names reference 1"},
+		{"a wrong digest", func(m *bep.Manifest) { m.Results[0].Reports[0].SHA256 = strings.Repeat("0", 64) }, "as the report says"},
+		{"a path out of the artifact", func(m *bep.Manifest) { m.Results[0].Reports[0].Path = "../" + m.Results[0].Reports[0].Path }, "is not inside"},
+		{"a dropped report", func(m *bep.Manifest) { m.Results[0].Reports = m.Results[0].Reports[1:] }, "reports for its"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -264,7 +286,7 @@ func TestArtifactRejectsWrongReportAssociation(t *testing.T) {
 				t.Fatalf("the sharded artifact's results: %+v", a.Manifest.Results)
 			}
 			editManifest(t, dir, row.edit)
-			requireRefused(t, dir, row.name)
+			requireRefused(t, dir, row.name, row.want)
 		})
 	}
 }

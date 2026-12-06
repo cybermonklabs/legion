@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
 // The upload harness: the program, run as its command line runs it, against bucketfake (through
@@ -118,28 +119,12 @@ type githubFake struct {
 	requests  []string
 	downloads []string
 	nextID    int64
-
-	// The upload workflow's runs, for the sweep: each dispatch the sweep sent, how a dispatched
-	// upload ends (outcome: after how many reads of it, and with which conclusion; -1 polls for
-	// never), and how often each upload run was read.
-	uploads    []map[string]any
-	dispatches []string
-	outcome    func(run, attempt string) (polls int, conclusion string)
-	polls      map[int64]int
-	ending     map[int64]uploadEnd
-}
-
-// uploadEnd is how one dispatched upload run ends.
-type uploadEnd struct {
-	polls      int
-	conclusion string
 }
 
 func newGitHub(t *testing.T) *githubFake {
 	g := &githubFake{
 		t: t, runs: map[int64]map[string]any{}, attempts: map[string]map[string]any{},
 		artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{}, nextID: 9000,
-		polls: map[int64]int{}, ending: map[int64]uploadEnd{},
 	}
 	g.srv = httptest.NewServer(g)
 	t.Cleanup(g.srv.Close)
@@ -172,8 +157,8 @@ func (g *githubFake) addRun(spec runSpec) {
 		m["path"] = path
 		m["head_repository"] = head
 		m["run_attempt"] = float64(n)
-		m["run_started_at"] = stamp(a.start)
-		m["updated_at"] = stamp(a.end)
+		m["run_started_at"] = github.Stamp(a.start)
+		m["updated_at"] = github.Stamp(a.end)
 		m["status"] = "completed"
 		m["conclusion"] = a.conclusion
 		if spec.inProgress && n == len(spec.attempts) {
@@ -194,13 +179,9 @@ func (g *githubFake) addRun(spec runSpec) {
 
 // addArtifact adds an artifact of the run made at created, whose archive holds dir's files.
 func (g *githubFake) addArtifact(run int64, name string, created time.Time, dir string) {
-	g.t.Helper()
-	g.addArchive(run, name, created, zipDir(g.t, dir))
-}
-
-func (g *githubFake) addArchive(run int64, name string, created time.Time, archive []byte) {
 	t := g.t
 	t.Helper()
+	archive := zipDir(t, dir)
 	list := jsonFile(t, "github", "run-pull-request-artifacts.json")["artifacts"].([]any)
 	a := clone(t, list[0].(map[string]any))
 	g.mu.Lock()
@@ -210,9 +191,9 @@ func (g *githubFake) addArchive(run int64, name string, created time.Time, archi
 	a["id"] = float64(id)
 	a["name"] = name
 	a["size_in_bytes"] = float64(len(archive))
-	a["created_at"] = stamp(created)
-	a["updated_at"] = stamp(created)
-	a["expires_at"] = stamp(created.Add(30 * 24 * time.Hour))
+	a["created_at"] = github.Stamp(created)
+	a["updated_at"] = github.Stamp(created)
+	a["expires_at"] = github.Stamp(created.Add(30 * 24 * time.Hour))
 	a["url"] = fmt.Sprintf("https://api.github.com/repos/%s/actions/artifacts/%d", testRepo, id)
 	a["archive_download_url"] = a["url"].(string) + "/zip"
 	workflowRun := a["workflow_run"].(map[string]any)
@@ -275,14 +256,9 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/repos/"+testRepo+"/actions/workflows/cache-upload.yaml/dispatches":
-		g.serveDispatch(w, r)
-	case r.URL.Path == "/repos/"+testRepo+"/actions/workflows/cache-upload.yaml/runs":
-		g.serveUploadRuns(w, r)
 	case runPath.MatchString(r.URL.Path):
 		id, _ := strconv.ParseInt(runPath.FindStringSubmatch(r.URL.Path)[1], 10, 64)
 		if run, ok := g.runs[id]; ok {
-			g.advance(id, run)
 			answer(run)
 			return
 		}
@@ -388,8 +364,8 @@ type staged struct {
 	suffix         string
 }
 
-func (s staged) resultsName() string { return resultsPrefix + s.suffix }
-func (s staged) cacheName() string   { return cachePrefix + s.suffix }
+func (s staged) resultsName() string { return github.ResultsPrefix + s.suffix }
+func (s staged) cacheName() string   { return github.CachePrefix + s.suffix }
 
 // stage copies the fixture pair set/name (artifacts/executed, uploads/flip-pass, ...) for run and
 // attempt: its manifest's origin names that run and attempt, as the job of that attempt writes it,
@@ -526,8 +502,8 @@ func (h *harness) requireFailure(name string) bucketfake.Object {
 }
 
 // kinds answers the kind of each write of the bucket's write log, in order.
-func (h *harness) kinds() []string {
-	var kinds []string
+func (h *harness) kinds() []bucket.Kind {
+	var kinds []bucket.Kind
 	for _, w := range h.fake.Writes() {
 		kinds = append(kinds, w.Kind)
 	}

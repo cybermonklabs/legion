@@ -212,6 +212,25 @@ func TestMapRunsReadsTreesFromGit(t *testing.T) {
 	}
 }
 
+// A window that keeps no run (a dry run of a quiet window) still reads main's head at its start:
+// with no commit to look for, the clone is asked for none.
+func TestMapRunsWithNoRunReadsMain(t *testing.T) {
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", "a.txt")
+	git(t, work, "commit", "-q", "-m", "base")
+	base := git(t, work, "rev-parse", "HEAD")
+	bare := filepath.Join(t.TempDir(), "repo.git")
+	git(t, work, "clone", "-q", "--bare", work, bare)
+	m, err := mapRuns(t.Context(), gitRepo{dir: bare, stderr: &strings.Builder{}}, nil, time.Now())
+	if err != nil || m.Base != base || m.Unfetched != 0 {
+		t.Errorf("mapRuns of no run: base %s, %d unfetched, error %v; want main's head %s", m.Base, m.Unfetched, err, base)
+	}
+}
+
 func mapsEqual(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false

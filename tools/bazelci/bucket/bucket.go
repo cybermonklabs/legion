@@ -43,6 +43,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/gibtime"
 )
 
 // ErrNotExist is the answer for an object the bucket does not hold.
@@ -176,18 +178,12 @@ func (n Namespace) Marker(run int64, attempt int) string {
 	return fmt.Sprintf("%suploads/%d-%d", n, run, attempt)
 }
 
-// Rule is one of the bucket's lifecycle rules: delete each object under Prefix (within a
-// namespace) whose customTime is DaysSinceCustomTime days old. An object with no customTime
-// matches no rule.
-type Rule struct {
-	Prefix              string
-	DaysSinceCustomTime int
-}
-
 // Lifecycle is the bucket's rules, as theorem-labs/agent-infra's bootstrap program declares them
 // (dispatch://INFRA-7803 plan, "The bucket and its identities"): a blob outlives each entry that
-// names it by a day, and an index row outlives its entry by 15 days.
-var Lifecycle = []Rule{
+// names it by a day, and an index row outlives its entry by 15 days. A rule's prefix is matched
+// against the start of the whole object name, so these rules match the shared namespace's objects
+// and no object under scratch/.
+var Lifecycle = []gibtime.Rule{
 	{Prefix: "cas/", DaysSinceCustomTime: 31},
 	{Prefix: "ac/", DaysSinceCustomTime: 30},
 	{Prefix: "index/", DaysSinceCustomTime: 45},

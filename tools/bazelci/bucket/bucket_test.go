@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // testBucket is the stand-in's bucket name: no bucket of any deployment.
@@ -113,7 +114,7 @@ func TestLayoutMatchesBazelRemoteFixture(t *testing.T) {
 			}
 		}
 		for _, d := range named {
-			if d.Hash != bucket.EmptySHA256 && !cas[d.Hash] {
+			if d.Hash != execlog.EmptySHA256 && !cas[d.Hash] {
 				t.Errorf("entry %s names the blob %s, which bazel-remote did not write", name, d.Hash)
 			}
 		}

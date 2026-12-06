@@ -1,7 +1,5 @@
 package main
 
-import "github.com/sjawhar/legion/tools/bazelci/gibtime"
-
 // The cache's own cost (dispatch://INFRA-7803 spec R10): the bucket's storage, its operations and
 // the bytes the runners download from it, priced at Google Cloud Storage's list prices for a
 // single-region bucket of Standard storage in the bucket's region, us-west1, read on 2026-12-06
@@ -22,12 +20,6 @@ const (
 
 // The same page: "Generally, you are not charged for operations that return 307, 4xx, or 5xx
 // responses." So a lookup that misses (404) and a conditional create refused (412) cost nothing.
-
-// lifecycle is the bucket's rules (dispatch://INFRA-7803 plan, "The bucket and its identities"):
-// ac/ objects 30 days, cas/ objects 31 days and index/ objects 45 days after their customTime.
-// The replay's bucket starts empty and keeps each object it writes, so no rule deletes one inside
-// a 7-day window; the rules go to gibtime as the cost reading's do.
-var lifecycle = []gibtime.Rule{{Prefix: "ac/", DaysSinceCustomTime: 30}, {Prefix: "cas/", DaysSinceCustomTime: 31}, {Prefix: "index/", DaysSinceCustomTime: 45}}
 
 // actionResultBytes is the size of one ActionResult entry, ac/<D>: the median of the six entries
 // of the captured disk cache, tools/bazelci/testdata/bazel/cold/disk-cache/ac (304, 319, 328, 333,

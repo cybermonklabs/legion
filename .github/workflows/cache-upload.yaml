@@ -26,6 +26,10 @@ permissions: {}
 
 jobs:
   upload:
+    # A fork's run gets no write: the program skips it too, and this only spares the job's
+    # checkout and build. The event data decides nothing but the skip.
+    # why: .github/ci-notes/cache-upload.md#when-the-upload-runs-and-the-one-copy-it-runs
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-24.04
     # The program's own 15 minutes (--deadline), its build and the sign-in.
     timeout-minutes: 20
@@ -66,6 +70,8 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
           cache: false
 
       - name: Build bazel-cache from main's checkout

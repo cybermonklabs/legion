@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// rowSchema is the version of the index row's JSON this program writes and reads.
+// rowSchema is the version of the index row's JSON this program writes and decodeRow takes.
 const rowSchema = 1
 
 // Status is a test result's status in the cache's terms.

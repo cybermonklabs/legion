@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
 // Each run's tree and own change come from one blobless clone of the repository, with these
@@ -29,8 +31,9 @@ import (
 //     queue squashes), and git rev-list --parents of every pull-request head not on main,
 //     which gives each head's merge base with main without one git merge-base per run;
 //   - one git diff-tree --stdin, which reads every pair of trees the runs need: the window's
-//     base against each merge-group head and each main commit a pull-request run tested, each
-//     merge-group head against its base, and each pull-request head against its merge base.
+//     base against each main commit a run's tree starts from (a merge-group head's merge base
+//     with main, or main's head when a pull-request run started), each run's head against its
+//     merge base with main, and each merge-group head against its base.
 //
 // A pull-request run tests GitHub's merge of its head into main's head at its start
 // (actions/checkout's default ref for pull_request), so its tree is main's tree then with the
@@ -66,9 +69,9 @@ func (g gitRepo) run(ctx context.Context, stdin []byte, args ...string) ([]byte,
 // note prints a git command that reads the network, so the output says what it read.
 func (g gitRepo) note(args ...string) {
 	quoted := make([]string, 0, len(args)+2)
-	quoted = append(quoted, "git", "--git-dir="+shellQuote(g.dir))
+	quoted = append(quoted, "git", "--git-dir="+shell.Quote(g.dir))
 	for _, a := range args {
-		quoted = append(quoted, shellQuote(a))
+		quoted = append(quoted, shell.Quote(a))
 	}
 	fmt.Fprintln(g.stderr, strings.Join(quoted, " "))
 }
@@ -100,6 +103,9 @@ func openClone(ctx context.Context, dir, repo string, stderr io.Writer) (gitRepo
 
 // missing returns the commits of ids the clone lacks.
 func (g gitRepo) missing(ctx context.Context, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	var in bytes.Buffer
 	for _, id := range ids {
 		in.WriteString(id + "^{commit}\n")
@@ -441,7 +447,7 @@ func mapRuns(ctx context.Context, g gitRepo, runs []Run, since time.Time) (mappi
 			}
 		}
 	}
-	fmt.Fprintf(g.stderr, "git --git-dir=%s diff-tree --stdin -z -r --no-renames --raw --always <<< %d pairs of trees\n", shellQuote(g.dir), len(pairs))
+	fmt.Fprintf(g.stderr, "git --git-dir=%s diff-tree --stdin -z -r --no-renames --raw --always <<< %d pairs of trees\n", shell.Quote(g.dir), len(pairs))
 	diffs, err := g.diffs(ctx, pairs)
 	if err != nil {
 		return m, err

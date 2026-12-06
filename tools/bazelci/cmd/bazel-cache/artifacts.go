@@ -2,65 +2,33 @@ package main
 
 import (
 	"archive/zip"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// The two artifacts of one invocation (dispatch://INFRA-7803 plan, "The invocation artifact and
-// its reports"), paired by their complete name suffix <job>-<invocation>-<attempt>: the results
-// artifact (manifest.json, bep.json, the compact log and the reports) and the cache artifact
-// (invocation-id.txt and bazel-new/). bazel-input-fill-* is another family, which no pairing reads.
-const (
-	resultsPrefix = "bazel-results-"
-	cachePrefix   = "bazel-cache-"
-)
-
-// The upload's bounds on what a run's cache artifacts bring (GapAnalysis finding 9): a blob over
-// maxBlobBytes is refused, and so is every blob and pass of a run whose blobs pass maxRunBlobBytes.
+// The upload's bounds on what a run's cache artifacts bring (dispatch://INFRA-7803 plan, "The
+// upload job"): a blob over maxBlobBytes is refused, and so is every blob and pass of a run whose
+// blobs pass maxRunBlobBytes.
 const (
 	maxBlobBytes    = 2 << 30
 	maxRunBlobBytes = 20 << 30
 )
 
-// member is one artifact of an invocation family.
-type member struct {
-	apiArtifact
-	// suffix is the name after the family's prefix: <job>-<invocation>-<attempt>.
-	suffix  string
-	attempt int
-}
-
-// parseMember reads an artifact's name as a member of family (resultsPrefix or cachePrefix).
-func parseMember(a apiArtifact, family string) (member, bool) {
-	suffix, ok := strings.CutPrefix(a.Name, family)
-	if !ok {
-		return member{}, false
-	}
-	i := strings.LastIndexByte(suffix, '-')
-	if i <= 0 {
-		return member{}, false
-	}
-	attempt, err := strconv.Atoi(suffix[i+1:])
-	if err != nil || attempt < 1 || strconv.Itoa(attempt) != suffix[i+1:] {
-		return member{}, false
-	}
-	return member{apiArtifact: a, suffix: suffix, attempt: attempt}, true
-}
-
-// pair is one invocation's two artifacts of the selected attempt: its results, and its cache
-// payload where the attempt has one.
+// pair is one invocation's two artifacts of the selected attempt (github.ResultsPrefix and
+// github.CachePrefix): its results, and its cache payload where the attempt has one.
 type pair struct {
-	suffix  string
-	results member
-	cache   *member
+	results github.Member
+	cache   *github.Member
 }
 
 // selection is what an attempt's artifacts hold.
@@ -76,38 +44,38 @@ type selection struct {
 // selectAttempt pairs the members of attempt, whose run went from start to end. A member belongs
 // to the attempt only where its name says the attempt and GitHub made it within that window: one
 // that has either and not the other is refused, so a later attempt can supply neither member.
-func selectAttempt(artifacts []apiArtifact, run int64, attempt int, start, end time.Time) selection {
+func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, end time.Time) selection {
 	var sel selection
-	results := map[string]member{}
-	caches := map[string]member{}
+	results := map[string]github.Member{}
+	caches := map[string]github.Member{}
 	for _, a := range artifacts {
-		for _, family := range []string{resultsPrefix, cachePrefix} {
-			m, ok := parseMember(a, family)
+		for _, family := range []string{github.ResultsPrefix, github.CachePrefix} {
+			m, ok := github.ParseMember(a, family)
 			if !ok {
 				continue
 			}
 			sel.any = true
 			inWindow := !a.CreatedAt.Before(start) && !a.CreatedAt.After(end)
 			switch {
-			case m.attempt != attempt && !inWindow:
+			case m.Attempt != attempt && !inWindow:
 				continue
 			case a.WorkflowRun.ID != 0 && a.WorkflowRun.ID != run:
 				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) is listed for run %d and names run %d", a.Name, a.ID, run, a.WorkflowRun.ID))
-			case m.attempt != attempt:
-				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) is named for attempt %d, and GitHub made it at %s, during attempt %d (%s to %s): it is no member of either", a.Name, a.ID, m.attempt, stamp(a.CreatedAt), attempt, stamp(start), stamp(end)))
+			case m.Attempt != attempt:
+				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) is named for attempt %d, and GitHub made it at %s, during attempt %d (%s to %s): it is no member of either", a.Name, a.ID, m.Attempt, github.Stamp(a.CreatedAt), attempt, github.Stamp(start), github.Stamp(end)))
 			case !inWindow:
-				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) is named for attempt %d, and GitHub made it at %s, outside that attempt's run from %s to %s", a.Name, a.ID, attempt, stamp(a.CreatedAt), stamp(start), stamp(end)))
+				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) is named for attempt %d, and GitHub made it at %s, outside that attempt's run from %s to %s", a.Name, a.ID, attempt, github.Stamp(a.CreatedAt), github.Stamp(start), github.Stamp(end)))
 			case a.Expired:
 				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) has expired", a.Name, a.ID))
-			case family == resultsPrefix:
-				results[m.suffix] = m
+			case family == github.ResultsPrefix:
+				results[m.Suffix] = m
 			default:
-				caches[m.suffix] = m
+				caches[m.Suffix] = m
 			}
 		}
 	}
 	for suffix, m := range results {
-		p := pair{suffix: suffix, results: m}
+		p := pair{results: m}
 		if c, ok := caches[suffix]; ok {
 			p.cache = &c
 		}
@@ -115,15 +83,13 @@ func selectAttempt(artifacts []apiArtifact, run int64, attempt int, start, end t
 	}
 	for suffix, c := range caches {
 		if _, ok := results[suffix]; !ok {
-			sel.problems = append(sel.problems, fmt.Sprintf("the cache artifact %s (%d) has no results artifact %s%s: no entry of it is uploaded", c.Name, c.ID, resultsPrefix, suffix))
+			sel.problems = append(sel.problems, fmt.Sprintf("the cache artifact %s (%d) has no results artifact %s%s: no entry of it is uploaded", c.Name, c.ID, github.ResultsPrefix, suffix))
 		}
 	}
-	sort.Slice(sel.pairs, func(i, j int) bool { return sel.pairs[i].suffix < sel.pairs[j].suffix })
-	sort.Strings(sel.problems)
+	slices.SortFunc(sel.pairs, func(a, b pair) int { return cmp.Compare(a.results.Suffix, b.results.Suffix) })
+	slices.Sort(sel.problems)
 	return sel
 }
-
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 // extraction bounds what one archive may write.
 type extraction struct {

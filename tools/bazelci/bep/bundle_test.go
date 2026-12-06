@@ -327,6 +327,24 @@ func TestBundleFailsForAnUnavailableNamedReport(t *testing.T) {
 	})
 }
 
+// A compact log cut short, as a runner that stopped leaves it, is refused: the pair would miss each
+// spawn after the cut, and with it a failed test's record. Bundle writes no manifest.json.
+func TestBundleRefusesACutLog(t *testing.T) {
+	t.Parallel()
+	in := stage(t, "cold", nil)
+	cut := filepath.Join(t.TempDir(), "execution-log.binpb.zst")
+	copyTree(t, in.ExecLog, cut)
+	cutLog(t, cut)
+	in.ExecLog = cut
+	_, err := bep.Bundle(in)
+	if err == nil || !strings.Contains(err.Error(), "the log is cut after") {
+		t.Fatalf("Bundle: %v, want an error naming the cut", err)
+	}
+	if _, err := os.Stat(filepath.Join(in.Results, "manifest.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("manifest.json was written: %v", err)
+	}
+}
+
 func TestInlineAndURIReportsResolveToTheirOwnResult(t *testing.T) {
 	t.Parallel()
 	// Bazel's test reports carry URIs; a reference may also carry its contents inline (File.contents)
@@ -383,20 +401,19 @@ func TestInlineAndURIReportsResolveToTheirOwnResult(t *testing.T) {
 	if kinds[bep.FileContents] != 1 || kinds[bep.FileSymlink] != 1 || kinds[bep.FileURI] == 0 {
 		t.Errorf("report kinds %v, want one inline, one symlink and the URIs", kinds)
 	}
-	// The inline report moved to //:pass_test's result is refused.
+	// The inline report and the symlink report exchanged between their two results, each list
+	// keeping its length, is refused for the association itself.
 	editManifest(t, in.Results, func(m *bep.Manifest) {
+		var reports, pass *bep.ResultReports
 		for i := range m.Results {
-			if m.Results[i].Result.Label != "//:reports_test" {
-				continue
-			}
-			for j := range m.Results {
-				if m.Results[j].Result.Label == "//:pass_test" {
-					m.Results[j].Reports = append(m.Results[j].Reports, m.Results[i].Reports[1])
-					m.Results[i].Reports = append(m.Results[i].Reports[:1], m.Results[i].Reports[2:]...)
-					return
-				}
+			switch m.Results[i].Result.Label {
+			case "//:reports_test":
+				reports = &m.Results[i]
+			case "//:pass_test":
+				pass = &m.Results[i]
 			}
 		}
+		reports.Reports[1], pass.Reports[1] = pass.Reports[1], reports.Reports[1]
 	})
-	requireRefused(t, in.Results, "the inline report moved to another result")
+	requireRefused(t, in.Results, "the inline and the symlink report exchanged between their results", "and the event's reference 1 is")
 }

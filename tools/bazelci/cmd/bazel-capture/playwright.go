@@ -94,7 +94,6 @@ func requireRetriedPass(path string) error {
 				Tests []struct {
 					Status  string `json:"status"`
 					Results []struct {
-						Retry  int    `json:"retry"`
 						Status string `json:"status"`
 					} `json:"results"`
 				} `json:"tests"`

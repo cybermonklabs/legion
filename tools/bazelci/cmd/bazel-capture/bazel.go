@@ -1,12 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +16,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
 // The targets most shapes run: two tests of capture-ws that pass (one writes test.xml and an
@@ -46,9 +44,9 @@ func (o *options) bazelCommand(args ...string) command {
 }
 
 // bazelCommandIn is a bazel command of --bazel-version in the workspace dir with the startup
-// flags of the pod (docs/testing.md), in an environment of PATH, HOME, USER and TMPDIR alone (and
-// Go's own variables for go run), so the build events' --client_env holds no other variable of the
-// machine.
+// flags of the pod (tools/bazelci/testdata/README.md), in an environment of PATH, HOME, USER and
+// TMPDIR alone (and Go's own variables for go run), so the build events' --client_env holds no
+// other variable of the machine.
 func (o *options) bazelCommandIn(dir string, args ...string) command {
 	keep := []string{"PATH", "HOME", "USER", "TMPDIR"}
 	argv := []string{o.bazel}
@@ -168,7 +166,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, cacheFlags(diskCold, br.grpcURL), passTargets...), 0); err != nil {
 					return err
 				}
-				if err := requireResults(dir, func(t bepTestResult) error { return t.strategyIsNot("cache hit") }); err != nil {
+				if err := requireResults(dir, func(t bep.TestResult) error { return strategyIsNot(t, "cache hit") }); err != nil {
 					return err
 				}
 				if err := copyTree(diskCold, filepath.Join(dir, "disk-cache")); err != nil {
@@ -189,7 +187,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, cacheFlags(diskCold, br.grpcURL), passTargets...), 0); err != nil {
 					return err
 				}
-				return requireResults(dir, func(t bepTestResult) error { return t.strategyIs("disk cache hit", true) })
+				return requireResults(dir, func(t bep.TestResult) error { return strategyIs(t, "disk cache hit", true) })
 			})
 		},
 		func() error {
@@ -207,7 +205,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, cacheFlags(diskRemote, br.grpcURL), passTargets...), 0); err != nil {
 					return err
 				}
-				return requireResults(dir, func(t bepTestResult) error { return t.strategyIs("remote cache hit", true) })
+				return requireResults(dir, func(t bep.TestResult) error { return strategyIs(t, "remote cache hit", true) })
 			})
 		},
 		func() error {
@@ -247,7 +245,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, flags, passTargets...), 0); err != nil {
 					return err
 				}
-				return requireResults(dir, func(t bepTestResult) error { return t.strategyIsNot("cache hit") })
+				return requireResults(dir, func(t bep.TestResult) error { return strategyIsNot(t, "cache hit") })
 			})
 		},
 		func() error {
@@ -258,9 +256,9 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, cacheFlags(diskCold, br.grpcURL), passTargets...), 0); err != nil {
 					return err
 				}
-				return requireResults(dir, func(t bepTestResult) error {
-					if !t.Result.CachedLocally {
-						return fmt.Errorf("%s: cachedLocally is false", t.ID.TestResult.Label)
+				return requireResults(dir, func(t bep.TestResult) error {
+					if !t.CachedLocally {
+						return fmt.Errorf("%s: cachedLocally is false", t.ID.Label)
 					}
 					return nil
 				})
@@ -379,70 +377,23 @@ func (o *options) captureBucket(ctx context.Context, session *recorder, stderr i
 	return r.write(dir, "The objects bazel-remote --storage_mode=uncompressed PUT to its HTTP proxy backend for one build's results: objects/<name> holds each object's bytes, objects.json its name, length and SHA-256, requests.txt every request in order.")
 }
 
-// bepTestResult is the part of a TestResult event the capture checks.
-type bepTestResult struct {
-	ID struct {
-		TestResult *struct {
-			Label string `json:"label"`
-		} `json:"testResult"`
-	} `json:"id"`
-	Result struct {
-		Status        string `json:"status"`
-		CachedLocally bool   `json:"cachedLocally"`
-		ExecutionInfo struct {
-			Strategy       string `json:"strategy"`
-			CachedRemotely bool   `json:"cachedRemotely"`
-		} `json:"executionInfo"`
-		TestActionOutput []struct {
-			Name string `json:"name"`
-			URI  string `json:"uri"`
-		} `json:"testActionOutput"`
-	} `json:"testResult"`
-}
-
-func (t bepTestResult) strategyIs(strategy string, cachedRemotely bool) error {
-	info := t.Result.ExecutionInfo
+func strategyIs(t bep.TestResult, strategy string, cachedRemotely bool) error {
+	info := t.ExecutionInfo
 	if info.Strategy != strategy || info.CachedRemotely != cachedRemotely {
-		return fmt.Errorf("%s: strategy %q cachedRemotely %v, and the shape needs %q and %v", t.ID.TestResult.Label, info.Strategy, info.CachedRemotely, strategy, cachedRemotely)
+		return fmt.Errorf("%s: strategy %q cachedRemotely %v, and the shape needs %q and %v", t.ID.Label, info.Strategy, info.CachedRemotely, strategy, cachedRemotely)
 	}
 	return nil
 }
 
-func (t bepTestResult) strategyIsNot(part string) error {
-	if strings.Contains(t.Result.ExecutionInfo.Strategy, part) || t.Result.CachedLocally {
-		return fmt.Errorf("%s: strategy %q cachedLocally %v, and the shape needs an executed test", t.ID.TestResult.Label, t.Result.ExecutionInfo.Strategy, t.Result.CachedLocally)
+func strategyIsNot(t bep.TestResult, part string) error {
+	if strings.Contains(t.ExecutionInfo.Strategy, part) || t.CachedLocally {
+		return fmt.Errorf("%s: strategy %q cachedLocally %v, and the shape needs an executed test", t.ID.Label, t.ExecutionInfo.Strategy, t.CachedLocally)
 	}
 	return nil
 }
 
-// testResults reads the TestResult events of dir/bep.json.
-func testResults(dir string) ([]bepTestResult, error) {
-	f, err := os.Open(filepath.Join(dir, "bep.json"))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var results []bepTestResult
-	s := bufio.NewScanner(f)
-	s.Buffer(nil, 64<<20)
-	for s.Scan() {
-		var t bepTestResult
-		if err := json.Unmarshal(s.Bytes(), &t); err != nil {
-			return nil, err
-		}
-		if t.ID.TestResult != nil {
-			results = append(results, t)
-		}
-	}
-	return results, s.Err()
-}
-
-// requireResults fails unless dir/bep.json has a TestResult and each passes check.
-func requireResults(dir string, check func(bepTestResult) error) error {
-	results, err := testResults(dir)
-	if err != nil {
-		return err
-	}
+// checkResults fails unless results holds a TestResult and each passes check.
+func checkResults(results []bep.TestResult, check func(bep.TestResult) error) error {
 	if len(results) == 0 {
 		return errors.New("bep.json has no TestResult")
 	}
@@ -454,6 +405,15 @@ func requireResults(dir string, check func(bepTestResult) error) error {
 	return nil
 }
 
+// requireResults fails unless dir/bep.json has a TestResult and each passes check.
+func requireResults(dir string, check func(bep.TestResult) error) error {
+	s, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
+	if err != nil {
+		return err
+	}
+	return checkResults(s.TestResults, check)
+}
+
 // shardOrRun is a testlogs subdirectory of one shard or one run of a test.
 var shardOrRun = regexp.MustCompile(`^(shard|run)_[0-9]+_of_[0-9]+$`)
 
@@ -461,14 +421,14 @@ var shardOrRun = regexp.MustCompile(`^(shard|run)_[0-9]+_of_[0-9]+$`)
 // dir/testlogs/, at its path under Bazel's testlogs directory, symlinks kept as symlinks: the
 // directory of each file:// test.log, less a test_attempts, shard or run directory.
 func keepTestlogs(r *recorder, dir string) error {
-	results, err := testResults(dir)
+	s, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
 	if err != nil {
 		return err
 	}
 	kept := map[string]bool{}
-	for _, t := range results {
+	for _, t := range s.TestResults {
 		found := false
-		for _, o := range t.Result.TestActionOutput {
+		for _, o := range t.Outputs {
 			path, ok := strings.CutPrefix(o.URI, "file://")
 			if !ok || o.Name != "test.log" {
 				continue
@@ -494,7 +454,7 @@ func keepTestlogs(r *recorder, dir string) error {
 			break
 		}
 		if !found {
-			return fmt.Errorf("bep.json names no file:// test.log under a testlogs directory for %s", t.ID.TestResult.Label)
+			return fmt.Errorf("bep.json names no file:// test.log under a testlogs directory for %s", t.ID.Label)
 		}
 	}
 	return nil
@@ -507,13 +467,12 @@ func listTree(root, list string) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		data, err := os.ReadFile(path)
+		sum, n, err := bep.FileDigest(path)
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(root, path)
-		sum := sha256.Sum256(data)
-		fmt.Fprintf(&b, "%s %d %s\n", filepath.ToSlash(rel), len(data), hex.EncodeToString(sum[:]))
+		fmt.Fprintf(&b, "%s %d %s\n", filepath.ToSlash(rel), n, sum)
 		return nil
 	})
 	if err != nil {

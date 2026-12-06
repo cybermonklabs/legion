@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -21,13 +22,24 @@ func newBundle(stdout io.Writer) *cobra.Command {
 		n, _ := strconv.ParseInt(os.Getenv(name), 10, 64)
 		return n
 	}
-	var attempt int64
+	// The flags a bundle needs, in the order cobra names missing flags.
+	required := []string{"architecture", "bep", "cache", "command", "exec-log", "invocation", "job", "results"}
 	cmd := &cobra.Command{
 		Use:   "bundle",
 		Short: "Collect one invocation's build events, compact log, reports and disk cache into its results and cache artifact directories",
 		Args:  usageArgs(cobra.NoArgs),
-		RunE: func(*cobra.Command, []string) error {
-			in.Origin.Attempt = int(attempt)
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Checked here, not with MarkFlagRequired, whose refusal cobra returns past the flag
+			// error function, so it would exit 1 and not as a usage error.
+			var missing []string
+			for _, name := range required {
+				if !cmd.Flags().Changed(name) {
+					missing = append(missing, strconv.Quote(name))
+				}
+			}
+			if len(missing) > 0 {
+				return usageError{fmt.Errorf("required flag(s) %s not set", strings.Join(missing, ", "))}
+			}
 			m, err := bep.Bundle(in)
 			if err != nil {
 				return err
@@ -51,13 +63,10 @@ func newBundle(stdout io.Writer) *cobra.Command {
 	f.StringVar(&in.Origin.HeadSHA, "head-sha", os.Getenv("GITHUB_SHA"), "the commit the job tested")
 	f.StringVar(&in.Origin.Event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event")
 	f.Int64Var(&in.Origin.RunID, "run-id", envInt("GITHUB_RUN_ID"), "the run's id")
-	f.Int64Var(&attempt, "attempt", envInt("GITHUB_RUN_ATTEMPT"), "the run's attempt")
+	f.IntVar(&in.Origin.Attempt, "attempt", int(envInt("GITHUB_RUN_ATTEMPT")), "the run's attempt")
 	f.StringVar(&in.Origin.Job, "job", "", "the job token: the job and its matrix identity (shard-x64-0)")
 	f.StringVar(&in.Origin.Invocation, "invocation", "", "the invocation token: the configuration group and the command's ordinal (ci-0000)")
 	f.StringVar(&in.Origin.Architecture, "architecture", "", "the runner's architecture (x64, arm64)")
 	f.StringVar(&in.Origin.Command, "command", "", "the Bazel command (build, test, run)")
-	for _, required := range []string{"bep", "exec-log", "results", "cache", "job", "invocation", "architecture", "command"} {
-		_ = cmd.MarkFlagRequired(required)
-	}
 	return cmd
 }

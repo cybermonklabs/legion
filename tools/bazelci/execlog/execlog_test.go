@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The captured shapes, tools/bazelci/testdata/bazel/<shape>; README.md there has the commands.
-// A shape under bazel9 is a run of Bazel 9.3.3 (tools/bazelci/testdata/bazel-9.3.3/<shape>).
+// The captured shapes, tools/bazelci/testdata/bazel/<shape>; tools/bazelci/testdata/README.md
+// has the commands. A shape under bazel9 is a run of Bazel 9.3.3
+// (tools/bazelci/testdata/bazel-9.3.3/<shape>).
 func fixture(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape, "execution-log.binpb.zst")
 }
@@ -180,8 +181,8 @@ func TestReadEachFixture(t *testing.T) {
 			}
 			for label := range labels {
 				for _, s := range log.TestSpawns(label) {
-					if len(s.Inputs) == 0 || len(s.Args) == 0 {
-						t.Errorf("%s: a test spawn with %d args and %d inputs", label, len(s.Args), len(s.Inputs))
+					if len(log.Inputs(s)) == 0 || len(s.Args) == 0 {
+						t.Errorf("%s: a test spawn with %d args and %d inputs", label, len(s.Args), len(log.Inputs(s)))
 					}
 					got = append(got, testSpawn{
 						label: s.TargetLabel, exitCode: s.ExitCode, status: s.Status, cacheHit: s.CacheHit,
@@ -314,9 +315,9 @@ type expanded struct {
 	tool        bool
 }
 
-func inputsOf(s *execlog.Spawn) []expanded {
+func inputsOf(log *execlog.Log, s *execlog.Spawn) []expanded {
 	var out []expanded
-	for _, in := range s.Inputs {
+	for _, in := range log.Inputs(s) {
 		e := expanded{kind: in.Kind, path: in.Path, value: in.Target, tool: in.IsTool}
 		if in.Digest != nil {
 			e.value = in.Digest.Hash
@@ -426,7 +427,7 @@ func TestExpandNestedInputSets(t *testing.T) {
 		}
 		for i := range log.Spawns {
 			s := &log.Spawns[i]
-			if got, want := inputsOf(s), sortedExpanded(want[s.TargetLabel]); !slices.Equal(got, want) {
+			if got, want := inputsOf(log, s), sortedExpanded(want[s.TargetLabel]); !slices.Equal(got, want) {
 				t.Errorf("%s inputs:\n got %+v\nwant %+v", s.TargetLabel, got, want)
 			}
 		}
@@ -506,7 +507,7 @@ func TestExpandNestedInputSets(t *testing.T) {
 					tests++
 				}
 				var got []expanded
-				for _, e := range inputsOf(s) {
+				for _, e := range inputsOf(log, s) {
 					if e.kind == execlog.InputFile || e.kind == execlog.InputSymlink {
 						got = append(got, e)
 					}
@@ -605,10 +606,10 @@ func TestInputKeyGolden(t *testing.T) {
 			}
 		})
 	}
-	// The key of each test spawn of the real logs. The store child's import of this package must
-	// compute the same values from the same logs. A spawn's key is the same in each shape that runs
-	// it with the same inputs, served or not, with or without a cache; the two attempts of the
-	// flaky test have one key, and each shard its own.
+	// The key of each test spawn of the real logs, which every other reader of the input key must
+	// compute from the same logs (dispatch://INFRA-7799/spec, "The input key"). A spawn's key is
+	// the same in each shape that runs it with the same inputs, served or not, with or without a
+	// cache; the two attempts of the flaky test have one key, and each shard its own.
 	const (
 		pass    = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
 		reports = "5fafcbf5ab744863e60e6e0eb193f5d444aff5b1c4e37097ab5eed90a136d6ee"
@@ -723,7 +724,7 @@ func TestInputKeyShardsDiffer(t *testing.T) {
 	// Their arguments, platform and inputs are the same; their environments differ in the shard
 	// index, in each shard's own temporary directory, and in the paths of each shard's own testlogs
 	// directory.
-	a, b := spawns[0].KeyParts(), spawns[1].KeyParts()
+	a, b := log.KeyParts(spawns[0]), log.KeyParts(spawns[1])
 	if !slices.Equal(a.Args, b.Args) || !slices.Equal(a.Platform, b.Platform) || !slices.Equal(a.Inputs, b.Inputs) {
 		t.Errorf("the shards differ outside their environments")
 	}
@@ -756,13 +757,13 @@ func TestInputKeyMissingDigestIsTheEmptyFile(t *testing.T) {
 		t.Fatalf("%d test spawns of @@ext+//:ext_test, want 1", len(spawns))
 	}
 	spawn := spawns[0]
-	missing := slices.IndexFunc(spawn.Inputs, func(in execlog.Input) bool { return in.Kind == execlog.InputFile && in.Digest == nil })
-	if missing < 0 || !strings.HasSuffix(spawn.Inputs[missing].Path, "/_main/.runfile") {
-		t.Fatalf("the cold run's @@ext+//:ext_test spawn has no _main/.runfile input with no digest: %+v", spawn.Inputs)
+	inputs := log.Inputs(spawn)
+	missing := slices.IndexFunc(inputs, func(in execlog.Input) bool { return in.Kind == execlog.InputFile && in.Digest == nil })
+	if missing < 0 || !strings.HasSuffix(inputs[missing].Path, "/_main/.runfile") {
+		t.Fatalf("the cold run's @@ext+//:ext_test spawn has no _main/.runfile input with no digest: %+v", inputs)
 	}
 	withDigest := func(hash string) string {
-		p := spawn.KeyParts()
-		p.Inputs = slices.Clone(p.Inputs)
+		p := log.KeyParts(spawn)
 		p.Inputs[missing].Digest = &execlog.Digest{Hash: hash}
 		key, err := execlog.InputKey(p)
 		if err != nil {
@@ -803,7 +804,7 @@ func TestCutLogReadsWhatItHolds(t *testing.T) {
 		}
 		for i, s := range cut.Spawns {
 			c := &cold.Spawns[i]
-			if s.Entry != c.Entry || s.TargetLabel != c.TargetLabel || s.Mnemonic != c.Mnemonic || !slices.Equal(inputsOf(&cut.Spawns[i]), inputsOf(c)) {
+			if s.Entry != c.Entry || s.TargetLabel != c.TargetLabel || s.Mnemonic != c.Mnemonic || !slices.Equal(inputsOf(cut, &cut.Spawns[i]), inputsOf(cold, c)) {
 				t.Errorf("spawn %d is %s %s at entry %d, and the cold log's is %s %s at entry %d", i, s.Mnemonic, s.TargetLabel, s.Entry, c.Mnemonic, c.TargetLabel, c.Entry)
 			}
 			if s.Mnemonic != execlog.TestRunnerMnemonic || s.IsTestXMLGeneration() {
@@ -896,8 +897,8 @@ func TestOutputFilesCarryTheirDigests(t *testing.T) {
 }
 
 // variant reads //:inputs_test's test spawn from the variant's real run
-// (tools/bazelci/testdata/bazel/variants/<name>, `bazel-capture bazel`), with its key.
-func variant(t *testing.T, name string) (*execlog.Spawn, string) {
+// (tools/bazelci/testdata/bazel/variants/<name>, `bazel-capture bazel`), with its log and key.
+func variant(t *testing.T, name string) (*execlog.Log, *execlog.Spawn, string) {
 	t.Helper()
 	log := readFixture(t, "variants/"+name)
 	spawns := log.TestSpawns("//:inputs_test")
@@ -908,15 +909,15 @@ func variant(t *testing.T, name string) (*execlog.Spawn, string) {
 	if err != nil {
 		t.Fatalf("variant %s: %v", name, err)
 	}
-	return spawns[0], key
+	return log, spawns[0], key
 }
 
 func TestInputKeySameForCachedAndUncachedRun(t *testing.T) {
 	t.Parallel()
 	// One test, run cold, served by the disk cache after bazel clean, and in the daily audit mode.
-	_, cold := variant(t, "baseline")
-	cached, cachedKey := variant(t, "cached")
-	audit, auditKey := variant(t, "audit")
+	_, _, cold := variant(t, "baseline")
+	_, cached, cachedKey := variant(t, "cached")
+	_, audit, auditKey := variant(t, "audit")
 	if !cached.CacheHit || audit.CacheHit || audit.Digest != nil {
 		t.Errorf("the cached run's spawn has cache_hit %v; the audit run's has cache_hit %v and digest %v", cached.CacheHit, audit.CacheHit, audit.Digest)
 	}
@@ -937,8 +938,8 @@ func TestInputKeySameForCachedAndUncachedRun(t *testing.T) {
 
 func TestInputKeyChangesWithEachInput(t *testing.T) {
 	t.Parallel()
-	base, baseKey := variant(t, "baseline")
-	baseParts := base.KeyParts()
+	baseLog, base, baseKey := variant(t, "baseline")
+	baseParts := baseLog.KeyParts(base)
 	// Each row is one real run that changes one input of //:inputs_test from the baseline's
 	// (testdata/capture-ws/variant.bzl, inputs_test.sh, --test_env): section names the one part of
 	// the key that differs, and for an input, the kind and path suffix of a record that changed.
@@ -960,16 +961,16 @@ func TestInputKeyChangesWithEachInput(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s, key := variant(t, row.name)
+			log, s, key := variant(t, row.name)
 			if key == baseKey {
 				t.Fatalf("the key %s did not change", key)
 			}
-			parts := s.KeyParts()
+			parts := log.KeyParts(s)
 			differs := map[string]bool{
 				"args":     !slices.Equal(parts.Args, baseParts.Args),
 				"env":      !slices.Equal(parts.Env, baseParts.Env),
 				"platform": !slices.Equal(parts.Platform, baseParts.Platform),
-				"inputs":   !slices.Equal(inputsOf(s), inputsOf(base)),
+				"inputs":   !slices.Equal(inputsOf(log, s), inputsOf(baseLog, base)),
 			}
 			for section, d := range differs {
 				if d != (section == row.section) {
@@ -980,16 +981,48 @@ func TestInputKeyChangesWithEachInput(t *testing.T) {
 				return
 			}
 			old, changed := map[expanded]bool{}, []expanded{}
-			for _, e := range inputsOf(base) {
+			for _, e := range inputsOf(baseLog, base) {
 				old[e] = true
 			}
-			for _, e := range inputsOf(s) {
+			for _, e := range inputsOf(log, s) {
 				if !old[e] {
 					changed = append(changed, e)
 				}
 			}
 			if !slices.ContainsFunc(changed, func(e expanded) bool { return e.kind == row.kind && strings.HasSuffix(e.path, row.suffix) }) {
 				t.Errorf("no %s record at *%s changed; the new records are %+v", row.kind, row.suffix, changed)
+			}
+		})
+	}
+}
+
+// Read checks each reference an entry holds as it reads the entry, so a log whose input sets,
+// symlink entry sets or spawns name an entry it does not hold before them, or an entry of another
+// kind, is an error of Read, before any spawn's inputs are expanded.
+func TestReadRefusesADanglingReference(t *testing.T) {
+	t.Parallel()
+	invocation := pb{}.msg(2, pb{}.str(1, "SHA-256").str(2, "_main").str(4, "dangling"))
+	rows := []struct {
+		name    string
+		entries []pb
+		want    string
+	}{
+		{"an input set's input", []pb{invocation, inputSetEntry(2, []uint64{1}, nil), spawnEntry("//:t", 2, 0)}, "the input 1 it refers to is missing"},
+		{"an input set's transitive set", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(3, []uint64{1}, []uint64{2}), spawnEntry("//:t", 3, 0)}, "the input set 2 it refers to is missing"},
+		{"an input set no spawn names", []pb{invocation, inputSetEntry(2, []uint64{1}, nil)}, "the input 1 it refers to is missing"},
+		{"an input written after the set", []pb{invocation, inputSetEntry(2, []uint64{1}, nil), fileEntry(1, "a", hexOf("a")), spawnEntry("//:t", 2, 0)}, "the input 1 it refers to is missing"},
+		{"an input set taken as an input", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), inputSetEntry(3, []uint64{2}, nil), spawnEntry("//:t", 3, 0)}, "entry 2, which it refers to as an input, is a"},
+		{"a spawn's input set", []pb{invocation, fileEntry(1, "a", hexOf("a")), spawnEntry("//:t", 2, 0)}, "the input set 2 it refers to is missing"},
+		{"a spawn's tool set", []pb{invocation, fileEntry(1, "a", hexOf("a")), inputSetEntry(2, []uint64{1}, nil), spawnEntry("//:t", 2, 3)}, "the input set 3 it refers to is missing"},
+		{"a symlink entry set's target", []pb{invocation, pb{}.uint(1, 2).msg(9, pb{}.msg(1, pb{}.str(1, "link").uint(2, 1)))}, "the input 1 it refers to is missing"},
+		{"a symlink entry set's transitive set", []pb{invocation, pb{}.uint(1, 2).msg(9, pb{}.packed(2, 1))}, "the symlink entry set 1 it refers to is missing"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			log, err := execlog.Read(bytes.NewReader(encodeLog(t, row.entries...)))
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("Read: log %v, error %v; want an error naming %q", log != nil, err, row.want)
 			}
 		})
 	}

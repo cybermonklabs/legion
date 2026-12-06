@@ -18,6 +18,12 @@ Its checkout is main's head (the default ref of both events on main), sparse to 
 root's files, with no credential kept, and it builds `bazel-cache` from that checkout. No step
 checks out, builds or runs a file of the run it uploads, whose artifacts the program reads as data.
 
+A `workflow_run` of a fork's run skips the job, by the job's `if:` on the event's head repository:
+the program writes nothing for a fork's run anyway, and the skip spares each fork pull request's
+run a checkout, a Go download and a build. The event's data decides only that skip and grants
+nothing; a dispatched upload always runs, and the program still reads the run from GitHub's API and
+refuses a fork's.
+
 `run-name` names the run and the attempt, so the sweep finds an upload by its title. The
 concurrency group is that run and attempt, with no cancellation of a running upload, so two uploads
 of one attempt do not overlap. No ruleset requires the upload, so no merge waits on it.

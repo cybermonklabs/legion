@@ -14,15 +14,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
 )
 
 // Run is one recorded ci.yaml run: a pull-request run or a merge-group build.
 type Run struct {
-	ID         int64
-	Event      string
-	Attempt    int
-	HeadSHA    string
-	HeadBranch string
+	ID      int64
+	Event   string
+	Attempt int
+	HeadSHA string
 	// BaseSHA is the commit a merge-group build builds on, the last part of its head branch
 	// (gh-readonly-queue/<branch>/pr-<number>-<base>): main's head or the build ahead's head.
 	BaseSHA string
@@ -33,7 +34,8 @@ type Run struct {
 	Start, End time.Time
 	Status     string
 	Conclusion string
-	// Fork says the head is in another repository: the run reads the cache and writes nothing.
+	// Fork says the head is in another repository: the run has no remote cache, so it neither
+	// reads nor writes the cache.
 	Fork bool
 
 	// The rest comes from git (mapRuns), or from a test.
@@ -122,7 +124,7 @@ func ReadRunPages(r io.Reader) ([]Run, error) {
 }
 
 func (g githubRun) run() (Run, error) {
-	r := Run{ID: g.ID, Event: g.Event, Attempt: g.RunAttempt, HeadSHA: g.HeadSHA, HeadBranch: g.HeadBranch, Start: g.RunStartedAt, End: g.UpdatedAt, Status: g.Status}
+	r := Run{ID: g.ID, Event: g.Event, Attempt: g.RunAttempt, HeadSHA: g.HeadSHA, Start: g.RunStartedAt, End: g.UpdatedAt, Status: g.Status}
 	if r.Start.IsZero() {
 		r.Start = g.CreatedAt
 	}
@@ -191,7 +193,7 @@ const listLimit = 1000
 func gh(ctx context.Context, stderr io.Writer, args ...string) ([]byte, error) {
 	quoted := make([]string, len(args))
 	for i, a := range args {
-		quoted[i] = shellQuote(a)
+		quoted[i] = shell.Quote(a)
 	}
 	fmt.Fprintf(stderr, "gh %s\n", strings.Join(quoted, " "))
 	var out, errOut bytes.Buffer
@@ -289,13 +291,4 @@ func selectRuns(all []Run, since, until time.Time) (runs []Run, otherEvent, notC
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return runs, otherEvent, notCompleted, outside
-}
-
-func shellQuote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:,@+%", r))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

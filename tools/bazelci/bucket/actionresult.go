@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // The action-cache entry is the Remote Execution API's ActionResult, read and written with
@@ -15,15 +17,9 @@ import (
 // reader does not name is skipped: the upload writes an entry's bytes as the artifact holds them,
 // and only the fields below name a blob. A field it names with another wire type is an error.
 
-// EmptySHA256 is the SHA-256 of the empty blob, which the Remote Execution API takes to exist in
-// every CAS: an entry may name it, and no store need hold it.
-const EmptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
-// Digest is the Remote Execution API's Digest: the lower-case hex SHA-256 of a blob and its size.
-type Digest struct {
-	Hash      string
-	SizeBytes int64
-}
+// Digest is the Remote Execution API's Digest: the lower-case hex SHA-256 of a blob and its size,
+// the compact log's digest of a file.
+type Digest = execlog.Digest
 
 // OutputFile is an output file of an ActionResult: its path, relative to the action's working
 // directory, and the digest of its bytes.
@@ -155,7 +151,7 @@ func parseDigest(name string, b []byte) (Digest, error) {
 	if err != nil {
 		return Digest{}, err
 	}
-	if !isSHA256Hex(d.Hash) || d.SizeBytes < 0 {
+	if !execlog.IsSHA256Hex(d.Hash) || d.SizeBytes < 0 {
 		return Digest{}, fmt.Errorf("%s: %q/%d is no SHA-256 digest", name, d.Hash, d.SizeBytes)
 	}
 	return d, nil
@@ -301,16 +297,4 @@ func FailureEntry(exitCode int32) []byte {
 	}
 	b := protowire.AppendTag(nil, resultExitCode, protowire.VarintType)
 	return protowire.AppendVarint(b, uint64(int64(exitCode)))
-}
-
-func isSHA256Hex(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range []byte(s) {
-		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-			return false
-		}
-	}
-	return true
 }

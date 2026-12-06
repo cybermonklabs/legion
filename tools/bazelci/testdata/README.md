@@ -1,6 +1,6 @@
 # tools/bazelci/testdata
 
-The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket` and `tools/bazelci/cmd/bazel-cache`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), saved whole from `gh api`.
+The fixtures of `tools/bazelci/execlog`, `tools/bazelci/bep`, `tools/bazelci/bucket`, `tools/bazelci/cmd/bazel-cache` and `tools/bazelci/cmd/bazel-sweep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`, or, for GitHub's API (`github/`), saved whole from `gh api`.
 No fixture is written by hand.
 Each fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
 

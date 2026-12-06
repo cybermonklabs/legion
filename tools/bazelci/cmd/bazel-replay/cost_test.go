@@ -251,9 +251,6 @@ func TestReplayCacheCostPerMergedChange(t *testing.T) {
 				t.Errorf("%s per merged change, %s: %v, want %v", f.name, c.p, f.got, f.want)
 			}
 		}
-		if r := res.Path(c.p).Storage; r.Ranged != 0 {
-			t.Errorf("%s: %d objects counted as a range, want 0", c.p, r.Ranged)
-		}
 	}
 }
 
