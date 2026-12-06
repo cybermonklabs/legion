@@ -18,11 +18,12 @@ export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
   readonly canTimeRead: (queryHash: string) => boolean;
-  /** The query the open's result reads, whether or not it held data at the press, and that
-   *  read's route (`useInboxOpenRead`). */
+  /** The thread's own query the open's result reads (the ask, comment list, message list or
+   *  session messages), whether or not it held data at the press, and that read's route
+   *  (`useInboxOpenRead`). No other read the result waits on, such as a document read, is held. */
   read?: { readonly hash: string; readonly route: InboxPressRoute };
   /** The number of result hooks (`useInboxOpenResult`) that currently have the result's data.
-   *  At zero, the result still waits on its read for data. */
+   *  At zero, the result still waits on its thread's own read for data. */
   ready: number;
   /** The hash of the query whose read the open times: its first attempt, and each retry the
    *  page makes of it (`useInboxOpenRead`). */
@@ -111,10 +112,11 @@ export function useInboxOpenTiming(
       press,
       ready: 0,
     };
-    // While the open's result has no data, the read it waits on is out while that read's query
+    // While the open's result has no data, its thread's own read is out while that read's query
     // fetches: an attempt of it is out, or the page waits to ask again after a failed one, whether
     // the open times that read or found it out already. A fetch of that query once the result has
-    // its data is not that read.
+    // its data is not that read, and no other read the result waits on, such as a document read,
+    // is named.
     const readOut = () => {
       const { read } = timing;
       if (read === undefined || timing.ready > 0) return;
@@ -133,9 +135,9 @@ export function useInboxOpenTiming(
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);
 
-/** The open's hold on the read of `queryKey`, a read of `route`: the open's result waits on that
- *  read while it has no data, and `read` times its attempts for the open's press when the open
- *  makes it. */
+/** The open's hold on its thread's own read, of `queryKey` and `route`: the open's result waits on
+ *  that read while it has no data, and `read` times its attempts for the open's press when the
+ *  open makes it. It is the only read an open names at its bound; a document read is never one. */
 export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   const open = use(InboxOpenContext);
   const client = useQueryClient();
@@ -148,7 +150,8 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
     // can lack the thread's root, and the result then waits for the list's refetch. The open
     // waits on this read, timed or found already out, untimed: once the page gives it up, the
     // open ends (`useInboxOpenTiming`), and while the result has no data and the read is out at
-    // the open's bound, the open's over-bound mark names its route (`armInboxOpenBound`).
+    // the open's bound, the open's over-bound mark names its route (`armInboxOpenBound`). No
+    // other read the result waits on, such as a document read, is named there.
     if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
       return;
     }

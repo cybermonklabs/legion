@@ -285,7 +285,8 @@ export function validateRows(rows: readonly ReportRow[]): void {
         throw new TimingError(`${name}: invalid timing figures.`);
       // Sorted ascending with the runs over the bound on top, the run at index `i` is over the
       // bound exactly when `i >= count - overBound`. Only the upper middle run over the bound
-      // allows either median kind: its measured lower middle run can also reach the bound.
+      // allows either median kind: its measured lower middle run, or that run's mean with the
+      // bound, can also reach the bound.
       const over = (i: number) => i >= row.count - overBound;
       for (const [label, figure, kind] of [
         [

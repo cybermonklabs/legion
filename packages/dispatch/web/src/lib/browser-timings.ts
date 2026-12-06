@@ -384,10 +384,11 @@ function armBound(press: NamedPress, reached: () => void): () => void {
 
 /** Arms an Inbox open's bound where the open begins. At the bound, an open whose run has not
  *  ended (`marked`), that is still the current selection (`isCurrent`) and whose visit is shown
- *  sends its over-bound mark: with its answered read; or, while that read is out, its route and
- *  `request_pending`, whether an attempt of it timed for the open is out or the read it waits on
- *  is out otherwise (`readOut`): already out at its press, or waiting for the page's retry after
- *  a failed attempt; or no request field when it made no read. The cancel it returns ends the
+ *  sends its over-bound mark: with its answered read; or, while its thread's own read is out, that
+ *  read's route and `request_pending`, whether an attempt of it timed for the open is out or the
+ *  read is out otherwise (`readOut`): already out at its press, or waiting for the page's retry
+ *  after a failed attempt. It names no other read its result waits on, such as a document read,
+ *  and carries no request field when its own read is not out. The cancel it returns ends the
  *  bound once the open is no longer the selection. */
 export function armInboxOpenBound(
   press: NamedInboxPress,
@@ -1035,7 +1036,7 @@ function timeRequest(
   };
 }
 
-/** Times an attempt of the read an Inbox open waits on for `press`, its first or a retry of it
+/** Times an attempt of an Inbox open's thread's own read for `press`, its first or a retry of it
  *  (`useInboxOpenRead`), while the open's run is on and the press is recent. */
 export function timeInboxRead(
   route: InboxPressRoute,

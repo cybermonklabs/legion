@@ -165,8 +165,10 @@ export type TimingMarkContexts = Record<
 > & {
   // A measured open with no timed read of its own, or whose read's first attempt answered with no
   // timing ID, carries no request field. An open at the bound with no answered request of its own
-  // names the read it waits on, its own or one already out before its press, by route and
-  // `request_pending` while that read is still out, and carries no request field when none is out.
+  // names its thread's own read (the ask, comment list, message list or session messages), timed
+  // or already out before its press, by route and `request_pending` while that read is out. It
+  // names no other read its result waits on, such as a document read, and carries no request
+  // field when its own read is not out.
   [TIMING_MARK.inboxOpen]: NamedPressTiming<
     MeasuredRequest | NoPressRequest,
     OverBoundRequest | NoPressRequest
