@@ -566,12 +566,14 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; and the store's own arm over graph_tuples (migration
-// 20261125163554), which answers the links of the block_refs rows that name their node, a block's
-// link and an answered ask's shaped among them (keyedTupleArm). refs.Edges' in read reads each of
-// them by the node's block ids, and the fixture writes a link of each into each read node's
-// blocks. The arms case holds the view to this list, so an arm a later migration adds fails it
-// until it is listed here, read by block ids and written in the fixture.
+// reply to a message's block; the store's own arm over graph_tuples (migration
+// 20261206174111), which answers an answered ask's shaped while the ask's block_refs row carries
+// it; and the arm over the block_refs rows that name their block's node (migration
+// 20261206174111), which answers a document block's link while that row carries it, one row of
+// each link at the greatest stamp of its rows. refs.Edges' in read reads the last two through
+// keyedTupleArm, and each of the others by the node's block ids, and the fixture writes a link of
+// each into each read node's blocks. The arms case holds the view to this list, so an arm a later
+// migration adds fails it until it is listed here, read by block ids and written in the fixture.
 var edgesBlockArms = []edgesBlockArm{
 	{arm: graphViewArm{table: "refs"}, from: "FROM refs"},
 	{
@@ -584,19 +586,19 @@ var edgesBlockArms = []edgesBlockArm{
 			`CASE WHEN tuple.kind = 'in_document'::text THEN 'part_of'::text ELSE tuple.kind END AS kind, tuple.to_kind, tuple.to_id, ` +
 			`tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.kind AS stated, tuple.asserted, ` +
 			`CASE WHEN tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text THEN 'block'::text ` +
-			`WHEN tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text THEN 'block_ref'::text ` +
 			`WHEN tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'comment'::text ` +
 			`WHEN tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'ask'::text ` +
 			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text THEN 'ask_follower'::text ` +
 			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text THEN 'block_ref'::text ELSE NULL::text END AS projects ` +
-			`FROM graph_tuples tuple WHERE tuple.to_kind <> 'value'::text AND (tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text ` +
-			`OR tuple.from_kind = 'block'::text AND tuple.kind <> 'part_of'::text ` +
+			`FROM graph_tuples tuple WHERE tuple.to_kind <> 'value'::text ` +
+			`AND (tuple.kind = ANY (ARRAY['in_document'::text, 'anchored_to'::text, 'owned_by'::text, 'followed_by'::text, 'shaped'::text])) ` +
+			`AND (tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text ` +
 			`OR tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
 			`OR tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
 			`OR tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text OR tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text) ` +
 			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) edge ` +
 			`JOIN graph_nodes node ON node.kind = edge.from_kind AND node.id = edge.from_id ` +
-			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text ` +
+			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text ` +
 			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects ` +
 			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
 			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
@@ -629,6 +631,27 @@ var edgesBlockArms = []edgesBlockArm{
 	{
 		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL",
+	},
+	{
+		arm: graphViewArm{table: "block_refs", fromKind: "block"},
+		from: `FROM ( SELECT DISTINCT ON (projected.node_address, projected.kind, projected.to_kind, projected.to_id) projected.node_address, ` +
+			`projected.kind, projected.to_kind, projected.to_id, projected.source_seq FROM block_refs projected ` +
+			`WHERE projected.node_kind = 'block'::text AND projected.to_kind <> 'value'::text ` +
+			`AND (projected.kind <> ALL (ARRAY['part_of'::text, 'in_document'::text])) ` +
+			`ORDER BY projected.node_address, projected.kind, projected.to_kind, projected.to_id, projected.source_seq DESC NULLS LAST, ` +
+			`projected.artifact_id) link ` +
+			`LEFT JOIN LATERAL ( SELECT tuple.at, tuple.asserted FROM graph_tuples tuple WHERE link.kind <> 'delivered_to'::text ` +
+			`AND tuple.from_kind = 'block'::text AND tuple.from_id = link.node_address AND tuple.kind = link.kind ` +
+			`AND tuple.to_kind = link.to_kind AND tuple.to_id = link.to_id AND tuple.to_kind <> 'value'::text ` +
+			`AND tuple.kind <> 'delivered_to'::text ORDER BY tuple.seq DESC LIMIT 1) current_tuple ON true ` +
+			`LEFT JOIN LATERAL ( SELECT tuple.at, tuple.asserted FROM graph_tuples tuple WHERE link.kind = 'delivered_to'::text ` +
+			`AND tuple.from_kind = 'block'::text AND tuple.from_id = link.node_address AND tuple.kind = 'delivered_to'::text ` +
+			`AND tuple.to_kind = link.to_kind AND tuple.to_id = link.to_id ORDER BY tuple.seq DESC LIMIT 1) delivered_tuple ON true ` +
+			`WHERE COALESCE(current_tuple.asserted, delivered_tuple.asserted) ` +
+			`AND (EXISTS ( SELECT 1 FROM graph_nodes node WHERE node.kind = 'block'::text AND node.id = link.node_address ` +
+			`AND node.state <> 'gone'::text OFFSET 0)) ` +
+			`AND (link.kind = 'mentions'::text OR ( SELECT block_ref_listed(block_pointer_targets(link.node_address, link.kind), link.to_id) ` +
+			`AS block_ref_listed OFFSET 0))`,
 	},
 }
 

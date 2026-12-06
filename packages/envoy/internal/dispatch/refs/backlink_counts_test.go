@@ -22,12 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// backlinkFixture is one graph that fills every arm of graph_edges: each of the view's 27 arms
+// backlinkFixture is one graph that fills every arm of graph_edges: each of the view's 29 arms
 // emits at least one edge over it, and every node kind nodeRegistry resolves has a node with an
 // inbound edge. Every item kind holds a block that is no longer current, carrying a link of its
 // own and pointed at by a mention, an ask's part and a message's block by a reply as well, so
 // each place the view filters a removed block out is a place a count that kept it answers high.
-// The store's own arm holds a block's link stated twice, a link stated and then retracted, and a
+// The store's arms hold a block's link stated twice, a link stated and then retracted, and a
 // block's membership of its document, which is the store's alone, stated twice, so a count that
 // read every tuple rather than each relation's newest answers high there too. The three tests
 // below read it, so a count, its plan and the view's own shape are all held to the same rows.
@@ -863,6 +863,10 @@ var graphViewArms = []graphViewArm{
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
+	// A document block's links, answered from each block_refs row that names its block's node
+	// (migration 20261206174111): every select item of it but from_kind is a column, so it is a
+	// mention arm to this test, and the count reads those links through blockTupleArm.
+	{table: "block_refs", fromKind: "block"},
 }
 
 // The view cannot gain an arm the count does not know. graph_edges' own text is parsed back into
