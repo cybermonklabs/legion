@@ -2083,7 +2083,9 @@ export class DispatchApiClient {
   }
 
   /** Everyone who worked the issue, running or not: people, and agent sessions merged with the
-   *  listener's Legion agent registry - `legion_registry: "unavailable"` when it did not answer. */
+   *  sessions that hold or held a role of the issue, as the issue's role holders record it. The
+   *  server asks no listener, so `legion_registry` is `"ok"`; a server of an earlier release
+   *  answers `"unavailable"` when its listener did not answer. */
   getIssueCollaborators(key: string) {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
