@@ -7819,11 +7819,11 @@ Each item below names a path with its method and identity, then its purpose.
 
   A comment's body as the dashboard's editor reads and saves it, a singleton under the comment.
   The rules of each method are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v2` serves.
-  `GET` answers `{id, body, indexed, blocks}`, `blocks` each block's `{id, from, to, text}`, `from` and `to` UTF-16 code units into `body`, all read in one statement, under the comment's revision as a strong `ETag` (`"7"`).
-  It answers only what that revision decides, with no embedding state, graph node, reference or changed time (`GET /api/v2/comments/{id}?include=blocks` answers those), so it is its own validator: an `If-None-Match` naming the tag is answered `304`, and an edit or a delete, each of which moves the revision, moves the tag.
-  `PUT` takes `{body, blocks, actor}`, `blocks` and `actor` optional, and requires that `ETag` in `If-Match`: the edit compares it with the comment's revision once it holds the comment's owner lock, so of two saves made at one revision only the first is written.
+  `GET` answers `{id, body, indexed, blocks}`, `blocks` each block's `{id, from, to, text}`, `from` and `to` UTF-16 code units into `body`, all read in one statement, under a strong `ETag` of that whole answer, `"<revision>-<digest>"`: the comment's revision it was read at, then the hex SHA-256 of the id, the body, `indexed` and each block's id, `from` and `to`.
+  It answers no embedding state, graph node, reference or changed time (`GET /api/v2/comments/{id}?include=blocks` answers those), so it is its own validator: an `If-None-Match` naming the tag is answered `304`, and an edit, a delete, or an index of the comment's blocks that changes `indexed` or the blocks moves the tag, though such an index can keep the revision (`rebuild-refs` owes every comment its block index, and the index that settles it gives the blocks back).
+  `PUT` takes `{body, blocks, actor}`, `blocks` and `actor` optional, and requires that `ETag` in `If-Match`: once the edit holds the comment's owner lock it reads the body as `GET` would answer it then and compares that answer's `ETag`, so of two saves made at one `ETag` only the first is written, and a save over a read made before an index of the comment's blocks is refused.
   An `If-Match` naming no `ETag` of the body the comment holds now, a weak tag among them, is `409 PRECONDITION_FAILED` and writes nothing; no `If-Match`, or `*`, is `400 PRECONDITION_REQUIRED`.
-  The carried `blocks` take the revision `If-Match` names as their base revision, as `PATCH /api/v1/comments/{id}` takes `base_revision`.
+  The carried `blocks` take the revision of the `ETag` `If-Match` names as their base revision, as `PATCH /api/v1/comments/{id}` takes `base_revision`.
   Otherwise a `PUT` is the edit `PATCH /api/v2/comments/{id}` makes, with its author, deleted-comment and closed-issue rules and its margin projection, and it answers what `GET` answers once the edit is written, under the new `ETag`;
   a body equal to the stored one, with no `blocks` or with the comment's current ones, answers it as it stands and writes nothing.
   The guard is a route of its own, never a member of the `PATCH` routes, which keep their answer (Two builds at once, "Request bodies"), and a process of an older build answers both methods `404 NO_ROUTE`.
@@ -9319,7 +9319,7 @@ Each item below names a status and code, then its meaning.
 
 - `409 PRECONDITION_FAILED`
 
-  A `PUT /api/v2/comments/{id}/body` whose `If-Match` names no `ETag` of the body the comment holds now: another save changed the comment after its editor read it.
+  A `PUT /api/v2/comments/{id}/body` whose `If-Match` names no `ETag` of the body the comment holds now: another save changed the comment, or an index of its blocks changed its block ids, after its editor read it.
   The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests

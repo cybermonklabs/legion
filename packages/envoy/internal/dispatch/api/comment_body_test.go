@@ -25,10 +25,12 @@ import (
 )
 
 // commentBodyAnswer is a 200 of GET or PUT /api/v2/comments/{id}/body, its ETag and the revision
-// that tag names. It holds the answer to what the revision alone decides: the members id, body,
-// indexed and blocks and no other, each block's id, from, to and text and no other - no
-// embedding, graph node, ref or changed time - and each block's text the body's from to to, in
-// UTF-16 code units; and the ETag to a strong tag of a revision.
+// that tag names. It holds the answer to what the comment's body and its block index decide: the
+// members id, body, indexed and blocks and no other, each block's id, from, to and text and no
+// other - no embedding, graph node, ref or changed time - and each block's text the body's from
+// to to, in UTF-16 code units; and the ETag to the answer's own strong tag,
+// "<revision>-<digest>", the revision it was read at and the SHA-256 of what it answers
+// (commentBodyV2.etag), so the tag covers every member the answer holds.
 func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -54,9 +56,11 @@ func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRec
 		}
 	}
 	etag := response.Header().Get("ETag")
-	revision, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(etag, `"`), `"`))
-	if err != nil || revision < 0 || etag != commentBodyETag(revision) {
-		t.Fatalf("%s: ETag %q, want a revision as a strong tag, \"<revision>\"", step, etag)
+	digits, _, cut := strings.Cut(strings.TrimPrefix(etag, `"`), "-")
+	revision, err := strconv.Atoi(digits)
+	answer.revision = revision
+	if !cut || err != nil || revision < 0 || etag != answer.etag() {
+		t.Fatalf("%s: ETag %q, want the answer's own strong tag, \"<revision>-<digest>\": %s", step, etag, answer.etag())
 	}
 	return answer, etag, revision
 }
@@ -150,8 +154,9 @@ func commentBodyState(t *testing.T, handler http.Handler, database *store.Store,
 // A save at the ETag its editor read is written, and the ids the editor carried stand where it
 // sent them: a reworded block moved to the end keeps its id, where ids that followed the text
 // would mint a new one for it, so a link to that block reads the block's new words. The read
-// answers the body, its blocks at their offsets and the revision as a strong ETag; the save answers
-// the body it wrote under the next revision's, as the read after it does.
+// answers the body and its blocks at their offsets under a strong ETag of that answer at the
+// comment's revision; the save answers the body it wrote under the ETag of the next revision's
+// answer, as the read after it does.
 func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -159,9 +164,9 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	const first = "Alpha.\n\nBeta.\n\nGamma."
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": first}, "alice")
 
-	read, etag := commentBodyRead(t, handler, comment.ID)
-	if read.ID != comment.ID || read.Body != first || etag != `"1"` || !read.Indexed || len(read.Blocks) != 3 {
-		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q under \"1\" with its three blocks",
+	read, etag, revision := commentBodyAnswer(t, "the read", commentBodyGet(t, handler, comment.ID, "", false))
+	if read.ID != comment.ID || read.Body != first || revision != 1 || !read.Indexed || len(read.Blocks) != 3 {
+		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q at revision 1 with its three blocks",
 			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
 	if beta := read.Blocks[1]; beta != (commentBodyBlockV2{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
@@ -180,9 +185,9 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	response := putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
 		"body": saved, "blocks": carriedBlocks("b1", 0, "b3", 8, "b2", 16),
 	})
-	written, writtenETag, _ := commentBodyAnswer(t, "PUT at "+etag, response)
-	if written.ID != comment.ID || written.Body != saved || writtenETag != `"2"` {
-		t.Fatalf("the save answers comment %s's body %q under ETag %s, want comment %s's %q under \"2\"", written.ID, written.Body, writtenETag, comment.ID, saved)
+	written, writtenETag, writtenRevision := commentBodyAnswer(t, "PUT at "+etag, response)
+	if written.ID != comment.ID || written.Body != saved || writtenRevision != 2 {
+		t.Fatalf("the save answers comment %s's body %q under ETag %s, want comment %s's %q at revision 2", written.ID, written.Body, writtenETag, comment.ID, saved)
 	}
 	requireCommentBlocks(t, database, comment.ID, "the save at "+etag, "b1@1 b3@1 b2@2", 2)
 	requireCommentBlockText(t, database, comment.ID, "b2", 2, new("Beta, said otherwise."))
@@ -205,11 +210,11 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	}
 }
 
-// The body's read is its own validator, under the revision as its strong tag, one for every
-// content coding: two reads at one revision send the same bytes under the same tag, plain and
-// under gzip, and a read whose If-None-Match names the tag, strong or weak (RFC 9110 13.1.2), is
-// answered 304 with no body under that tag. Once a save moves the revision, a read naming the old
-// tag is answered 200 with the new body under the new one.
+// The body's read is its own validator, under a strong tag of its answer, one for every content
+// coding: two reads of one answer send the same bytes under the same tag, plain and under gzip,
+// and a read whose If-None-Match names the tag, strong or weak (RFC 9110 13.1.2), is answered 304
+// with no body under that tag. Once a save changes the body, a read naming the old tag is
+// answered 200 with the new body under the new one.
 func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -293,6 +298,108 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
+// indexOwedComment indexes comment id, owed its block index (oweCommentIndex), as the block-index
+// reconciliation indexes each item it finds owed (refs.IndexOwedItemBlocks).
+func indexOwedComment(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
+		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, testOrigins); err != nil || !indexed {
+		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
+	}
+}
+
+// The body's ETag covers its block index, which moves while the revision stands. rebuild-refs
+// marks a comment owed its block index without moving its revision (refs.RebuildAll), and while
+// the comment is owed the read answers indexed false with no blocks; the reconciliation's index of
+// the body, which has not changed, keeps the revision and gives the blocks back
+// (refs.IndexOwedItemBlocks). So the owed read and the indexed read of one body at one revision
+// answer two tags. While the comment is owed, a read naming the owed tag is answered 304; once the
+// index runs, it is answered 200 with the blocks under the indexed read's tag, never 304, which
+// would leave the editor with no block ids to carry.
+func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A body indexed again", "before")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
+	const blocks = "b1:0-6:Alpha. | b2:8-13:Beta."
+
+	indexed, indexedETag, revision := commentBodyAnswer(t, "the read while indexed", commentBodyGet(t, handler, comment.ID, "", false))
+	if !indexed.Indexed || describeBodyBlocks(indexed.Blocks) != blocks {
+		t.Fatalf("the read while indexed answers indexed %v, blocks %s; want indexed, %s", indexed.Indexed, describeBodyBlocks(indexed.Blocks), blocks)
+	}
+
+	oweCommentIndex(t, database, comment.ID)
+	owed, owedETag, owedRevision := commentBodyAnswer(t, "the read while owed", commentBodyGet(t, handler, comment.ID, "", false))
+	if owed.Body != indexed.Body || owedRevision != revision || owed.Indexed || len(owed.Blocks) != 0 {
+		t.Fatalf("the read while owed answers %q at revision %d, indexed %v, blocks %s; want %q at revision %d, not indexed, with no blocks",
+			owed.Body, owedRevision, owed.Indexed, describeBodyBlocks(owed.Blocks), indexed.Body, revision)
+	}
+	if owedETag == indexedETag {
+		t.Fatalf("the read while owed answers ETag %s, the indexed read's, though it holds no block ids", owedETag)
+	}
+	// The control: while the comment is owed, the owed tag is the one the read gives, so the 200
+	// below is the index's doing and not a tag that never matched.
+	if response := commentBodyGet(t, handler, comment.ID, owedETag, false); response.Code != http.StatusNotModified {
+		t.Fatalf("the read naming %s while the comment is owed: status=%d body=%s, want 304", owedETag, response.Code, response.Body.String())
+	}
+
+	indexOwedComment(t, database, comment.ID)
+	requireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", revision)
+	response := commentBodyGet(t, handler, comment.ID, owedETag, false)
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read naming %s, the owed read's ETag, after the index: status=%d, want 200 with the blocks, never 304 over the owed answer",
+			owedETag, response.Code)
+	}
+	again, againETag, againRevision := commentBodyAnswer(t, "the read naming the owed read's ETag after the index", response)
+	if againRevision != revision || !again.Indexed || describeBodyBlocks(again.Blocks) != blocks {
+		t.Fatalf("after the index the read answers revision %d, indexed %v, blocks %s; want revision %d, indexed, %s",
+			againRevision, again.Indexed, describeBodyBlocks(again.Blocks), revision, blocks)
+	}
+	if againETag != indexedETag {
+		t.Fatalf("after the index the read answers ETag %s, want %s, the tag of the same answer before the comment was owed", againETag, indexedETag)
+	}
+}
+
+// An editor that opened a comment while it was owed its block index read no block ids, under that
+// answer's ETag. The reconciliation then indexes the body, which has not changed, so the revision
+// stands and the blocks come back (refs.IndexOwedItemBlocks). The editor's save at the ETag it
+// read carries no ids, and its blocks would take ids by their text, so a link to a block it
+// reworded could move: it is refused 409 PRECONDITION_FAILED, naming the ETag the body holds now,
+// and writes nothing - the body, edited_at, blocks and revision, the history and the issue's log
+// stand as the index left them.
+func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A body saved over a read made while owed", "before")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
+	oweCommentIndex(t, database, comment.ID)
+	owed, owedETag, _ := commentBodyAnswer(t, "the editor's read while owed", commentBodyGet(t, handler, comment.ID, "", false))
+	if owed.Indexed || len(owed.Blocks) != 0 {
+		t.Fatalf("the read while owed answers indexed %v, blocks %s; want not indexed, with no blocks", owed.Indexed, describeBodyBlocks(owed.Blocks))
+	}
+
+	indexOwedComment(t, database, comment.ID)
+	requireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", 1)
+	before := commentBodyState(t, handler, database, issue.Key, comment.ID)
+	_, current := commentBodyRead(t, handler, comment.ID)
+	if current == owedETag {
+		t.Fatalf("the index left the body at ETag %s, the one read while owed, want it moved", current)
+	}
+
+	const step = "PUT at the ETag read while owed"
+	text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{owedETag},
+		map[string]any{"body": "Alpha.\n\nBeta, reworded."}), apicode.PreconditionFailed)
+	if !strings.Contains(text, current) {
+		t.Fatalf("%s: the refusal says %q, want it to name %s, the ETag the body holds", step, text, current)
+	}
+	if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
+		t.Fatalf("%s left the comment at\n\t%s\nwant it as the index left it:\n\t%s", step, after, before)
+	}
+	if _, etag := commentBodyRead(t, handler, comment.ID); etag != current {
+		t.Fatalf("after the refused save the read answers ETag %s, want %s", etag, current)
+	}
+}
+
 // A save that names no ETag to hold it to - no If-Match, an empty one, or *, which any body
 // matches - is refused 400 PRECONDITION_REQUIRED and writes nothing, so no client of this route
 // writes over a body it did not read.
@@ -321,8 +428,8 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 
 // Two saves made at one ETag - two tabs of the author saving at once - are not both written. The
 // test holds the comment's owner lock until both saves wait on it, so whichever takes it first,
-// neither has read the comment's revision since the other's write. The save reads the revision
-// after it takes that lock, so the one that takes it second reads the revision the first one
+// neither has read the comment's body since the other's write. The save reads the body and its
+// ETag after it takes that lock, so the one that takes it second reads the body the first one
 // wrote and is refused 409 PRECONDITION_FAILED, and the comment reads the first one's body, with
 // one replaced body in its history and one comment.edited.
 func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
@@ -403,7 +510,8 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 // Read on two snapshots, the answer paired the body from before the save with the revision the
 // save wrote, and a save at that revision was taken over the saved body its editor never read.
 // Read on one, the answer is the comment as a read before the save answers it, and the editor's
-// save at the revision it gives is refused 409 PRECONDITION_FAILED, the saved body standing.
+// save at the ETag GET /api/v2/comments/{id}/body answered for that comment is refused 409
+// PRECONDITION_FAILED, the saved body standing.
 func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -450,7 +558,9 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 			const saved = "The saved words."
 			comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words.\n\nThe second words."}, "alice")
 			path := row.target(comment.ID)
-			before, read := row.describe(t, "the read before the save", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+			before, _ := row.describe(t, "the read before the save", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+			// The ETag of the comment as that read found it, which an editor that read it holds.
+			_, held := commentBodyRead(t, handler, comment.ID)
 
 			ctx := context.Background()
 			save, err := database.Pool.Begin(ctx)
@@ -502,11 +612,11 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 			}
 
 			_, current := commentBodyRead(t, handler, comment.ID)
-			if current == commentBodyETag(read) {
+			if current == held {
 				t.Fatalf("the save left the comment at ETag %s, the one read before it, want it moved", current)
 			}
-			step := fmt.Sprintf("the editor's save at revision %d, the one the read answered", racedRevision)
-			text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{commentBodyETag(racedRevision)},
+			step := fmt.Sprintf("the editor's save at ETag %s, the body's at revision %d, the one the read answered", held, racedRevision)
+			text := requireBodyRefusal(t, step, putCommentBody(t, handler, comment.ID, []string{held},
 				map[string]any{"body": "This tab's words."}), apicode.PreconditionFailed)
 			if !strings.Contains(text, current) {
 				t.Fatalf("%s: the refusal says %q, want it to name %s", step, text, current)

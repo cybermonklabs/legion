@@ -269,9 +269,11 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 // match is the ETags a PUT of the body names in If-Match, and nil for both PATCH routes, which
 // write over whatever the comment holds and read base_revision only as the revision their carried
 // blocks were read at. With match the edit is held to it under the owner lock
-// (commentBodyPrecondition), its carried blocks take the revision it names as their base, a body
-// that changes nothing answers it and writes nothing (commentBodyUnchanged), and it answers the
-// body it wrote under its new ETag, read in its own transaction once its writes have run.
+// (commentBodyPrecondition), which reads the body as GET /api/v2/comments/{id}/body answers it and
+// compares its ETag; its carried blocks take the revision of that read, the one the matching ETag
+// names, as their base, a body that changes nothing answers that read and writes nothing
+// (commentBodyUnchanged), and it answers the body it wrote under its new ETag, read in its own
+// transaction once its writes have run.
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
@@ -306,18 +308,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	if match != nil {
-		revision, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
+		present, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		input.BaseRevision = &revision
-		present, unchanged, err := commentBodyUnchanged(r.Context(), tx, actor, comment, input)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if unchanged {
+		input.BaseRevision = &present.revision
+		if commentBodyUnchanged(actor, comment, input, present) {
 			writeCommentBody(w, present)
 			return
 		}

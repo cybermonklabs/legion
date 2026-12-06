@@ -8,12 +8,15 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
 		Description: "Replace a comment's body, its author alone (403 NOT_AUTHOR), over the body its editor read: " +
-			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. The edit compares it with the comment's " +
-			"revision once it holds the comment's owner lock, so of two saves made at one revision only the first is " +
-			"written: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 " +
+			"If-Match names the ETag GET /api/v2/comments/{id}/body answered. Once the edit holds the comment's owner " +
+			"lock it reads the body as that GET would answer it then and compares that answer's ETag, which covers the " +
+			"block ids and their index as well as the body, so of two saves made at one ETag only the first is " +
+			"written, and a save over a read made before an index of the comment's blocks is refused though the body " +
+			"stands: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 " +
 			"PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no " +
 			"If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id " +
-			"and where its span starts in body, in UTF-16 code units, in body order, at the revision If-Match names, " +
+			"and where its span starts in body, in UTF-16 code units, in body order, at the revision of the ETag " +
+			"If-Match names, " +
 			"so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A " +
 			"session names itself in actor where its credential proves none; a person's own credential - a browser " +
 			"cookie, or a personal token holding the person scope - is that person and names nothing. The body it " +

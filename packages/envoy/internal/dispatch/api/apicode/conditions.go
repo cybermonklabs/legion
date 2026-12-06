@@ -326,7 +326,7 @@ var (
 	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
 	MarkStateMoved = Condition{"mark state moved"}
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
-	// comment holds now: another save changed the comment after the editor read it.
+	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
 )
 

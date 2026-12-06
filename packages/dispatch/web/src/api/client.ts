@@ -875,9 +875,10 @@ export function agentStateRequest(
  *  block ids the editor carried through the edit (`blocks`), at the revision `etag` names - held
  *  to `etag`, the ETag `getCommentBody` answered for the body the edit was made over, which the
  *  request sends as `If-Match` (`WriteRequest.ifMatch`). Dispatch writes it only while the
- *  comment holds that body, and refuses it `409 PRECONDITION_FAILED` otherwise
- *  (`isPreconditionFailed`). The `/api/v1` document, which `writeRequest` reads routes from, holds
- *  no `/api/v2` route, so the request is built here from the `/api/v2` document's shapes. */
+ *  comment's body and its block ids are still the ones that read answered, and refuses it
+ *  `409 PRECONDITION_FAILED` otherwise (`isPreconditionFailed`). The `/api/v1` document, which
+ *  `writeRequest` reads routes from, holds no `/api/v2` route, so the request is built here from
+ *  the `/api/v2` document's shapes. */
 export function commentBodyRequest(
   id: string,
   input: CommentBodyInput,
@@ -1809,8 +1810,9 @@ export class DispatchApiClient {
 
   /** `GET /api/v2/comments/{id}/body`: the comment's body as its editor edits it - the body, and
    *  each block's id and place in it while it is indexed - read in one snapshot, and the ETag
-   *  Dispatch answered it under, the comment's revision, which a save of an edit made over that
-   *  body sends in `If-Match` (`commentBodyRequest`). The revision travels only as that header,
+   *  Dispatch answered it under, which covers that whole answer and the comment's revision it was
+   *  read at, so a re-index of the blocks changes it too, and which a save of an edit made over
+   *  that body sends in `If-Match` (`commentBodyRequest`). The tag travels only as that header,
    *  so it is read from the response, which the browser's own cache answers with the headers it
    *  kept where Dispatch revalidated the read (`304`). A body with no strong ETag names no body a
    *  save could be held to, so the read rejects rather than answering one. */

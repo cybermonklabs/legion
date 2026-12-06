@@ -860,9 +860,10 @@ export function MentionComposer({
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed`, `offerRefused` and `replaceDraft` are declared below, and run only once a send
-  // settles. An edit's save Dispatch refused because another save changed the comment after this
-  // editor read it waits beside the comment instead (`offerRefused`), and so does an edit an older
-  // build kept that the comment does not hold, or whose read failed or was stopped.
+  // settles. An edit's save Dispatch refused because another save, or an index of its blocks,
+  // changed the comment after this editor read it waits beside the comment instead
+  // (`offerRefused`), and so does an edit an older build kept that the comment does not hold, or
+  // whose read failed or was stopped.
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
@@ -1039,14 +1040,15 @@ export function MentionComposer({
       replaceDraft({ body: seed.body });
     }
   }, [seedKey]);
-  // An edit's save Dispatch refused because another save changed the comment after this editor
-  // read it (409 `PRECONDITION_FAILED`) is no refusal to show or to try again: the same save is
-  // refused the same way. Nor is an edit an older build kept that the comment does not hold
-  // (`KeptEditNotHeldError`), which this page never saves again. The editor reads the comment
-  // again itself (`useEditBlocks`), its body, its blocks and their ETag in one read, so the field
-  // shows the newer body on every host (`readComment`) and the next save is held to that read,
-  // and has the host's list of comments read again too (`commentListKey`). It reads as the
-  // refusal comes, and as an editor mounts over one, whose host may hold the older body still.
+  // An edit's save Dispatch refused because another save, or an index of its blocks, changed the
+  // comment after this editor read it (409 `PRECONDITION_FAILED`) is no refusal to show or to try
+  // again: the same save is refused the same way. Nor is an edit an older build kept that the
+  // comment does not hold (`KeptEditNotHeldError`), which this page never saves again. The editor
+  // reads the comment again itself (`useEditBlocks`), its body, its blocks and their ETag in one
+  // read, so the field shows the newer body on every host (`readComment`) and the next save is
+  // held to that read, and has the host's list of comments read again too (`commentListKey`). It
+  // reads as the refusal comes, and as an editor mounts over one, whose host may hold the older
+  // body still.
   const queryClient = useQueryClient();
   const changedSave =
     edit !== undefined &&
@@ -1682,8 +1684,8 @@ function ComposerSendStateSection({
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
   /** The held send of an edit that waits beside the comment (`waitsBesideComment`): a save
-   *  Dispatch refused because another save changed the comment after the editor read it, or an
-   *  edit an older build kept that the comment does not hold. */
+   *  Dispatch refused because another save, or an index of its blocks, changed the comment after
+   *  the editor read it, or an edit an older build kept that the comment does not hold. */
   readonly changedSave: number | undefined;
   /** The read of the edited comment's body the editor waits on failed, with what failed it and
    *  the words before it: the first read, while none holds the edit, or the read after a save that
