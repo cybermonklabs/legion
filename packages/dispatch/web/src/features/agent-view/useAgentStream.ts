@@ -2,11 +2,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentConversation,
-  applyFrame,
   applyFrames,
+  applyRenderableFrame,
   EMPTY_CONVERSATION,
+  isRenderableFrame,
 } from "./conversation";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
@@ -20,6 +22,8 @@ export type AgentStreamStatus =
 
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
+  /** Message IDs supplied by the last replay, not incremental frames received with it. */
+  readonly replayedIds: ReadonlySet<string>;
   readonly status: AgentStreamStatus;
   /** The one signal that the whole transcript was rebuilt from the session's replay, counted up
    *  once per rebuild: the first subscription, every time the socket sends it again (a reconnect,
@@ -40,6 +44,7 @@ export interface AgentStreamState {
 /** What the view has heard on its subscription to one session. */
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
   /** Whether any of the session's frames has arrived since the view subscribed. */
@@ -53,6 +58,7 @@ interface Heard {
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  replayedIds: new Set<string>(),
   refused: false,
   replays: 0,
   responding: undefined,
@@ -92,15 +98,15 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // A new session starts its own count: its first replay is a rebuild of this viewer's
     // transcript as much as a reconnect's is.
     setHeard(NOTHING_HEARD);
+    const timing = trackLiveDisplay(sessionID);
     // The socket calls none of these handlers once the unsubscribe returned here has run.
-    return liveSocketFor(queryClient).subscribeAgent(sessionID, {
+    const unsubscribe = liveSocketFor(queryClient).subscribeAgent(sessionID, {
       onResponder: (responder) =>
         setHeard((previous) => ({ ...previous, answered: true, responding: responder.responding })),
       // A rebuild from the session's own replay rather than a layer over a conversation whose
       // newest frames may already be gone from the session's ring. The replay is the session's
       // own JSON, which Dispatch relays unread: one without a list of frames rebuilds nothing,
-      // though it is still the session answering, and `applyFrames` drops each frame that does
-      // not check out.
+      // though it is still the session answering. Individual frames still have to check out.
       onReplay: (replay) => {
         if (
           typeof replay !== "object" ||
@@ -113,28 +119,53 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           return;
         }
         const frames: readonly unknown[] = replay.frames;
+        const observeReplay = timing?.beginReplay();
+        const conversation = applyFrames(EMPTY_CONVERSATION, frames);
+        if (observeReplay !== undefined) {
+          // Timing sees every valid snapshot, even when the reducer keeps a different one.
+          for (const frame of frames) {
+            if (isRenderableFrame(frame)) observeReplay(frame);
+          }
+        }
+        const replayedIds = new Set<string>();
+        for (const { id } of conversation.messages) replayedIds.add(id);
         setHeard((previous) => ({
           ...previous,
           answered: true,
-          conversation: applyFrames(EMPTY_CONVERSATION, frames),
+          conversation,
+          replayedIds,
           replays: previous.replays + 1,
         }));
       },
-      onFrame: (frame) =>
+      onFrame: (frame, receivedAt, roundTrip) => {
+        const renderable = isRenderableFrame(frame) ? frame : undefined;
+        if (renderable !== undefined) timing?.observe(renderable, receivedAt, roundTrip);
         setHeard((previous) => ({
           ...previous,
           answered: true,
-          conversation: applyFrame(previous.conversation, frame),
+          conversation:
+            renderable === undefined
+              ? previous.conversation
+              : applyRenderableFrame(previous.conversation, renderable),
           // A frame is a session speaking, which is the same evidence the responder answer is.
           responding: true,
-        })),
-      onUnavailable: () => setHeard((previous) => ({ ...previous, refused: true })),
+        }));
+      },
+      onUnavailable: () => {
+        timing?.cancelDraws();
+        setHeard((previous) => ({ ...previous, refused: true }));
+      },
     });
+    return () => {
+      unsubscribe();
+      timing?.cancelDraws();
+    };
   }, [queryClient, sessionID]);
 
   return {
     conversation: heard.conversation,
     hasReplayOrCommands: heard.replays > 0 || heard.conversation.commands !== undefined,
+    replayedIds: heard.replayedIds,
     replays: heard.replays,
     responding: heard.responding,
     status: streamStatus(heard, connection),

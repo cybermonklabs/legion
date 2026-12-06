@@ -244,6 +244,9 @@ type Options struct {
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
+	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
+	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime

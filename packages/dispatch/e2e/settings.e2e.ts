@@ -1,3 +1,4 @@
+/** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
@@ -21,6 +22,7 @@ import {
   firstWritePerKey,
   runClockUntil,
   watchStoredPuts,
+  watchWrites,
 } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -176,6 +178,49 @@ test("a person sets a project's default repository in Settings, a new issue of t
   }
 });
 
+// The box holds what it sends to the rule the server reads a repository by
+// (`parseGitHubRepository`): `-owner/name` is one slash between two halves, and GitHub holds no
+// owner that begins with a hyphen, so the box refuses it and the browser sends nothing. A name
+// GitHub could hold, typed into the same box next, is sent, so the watch below sees what this box
+// writes: a write of the refused name would stand before it.
+// SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
+test("a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const box = page.getByRole("textbox", { exact: true, name: "Default repository of CORE" });
+  const save = page.getByRole("button", {
+    exact: true,
+    name: "Save the default repository of CORE",
+  });
+
+  try {
+    const writes = watchWrites(page, "PUT", coreDefaultRepository);
+    await page.goto("/settings");
+    await expect(box).toHaveValue("");
+
+    await box.fill("-owner/name");
+    await save.click();
+    // The refusal is drawn under the box, in the box's own cell, and the box keeps what was typed.
+    await expect(page.getByRole("cell").filter({ has: box }).getByRole("alert")).toHaveText(
+      "Write the repository as owner/name."
+    );
+    await expect(box).toHaveValue("-owner/name");
+    await expect(box).toHaveAttribute("aria-invalid", "true");
+
+    const set = answerTo(page, "PUT", coreDefaultRepository);
+    await box.fill("acme/widgets");
+    await save.click();
+    expect((await set).status()).toBe(200);
+    expect(writes.map(({ input }) => input)).toEqual([{ repo: "acme/widgets" }]);
+    await expect(box).toHaveValue("acme/widgets");
+  } finally {
+    await context.close();
+  }
+});
+
 // A save's answer describes the default when the server wrote it, not when the answer arrives.
 // Here the server saves this page's acme/gadgets at once, another browser sets acme/widgets again
 // (which this page hears: it reads the project list again), and only then does the first answer
@@ -298,7 +343,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     const sourceSaved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/Legion/Arch") &&
+        response.url().endsWith("/api/v1/projects/CORE/architecture-sources/legion/arch") &&
         response.ok()
     );
     await page.getByRole("button", { name: "Add source" }).click();

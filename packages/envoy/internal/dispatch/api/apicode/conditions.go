@@ -64,6 +64,9 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
 	SearchRecordMissing = Condition{"search record missing"}
+	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
+	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapMissing = Condition{"source map missing"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -144,6 +147,9 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -174,7 +180,7 @@ var (
 	// UploadKindMismatch is an upload under the name of an artifact of another kind.
 	UploadKindMismatch = Condition{"upload of another kind than its artifact"}
 	// RoleDocumentName is a file, or a document with no content, under the name of an issue's
-	// plan, Verification document or decisions document, or a title giving another document one.
+	// plan or Verification document, or a title giving another document one.
 	RoleDocumentName = Condition{"name of a role document"}
 	// ArtifactNameInvalid is a title that is empty or past its bound.
 	ArtifactNameInvalid = Condition{"artifact name invalid"}
@@ -663,6 +669,10 @@ var (
 	DocumentNewerContent = Condition{"document holds newer content"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
+	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// of the slots of the reads one process runs at once within its wait, or whose read of the
+	// store, in a slot, did not end within its bound while its caller still waited.
+	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
 // The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
@@ -710,6 +720,8 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of who wrote what a request's path names.

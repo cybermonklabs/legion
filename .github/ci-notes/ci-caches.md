@@ -389,13 +389,14 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
-storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
-is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
-that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The natslive build
-covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
-keeps the fill from saving test results, as every reader passes it too.
+a test asks for one (testdb, testnats and cmdtest are lazy), but for storetest's: under Main or
+Run it finds or makes Open's template in TestMain, and under MainEager or RunEager its filled
+templates too, only where DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under
+-test.list; a template it cannot make fails each test that asks for it, not the binary. So each
+binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its
+start would fail the fill and say so. The natslive build covers the five packages envoy-go's
+natslive step tests, not internal/testnats alone. -count=1 keeps the fill from saving test
+results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -639,10 +640,11 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
-superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
-ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
-.github/scripts). A cache key is text any build that saves on this ref chose, so the
+those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
+job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
+size moves its bodies to .github/scripts).
+A cache key is text any build that saves on this ref chose, so the
 script never splits or prints one raw: the list stays JSON, jq selects the numeric ids to delete,
 and each id is checked to be a number before `gh cache delete` gets it. One leg per family and
 architecture, each keeping the key that fill's leg saved, under the output name the fill gives it;
@@ -796,8 +798,10 @@ that in more than half of its runs (85 of 149 between 03:31 and 05:30 UTC on 202
 changes job restores the entry of its base commit, and the generation reads it in place of
 generating the base tree, but only when its commit file names that base: the same command over
 the same tree on the same runner, run with the base's own Go and Bun, so the file is the one the
-generation would write. A base no push to main left, such as a merge group's base that is the group
-ahead of it, has no entry and is generated as before. The fill looks the exact key up first and
+generation would write. A merge group's base is main's commit under the group, which a push to
+main left (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), so its entry is there
+once that push's fill has saved it; for a base whose entry no fill has saved, or GitHub has
+dropped, the generation generates the base tree itself. The fill looks the exact key up first and
 computes nothing when the entry is there, as the lookups of ci-caches.yaml do. The lookup's key is
 the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and

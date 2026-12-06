@@ -234,7 +234,7 @@
 #      would answer for an older key and skip the build that fills this one, leaving it empty.
 #  12. a job of ci.yaml whose `if:` lacks `(github.event_name != 'merge_group' ||
 #      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone (the
-#      one cancel job, `cancel-started`), `github.run_attempt == '1'`: a group is
+#      one cancel job, `cancel-started`, and `worker-image`), `github.run_attempt == '1'`: a group is
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
@@ -527,8 +527,10 @@
 #      code among them, into an entry later runs restore, but job formal-models' step corpus-save,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
 #      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
-#      saves at the depth deep alone, the schedule's, which runs main's commit. Each job that
-#      reports, one with a step that uses actions/upload-artifact, holds (l) no `name:`, since a
+#      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run
+#      of a branch whose caller asks for the depth deep, whose entry stays in that branch's own
+#      cache scope. Each job that reports, one with a step that uses actions/upload-artifact,
+#      holds (l) no `name:`, since a
 #      job with no name makes a check run named by its id, `<caller job> / <id>` on a push run,
 #      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
 #      upload in that order and with no other step between them, tests and upload each with its
