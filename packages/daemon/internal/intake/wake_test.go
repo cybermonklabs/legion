@@ -10,16 +10,17 @@ import (
 
 // The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
 // durable consumer filters on whole. Its payload names the kind, the role token or the session,
-// and the listener's own clock in epoch milliseconds — the shape Envelope.KeptAt has, because
-// the stream's store time is the NATS server's clock and the daemon measures a wake against its
-// own.
+// the topic for a followed report, and the listener's own clock in epoch milliseconds, the shape
+// Envelope.KeptAt has. The stream's store time is the NATS server's clock, and the daemon
+// measures a wake against its own.
 //
 // A report of a kind this build has no wake for, one that names neither a role nor a session,
 // and one with no time are no fact rather than poison: a listener of a later release can report
 // what this daemon cannot act on, and acknowledging it loses nothing. An envelope from another
 // source on that subject, and a payload that is not an object, are poison.
 func TestDecodeTheListenerWakeReport(t *testing.T) {
-	const role = "legion-legion-legion-208-implementer"
+	t.Parallel()
+	const role = "legion-capture-capture-208-implementer"
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	millis := at.UnixMilli()
 	for _, tc := range []struct {
@@ -42,6 +43,84 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeAgent, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
+			name:    "a message on a topic a released session follows",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: "notifications.team.x", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a plain followed topic with an underscore",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team_x","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", Topic: "notifications.team_x", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a newline",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\nnext","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a space",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x next","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic that is too long",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.` + strings.Repeat("x", 256) + `","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with an empty token",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications..x","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with Unicode whitespace",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u00a0next","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a control character",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u001b","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a zero-width space",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u200b","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a braille blank",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u2800","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a Unicode tag",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\udb40\udc41","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic with a backtick",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":"notifications.team.x\u0060","at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
+			name:    "a followed topic that is not a string",
+			source:  "envoy",
+			payload: `{"kind":"followed_topic","session":"session-1","topic":42,"at":` + strconv.FormatInt(millis, 10) + `}`,
+			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
+		},
+		{
 			name:    "the listener's liveness report",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,
@@ -49,6 +128,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 		},
 		{name: "a role message naming no role", source: "envoy", payload: `{"kind":"role_message","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "an agent message naming no session", source: "envoy", payload: `{"kind":"agent_message","at":` + strconv.FormatInt(millis, 10) + `}`},
+		{name: "a followed report naming a role but no session", source: "envoy", payload: `{"kind":"followed_topic","role":"` + role + `","topic":"notifications.team.x","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "a kind this build has no wake for", source: "envoy", payload: `{"kind":"something_later","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "no time", source: "envoy", payload: `{"kind":"listener_ready"}`},
 		{
@@ -88,6 +168,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 // The wake subject is a new leaf under notifications.legion.>, which the stream already carries,
 // and the fourth durable's name is the project's own, beside the other three.
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
+	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {
 		t.Fatalf("the wake subject is %q, want notifications.legion.wake", legionWakeSubject)
 	}
@@ -110,6 +191,7 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 // given (store.PodRecords.RecordListenerReady), and released pods would then miss every role
 // and agent message while the listener itself said nothing.
 func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
+	t.Parallel()
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
 	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories,

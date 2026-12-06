@@ -19,7 +19,7 @@ related_issues:
   - "sjawhar/legion#1082"
   - "LEGION-60"
 applies_when:
-  - An acceptance line that named a smoke-rig or scratch-daemon proof is withdrawn (Sami, 2026-09-13 19:00Z, "Please shutdown the goddamn legion smoke")
+  - An acceptance line that named a smoke-rig or scratch-daemon proof is withdrawn
   - You are writing the PR body's E2E line for a daemon change whose only allowed surfaces are the unit suite and CI
   - A test suite in the repository is gated on an environment variable you may not set locally
 ---
@@ -30,10 +30,13 @@ applies_when:
 
 LEGION-93's spec had a fifth acceptance line: a fake shim on the smoke rig drives one role through
 retire → relaunch → `worker-died`, and the rig's Envoy listener records the notice on the architect
-topic. Sami's standing order landed mid-tree and withdrew it; the plan's Task 4 (a `swallow-prompts`
-stand-in for the rig's launch prefix) and Task 6 (the rig run) were dropped. The proof surface
+topic. Mid-tree, on 2026-09-13, Sami asked for the smoke rig to be shut down ("Please shutdown
+the goddamn legion smoke. It's pointless and it has led to destructive actions twice now", relayed in
+https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554), and that acceptance line was withdrawn; the plan's
+Task 4 (a `swallow-prompts` stand-in for the rig's launch prefix) and Task 6 (the rig run) were
+dropped. The proof surface
 became the daemon's own suite plus CI on the pull request — and the E2E line said exactly that,
-citing the order, rather than dressing a unit run up as an end-to-end pass.
+citing the request, rather than dressing a unit run up as an end-to-end pass.
 
 ## What that surface caught that a rig run would not have
 
@@ -42,9 +45,9 @@ Two defects, both in CI, neither reachable from the rig:
 1. **The `LEGION_E2E=1`-only suite had drifted.** `real-prompt-delivery-e2e.test.ts` (a real tmux
    pane, the real `legion worker-shim`, a stand-in OMP that never starts a turn) asserted the
    LEGION-60 accounting — `promptFailures` 3 at the third failure — and is skipped locally (10 skips
-   in `bun test packages/daemon`). The first CI run failed it; the fix was test-only. Under the
-   standing order that suite runs **only** in CI, so before pushing a change to a counter or a log
-   line, grep the gated suites for it: `grep -n promptFailures packages/daemon/src/daemon/__tests__/*e2e*`.
+   in `bun test packages/daemon`). The first CI run failed it; the fix was test-only. Before
+   pushing a change to a counter or a log line, grep the gated suites for it:
+   `grep -n promptFailures packages/daemon/src/daemon/__tests__/*e2e*`.
    A green local run is not evidence the gated suite agrees.
 2. **`main`'s harness change on the merge ref** (#1027; see
    `mains-test-fixture-change-is-a-conflict-mergeable-does-not-see.md`). A rig exercises the daemon
@@ -82,8 +85,8 @@ approve the change and what tells the next issue where a real surface is still m
 
 ## Related
 
-- `smoke-rig-modes-gate-checkpoints-and-the-pin-has-one-home.md` — the rig this order retired,
-  for the record of what it could do.
+- `smoke-rig-modes-gate-checkpoints-and-the-pin-has-one-home.md` — the smoke rig that was
+  retired, for the record of what it could do.
 - `../daemon/a-bounded-counter-on-a-relaunched-claim-audit-every-constructor-advance-after-the-stop-reset-in-one-place.md`
   — the change these surfaces proved.
 - `../testing/tick-budgets-over-real-io-flake-await-the-event-the-production-path-emits.md` —

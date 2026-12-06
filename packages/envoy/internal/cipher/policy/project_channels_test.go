@@ -9,11 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // channelsSecret is a namespace secret carrying the project-channels tag, owned by owner at tier.
-func channelsSecret(name, owner, tier, value string) secrets.LocalSecret {
+func channelsSecret(name, owner, tier, value string) memory.Secret {
 	s := policytest.Secret(name, owner, tier, "v")
 	s.Tags[policy.TagProjectChannels] = value
 	return s
@@ -23,7 +23,7 @@ func channelsSecret(name, owner, tier, value string) secrets.LocalSecret {
 // any other value, the empty tag and the word none included, refuses the secret
 // project-channels-malformed, since a value the broker cannot read names no limit it could apply.
 func TestProjectChannelsTagIsLoaded(t *testing.T) {
-	store := secrets.NewLocal(
+	store := memory.New(
 		channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack),
 		channelsSecret("UPPER_TOKEN", policy.OwnerShared, policy.TierAgent, "SLACK"),
 		channelsSecret("NONE_TOKEN", policy.OwnerShared, policy.TierAgent, "none"),
@@ -107,26 +107,33 @@ func TestProjectChannelsTagMovesTheVersionOnlyWhenPresent(t *testing.T) {
 	}
 }
 
-// TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject: such a secret that no
-// profile with a proxy block serves is denied, project-channels-need-airlock, to a credential that
-// names a private project, because a release outside the airlock hands the session the real token
-// and the session could then post anywhere. The same secret behind the airlock, served as a profile
-// of its own name with a proxy block, and the same secret asked for by a credential that names
-// only a public project, follow owner and tier as before.
+// TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject: such a secret served
+// behind no kind is denied, project-channels-need-airlock, to a credential that names a private
+// project, because a release outside the airlock hands the session the real token and the session
+// could then post anywhere. The same secret behind the airlock - served as a profile of its own
+// name behind the kind its proxy string names, or by its own name under its proxy tag - and the
+// same secret asked for by a credential that names only a public project, follow owner and tier
+// as before.
 func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *testing.T) {
-	store := secrets.NewLocal(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack))
+	store := memory.New(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack))
 	loader := projectLoader(store)
 	bare, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name": "SLACK_TOKEN", "proxy": {"hosts": ["slack.com"]}}`), projectSvc)
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "SLACK_TOKEN", "proxy": "slack"}`), projectSvc)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
-		t.Fatalf("policy.NewCurrent with a proxy block: %v", err)
+		t.Fatalf("policy.NewCurrent with a proxy string: %v", err)
 	}
 	behind := current.Get()
-	source := secrets.LocalARN(policytest.ID("SLACK_TOKEN"))
+	tagged := projectLoader(memory.New(policytest.Proxied(channelsSecret("SLACK_TOKEN", policy.OwnerShared, policy.TierAgent, policy.ProjectChannelsSlack), "slack")))
+	tagged.Profiles = policytest.Profiles(t, policytest.KindsFile(), projectSvc)
+	underTag, err := tagged.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load of the tagged secret: %v", err)
+	}
+	source := policytest.Source("SLACK_TOKEN")
 	for _, c := range []struct {
 		name      string
 		set       *policy.Set
@@ -139,7 +146,9 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 			policy.Decision{Outcome: policy.Automatic, Source: source}},
 		{"outside the airlock, a credential naming no project", bare, credential(carol, ""),
 			policy.Decision{Outcome: policy.Automatic, Source: source}},
-		{"behind the airlock, a credential naming the private project", behind, credential(carol, "", privProject),
+		{"behind the airlock by a proxy string, a credential naming the private project", behind, credential(carol, "", privProject),
+			policy.Decision{Outcome: policy.Automatic, Source: source}},
+		{"behind the airlock by its proxy tag, a credential naming the private project", underTag, credential(carol, "", privProject),
 			policy.Decision{Outcome: policy.Automatic, Source: source}},
 	} {
 		got, err := c.set.Evaluate("SLACK_TOKEN", c.requester)

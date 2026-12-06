@@ -398,8 +398,7 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 	if err != nil {
 		t.Fatalf("encode the interleaved heartbeat: %v", err)
 	}
-	race := &interleavingSessionGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, value: heartbeat, interleaves: 1}
-	useKV(t, reg, race)
+	deletes := heartbeatBeforeDeletes(t, reg, sessionID, heartbeat, 1)
 
 	outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
 	if err != nil {
@@ -408,8 +407,8 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 	if outcome != EntryDeleted {
 		t.Fatalf("DeleteIf = %s, want %s where its own heartbeat only lost it one compare-and-swap", outcome, EntryDeleted)
 	}
-	if got := race.reads(); got != 2 {
-		t.Fatalf("read the entry %d times, want the one retry (2)", got)
+	if got := deletes(); got != 2 {
+		t.Fatalf("made %d fenced deletes, want the one retry (2)", got)
 	}
 	if _, err := reg.watcher.KV().Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
@@ -466,8 +465,7 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 	if err != nil {
 		t.Fatalf("encode the interleaved heartbeat: %v", err)
 	}
-	race := &interleavingSessionGetKeyValue{KeyValue: reg.watcher.KV().Legacy(), key: sessionID, value: heartbeat, interleaves: 2}
-	useKV(t, reg, race)
+	deletes := heartbeatBeforeDeletes(t, reg, sessionID, heartbeat, 2)
 
 	outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
 	if err != nil {
@@ -476,11 +474,35 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 	if outcome != EntryKeptAfterLostRace {
 		t.Fatalf("DeleteIf = %s, want %s after both compare-and-swaps lost", outcome, EntryKeptAfterLostRace)
 	}
-	if got := race.reads(); got != 2 {
-		t.Fatalf("read the entry %d times, want the one retry (2)", got)
+	if got := deletes(); got != 2 {
+		t.Fatalf("made %d fenced deletes, want the one retry (2)", got)
 	}
 	if _, err := reg.watcher.KV().Get(sessionID); err != nil {
 		t.Fatalf("read the entry that stayed: %v, want it still stored", err)
+	}
+}
+
+// heartbeatBeforeDeletes rebuilds reg over a handle on its bucket that writes heartbeat under
+// sessionID just before each of the first lost deletes through it (faultyDeleteKeyValue), so each
+// of those fenced deletes loses its compare-and-swap whichever read reported the revision it is
+// fenced on: DeleteIf's first read is a direct get and its retry's the stream leader's
+// (readForStop), and a write landed between either and its delete. It returns how many deletes
+// the handle has passed, one per DeleteIf attempt.
+func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
+	t.Helper()
+	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
+	useKV(t, reg, race)
+	race.armFault(func(n int) error {
+		if n > lost {
+			return nil
+		}
+		_, err := race.KeyValue.Put(sessionID, heartbeat)
+		return err
+	})
+	return func() int {
+		race.mu.Lock()
+		defer race.mu.Unlock()
+		return race.deletes
 	}
 }
 
@@ -694,9 +716,9 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 
 	const sessionID = "ses_revision"
 	raw := reg.watcher.KV()
-	useKV(t, reg, &interleavingSessionPutKeyValue{
+	useKV(t, reg, &interleavingSessionWriteKeyValue{
 		KeyValue: raw.Legacy(),
-		afterFirstPut: func() {
+		afterFirstWrite: func() {
 			remote := SessionEntry{Port: 13382, MachineID: "remote-host", Dir: "/remote"}
 			buf, err := json.Marshal(remote)
 			if err != nil {
@@ -786,44 +808,42 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	}
 }
 
-// interleavingSessionPutKeyValue writes through afterFirstPut once the first entry write has
-// landed, whichever call made it: PutWithin writes conditionally (Create over no entry, Update
-// over a revision), and an unconditional Put is counted the same way.
-type interleavingSessionPutKeyValue struct {
+// interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create
+// or Update) has landed, before the registry applies its write-through.
+type interleavingSessionWriteKeyValue struct {
 	natsgo.KeyValue
 
-	puts          int
-	afterFirstPut func()
+	writes          int
+	afterFirstWrite func()
 }
 
-func (kv *interleavingSessionPutKeyValue) Put(key string, value []byte) (uint64, error) {
-	return kv.wrote(kv.KeyValue.Put(key, value))
-}
-
-func (kv *interleavingSessionPutKeyValue) Create(key string, value []byte) (uint64, error) {
-	return kv.wrote(kv.KeyValue.Create(key, value))
-}
-
-func (kv *interleavingSessionPutKeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
-	return kv.wrote(kv.KeyValue.Update(key, value, last))
-}
-
-func (kv *interleavingSessionPutKeyValue) wrote(revision uint64, err error) (uint64, error) {
+func (kv *interleavingSessionWriteKeyValue) wrote(revision uint64, err error) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	kv.puts++
-	if kv.puts == 1 {
-		kv.afterFirstPut()
+	kv.writes++
+	if kv.writes == 1 {
+		kv.afterFirstWrite()
 	}
 	return revision, nil
 }
 
+func (kv *interleavingSessionWriteKeyValue) Put(key string, value []byte) (uint64, error) {
+	return kv.wrote(kv.KeyValue.Put(key, value))
+}
+
+func (kv *interleavingSessionWriteKeyValue) Create(key string, value []byte) (uint64, error) {
+	return kv.wrote(kv.KeyValue.Create(key, value))
+}
+
+func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
+	return kv.wrote(kv.KeyValue.Update(key, value, last))
+}
+
 // interleavingSessionGetKeyValue writes value under key after each of the first interleaves reads
 // of key, so whatever that reader does next loses its compare-and-swap: the revision it read is
-// no longer the last one by the time it deletes. One interleaved write is the heartbeat
-// DeleteIf retries past; two leave it no attempt that can land. Reads of any other key,
-// and reads that did not answer, pass straight through and are not counted.
+// no longer the last one by the time it writes. Reads of any other key, and reads that did not
+// answer, pass straight through and are not counted.
 type interleavingSessionGetKeyValue struct {
 	natsgo.KeyValue
 
@@ -856,7 +876,7 @@ func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry,
 	return entry, nil
 }
 
-// reads is how often the key was read through this bucket, one per DeleteIf attempt.
+// reads is how often the key was read through this bucket.
 func (kv *interleavingSessionGetKeyValue) reads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()

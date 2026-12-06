@@ -77,6 +77,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 // against the heads attributed to it (HeadsAttributedTo), so a move changes what both issues are
 // measured against, and R8 of INFRA-1522 asks that neither change without a record of it.
 func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	left := seedHeadIssue(t, ctx, pool, 70)
 	reached := seedHeadIssue(t, ctx, pool, 71)
@@ -132,11 +133,12 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 }
 
 // TestAnAttributionThatStaysIsRecordedNowhere: a write that stores the issue the row already
-// holds appends nothing, and neither does a write that carries no issue at all. The reconcile
-// re-reads every open row at every pass of one process, each starting at most five minutes after
-// the one before it ended, and as PullRequestHeadStaleAfter says with several, so an event per
-// write would bury each issue's timeline under the pass's own heartbeat.
+// holds appends nothing, and neither does a write that carries no issue at all. Every
+// `pull_request` event of a pull request writes its row, and the reconcile reads each row a write
+// leaves unread, so an event per write would bury each issue's timeline under writes that moved
+// nothing.
 func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 72)
 	broker := events.NewBroker()
@@ -172,6 +174,7 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 // took the rows credited to nobody alone, which would have left a child's pull request on its
 // parent for good — and a row this rule has already judged is not taken again.
 func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	parent := seedHeadIssue(t, ctx, pool, 73)
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -189,7 +192,7 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 	stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", 173)
 
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -210,12 +213,12 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 }
 
-// One pass offers at most RejudgedHeadsPerPass of the merged rows a raised rule brings back, and
-// the rest of the batch goes to the rows a reader meets now. A raised rule offers every merged
-// row of a deployment once, and those rows sort first — a merged row was read days ago and an
-// open row five minutes ago — so without the bound the backfill fills every pass until it drains
-// and no open head is re-read meanwhile.
+// One pass offers at most RejudgedHeadsPerPass of the rows a raised rule brings back, and the rest
+// of the batch goes to the rows a reader meets now, the rows a write left unread. A raised rule
+// offers every row of a deployment once, so without the bound the backfill would fill every pass
+// until it drained, and no row an event left unread would be read meanwhile.
 func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 75)
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -228,13 +231,14 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
+	// An open row an event left unread: its read is what a reader of its head waits on.
 	open := attributedHeadRow(400, &issue, sourceTitleBody)
-	open.State, open.EventAt, open.CheckedAt = "open", &eventAt, &read
+	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
 		t.Fatalf("store the open head: %v", err)
 	}
 
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -250,18 +254,17 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		t.Errorf("the pass offered %d rows a raised rule brought back, want %d", rejudged, RejudgedHeadsPerPass)
 	}
 	if !openOffered {
-		t.Errorf("the batch = %+v, want the open head among them: the backfill never takes the whole pass", batch)
+		t.Errorf("the batch = %+v, want the unread open head among them: the backfill never takes the whole pass", batch)
 	}
 }
 
 // A move's two events take both issues' owner locks in one statement, sorted by lock key, before
-// the first append (appendAttributionChange, events.Broker.LockOwners), so it never holds one
-// issue's lock while it waits for the other's against a writer that takes them the other way
-// round. The test is that other writer: it holds the issue whose lock sorts first, and once the
-// move waits, takes the other. A move that took the issue it left first, as its own appends reach
-// it, would hold that lock while it waited for the one the test holds, and Postgres would break
-// the cycle as a deadlock.
+// the first append (events.Broker.LockOwners). The other writer in this test holds the issue
+// whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
+// it left first, as its appends reach it, it would hold that lock while waiting for the one the
+// test holds, and Postgres would break the cycle as a deadlock.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	first, second := seedHeadIssue(t, ctx, pool, 72), seedHeadIssue(t, ctx, pool, 73)
 	var firstSortsFirst bool
@@ -294,7 +297,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := appendAttributionChange(ctx, tx, events.NewBroker(), head, &high); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)

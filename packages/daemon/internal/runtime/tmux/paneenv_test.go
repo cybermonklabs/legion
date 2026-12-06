@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -59,6 +61,8 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}{
 		{"a tree pane's variable", map[string]string{"LEGION_ISSUE": "X-1"}, nil, "tmux runtime: pane variable LEGION_ISSUE is one the runtime sets on every pane itself"},
 		{"the controller's marker", map[string]string{"LEGION_CONTROLLER": "1"}, nil, "tmux runtime: pane variable LEGION_CONTROLLER is one the runtime sets on every pane itself"},
+		{"the session REST budget", map[string]string{ghconfig.SessionRESTBudgetVariable: "1"}, nil,
+			"tmux runtime: pane variable " + ghconfig.SessionRESTBudgetVariable + " is one the runtime sets on every pane itself"},
 		{"PATH", map[string]string{"PATH": "/usr/bin"}, nil, "tmux runtime: pane variable PATH is one the runtime sets on every pane itself"},
 		{"the git identity", map[string]string{"GIT_AUTHOR_NAME": "someone"}, nil, "tmux runtime: pane variable GIT_AUTHOR_NAME is part of the git identity each launch sets for its role"},
 		{"a credential", map[string]string{"LEDGER_TOKEN": "hunter2"}, nil, "tmux runtime: pane variable LEDGER_TOKEN is credential-shaped: a secret reaches a pane as a file (provider_keys), never as a value"},
@@ -75,6 +79,17 @@ func TestNewRefusesAnOperatorPaneVariableTheRuntimeOwns(t *testing.T) {
 	}
 	if _, err := New(paneEnvOptions(t, map[string]string{"ELAN_HOME": "/opt/elan", "LEDGER_DSN_FILE": "/etc/legion-ledger/dsn"}, []string{"/etc/legion-operator/overlay.yml"})); err != nil {
 		t.Errorf("New with plain variables, a _FILE pointer and an absolute overlay: %v", err)
+	}
+}
+
+// A Dispatch token file whose path is not absolute is refused without its path: a made-up token
+// pasted where dispatch_token_file's path goes would print.
+func TestNewRefusesARelativeDispatchTokenFileNamingNoPath(t *testing.T) {
+	const pasted = "madeUpDispatchToken0123456789"
+	opts := paneEnvOptions(t, nil, nil)
+	opts.DispatchURL, opts.DispatchTokenFile = "https://dispatch.example", pasted
+	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: the Dispatch token file's path is not absolute" {
+		t.Fatalf("New with a relative Dispatch token file = %v, want the refusal naming no path", err)
 	}
 }
 
@@ -153,8 +168,8 @@ func paneEnvOptions(t *testing.T, env map[string]string, overlays []string) Opti
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubCredential: staticCredential,
-		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+		Executable: func() (string, error) { return "/opt/legion", nil }, GitHubBundles: appauth.BundlesOf(staticCredential),
+		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 		PaneEnv: env, PiConfigFiles: overlays,
 	}
 }
@@ -194,12 +209,13 @@ func TestALaunchedPaneIsToldTheOperatorsBlock(t *testing.T) {
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	f.operatorEnv = map[string]string{"LAKE_CACHE_DIR": "/legion/lake-cache"}
 	f.piConfigFiles = []string{"/etc/legion-operator/overlay.yml"}
+	f.gitHubSessionRESTBudget = 731
 	spec := f.spec(t, claim.RoleTester)
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
 		t.Fatalf("Spawn: %v", err)
 	}
 	pairs := f.pairs(t)
-	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml"} {
+	for _, want := range []string{"LAKE_CACHE_DIR=/legion/lake-cache", "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml", ghconfig.SessionRESTBudgetVariable + "=731"} {
 		if !slices.Contains(pairs, want) {
 			t.Errorf("the pane's pairs = %q, want %q", pairs, want)
 		}

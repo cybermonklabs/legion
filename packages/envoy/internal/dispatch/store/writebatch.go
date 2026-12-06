@@ -104,9 +104,6 @@ func (q Queued) Exec(fn func(pgconn.CommandTag) error) {
 	}
 }
 
-// QueryRow hands the statement's first row to scan once it has run, as tx.QueryRow would: Scan
-// answers pgx.ErrNoRows when it returned none, and the statement's own failure wrapped as what
-// failed. scan's error stops the batch's reading and is what Send returns, unchanged.
 func (q Queued) QueryRow(scan func(pgx.Row) error) {
 	q.Query(func(rows pgx.Rows) error {
 		return scan(batchRow{rows: rows, queued: q})
@@ -131,7 +128,6 @@ func (q Queued) Query(read func(pgx.Rows) error) {
 	}
 }
 
-// batchRow is a queued statement's first row, read as pgx's own row of tx.QueryRow reads it.
 type batchRow struct {
 	rows   pgx.Rows
 	queued Queued
@@ -251,24 +247,7 @@ func partEnd(start, count, bound int, size func(index int) (int, error)) (int, e
 // is where a write phase's size is; a value pgx encodes as JSON from a map or a struct counts as
 // one scalar, so a phase of many of those can pass sendBound before Send cuts it.
 func argumentBytes(argument any) int {
-	switch value := argument.(type) {
-	case nil:
-		return 0
-	case string:
-		return len(value)
-	case []byte:
-		return len(value)
-	case []string:
-		bytes := 0
-		for _, element := range value {
-			bytes += elementLengthBytes + len(element)
-		}
-		return bytes
-	case [][]byte:
-		bytes := 0
-		for _, element := range value {
-			bytes += elementLengthBytes + len(element)
-		}
+	if bytes, known := knownArgumentBytes(argument, elementLengthBytes); known {
 		return bytes
 	}
 	return valueBytes(reflect.ValueOf(argument))
@@ -277,7 +256,6 @@ func argumentBytes(argument any) int {
 // elementLengthBytes is the length the wire carries before each element of an array.
 const elementLengthBytes = 4
 
-// valueBytes is argumentBytes of a value of a type its switch does not name.
 func valueBytes(value reflect.Value) int {
 	switch value.Kind() {
 	case reflect.Invalid:

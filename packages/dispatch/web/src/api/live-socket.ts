@@ -9,14 +9,24 @@
 // change it applied with the revisions it holds and the event feed from the last event it applied,
 // and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
-// page reopens at once, with a fresh assertion, and shows nothing of it.
-import { type AgentStreamResponder, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
+// page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
+// the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
+// a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
+
+import type { AgentStreamResponder } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import {
+  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+  LIVE_SOCKET_WEB_BUILD_PARAM,
+} from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { runningBuild } from "./build";
 import { ApiError } from "./client";
+import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import type {
@@ -80,9 +90,19 @@ const REPLACED = 4000;
  *  handling (`isDeliveryNotConfigured`, the shared retry policy) reads a live refusal as it read
  *  the route's. Any other code is the server's own failure. */
 const ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
+  BUILD_RETIRED: 410,
   DELIVERY_NOT_CONFIGURED: 404,
   INVALID_FRAME: 400,
   INVALID_QUERY: 400,
+};
+
+/** What each subscription of a page whose build Dispatch retired (`LIVE_SOCKET_BUILD_RETIRED_CLOSE`)
+ *  fails with, as Dispatch's refusal of it would read: no socket carries it again until the page
+ *  reloads. */
+const BUILD_RETIRED: LiveError = {
+  type: "error",
+  code: "BUILD_RETIRED",
+  message: "This page runs a version of Dispatch that is retired: reload it to receive updates",
 };
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
@@ -151,6 +171,14 @@ export interface LiveSocket {
   /** Subscribes session `sessionId`'s agent stream; returns the unsubscribe. */
   subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
   state(): LiveSocketState;
+  /** Whether the event feed is up: the socket open, and an events subscription on it started by
+   *  Dispatch (`events_start`) since the page last sent it, with no send of it waiting. Dispatch
+   *  that refuses a feed it started holds no subscription, and the page sends the feed again only
+   *  after a backoff: the feed is down from the refusal until Dispatch starts that send. Dispatch
+   *  that cannot start the feed - its database not answering - ends each send a second later with
+   *  the socket still open: the feed is down from each send until its start, and while the page
+   *  waits out its backoff. */
+  eventsUp(): boolean;
   /** Calls `listener` with `state()` whenever it changes; returns the unsubscribe. */
   onState(listener: (state: LiveSocketState) => void): () => void;
   /** Ends every subscription and the socket. */
@@ -205,10 +233,14 @@ interface AgentSubscription {
 
 type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
 
-/** The live route on this page's own origin, as the document socket builds its own. */
+/** The live route on this page's own origin, as the document socket builds its own, naming the
+ *  page's build where it has one. */
 function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws/live`;
+  const build = runningBuild();
+  const query =
+    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
+  return `${protocol}//${window.location.host}/ws/live${query}`;
 }
 
 /** `fn` after `ms`, and the function that cancels it. */
@@ -245,6 +277,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   let stopSilenceCheck: (() => void) | undefined;
   let cancelStuck: (() => void) | undefined;
   let idleClose = false;
+  // Set once Dispatch closed a socket because the page's build is retired: every later socket would
+  // be closed the same way, so none opens.
+  let retired = false;
   let attempt = 0;
   let lastFrameAt = 0;
   let signInCheckedAt = Number.NEGATIVE_INFINITY;
@@ -409,6 +444,19 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     });
   };
 
+  /** Fails `sub` as Dispatch's refusal of it would (`BUILD_RETIRED`), once the page's build is
+   *  retired: a delivery view's first load rejects and an answered one reads as a failed refetch,
+   *  keeping its data (`failDelivery`), and an agent view is let go and told it is unavailable. The
+   *  event feed holds no load to fail; the shell offers Reload. */
+  const failRetired = (sub: Subscription) => {
+    if (sub.kind === "delivery") {
+      failDelivery(sub, BUILD_RETIRED);
+    } else if (sub.kind === "agent") {
+      remove(sub, false);
+      sub.handlers.onUnavailable(BUILD_RETIRED.code, BUILD_RETIRED.message);
+    }
+  };
+
   const onError = (frame: LiveError) => {
     const sub = frame.sub === undefined ? undefined : subs.get(frame.sub);
     if (sub === undefined) {
@@ -482,6 +530,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         sub.started = true;
         const afterGap = sub.gap;
         sub.gap = false;
+        if (afterGap)
+          for (const listener of feedBacks.get(queryClient) ?? []) listener(frame.replay_complete);
         return sub.handlers.onStart(frame.since, afterGap, frame.replay_complete);
       }
       case "event":
@@ -524,6 +574,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     const detached = socket;
     socket = null;
     isOpen = false;
+    // A lost socket holds no started feed: the next socket's open handler tells its listeners and
+    // `reachable` before it sends the feed again, and `eventsUp` reads the feed down until Dispatch
+    // starts it there.
+    for (const sub of subs.values()) if (sub.kind === "events") sub.started = false;
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -607,6 +661,16 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const lost = (code: number) => {
     const wasOpen = isOpen;
     detach();
+    if (code === LIVE_SOCKET_BUILD_RETIRED_CLOSE) {
+      // The page's build is retired: no reconnect, no listener to bring one back, every
+      // subscription fails so its view draws its failed line, and the shell offers Reload, or
+      // reloads a page nobody is looking at.
+      retired = true;
+      shutDown();
+      for (const sub of [...subs.values()]) failRetired(sub);
+      requireBuildReload();
+      return;
+    }
     if (wasOpen && code === LIVE_SOCKET_MAX_AGE_CLOSE) {
       // Dispatch rotated a socket that reached its age, or whose upgrade's assertion expired: every
       // subscription resumes on the next, nothing was missed, and nothing shows.
@@ -663,6 +727,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const add = (sub: Subscription) => {
     subs.set(sub.id, sub);
     if (sub.kind === "agent") reportAgentSubscriptions();
+    if (retired) {
+      // No socket opens for a retired page, so a subscription it makes after fails at once.
+      failRetired(sub);
+      return;
+    }
     if (socket !== null) {
       sendSubscribe(sub);
     } else if (cancelReconnect === undefined) {
@@ -763,6 +832,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return () => remove(sub, true);
     },
     state: () => current,
+    eventsUp() {
+      if (!isOpen) return false;
+      for (const sub of subs.values()) {
+        // A refusal leaves `started` as it stood and schedules the next send (`resendLater`).
+        if (sub.kind === "events" && sub.started && sub.cancelRetry === undefined) return true;
+      }
+      return false;
+    },
     onState(listener) {
       listeners.add(listener);
       return () => {
@@ -790,6 +867,38 @@ export function liveSocketFor(queryClient: QueryClient): LiveSocket {
     sockets.set(queryClient, live);
   }
   return live;
+}
+
+/** Whether `queryClient`'s live feed is up: its socket open and the event feed's subscription on
+ *  it started by Dispatch (`events_start`) since the page last sent it, with no send of it waiting
+ *  (`LiveSocket.eventsUp`). False if the client has no socket. Asking opens no socket. */
+export function liveFeedUp(queryClient: QueryClient): boolean {
+  return sockets.get(queryClient)?.eventsUp() === true;
+}
+
+/** Each client's listeners for its live feed coming back (`onLiveFeedBack`). */
+const feedBacks = new WeakMap<QueryClient, Set<(replayComplete: boolean) => void>>();
+
+/** Calls `listener` each time an events subscription of `queryClient`'s socket starts again after
+ *  a gap - Dispatch's `events_start` after the socket was lost, or after Dispatch ended or refused
+ *  the subscription - with whether Dispatch replayed the whole gap (`replay_complete`); not at a
+ *  start that follows no gap, the subscription's first or the one after a 4001
+ *  (`EventsHandlers.onStart`). Answers the listener's removal. It opens no socket, as `liveFeedUp`
+ *  opens none: a reader that listens while the client has no socket hears the feed come back once
+ *  a socket made for it carries one. */
+export function onLiveFeedBack(
+  queryClient: QueryClient,
+  listener: (replayComplete: boolean) => void
+): () => void {
+  let listeners = feedBacks.get(queryClient);
+  if (listeners === undefined) {
+    listeners = new Set();
+    feedBacks.set(queryClient, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** The live socket's whole state, for the freshness row, which shows the last change time. */

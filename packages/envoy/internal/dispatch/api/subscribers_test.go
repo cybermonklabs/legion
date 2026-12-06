@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMatchingTopics(t *testing.T) {
@@ -180,7 +182,7 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond,
+		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {
@@ -310,8 +312,8 @@ func TestListIssueSubscribersRejectsACredentialWithoutThePersonScope(t *testing.
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil,
 		personalTokenHolding(t, database, model.ScopePerson))
@@ -638,8 +640,8 @@ func TestUnsubscribeIssueSessionRejectsACredentialWithoutThePersonScope(t *testi
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), codeScopeRequired)
+	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
@@ -723,13 +725,8 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the other completion: %v", err)
 	}
-	select {
-	case got := <-completed:
-		if got.err != nil {
-			t.Fatalf("the completion: %v", got.err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the completion never answered once the other one committed")
+	if got := testwait.Receive(t, "the completion's answer once the other one committed", completed); got.err != nil {
+		t.Fatalf("the completion: %v", got.err)
 	}
 	var removals int
 	if err := database.Pool.QueryRow(ctx, `

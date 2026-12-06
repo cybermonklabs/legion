@@ -22,12 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The nodes the reads under test are taken on. probe is one node among tens of thousands, whose
-// own tuples are a handful out of a log of more than a million: that is the shape a current read
-// has in production, and the shape the four read indexes exist for. crowded is the node with a
-// long inbox, where TuplesIntoNode naming its kinds reads one index scan per kind and stops at
-// the limit, and naming none has no kind to scan by and reads that whole inbox - as a scan of
-// the log where the planner sees the node's values, as one index range sorted where it does not.
+// The nodes the reads under test are taken on. probe is one node among thousands, whose own
+// tuples are a handful out of a log of about 10,800: that is the shape a current read has in
+// production, and the shape the four read indexes exist for. crowded is the node with a long
+// inbox, where TuplesIntoNode naming its kinds reads one index scan per kind and stops at the
+// limit, and naming none has no kind to scan by and reads that whole inbox (requireWholeInbox).
 const (
 	probeKind   = "block"
 	probeID     = "GRAPH/seed#probe"
@@ -50,27 +49,50 @@ const (
 	crowdedSupertagKind = "exemplified_by"
 )
 
-// How many rows each shape of the seed appends. The total is above a million, which is the size
-// this test is for: below it the planner reads a table of any shape as a scan, and a plan proves
-// nothing about the index set. The shapes are what a log of Dispatch's own writes holds - blocks
-// citing issues, blocks carrying text, replies into one busy block, relations retracted and
-// stated again, and tuples whose time runs against their log order.
+// How many rows each shape of the seed appends: a hundredth of each count of the reference seed,
+// whose log holds 1,050,322 tuples and whose plans these reads keep, so the shapes and their
+// proportions stay. With the rows the migrations write and the test's own writes, the log holds
+// about 10,800 tuples (10,836 when its plans were measured). The reads were explained at the
+// reference seed and at smaller ones, and at this size each read held to the read indexes keeps
+// the plan it has at the reference seed (planSeedFloor gives the readings); requirePlanSeedSize
+// holds the log between planSeedFloor and ANALYZE's sample. The shapes are what a log of
+// Dispatch's own writes holds - blocks citing issues, blocks carrying text, replies into one busy
+// block, relations retracted and stated again, and tuples whose time runs against their log order.
 const (
-	seedOutboundRelations  = 300000
-	seedAttributes         = 150000
-	seedCrowdedInbox       = 400000
-	seedOrdinaryInbox      = 120000
-	seedRetractions        = 30000
-	seedReassertions       = 30000
-	seedTimeReversedTuples = 20000
+	seedOutboundRelations  = 3000
+	seedAttributes         = 1500
+	seedCrowdedInbox       = 4000
+	seedOrdinaryInbox      = 1200
+	seedRetractions        = 300
+	seedReassertions       = 300
+	seedTimeReversedTuples = 200
 	seedTotal              = seedOutboundRelations + seedAttributes + seedCrowdedInbox +
 		seedOrdinaryInbox + seedRetractions + seedReassertions + seedTimeReversedTuples
 )
 
 // seedInboxBlocks is how many block nodes the ordinary inbound shape points into: a read of one
 // node is only index-reachable while the column it binds has many values, so the seed spreads
-// its from_ids and to_ids over tens of thousands of them.
-const seedInboxBlocks = 40000
+// the replies' to_ids over hundreds of blocks, three replies into each, as the seed of a million
+// spread 120,000 replies over 40,000 blocks.
+const seedInboxBlocks = 400
+
+// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 16 plans of this
+// test were explained at seeds smaller than the reference seed of 1,050,322 tuples: each kept the
+// plan it has at the reference seed down to 5,586 tuples, the smallest seed whose plans were
+// compared with it, but the control under force_custom_plan, which read the same whole inbox
+// through another node (requireWholeInbox); the test still passed at 2,961 tuples; and at 1,386
+// tuples CurrentOut and AsOfOut under force_custom_plan read graph_tuples through no index. A
+// seed under this floor has no measured margin.
+const planSeedFloor = 8000
+
+// analyzeSampleRows is the SQL that reads how many rows ANALYZE samples of a table, which is the
+// most tuples the log may hold (requirePlanSeedSize): 300 for each step of the statistics target
+// (std_typanalyze in PostgreSQL's analyze.c), 30,000 at the default target of 100. No migration
+// sets a column's own target (alter table ... set statistics), so default_statistics_target is
+// the target of every column. ANALYZE reads every row of a table that holds no more rows than
+// its sample, so the statistics the plans rest on are the same on every run; of a larger table it
+// reads a random sample, and the plans read off it can differ from one run to the next.
+const analyzeSampleRows = `300 * current_setting('default_statistics_target')::int`
 
 // longValueBytes is the size of the value this test writes and reads back. A btree key is
 // bounded at about 2,704 bytes on an 8 KiB page, so an index keying to_id would refuse a value
@@ -89,9 +111,10 @@ const inboxLimit = 50
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
 // TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the four read indexes of the first
-// migration to carrying every read the package states, against a log of more than a million
-// tuples. It explains each read as the package itself sends it (recordedQueryer), so a statement
-// that is edited is explained as edited rather than against a copy of it kept here; it checks
+// migration to carrying every read the package states, against a log of about 10,800 tuples on
+// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). It
+// explains each read as the package itself sends it (recordedQueryer), so a statement that is
+// edited is explained as edited rather than against a copy of it kept here; it checks
 // each read's answer against a reference that walks the whole log in Go, so an index that
 // answers fewer rows than the log holds fails here rather than passing as a faster plan; and it
 // reads the migration files and the catalog, so an index moved to a later migration - where an
@@ -121,8 +144,37 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // which is what naming the kinds buys. Under the generic plan it still reads that inbox through
 // an index and not by a scan of the log, and the run prints the rows it read.
 //
-// It also reports the bytes a row the store costs at this size, which the issue's growth
-// projection is read off.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
+// figure the sizing's growth projection does not read.
+//
+// The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads, the 8 reads
+// of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
+// tuples. A read added to this test must have its plans compared with its plans on that
+// seed in the same way. Copy this file, multiply each seed count of the copy by 100
+// (seedInboxBlocks too), and take requirePlanSeedSize's bound of ANALYZE's sample out of it,
+// since a million rows is past that bound. Name the copy in an overlay file,
+// {"Replace":{"<this file's absolute path>":"<the copy's absolute path>"}}, so that go test builds
+// it in place of this file and the tree stays as it is. Run the test both ways with -v (both runs
+// need DISPATCH_TEST_DATABASE_URL), and compare the plans of the two runs with the shape function
+// below, which keeps the plan nodes and drops their costs, times and conditions:
+//
+//	cd packages/envoy
+//	run='^TestEveryCurrentStoreReadRunsThroughTheTupleIndexes$'
+//	go test -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >small.txt
+//	go test -overlay overlay.json -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >million.txt
+//	shape() {
+//		grep -E 'under force|->|^\s+(Limit|Sort|Merge Append|Gather|Index|Bitmap|Seq|Parallel|Incremental|Unique|Hash|Nested|Result|Subquery|Append|WindowAgg|Aggregate)' "$1" |
+//			grep -v -E 'Sort Key|Sort Method|Index Cond|Index Searches|Recheck|Filter|Buffers|Workers|Rows Removed|Full-sort|Presorted' |
+//			sed -E 's/\(cost[^)]*\)//g; s/\(actual[^)]*\)//g; s/^ *index_plan_test.go:[0-9]+: //; s/[[:space:]]+$//; s/^[[:space:]]+//'
+//	}
+//	diff <(shape million.txt) <(shape small.txt)
+//
+// The diff must show no line of the new read; a read whose plan differs is not checked at this
+// size, and needs a larger seed found the same way. For the 16 plans the diff shows two things:
+// the control under force_custom_plan, which read the whole inbox by a parallel sequential scan
+// of the log on the seed of a million and reads it by a bitmap scan of graph_tuples_as_of_in at
+// this size (requireWholeInbox), and the count of rows the control read under each mode, which is
+// the size of the inbox.
 func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	ctx := context.Background()
 	requireIndexSetOfTheFirstMigration(t)
@@ -139,7 +191,8 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	if _, err := pool.Exec(ctx, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
-	reportBytesARow(t, ctx, pool)
+	rows := requirePlanSeedSize(t, ctx, pool)
+	reportBytesARow(t, ctx, pool, rows)
 
 	reference := walkTheWholeLog(t, ctx, pool)
 	readback, ok, err := CurrentValue(ctx, pool, longValueKind, longValueID, longValueAttribute)
@@ -211,13 +264,15 @@ func requireReadRunsThroughTheIndexes(
 
 // requireWholeInbox holds the read that names no kind to what naming none costs: the crowded
 // node's whole inbox, every row of it read and all but inboxLimit of them thrown away. How the
-// planner reaches those rows differs by mode - a sequential scan of the log where it sees the
-// node's own values and knows the inbox is long, the whole of one index range sorted where it
-// does not - so what is held here is the rows the plan read out of graph_tuples rather than the
-// node it read them with. The generic plan is the one production runs, and it does not see the
-// node's values, so it reads the inbox through an index: a generic plan that scans the log reads
-// every node's tuples to answer one node's, which costs more than the whole inbox, so it fails
-// here too. The rows read are printed on success as well, so the cost is on the record.
+// planner reaches those rows differs by mode and by size - under the custom plan, which sees the
+// node's own values, by a bitmap scan of graph_tuples_as_of_in at this test's size and by a
+// parallel sequential scan of the log on the seed of a million; under the generic plan, which
+// does not, by the whole of one index range sorted at either size - so what is held here is the
+// rows the plan read out of graph_tuples rather than the node it read them with. The generic
+// plan is the one production runs, and it does not see the node's values, so it reads the inbox
+// through an index: a generic plan that scans the log reads every node's tuples to answer one
+// node's, which costs more than the whole inbox, so it fails here too. The rows read are printed
+// on success as well, so the cost is on the record.
 func requireWholeInbox(t *testing.T, subject, mode string, plan json.RawMessage, text string) {
 	t.Helper()
 	if mode == "force_generic_plan" && explaintest.SeqScansRelation(t, plan, "graph_tuples") {
@@ -225,7 +280,9 @@ func requireWholeInbox(t *testing.T, subject, mode string, plan json.RawMessage,
 			subject, text)
 	}
 	// EXPLAIN reports a parallel node's rows per loop and rounds them to two places, so a whole
-	// inbox of 400,000 read by three workers reads back as 399,999.99. One row of slack covers
+	// inbox read in three loops, two workers and the leader, can read back a fraction of a row
+	// short of the inbox. On the seed of a million the custom plan read the inbox of 400,000 in
+	// three loops; at this size neither plan reads it in parallel. One row of slack covers
 	// that rounding, and a plan that read any less than the inbox falls short of it by thousands.
 	rows := tupleRowsRead(t, plan)
 	if rows+1 < seedCrowdedInbox {
@@ -538,6 +595,16 @@ func asLiteral(t *testing.T, argument any) string {
 			quotedValues = append(quotedValues, quoted(element))
 		}
 		return "array[" + strings.Join(quotedValues, ", ") + "]"
+	case []*string:
+		quotedValues := make([]string, 0, len(value))
+		for _, element := range value {
+			if element == nil {
+				quotedValues = append(quotedValues, "null")
+				continue
+			}
+			quotedValues = append(quotedValues, quoted(*element))
+		}
+		return "array[" + strings.Join(quotedValues, ", ") + "]::text[]"
 	case int:
 		return strconv.Itoa(value)
 	case time.Time:
@@ -624,19 +691,39 @@ func planHolds(t *testing.T, plan json.RawMessage, nodeType string) bool {
 	})
 }
 
-// reportBytesARow prints what one tuple costs the database at this size: the row count, the
-// table with its indexes and TOAST (pg_total_relation_size), and the quotient. The growth
-// projection of this change is read off this figure, so the test prints all three
-// rather than the quotient alone.
-func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool) {
+// requirePlanSeedSize holds the log the plans are read against between its two bounds and
+// answers how many tuples it holds. Under planSeedFloor nothing measured says the reads keep the
+// plans they have on a log of a million; over ANALYZE's sample (analyzeSampleRows) ANALYZE reads
+// a random part of the log, and the plans can change from one run to the next. Either bound fails
+// the test rather than skipping it, since a seed outside them proves nothing about the indexes.
+func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
-	var rows, total int64
+	var rows, sample int64
 	if err := pool.QueryRow(ctx,
-		`select count(*), pg_total_relation_size('graph_tuples') from graph_tuples`).Scan(&rows, &total); err != nil {
+		`select count(*), `+analyzeSampleRows+` from graph_tuples`).Scan(&rows, &sample); err != nil {
 		t.Fatalf("measure the tuple log: %v", err)
 	}
-	if rows <= 1000000 {
-		t.Fatalf("the log holds %d tuples; this test is only worth running above a million", rows)
+	if rows < planSeedFloor {
+		t.Fatalf("the log holds %d tuples, under planSeedFloor's %d: no measurement says its plans are the plans of a log of a million",
+			rows, planSeedFloor)
+	}
+	if rows > sample {
+		t.Fatalf("the log holds %d tuples, more than the %d rows ANALYZE samples: its statistics, and the plans read off them, can differ from run to run",
+			rows, sample)
+	}
+	return rows
+}
+
+// reportBytesARow prints what one tuple costs the database at this test's own size: the row
+// count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
+// sizing's growth projection does not read this figure: it reads measuredBytesARow
+// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples. The test prints all three
+// numbers rather than the quotient alone, so the size the figure is taken at is on the record.
+func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
+	t.Helper()
+	var total int64
+	if err := pool.QueryRow(ctx, `select pg_total_relation_size('graph_tuples')`).Scan(&total); err != nil {
+		t.Fatalf("measure the tuple log: %v", err)
 	}
 	t.Logf("graph_tuples: %d rows, pg_total_relation_size %d bytes (%.1f MiB), %d bytes a row",
 		rows, total, float64(total)/float64(1<<20), total/rows)
@@ -682,8 +769,8 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 				` + at + `, ` + who + `, 3000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
-			// Replies into ordinary blocks: an inbox of a handful rather than of hundreds of
-			// thousands, which is what CurrentIn and AsOfIn are read on.
+			// Replies into ordinary blocks: an inbox of a handful rather than of thousands,
+			// which is what CurrentIn and AsOfIn are read on.
 			name: "ordinary inboxes",
 			rows: seedOrdinaryInbox,
 			sql: insert + `select 'comment', 'GRAPH/r' || n, 'replies_to', 'block', 'GRAPH/seed#b' || (n % ` +
@@ -1259,6 +1346,19 @@ var requiredGraphIndexes = []requiredGraphIndex{
 	},
 }
 
+// laterGraphNodesIndexes are the indexes of graph_nodes a migration after the first declares. A
+// table of a deployment already holds rows by then, so each is held to the one build that does not
+// stop the store's writers while it scans: `create index concurrently` in a migration of its own
+// that runs outside the runner's transaction (`-- pgmigrate:non-transactional`,
+// pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
+// (20261116015042 gave graph_nodes its project_key).
+var laterGraphNodesIndexes = []requiredGraphIndex{
+	{
+		name: "graph_nodes_project", table: "graph_nodes",
+		keys: "project_key, kind", predicate: "project_key is not null",
+	},
+}
+
 // declaredIndex is one create index a migration file holds, with the statement that declares
 // it. An index declared under no name of its own has the empty name: Postgres makes one up.
 type declaredIndex struct {
@@ -1266,6 +1366,9 @@ type declaredIndex struct {
 	name, table          string
 	keys, predicate      string
 	unique               bool
+	// concurrent is a build `create index concurrently` in a migration whose first line is
+	// `-- pgmigrate:non-transactional`, the one way such a build reaches the database.
+	concurrent bool
 }
 
 // called is how a failure names the index: by its name, or as one Postgres names.
@@ -1288,8 +1391,10 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 	declared := map[string][]declaredIndex{}
 	graphNodesTable := ""
 	for _, file := range files {
-		body := withoutLineComments(readMigration(t, file))
-		for _, index := range indexesOf(file, body) {
+		raw := readMigration(t, file)
+		firstLine, _, _ := strings.Cut(raw, "\n")
+		body := withoutLineComments(raw)
+		for _, index := range indexesOf(file, body, firstLine) {
 			declared[index.name] = append(declared[index.name], index)
 		}
 		if table := graphNodesCreateTable.FindStringSubmatch(body); table != nil {
@@ -1320,6 +1425,24 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 		if index.migration != graphStoreMigration {
 			t.Errorf("%s is declared in %s, not in %s: an existing deployment would build it on a full graph_tuples",
 				want.name, index.migration, graphStoreMigration)
+		}
+		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
+			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
+				want.name, index.unique, index.table, index.keys, wherePart(index.predicate),
+				want.unique, want.table, want.keys, wherePart(want.predicate))
+		}
+	}
+	for _, want := range laterGraphNodesIndexes {
+		found := declared[want.name]
+		if len(found) != 1 {
+			t.Errorf("%s is declared %d times, want once, in a migration of its own", want.name, len(found))
+			continue
+		}
+		index := found[0]
+		if index.migration == graphStoreMigration || !index.concurrent {
+			t.Errorf("%s is declared in %s with concurrent=%v, want a concurrent build in a later, non-transactional migration:"+
+				" graph_nodes holds a row for every block by then, and a plain build stops every writer of the store while it scans",
+				want.name, index.migration, index.concurrent)
 		}
 		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
 			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
@@ -1495,10 +1618,10 @@ func readMigration(t *testing.T, file string) string {
 // Postgres takes one in: in either case; unique or not; concurrently or not; if not exists or
 // not; under a name of its own, or none, which Postgres then makes up; on the table, or on only
 // the table; and with the table under its schema or not. Each name is a SQL identifier, bare or
-// quoted (sqlIdentifier, read through sqlName). It captures whether the index is unique, its
-// name, its table and what follows the table. No index of this tree writes a semicolon inside
-// its own definition.
-var indexDeclaration = regexp.MustCompile(`(?is)\bcreate\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?` +
+// quoted (sqlIdentifier, read through sqlName). It captures whether the index is unique, whether
+// it is built concurrently, its name, its table and what follows the table. No index of this tree
+// writes a semicolon inside its own definition.
+var indexDeclaration = regexp.MustCompile(`(?is)\bcreate\s+(unique\s+)?index\s+(concurrently\s+)?(?:if\s+not\s+exists\s+)?` +
 	`(?:(` + sqlIdentifier + `)\s+)?on\s+(?:only\s+)?(?:` + sqlIdentifier + `\s*\.\s*)?(` + sqlIdentifier + `)\s*([^;]*);`)
 
 // sqlIdentifier matches one SQL identifier: a bare one, or a quoted one, inside which a doubled
@@ -1530,19 +1653,23 @@ func withoutLineComments(body string) string { return lineComment.ReplaceAllStri
 
 // indexesOf is every index one migration file declares, with its key list and predicate written
 // the way requiredGraphIndexes writes them, its name and its table as Postgres reads them
-// (sqlName), the table without its schema, and the statement as it is written, on one line.
-func indexesOf(migration, body string) []declaredIndex {
+// (sqlName), the table without its schema, and the statement as it is written, on one line. body
+// is the file with its comments taken out, so whether the file runs outside the runner's
+// transaction is read off firstLine, the file's own.
+func indexesOf(migration, body, firstLine string) []declaredIndex {
+	nonTransactional := strings.TrimSpace(firstLine) == "-- pgmigrate:non-transactional"
 	var indexes []declaredIndex
 	for _, match := range indexDeclaration.FindAllStringSubmatch(body, -1) {
-		keys, predicate := splitIndexBody(match[4])
+		keys, predicate := splitIndexBody(match[5])
 		indexes = append(indexes, declaredIndex{
-			migration: migration,
-			statement: strings.TrimSpace(whitespaceRun.ReplaceAllString(match[0], " ")),
-			name:      sqlName(match[2]),
-			table:     sqlName(match[3]),
-			keys:      keys,
-			predicate: predicate,
-			unique:    strings.TrimSpace(match[1]) != "",
+			migration:  migration,
+			statement:  strings.TrimSpace(whitespaceRun.ReplaceAllString(match[0], " ")),
+			name:       sqlName(match[3]),
+			table:      sqlName(match[4]),
+			keys:       keys,
+			predicate:  predicate,
+			unique:     strings.TrimSpace(match[1]) != "",
+			concurrent: nonTransactional && strings.TrimSpace(match[2]) != "",
 		})
 	}
 	return indexes
@@ -1611,7 +1738,7 @@ func TestIndexesOfReadsEveryCreateIndexSpelling(t *testing.T) {
 		},
 	} {
 		const migration = "0_spelling.up.sql"
-		read := indexesOf(migration, "create table unrelated (id bigint);\n"+row.statement+"\nselect 1;\n")
+		read := indexesOf(migration, "create table unrelated (id bigint);\n"+row.statement+"\nselect 1;\n", "")
 		if len(read) != 1 {
 			t.Errorf("%s: indexesOf reads %d indexes out of %q, want one", row.spelling, len(read), row.statement)
 			continue

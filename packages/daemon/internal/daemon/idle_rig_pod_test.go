@@ -12,11 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // idleRigPods runs the processes of every pod the rig's Kubernetes stand-in reports Ready: one
@@ -56,12 +62,22 @@ type idleRigPods struct {
 	// started counts the launchers started for a pod, by pod name: a pod that came back is a
 	// second start, which is what a wake must produce.
 	started map[string]int
+	ghDirs  map[string]map[string]string // pod and slot to the directory of projected gh files
 
 	// dirMu guards dirNext, the counter privateDir numbers each launcher's directory with.
 	// dirRoot is set once, in newIdleRigPods, and only read afterwards.
 	dirMu   sync.Mutex
 	dirRoot string
 	dirNext int
+
+	// workspace is the issue workspace every launcher of the rig reads when the daemon asks
+	// (launcher.Config.Workspace): a jj workspace holding no work, of a shared clone, both where
+	// provisioning lays them out (workspace.Location), since the launcher's read runs the
+	// workspace guards, which derive the clone from that layout (workspace.GuardJJ). It is made once
+	// in newIdleRigPods, so the release of a pod no claim owns reads it clean through the pod's
+	// launcher (R6). The launcher's own working directory is the test package's, which is no jj
+	// workspace.
+	workspace string
 }
 
 // idleRigPodProcesses is one pod's launchers and what runs beside them (run): the worker stream
@@ -99,9 +115,22 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	// privateDir runs on the fake Kubernetes server's goroutine, where a t.Fatalf would stop
 	// that goroutine alone and leave the test to run to its deadline.
 	root := testtmp.Dir(t, filepath.Join("999", shimwire.GenerationDir(999), ompsessions.SocketName))
+	located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "legion-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Dir(located.Clone), filepath.Dir(located.Dir)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jj := fixturegit.Isolated(t, t.TempDir())
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, logs: &syncBuffer{}, started: map[string]int{},
-		dirRoot: root}
+		ghDirs:  map[string]map[string]string{},
+		dirRoot: root, workspace: located.Dir}
 	t.Cleanup(p.stopAll)
 	return p
 }
@@ -131,18 +160,60 @@ func (p *idleRigPods) podReady(pod, podUID string, roles map[string]string, reco
 			p.t.Errorf("make the private directory of %s/%s: %v", pod, role, err)
 			continue
 		}
+		gh, err := p.ghDir(pod, role)
+		if err != nil {
+			p.t.Errorf("make the gh directory of %s/%s: %v", pod, role, err)
+			continue
+		}
 		processes.dirs = append(processes.dirs, dir)
 		record(role, dir, processes)
 		cfg := launcher.Config{
 			Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 			Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-			SessionDatabase: p.session, SessionDialer: p.dial,
+			SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
 		}
 		processes.run(func(ctx context.Context) {
 			if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
 				fmt.Fprintf(p.logs, "launcher %s/%s: %v\n", pod, role, err)
 			}
 		})
+	}
+}
+
+func (p *idleRigPods) ghDir(pod, slot string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if dir, ok := p.ghDirs[pod][slot]; ok {
+		return dir, nil
+	}
+	dir, err := p.privateDir()
+	if err != nil {
+		return "", err
+	}
+	if p.ghDirs[pod] == nil {
+		p.ghDirs[pod] = map[string]string{}
+	}
+	p.ghDirs[pod][slot] = dir
+	return dir, nil
+}
+
+// project replaces whole files, so a launcher cannot read a partially written credential.
+func (p *idleRigPods) project(pod, slot string, data map[string][]byte) {
+	root, err := p.ghDir(pod, slot)
+	if err != nil {
+		p.t.Errorf("make the gh directory of %s/%s: %v", pod, slot, err)
+		return
+	}
+	for key, hosts := range data {
+		dir, ok := sandbox.GitHubHostsDir(key)
+		if !ok {
+			continue
+		}
+		rendered := ghconfig.Rendered{Hosts: string(hosts), Config: string(data[sandbox.GitHubConfigKey(dir)])}
+		if _, err := ghconfig.Write(filepath.Join(root, filepath.FromSlash(dir)), rendered); err != nil {
+			p.t.Errorf("project the gh files of %s/%s: %v", pod, slot, err)
+			return
+		}
 	}
 }
 
@@ -174,13 +245,17 @@ func (p *idleRigPods) podGone(pod string) {
 	p.mu.Lock()
 	processes, live := p.running[pod]
 	delete(p.running, pod)
+	gh := p.ghDirs[pod]
+	delete(p.ghDirs, pod)
 	p.mu.Unlock()
-	if !live {
-		return
+	if live {
+		processes.cancel()
+		processes.done.Wait()
+		for _, dir := range processes.dirs {
+			_ = os.RemoveAll(dir)
+		}
 	}
-	processes.cancel()
-	processes.done.Wait()
-	for _, dir := range processes.dirs {
+	for _, dir := range gh {
 		_ = os.RemoveAll(dir)
 	}
 }
@@ -241,17 +316,19 @@ func idleRigSessionFile(issue, role string) string {
 // fakeOmp. The role process the real launcher starts in a pod is `legion worker-shim … -- <omp
 // argv>`; this stand-in is that whole process, Oh My Pi included: it speaks the worker stream's
 // frames, registers with the daemon, reports ready, claims its role on the Envoy listener, and
-// records every message it is given.
-func idleRigLegionTool(t *testing.T, dir string) string {
+// records every message it is given. The script names the rig that process serves, rigURL, in
+// idleRigURLVariable itself, so the rig's own test process never sets it: each rig writes its own
+// stand-in (toolsDir), and the rigs run beside each other, which a t.Setenv refuses.
+func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\nexec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' " +
-		"-test.timeout=0 -test.count=1 \"$@\"\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
+		"exec " + shellQuote(self) + " -test.run='^TestIdleRigRoleProcess$' -test.timeout=0 -test.count=1 \"$@\"\n"
+	if err := execfile.Write(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write the rig's legion stand-in: %v", err)
 	}
 	return path
@@ -267,7 +344,7 @@ func shellQuote(value string) string {
 func idleRigAgentTool(t *testing.T, dir string) []string {
 	t.Helper()
 	path := filepath.Join(dir, "omp")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := execfile.Write(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write the rig's omp stand-in: %v", err)
 	}
 	return []string{path}

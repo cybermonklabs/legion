@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The people, box keys and machines these tests use. Every thumbprint is the 43 base64url
@@ -24,9 +30,25 @@ const (
 	signInOtherVM  = "example-pool@example-project.iam.gserviceaccount.com"
 )
 
+// signInIssuer is the identity provider every person token in these tests is Google's own.
+const signInIssuer = "https://accounts.google.com"
+
+// accountOf is the account person's own Google identity token names in these tests, unless a
+// test says otherwise.
+func accountOf(person string) store.IssuerSubject {
+	return store.IssuerSubject{Issuer: signInIssuer, Subject: "109" + person}
+}
+
 // record writes one sign-in through a transaction of its own, which is how the exchange writes
-// it: the broker's own transaction carries the token the sign-in is recorded beside.
+// it: the broker's own transaction carries the token the sign-in is recorded beside. The trade is
+// person's own account's (accountOf).
 func record(t *testing.T, st *store.Store, person, thumbprint, machine string) error {
+	t.Helper()
+	return recordAs(t, st, person, thumbprint, machine, accountOf(person))
+}
+
+// recordAs is record as the account account.
+func recordAs(t *testing.T, st *store.Store, person, thumbprint, machine string, account store.IssuerSubject) error {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := st.Pool.Begin(ctx)
@@ -34,7 +56,9 @@ func record(t *testing.T, st *store.Store, person, thumbprint, machine string) e
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := store.RecordPersonSignIn(ctx, tx, person, thumbprint, machine); err != nil {
+	if _, err := store.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+		Person: person, Thumbprint: thumbprint, MachineAccount: machine, Account: account, EndUnrecorded: true,
+	}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -137,7 +161,7 @@ func TestARevokedSignInIsRefusedForeverAndLeavesTheOthersWorking(t *testing.T) {
 
 // TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused: a sign-in is the person, the key and
 // the machine together, and the launcher credential it holds is keyed by all three
-// (exchange.PersonSubject). A row that followed its key to a new machine would ask for a
+// (google.PersonSubject). A row that followed its key to a new machine would ask for a
 // subject no live credential has, and every trade of it from then on would collide on
 // launcher_credentials_live_key and be refused invalid_grant with nothing naming the cure. So
 // the machine is held, the row keeps the account it was made with, and the box signs in again.
@@ -218,6 +242,124 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 	// machine login twice answers the same.
 	if thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson); err != nil || ended != 0 || thumbprint != "" {
 		t.Fatalf("revoking it again = %q, %d, %v; want no box key, no token ended and no error", thumbprint, ended, err)
+	}
+}
+
+// A sign-in row from before migration 0047 records no account, and might be any account's. A trade
+// under its key with SignInTrade.EndUnrecorded, as where the broker asks Dispatch, never gives it
+// one: it ends the row, deleting it, ends every live token already traded on that person's key,
+// and inserts a row of its own recording the trade's account, all in its transaction, and says so
+// (the answer the caller ends the row's credential by). The person's
+// token on another box and another person's token on this key are left alone; a later trade of
+// the same account is the same sign-in, so it ends nothing and answers so.
+//
+// Control: adopt the row in place, as the previous head did (the row keeps its id and the
+// earlier token stays live).
+func TestATradeUnderARowRecordingNoAccountEndsItAndRecordsItsOwn(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := context.Background()
+	var before string
+	if err := st.Pool.QueryRow(ctx, `insert into person_signins (person, thumbprint, machine_account) values ($1, $2, $3) returning id::text`,
+		signInPerson, signInBoxOne, signInMachine).Scan(&before); err != nil {
+		t.Fatalf("a sign-in from before migration 0047: %v", err)
+	}
+	if err := record(t, st, signInPerson, signInBoxTwo, signInMachine); err != nil {
+		t.Fatalf("record(%s, %s): %v", signInPerson, signInBoxTwo, err)
+	}
+	if err := record(t, st, signInOther, signInBoxOne, signInMachine); err != nil {
+		t.Fatalf("record(%s, %s): %v", signInOther, signInBoxOne, err)
+	}
+	for _, c := range []struct{ signature, person, thumbprint string }{
+		{"token-before-the-account", signInPerson, signInBoxOne},
+		{"token-other-box", signInPerson, signInBoxTwo},
+		{"token-other-person", signInOther, signInBoxOne},
+	} {
+		storeAccessToken(t, st, c.signature, c.person, c.thumbprint)
+	}
+	newcomer := store.IssuerSubject{Issuer: signInIssuer, Subject: "109another-account"}
+	trade := func() bool {
+		t.Helper()
+		tx, err := st.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		state, err := store.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+			Person: signInPerson, Thumbprint: signInBoxOne, MachineAccount: signInMachine, Account: newcomer, EndUnrecorded: true,
+		})
+		if err != nil {
+			t.Fatalf("the trade under the row: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		return state.Ended
+	}
+	if !trade() {
+		t.Error("the trade under a row recording no account answered that it ended none")
+	}
+	var rows int
+	var id, subject string
+	if err := st.Pool.QueryRow(ctx, `select count(*) over (), id::text, coalesce(subject, '') from person_signins
+		where person = $1 and thumbprint = $2`, signInPerson, signInBoxOne).Scan(&rows, &id, &subject); err != nil {
+		t.Fatalf("read the key's rows: %v", err)
+	}
+	if rows != 1 || id == before || subject != newcomer.Subject {
+		t.Errorf("after the trade the key holds %d row(s), id %s (the old row's was %s), recording %q; want one new row recording %s",
+			rows, id, before, subject, newcomer.Subject)
+	}
+	for signature, want := range map[string]bool{
+		"token-before-the-account": false,
+		"token-other-box":          true,
+		"token-other-person":       true,
+	} {
+		if got := tokenActive(t, st, signature); got != want {
+			t.Errorf("%s is active=%t after a trade ended %s's row on %s, which recorded no account; want %t", signature, got, signInPerson, signInBoxOne, want)
+		}
+	}
+	storeAccessToken(t, st, "token-after-the-account", signInPerson, signInBoxOne)
+	if trade() {
+		t.Error("a later trade of the account the row records answered that it ended a sign-in")
+	}
+	if !tokenActive(t, st, "token-after-the-account") {
+		t.Error("a later trade of the account the row records ended a token minted under it, want it left alone")
+	}
+}
+
+// TestASignInRevokeCountsTheReadTokensItEnds: a person's read trade on a box mints a token
+// narrowed to reading, bound to a key made for its holder and naming the launcher credential the
+// sign-in holds, so it ends with that credential, which the revoke's caller ends in the same
+// transaction (enroll.Service.RevokePersonSignIn). So the revoke of a sign-in whose credential has
+// one access token and two narrowed read tokens answers tokens_ended 3. A narrowed token of the
+// person's sign-in on another box, and one of this credential that has already expired, are not
+// counted: the revoke ends neither.
+func TestASignInRevokeCountsTheReadTokensItEnds(t *testing.T) {
+	st := storetest.Open(t)
+	for _, box := range []string{signInBoxOne, signInBoxTwo} {
+		if err := record(t, st, signInPerson, box, signInMachine); err != nil {
+			t.Fatalf("record(%s, %s): %v", signInPerson, box, err)
+		}
+	}
+	held, other := storeCredential(t, st, signInBoxOne), storeCredential(t, st, signInBoxTwo)
+	storeAccessToken(t, st, "token-on-the-box", signInPerson, signInBoxOne)
+	for _, c := range []struct{ signature, credential, expires string }{
+		{"narrowed-1", held, "15 minutes"},
+		{"narrowed-2", held, "15 minutes"},
+		{"narrowed-other-box", other, "15 minutes"},
+		{"narrowed-expired", held, "-1 second"},
+	} {
+		storeNarrowedToken(t, st, c.signature, signInPerson, c.credential, c.expires)
+	}
+	target := signInFor(t, st, signInPerson, signInBoxOne)
+	thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson)
+	if err != nil {
+		t.Fatalf("RevokePersonSignInTx: %v", err)
+	}
+	if thumbprint != signInBoxOne {
+		t.Fatalf("the revoke answered the box key %q, want %q", thumbprint, signInBoxOne)
+	}
+	if ended != 3 {
+		t.Fatalf("the revoke answered tokens_ended %d, want 3: the access token minted on that box and the two live read tokens that end with its credential", ended)
 	}
 }
 
@@ -357,6 +499,41 @@ func tokenActive(t *testing.T, st *store.Store, signature string) bool {
 	return active
 }
 
+// storeCredential writes one live launcher_credentials row bound to the key thumbprint names, as
+// a sign-in's trade mints one on its box key, and answers its id.
+func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
+	t.Helper()
+	var id string
+	err := st.Pool.QueryRow(context.Background(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
+		values (gen_random_uuid(), $1, 'example-host', $2, '{}', now() + interval '30 days') returning id::text`, signInPerson, thumbprint).Scan(&id)
+	if err != nil {
+		t.Fatalf("store the launcher credential on %s: %v", thumbprint, err)
+	}
+	return id
+}
+
+// storeNarrowedToken writes one active oauth_narrowed_access_tokens row shaped as a person's read
+// trade writes one: bound to a holder's key (signInBoxThree) rather than the box key, naming the
+// launcher credential credential, and expiring expires (a Postgres interval) from now.
+func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, credential, expires string) {
+	t.Helper()
+	request, err := json.Marshal(map[string]any{
+		"client_id": "dispatch-token-exchange",
+		"session": map[string]any{
+			"extra":          map[string]any{"person": person, "session": "example-session", "project_scope": "read-person"},
+			"jwk_thumbprint": signInBoxThree,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.Pool.Exec(context.Background(), `insert into oauth_narrowed_access_tokens (signature, request_id, credential_id, request, expires_at, jwk_thumbprint)
+		values ($1, $1, $2, $3, now() + $4::interval, $5)`, signature, credential, request, expires, signInBoxThree)
+	if err != nil {
+		t.Fatalf("store the narrowed token %s: %v", signature, err)
+	}
+}
+
 // TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey: the unique index is what makes a
 // person's second trade of a box key move the row it already has rather than add another, and a
 // revoked row is inside it, so the pair's slot is kept for good and a trade of a revoked key
@@ -426,7 +603,9 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 			return
 		}
 		defer trading.Rollback(ctx)
-		if err := store.RecordPersonSignIn(ctx, trading, signInPerson, signInBoxOne, signInMachine); err != nil {
+		if _, err := store.RecordPersonSignIn(ctx, trading, store.SignInTrade{
+			Person: signInPerson, Thumbprint: signInBoxOne, MachineAccount: signInMachine, Account: accountOf(signInPerson), EndUnrecorded: true,
+		}); err != nil {
 			traded <- err
 			return
 		}
@@ -450,5 +629,310 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 	}
 	if live != 0 || all != 1 {
 		t.Fatalf("the pair holds %d live of %d rows, want the one revoked row and nothing live", live, all)
+	}
+}
+
+func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const boxOne = ` where thumbprint = repeat('A', 43)`
+	const boxTwo = ` where thumbprint = repeat('B', 43)`
+	const insertSignIn = `insert into person_signins (person, thumbprint, machine_account)
+		values ('person@example.com', repeat('A', 43), 'machine@example.com')`
+	const insertRequest = `insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at)
+		values (repeat('a', 64), 'person@example.com', repeat('A', 43), 'ABCD-EFGH', now() + interval '1 hour')`
+	const decide = `update person_signin_approve_requests set decided_at = now(),
+		decided_by = 'person@example.com', decided_xact = pg_current_xact_id(), state = `
+	const grant = `update person_signins set approve = true` + boxOne
+	const revoke = `update person_signins set revoked_at = clock_timestamp()` + boxOne
+
+	// Each row has a committed fixture. Run the write once with guards and once without.
+	// The savepoint lets the test inspect the sign-in after a PostgreSQL error.
+	rows := []struct {
+		name    string
+		fixture []string
+		setup   []string
+		write   string
+		approve bool // before and after a refused write
+	}{
+		{name: "insert approved sign-in", write: `insert into person_signins (person, thumbprint, machine_account, approve)
+			values ('person@example.com', repeat('B', 43), 'machine@example.com', true)`},
+		{name: "true to false", fixture: []string{insertRequest, decide + `'approved'` + boxOne + `; ` + grant},
+			write: `update person_signins set approve = false` + boxOne, approve: true},
+		{name: "no decision", write: grant},
+		{name: "decision for another key",
+			fixture: []string{
+				`insert into person_signins (person, thumbprint, machine_account)
+					values ('person@example.com', repeat('B', 43), 'machine@example.com')`,
+				`insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at)
+					values (repeat('b', 64), 'person@example.com', repeat('B', 43), 'JKLM-NPQR', now() + interval '1 hour')`,
+			},
+			setup: []string{decide + `'approved'` + boxTwo}, write: grant},
+		{name: "decision in a past transaction", fixture: []string{insertRequest, decide + `'approved'` + boxOne}, write: grant},
+		{name: "revoked sign-in", fixture: []string{insertRequest, revoke},
+			setup: []string{decide + `'approved'` + boxOne}, write: grant},
+		{name: "approval and revoke in one write", fixture: []string{insertRequest},
+			setup: []string{decide + `'approved'` + boxOne},
+			write: `update person_signins set approve = true, revoked_at = clock_timestamp()` + boxOne},
+		{name: "approved to refused", fixture: []string{insertRequest, decide + `'approved'` + boxOne}, write: decide + `'refused'` + boxOne},
+		{name: "refused to approved", fixture: []string{insertRequest, decide + `'refused'` + boxOne}, write: decide + `'approved'` + boxOne},
+		{name: "approved to pending", fixture: []string{insertRequest, decide + `'approved'` + boxOne}, write: decide + `'pending'` + boxOne},
+		{name: "insert approved request", write: `insert into person_signin_approve_requests (id, person, thumbprint, code, expires_at, state)
+			values (repeat('a', 64), 'person@example.com', repeat('A', 43), 'ABCD-EFGH', now() + interval '1 hour', 'approved')`},
+		{name: "change decision transaction", fixture: []string{insertRequest, decide + `'approved'` + boxOne},
+			write: `update person_signin_approve_requests set decided_xact = pg_current_xact_id()` + boxOne},
+		{name: "insert and decide in one transaction", setup: []string{insertRequest},
+			write: decide + `'approved'` + boxOne + `; ` + grant},
+		{name: "insert with a forged creation transaction", write: `insert into person_signin_approve_requests
+			(id, person, thumbprint, code, expires_at, created_xact)
+			values (repeat('a', 64), 'person@example.com', repeat('A', 43), 'ABCD-EFGH', now() + interval '1 hour', '1')`},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			// A separate schema lets setup commit for rows that need to distinguish transactions.
+			st := storetest.Open(t)
+			mustExec := func(t *testing.T, db interface {
+				Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+			}, sql string) {
+				t.Helper()
+				if _, err := db.Exec(ctx, sql); err != nil {
+					t.Fatalf("exec %s: %v", sql, err)
+				}
+			}
+			mustExec(t, st.Pool, insertSignIn)
+			for _, sql := range row.fixture {
+				mustExec(t, st.Pool, sql)
+			}
+			for _, guarded := range []bool{true, false} {
+				name := "refused"
+				if !guarded {
+					name = "control without guards"
+				}
+				t.Run(name, func(t *testing.T) {
+					tx, err := st.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(ctx)
+					if !guarded {
+						mustExec(t, tx, `drop trigger if exists person_signins_approve_insert_guard on person_signins;
+							drop trigger if exists person_signins_approve_update_guard on person_signins;
+							drop trigger if exists person_signin_approve_requests_guard on person_signin_approve_requests`)
+					}
+					for _, sql := range row.setup {
+						mustExec(t, tx, sql)
+					}
+					attempt, err := tx.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = attempt.Exec(ctx, row.write)
+					if !guarded {
+						if err != nil {
+							t.Fatalf("with guards dropped, write returned %v; want success", err)
+						}
+						return
+					}
+					if !isCheckViolation(err) {
+						t.Errorf("write returned %v; want SQLSTATE 23514", err)
+					}
+					if err := attempt.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					var approve bool
+					if err := tx.QueryRow(ctx, `select approve from person_signins`+boxOne).Scan(&approve); err != nil {
+						t.Fatal(err)
+					}
+					if approve != row.approve {
+						t.Errorf("approve = %t; want %t", approve, row.approve)
+					}
+				})
+			}
+		})
+	}
+	t.Run("allowed writes", func(t *testing.T) {
+		for _, sql := range []string{insertSignIn, insertRequest, decide + `'approved'` + boxOne + `; ` + grant,
+			`update person_signins set last_used_at = clock_timestamp()` + boxOne, revoke} {
+			if _, err := st.Pool.Exec(ctx, sql); err != nil {
+				t.Fatalf("allowed write %s: %v", sql, err)
+			}
+		}
+		var approved, used, revoked bool
+		if err := st.Pool.QueryRow(ctx, `select approve, last_used_at > created_at, revoked_at is not null from person_signins`+boxOne).
+			Scan(&approved, &used, &revoked); err != nil || !approved || !used || !revoked {
+			t.Fatalf("after allowed writes: approve=%t later use=%t revoked=%t, err=%v; want all true", approved, used, revoked, err)
+		}
+	})
+}
+
+func TestExistingSignInsReadApproveFalseAfterTheMigration(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	migrations, err := pgmigrate.Load(os.DirFS("."), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use a dedicated connection so changing its search_path never affects the pool.
+	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, `create schema approve_upgrade; set search_path = approve_upgrade`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := st.Pool.Exec(context.Background(), `drop schema approve_upgrade cascade`); err != nil {
+			t.Error(err)
+		}
+	})
+	applyThrough := func(version int) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			for len(migrations) > 0 && migrations[0].Version <= version {
+				m := migrations[0]
+				if _, err := tx.Exec(ctx, m.SQL); err != nil {
+					return fmt.Errorf("apply %s: %w", m.Name, err)
+				}
+				migrations = migrations[1:]
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyThrough(54)
+	if _, err := conn.Exec(ctx, `insert into person_signins (person, thumbprint, machine_account)
+		values ($1, $2, $3)`, signInPerson, signInBoxOne, signInMachine); err != nil {
+		t.Fatalf("insert using the old schema: %v", err)
+	}
+	applyThrough(55)
+	var approve bool
+	if err := conn.QueryRow(ctx, `select approve from person_signins where person = $1`, signInPerson).Scan(&approve); err != nil || approve {
+		t.Fatalf("existing sign-in approve = %t, err = %v; want false after migration", approve, err)
+	}
+}
+
+func signInApproveTrade(t *testing.T, st *store.Store, thumbprint string, newCode func() (string, error)) (store.SignInState, error) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	state, err := store.RecordPersonSignIn(ctx, tx, store.SignInTrade{
+		Person: signInPerson, Thumbprint: thumbprint, MachineAccount: signInMachine, Account: accountOf(signInPerson),
+		AskApprove: newCode != nil, NewCode: newCode,
+	})
+	if err != nil {
+		return state, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return state, nil
+}
+
+func TestASignInOpensOneApproveRequestAtMost(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const code = "ABCD-EFGH"
+	first, err := signInApproveTrade(t, st, signInBoxOne, func() (string, error) { return code, nil })
+	if err != nil || first.Ended || first.Approve || first.Request == nil || first.Request.Code == "" {
+		t.Fatalf("first trade = %+v, %v; want a new approve request and approve false", first, err)
+	}
+	req := first.Request
+	if req.State != oauthwire.ApproveRequestPending || req.Code != code || req.ExpiresAt.Sub(req.CreatedAt) != time.Hour {
+		t.Fatalf("first request = %+v; want pending, the opening code and one hour to decide", req)
+	}
+	noCode := func() (string, error) {
+		t.Fatal("a later trade must not draw a code")
+		return "", nil
+	}
+	again, err := signInApproveTrade(t, st, signInBoxOne, noCode)
+	if err != nil || again.Approve || again.Request == nil ||
+		again.Request.ID != req.ID || again.Request.State != oauthwire.ApproveRequestPending || again.Request.Code != "" {
+		t.Fatalf("later trade = %+v (request %+v), %v; want the same pending request without its code", again, again.Request, err)
+	}
+	if plain, err := signInApproveTrade(t, st, signInBoxTwo, nil); err != nil || plain.Request != nil {
+		t.Fatalf("first trade without the flag = %+v, %v; want no request", plain, err)
+	}
+	if _, err := signInApproveTrade(t, st, signInBoxTwo, noCode); !errors.Is(err, store.ErrApproveNeedsNewSignIn) {
+		t.Fatalf("first flagged trade of an existing sign-in: %v; want ErrApproveNeedsNewSignIn", err)
+	}
+	var count int
+	if err := st.Pool.QueryRow(ctx, `select count(*) from person_signin_approve_requests`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("requests after both keys traded = %d, %v; want one", count, err)
+	}
+
+	lookup, err := st.LookupSignInApprove(ctx, code)
+	if err != nil || lookup == nil || lookup.ID != req.ID || lookup.Person != signInPerson ||
+		lookup.Thumbprint != signInBoxOne || lookup.MachineAccount != signInMachine || lookup.RevokedAt != nil {
+		t.Fatalf("lookup = %+v, %v; want the pending request with its sign-in binding", lookup, err)
+	}
+	tx, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if state, err := store.DecideSignInApproveTx(ctx, tx, req.ID, signInPerson, code, true, nil); err != nil || state != oauthwire.ApproveRequestApproved {
+		t.Fatalf("decision = %q, %v; want approved", state, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := signInApproveTrade(t, st, signInBoxOne, nil)
+	if err != nil || !confirmed.Approve || confirmed.Request == nil ||
+		confirmed.Request.State != oauthwire.ApproveRequestApproved || confirmed.Request.Code != "" {
+		t.Fatalf("trade after approval = %+v (request %+v), %v; want approve and approved", confirmed, confirmed.Request, err)
+	}
+	signIns, err := st.PersonSignIns(ctx, signInPerson)
+	if err != nil || len(signIns) != 2 {
+		t.Fatalf("sign-ins = %+v, %v; want two", signIns, err)
+	}
+	for _, signIn := range signIns {
+		if signIn.Approve != (signIn.Thumbprint == signInBoxOne) {
+			t.Errorf("sign-in = %+v; only the first key should hold approve", signIn)
+		}
+	}
+}
+
+func TestAnApproveCodeIsNoCodeAMachineLoginHolds(t *testing.T) {
+	st := storetest.Open(t)
+	const machineCode, firstApproveCode, secondApproveCode = "ABCD-EFGH", "JKLM-NPQR", "STUV-WXYZ"
+	if _, err := st.Pool.Exec(t.Context(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
+		values ('machine-record', 'body', 'launcher_credential', $1, $2, now() + interval '1 hour')`, signInPerson, machineCode); err != nil {
+		t.Fatal(err)
+	}
+	open := func(thumbprint string, codes ...string) {
+		t.Helper()
+		var draws int
+		state, err := signInApproveTrade(t, st, thumbprint, func() (string, error) {
+			if draws == len(codes) {
+				t.Fatalf("drew another code after %d draws", draws)
+			}
+			code := codes[draws]
+			draws++
+			return code, nil
+		})
+		if err != nil || state.Request == nil || state.Request.Code != codes[len(codes)-1] || draws != len(codes) {
+			t.Fatalf("trade = %+v (request %+v), %v after %d draws; want code %s after %d draws",
+				state, state.Request, err, draws, codes[len(codes)-1], len(codes))
+		}
+	}
+	open(signInBoxOne, machineCode, firstApproveCode)
+	open(signInBoxTwo, firstApproveCode, secondApproveCode)
+	var draws int
+	_, err := signInApproveTrade(t, st, signInBoxThree, func() (string, error) {
+		draws++
+		return machineCode, nil
+	})
+	if err == nil || draws != 5 {
+		t.Fatalf("trade using only taken codes: %v after %d draws; want an error after five draws", err, draws)
+	}
+	signIns, err := st.PersonSignIns(t.Context(), signInPerson)
+	if err != nil || len(signIns) != 2 {
+		t.Fatalf("sign-ins after failed opening = %+v, %v; want the two successful sign-ins only", signIns, err)
 	}
 }

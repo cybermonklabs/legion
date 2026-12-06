@@ -1,0 +1,57 @@
+prosemirror-view 1.42.3 with the focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync
+selection on focus if it has changed at focus time, not right after"
+(https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/2978d100a6), in both files the
+package loads. After a focus, ProseMirror's 20 ms timer writes the old selection back only while
+the page's selection still stands where it stood at the focus, so a caret move made right after
+the focus is kept when a long task holds the timer back. 1.42.9 itself needs prosemirror-model
+^1.25.12, whose attribute check refuses Milkdown 7.22.1's image with no title, so the repository
+stays on 1.42.3 and takes this one change. Delete this patch once the repository resolves
+prosemirror-view 1.42.9 or later.
+
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..b2fd1ec3aa7945e35b6a4c8c3c5c412659986b42 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -3667,9 +3667,15 @@ handlers.focus = function (view) {
+     view.dom.classList.add("ProseMirror-focused");
+     view.domObserver.start();
+     view.focused = true;
+-    setTimeout(function () {
+-      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) selectionToDOM(view);
+-    }, 20);
++    var startSel = view.domSelectionRange();
++    if (!view.domObserver.currentSelection.eq(startSel)) {
++      var focusNode = startSel.focusNode,
++        focusOffset = startSel.focusOffset;
++      setTimeout(function () {
++        var newSel = view.domSelectionRange();
++        if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus()) selectionToDOM(view);
++      }, 20);
++    }
+   }
+ };
+ handlers.blur = function (view, _event) {
+diff --git a/dist/index.js b/dist/index.js
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..976ae4e29cea2fdaa9d916faeaa66ded2d34720b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3908,10 +3908,15 @@ handlers.focus = view => {
+         view.dom.classList.add("ProseMirror-focused");
+         view.domObserver.start();
+         view.focused = true;
+-        setTimeout(() => {
+-            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
+-                selectionToDOM(view);
+-        }, 20);
++        let startSel = view.domSelectionRange();
++        if (!view.domObserver.currentSelection.eq(startSel)) {
++            let { focusNode, focusOffset } = startSel;
++            setTimeout(() => {
++                let newSel = view.domSelectionRange();
++                if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus())
++                    selectionToDOM(view);
++            }, 20);
++        }
+     }
+ };
+ handlers.blur = (view, _event) => {

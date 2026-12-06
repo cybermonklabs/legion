@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,12 +23,22 @@ const suggestionOutcomePage = 1000
 // suggestionSchedule is the sweep's pace. minGap is the least time from one pass's start to the
 // next one's, whatever woke it (duty.WokenLoop.MinGap), and how long a pass that failed waits
 // before trying again; settle is how old an event or a newly recorded suggestion must be before a
-// pass judges by it (judgeSuggestionPage); page is suggestionOutcomePage. A test runs the loop
-// faster, or with a smaller page.
+// pass judges by it (judgeSuggestionPage), on the database's clock; page is suggestionOutcomePage.
+// clock measures gaps and due times, real when nil. waiting reports the loop's waits to tests
+// (duty.WokenLoop.Waiting) and is nil in production.
 type suggestionSchedule struct {
-	minGap time.Duration
-	settle time.Duration
-	page   int
+	minGap  time.Duration
+	settle  time.Duration
+	page    int
+	clock   clock.Clock
+	waiting func(at time.Time, ok bool)
+}
+
+func (s suggestionSchedule) timerClock() clock.Clock {
+	if s.clock != nil {
+		return s.clock
+	}
+	return clock.Real()
 }
 
 // suggestionOutcomeSchedule is the server's pace: a minute between passes, the period of the timer
@@ -266,20 +277,17 @@ with swept as (
 update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 
 // sweepSuggestionOutcomePages judges page after page up to safe, each in a transaction of its own
-// (judgeSuggestionPage), until one comes back short, and returns when what it held back for being
-// younger than settle is old enough to judge, or the zero time when it held back nothing.
-func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (next time.Time, err error) {
+// (judgeSuggestionPage), until one comes back short. It returns how long until a row held back
+// for being younger than settle is old enough to judge, or zero when it held back nothing.
+func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (settlesIn time.Duration, err error) {
 	for {
 		full, settlesIn, err := judgeSuggestionPageInTransaction(ctx, pool, safe, page, settle)
-		switch {
-		case err != nil:
-			return time.Time{}, err
-		case full:
-			continue
-		case settlesIn > 0:
-			return time.Now().Add(settlesIn), nil
+		if err != nil {
+			return 0, err
 		}
-		return time.Time{}, nil
+		if !full {
+			return settlesIn, nil
+		}
 	}
 }
 
@@ -390,46 +398,40 @@ func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ..
 
 // suggestionOutcomePass is one pass of the loop: it reads the safe horizon of the event log once
 // (events.Horizon.Safe, one observation; Await on a process's first pass, below), judges page
-// after page up to it (sweepSuggestionOutcomePages), and answers when the loop should run again.
+// after page up to it (sweepSuggestionOutcomePages), and turns any settle delay into a due time
+// on the loop's clock. It returns the zero time when no follow-up pass is needed.
 //
-// A safe of 0 is a horizon that has proven nothing yet: one snapshot never proves its own A
-// (events.Horizon), so the first pass after a process starts reads 0 however much the log holds.
-// That pass takes a horizon with Await instead, which is at or above every id committed before
-// the call, rather than start a null cursor at the highest id at or below 0 (startSuggestionCursor)
-// and leave every later pass paging the log from its start.
+// An id held back above the horizon (events.Horizon.HeldBack, below) takes precedence over the
+// settle delay.
 //
-// A pass that leaves an id standing above the horizon it read has read less than the log holds:
-// an event that committed while a lower id was still open, which this pass could not judge by. It
-// asks for a pass schedule.minGap away rather than for the soonest thing it held back, because
-// nothing announces the moment those open writes end and the horizon moves, so a horizon held
-// back costs one pass per gap instead of a loop re-reading as fast as it can. The wait loses
-// nothing: each pass works out afresh what it held back for being younger than settle, and the
-// late commit's own notification on dispatch_events wakes the loop as any other commit does.
+// A safe of 0 is a horizon that has proven nothing yet, which the first pass after a process
+// starts reads unless its own observation's snapshot proved it (events.Horizon), however much the
+// log holds. That pass takes a horizon with Await instead (events.Horizon.SafeOrAwait), which is
+// at or above every id committed before the call, rather than start a null cursor at the highest
+// id at or below 0 (startSuggestionCursor) and leave every later pass paging the log from its start.
 //
-// Two answers say an id stands above what this pass read, and a pass needs both: Pending, this
-// pass's own observation having seen an id above H, and a horizon now proven past the safe this
-// pass read, which is what Pending reads as settled once another reader of the one Horizon - the
-// relay, the delivery hub - proves that observation while this pass's pages run. Neither alone
-// covers the other: without the second, a pass whose gap closed under it would ask for nothing
-// and leave those events to the next commit's wake.
+// A pass that leaves an id standing above the horizon it read (events.Horizon.HeldBack) has read
+// less than the log holds: an event that committed while a lower id was still open, which this
+// pass could not judge by. It asks for a pass schedule.minGap away rather than for the soonest
+// thing it held back. The wait loses nothing: each pass works out afresh what it held back for
+// being younger than settle, and the late commit's own notification on dispatch_events wakes the
+// loop as any other commit does.
 func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *events.Horizon, schedule suggestionSchedule) (time.Time, error) {
-	safe, err := horizon.Safe(ctx)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the event log's safe horizon: %w", err)
-	}
-	if safe == 0 {
-		if safe, err = horizon.Await(ctx); err != nil {
-			return time.Time{}, fmt.Errorf("await the event log's safe horizon: %w", err)
-		}
-	}
-	next, err := sweepSuggestionOutcomePages(ctx, pool, safe, schedule.page, schedule.settle)
+	safe, err := horizon.SafeOrAwait(ctx)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if horizon.Gap() != events.GapNone || horizon.Proven() > safe {
-		return time.Now().Add(schedule.minGap), nil
+	settlesIn, err := sweepSuggestionOutcomePages(ctx, pool, safe, schedule.page, schedule.settle)
+	if err != nil {
+		return time.Time{}, err
 	}
-	return next, nil
+	if horizon.HeldBack(safe) {
+		return schedule.timerClock().Now().Add(schedule.minGap), nil
+	}
+	if settlesIn == 0 {
+		return time.Time{}, nil
+	}
+	return schedule.timerClock().Now().Add(settlesIn), nil
 }
 
 // RunSuggestionOutcomeSweep resolves LEGION-550's write_suggestions off the write path entirely:
@@ -475,13 +477,15 @@ func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:   wake,
-		MinGap: schedule.minGap,
+		Wake:    wake,
+		MinGap:  schedule.minGap,
+		Clock:   schedule.clock,
+		Waiting: schedule.waiting,
 		Pass: func(ctx context.Context) time.Time {
 			next, err := suggestionOutcomePass(ctx, pool, horizon, schedule)
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("dispatch: suggestion outcome sweep failed", "error", err)
-				next = time.Now().Add(schedule.minGap)
+				next = schedule.timerClock().Now().Add(schedule.minGap)
 			}
 			if ctx.Err() != nil {
 				return time.Time{}

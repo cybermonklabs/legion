@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+    The primary key of the `phases` table is now the issue, the role and the step the row runs
+    (`step_task`, `step_place`), where it was the issue and the role
+    (`20261203085337_phase_step_key`). For an issue with plan rows, the run of each step keeps a
+    row of its own, and the implementer keeps its retro's row at place 0 beside the row of its
+    step, so the retro's completion no longer writes over the report of the implementer's step. A
+    new generation folds the rows of each role into the one with the highest entry. An issue with
+    no plan rows keeps one row for each role, as before. The release before writes a phases row
+    with an upsert on `(issue, role)`, which fails under the new key with SQLSTATE 42P10, so every
+    project's daemon on one database upgrades together; a rollback runs the way back in the
+    migration's header first, with every daemon on the database stopped
+    (`docs/rollbacks/20261203085337_phase_step_key.md`).
+time: 2026-12-02T14:54:17Z
+custom:
+    Issue: INFRA-4377

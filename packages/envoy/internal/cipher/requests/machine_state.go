@@ -22,11 +22,11 @@
 // and a withheld name's. A session that enrols on a box it has not run on before takes what the
 // enrollment it is moving off holds — its grants, its requests and the names its operator withheld
 // from it — because an approval a person gives hours later, and the grant that comes of it, belong
-// to the session rather than to the box that asked (enroll.Create's adoption,
-// dispatch://INFRA-1167). So every read and every transition here is keyed by the enrollment the
-// row itself names now, never by the one the append-only credential_requests record froze: that is
-// what gets a moved session its own grant back, lets it cancel its own request, and still refuses
-// it another session's. moved_session_test.go drives each of those surfaces across a move.
+// to the session rather than to the box that asked (enroll.Create's adoption). So every read and
+// every transition here is keyed by the enrollment the row itself names now, never by the one the
+// append-only credential_requests record froze: that is what gets a moved session its own grant
+// back, lets it cancel its own request, and still refuses it another session's.
+// moved_session_test.go drives each of those surfaces across a move.
 package requests
 
 import (
@@ -49,13 +49,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -68,8 +71,9 @@ var (
 	ErrNotOwner    error = notOwnerError{}
 	ErrNotApprover       = errors.New("only the grant's approver or the person its session acts for may revoke it")
 	ErrTerminal          = errors.New("request is already decided")
-	// ErrExpired is ApplyDecision's refusal for a record that expired undecided: the sweeper
-	// expired its request, or its pending_expires_at has passed before the sweeper got to it.
+	// ErrExpired is a decision's refusal (ApplyPageDecision, ApplyJudgeDecision) for a record
+	// that expired undecided: the sweeper expired its request, or its pending_expires_at has
+	// passed before the sweeper got to it.
 	ErrExpired = errors.New("request expired before its approver acted on it")
 	// ErrNotExpired is Dismiss's refusal for a record nobody has decided whose deadline has not
 	// passed: it may still be decided, so there is nothing to dismiss yet.
@@ -115,7 +119,7 @@ var (
 	// ErrSessionIDInvalid: the request's own session_id override (requests.session_id — an
 	// unsigned claim any enrolled process may send, never verified against a signature) is too
 	// long or carries a whitespace or control character, refused before it is ever stored or
-	// forwarded to Envoy's wake (LEGION-587).
+	// forwarded to Envoy's wake.
 	ErrSessionIDInvalid = errors.New("session id must be at most 128 characters with no whitespace or control character")
 )
 
@@ -132,7 +136,7 @@ func (notOwnerError) Is(target error) bool { return target == ErrNotYours }
 var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrMintFailed,
-	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape,
+	ErrRequestPending, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -186,11 +190,17 @@ type SecretDecision struct {
 	// "automatic", "approval" or "deny".
 	Decision string `json:"decision"`
 	Source   string `json:"-"`
-	// ProfileDigest is the fingerprint of the profile the name was served as when the request
-	// was decided (policy.Secret.ProfileDigest), "" for a stored secret served by its own name.
+	// ProfileDigest is the fingerprint of what the name was served as when the request was
+	// decided (policy.Secret.ProfileDigest): its profile's, or its own behind the proxy or under a
+	// scopes tag, and "" for a stored secret served by its own name with neither.
 	// The request records it in request_secrets.airlock_digest, and a release ends the grant once
 	// it differs from the one the policy holds then.
 	ProfileDigest string `json:"-"`
+	// Kind is the hosts and headers of the kind the name was behind when the request was decided
+	// (reachOf), nil for a name behind no kind. The request records it in
+	// request_secrets.airlock_kind, and a release ends the grant once the kind the policy holds
+	// then has lost one of them (kindLost).
+	Kind *kindReach `json:"-"`
 	// Target is the target the request's signed locations narrow this name's GitHub profile to
 	// (record.AuthorizationDetail.Target), the zero record.Target for none. The request records
 	// it in request_secrets.target_account and target_repositories, which the release mints for.
@@ -221,8 +231,9 @@ type Request struct {
 	JudgeDeciding bool `json:"-"`
 }
 
-// Decision is ApplyDecision's result: the request's new state and, when granted, the new grant's
-// id (empty when the record was denied, or approved but the requesting enrollment had died).
+// Decision is ApplyPageDecision's and ApplyJudgeDecision's result: the request's new state and,
+// when granted, the new grant's id (empty when the record was denied, or approved but the
+// requesting enrollment had died).
 type Decision struct {
 	RequestID string
 	State     string
@@ -244,8 +255,9 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, or a session's release of a name the airlock holds back, which mints the value only to
 // learn its slots. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations or
-// githubname.ValueToken), and "" for a name of any other type. It runs to a bound of its own
+// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
+// name of any other type. It runs to a bound of its own
 // whatever ctx does, logs what the upstream did not confirm, and answers nothing, since nothing
 // the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)
@@ -282,8 +294,16 @@ type PendingRequest struct {
 type Machine struct {
 	Store      *store.Store
 	Policy     *policy.Current
-	Secrets    secrets.Reader
+	Secrets    secretstore.Reader
 	PendingTTL time.Duration
+	// SourcePrefix and SecondSourcePrefix are the prefixes every source of the store begins with
+	// under BROKER_SECRETS_PREFIX and under BROKER_SECRETS_SECOND_PREFIX, as the store answers them
+	// (secretstore.Config.SourcePrefixes), SecondSourcePrefix "" for none: the two the one rule of
+	// a grant's frozen source reads (sourceRule). With SecondSourcePrefix set, a source frozen
+	// under it counts as the source the policy serves under SourcePrefix for the same name and
+	// type, so a store move ends no grant; a release still reads the policy's source alone
+	// (readSource). Nothing else here reads either.
+	SourcePrefix, SecondSourcePrefix string
 	// Audience is BROKER_PUBLIC_URL: the aud a new request object is held to exactly (Create), and
 	// the origin a stored record's object is read back by (record.VerifyStoredRequestObject).
 	Audience string
@@ -311,14 +331,36 @@ type Machine struct {
 	// DefaultNarrowingCheckBudget and DefaultNarrowingCheckMint.
 	NarrowingCheckBudget time.Duration
 	NarrowingCheckMint   time.Duration
+	// Clock is the clock these bounds run on: NarrowingCheckBudget and NarrowingCheckMint, a
+	// list's two clocks (listOwnRowsBound, for the reads of its reader's own rows, and
+	// listFallbackBound, for the pending list's rows that name another person as responsible),
+	// the relayed member-kind read (projectaccess.RelayedReadBound, approvesSecrets), the read
+	// of a Legion pod's issue's assignee (assigneeBound), the judge's bound on Dispatch
+	// (judgeDispatch), and the length of LogJudged's wait for an approval still committing
+	// (landedWait), which the server's lock_timeout then ends; and it is what Create stamps a
+	// pending request's deadline from, PendingTTL past its present. nil is the wall clock
+	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
+	// as to read that deadline exactly.
+	Clock clock.Clock
+	// Log is the logger every line this machine writes goes to, the grant-log line
+	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
+	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
+	Log *slog.Logger
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
-	// skipped and its request goes to its approver, as it did before the check existed.
+	// skipped and its request goes to its approver unchecked.
 	NarrowingChecks *ratelimit.Limit
 	// ServicesByAccount are the registered services' accounts (BROKER_SERVICES): for each account,
 	// the service a pod whose projected token proved it runs as that account proves, when its
-	// launcher's service is that one (requester).
+	// launcher's service is that one, or a service whose ServiceEnrollers entry lists that one
+	// (serviceOf).
 	ServicesByAccount map[string]string
+	// ServiceEnrollers is BROKER_SERVICE_ENROLLERS: each service a launcher logs in as, answering
+	// the services whose pods it enrols beside its own. A pod whose launcher's service is E asks
+	// as the service S that ServicesByAccount binds its account to where S is E or this lists E=S
+	// (serviceOf), and never as E when S is another service. It is read on every call, as
+	// ServicesByAccount is, so a pod whose pair leaves the setting loses S's secrets at its next one.
+	ServiceEnrollers map[string][]string
 	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
 	// deployment maps to a person, answering that person's login. A pod enrollment's operator
 	// is the person its pod acts for only while this map still names that person for the
@@ -329,16 +371,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
-	// VMServicesByAccount is BROKER_VM_SERVICES, keyed by a Google service account's email: the
-	// service a machine whose Google identity token the exchange took proves, when its launcher
-	// credential's service is that one (requester). It is read on every call, so an account
-	// dropped from the setting stops its machines' service secrets at their next one.
-	VMServicesByAccount map[string]string
-	// VMPersonsByAccount is each fleet's person, keyed by its Google service account's email
-	// (BROKER_VM_EXCHANGE_ACCOUNTS' person, an entry that names none left out): whose Dispatch
-	// Inbox lists a request one of its machines' own sessions makes for a shared human-tier
-	// secret (responsiblePerson). It grants nothing: a machine's session acts for no person.
-	VMPersonsByAccount map[string]string
+	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
+	// identity provider writes it (the identity registry): a machine's own session proves the
+	// service Exchange lists its account for (serviceOf), names the projects and the person its
+	// entry maps that account to (credentialProjects, responsiblePerson), and a pod the projects
+	// its account's entry maps. Every read is on every call, so an account dropped from the
+	// setting stops its machines' service secrets at their next one.
+	Subjects identity.Subjects
 	// Assignees names a Dispatch issue's assignee, whose Inbox lists a request a Legion pod makes
 	// for a shared human-tier secret when its claim names that issue (claimAssignee); nil reads
 	// nothing, and such a request is listed for everyone. cmd/cipherd wires the judge's read of
@@ -351,24 +390,29 @@ type Machine struct {
 	// which a release calls for each such value it read and hands to nobody (giveBack, heldBack,
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse.
 	GiveBacks map[string]GiveBack
-	// Airlock is the airlock's rules as the broker read them at boot: the proxy blocks of the
-	// profiles file (BROKER_PROFILES_FILE, policy.Profiles.ProxyRules), and the zero value for a
-	// deployment with no profiles file. A granted name the rules name is released as placeholders
-	// rather than as its value (Values), and the proxy port puts the real value back into the
-	// requests the entry allows.
-	Airlock proxyrules.Rules
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
-	// AirlockCACertificate the PEM certificate of its certificate authority
-	// (BROKER_AIRLOCK_CA_CERT_FILE, read at boot). Every release that holds a name back carries
-	// both, since a command that cannot reach the proxy or cannot trust it has nothing.
-	AirlockProxyURL      string
-	AirlockCACertificate string
+	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
+	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a
+	// pod that asks a pool for its intermediate learns its root from the first answer. Every
+	// release that holds a name back carries both, since a command that cannot reach the proxy
+	// or cannot trust it has nothing. A nil ProxyRoots carries none.
+	AirlockProxyURL string
+	ProxyRoots      func() string
+	// Minted are the capabilities the broker mints and holds behind rules entries of kind dpop,
+	// one per kind: a proxy connection presenting a kind's placeholder is that kind's grant
+	// (mintedConnection), and the proxy's read of its values is the token MintedTokens mints for
+	// it, bound to the pod key whose RFC 7638 thumbprint MintedKey is (mintedValues). Each pod
+	// mints its own token for a grant, with its own key, which nothing but that pod holds. With
+	// MintedTokens or MintedKey unset, every minted grant is answered ErrGrantNotLive.
+	Minted       []MintedKind
+	MintedTokens MintedTokens
+	MintedKey    string
 	// Judge, when set, is handed every request Create has just written pending, once that
 	// transaction has committed and the request's grant-log line is out: the broker's model
 	// judge, which may approve such a request in its approver's place (cmd/cipherd wires it to
 	// judge.Runner.Consider, and nothing else ever sets it). A nil field is no judge at all,
 	// which is every test and every deployment that configures none; a human-tier request
-	// then waits for the person who decides it today, exactly as before.
+	// then waits for the person who decides it today.
 	//
 	// It is called for a request this Create wrote pending and never for one it coalesced
 	// onto a pending request already there, so one record is never judged twice. Nothing a
@@ -395,6 +439,18 @@ type Machine struct {
 	// broker with sign-in on left or leaves pending (denyUndecidable); every name the policy
 	// grants at once is granted as ever.
 	SignInOff bool
+	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
+	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
+	GitHubAppFieldOff bool
+	// GitHubAppFieldRequesters is BROKER_GITHUB_APP_FIELD_REQUESTERS: the services and people the
+	// github_app field is answered for, beside a person asking for their own App
+	// (gitHubAppFieldServes). Empty answers no service at all: only that person is answered, so a
+	// deployment's own value is what turns the answer on for its pods.
+	GitHubAppFieldRequesters string
+	// GitHubAppFieldSecrets is BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets
+	// whose release the field hands over outside the airlock (gitHubAppFieldSecret). Empty names
+	// none, so the field is answered for no secret at all.
+	GitHubAppFieldSecrets string
 	// Groups is the broker's group reader (groups.Reader), the one the policy's sets carry
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
@@ -422,6 +478,14 @@ type Machine struct {
 	// rather than on every poll (leaveOut).
 	leftOutMu sync.Mutex
 	leftOut   map[string]time.Time
+	// permissionsLeftOut is, by GitHub profile name and then by account, each entry of the
+	// profile's permissions this machine has logged as left out of a release
+	// (ProfilePermissionLeftOutMessage) and not since as no longer left out
+	// (ProfilePermissionNoLongerLeftOutMessage), sorted, so each of the two lines marks a change
+	// and not a release (noteLeftOut). Releases run at once, so the lock guards it. A broker
+	// process starts with none.
+	permissionsLeftOutMu sync.Mutex
+	permissionsLeftOut   map[string]map[string][]string
 	// testAdoptionHook, when set, runs in applyDecisionAttempt between the read that locks the
 	// requesting enrollment and the read that locks the request. It exists only so a test can
 	// deterministically move the request to another enrollment in that window, which is where an
@@ -432,6 +496,14 @@ type Machine struct {
 	// the grant to another enrollment in that window, where an adoption's commit can land; no
 	// production caller sets it.
 	testRevokeHook func()
+	// testRowWaits, when set, runs in PendingForApprover and GrantsForApprover when a row's read
+	// must wait for one of its list's listRowsAtOnce places, and testRowRead once a row's read has
+	// ended, with its verdict: list is "pending" or "grants", as logRowUnanswered names them, and
+	// row the row's id (a pending row's record id, a grant's id). They exist only so a test can
+	// tell which rows a list reads at once and when each read ends, with no clock; no production
+	// caller sets them.
+	testRowWaits func(list, row string)
+	testRowRead  func(list, row string, listed bool, err error)
 	// testCommitCut, when set, runs right after a decision's transaction has committed, and an
 	// error it returns is what the decision answers: a COMMIT the server applied whose answer
 	// the network then lost. testHoldCommit, when set, runs with every row of the decision
@@ -446,6 +518,24 @@ type Machine struct {
 	testCommitCut  func() error
 	testHoldCommit func(backend uint32) error
 	testLandedRead func(backend uint32) error
+}
+
+// logger is the logger of every line the machine writes (Machine.Log): Log, or slog.Default() when
+// nil, read at each call, so such a machine's lines follow the process's default logger.
+func (m *Machine) logger() *slog.Logger {
+	if m.Log == nil {
+		return slog.Default()
+	}
+	return m.Log
+}
+
+// clock is Clock, or the wall clock when that is nil: every bound Machine.Clock names runs on it,
+// and Create stamps a pending request's deadline from it.
+func (m *Machine) clock() clock.Clock {
+	if m.Clock == nil {
+		return clock.Real()
+	}
+	return m.Clock
 }
 
 // missRereadLimiter is the per-enrollment buckets MissRereads names, built on the first miss.
@@ -468,13 +558,15 @@ func limitOr(limit *ratelimit.Limit, fallback ratelimit.Limit) ratelimit.Limit {
 }
 
 // NewChainVerifier builds the record.ChainVerifier VerifyChain uses, scoped to agent_secret
-// records. rules are the airlock's, the ones the machine itself holds (Machine.Airlock): they
-// reach the verifier as record.ChainVerifier.JudgeSeconds, so a grant the model judge approved
-// re-verifies against the same bound the judge decided under. Zero rules give the judge nothing,
-// which refuses every such approval.
-func NewChainVerifier(st *store.Store, audience string, skew time.Duration, rules proxyrules.Rules) *record.ChainVerifier {
+// records. cur is the live policy, the one the machine itself holds (Machine.Policy): its judge
+// tags reach the verifier as record.ChainVerifier.JudgeSeconds, read at each verification, so a
+// grant the model judge approved re-verifies against the bound its keys' tags give the judge now.
+// A nil cur gives the judge nothing, which refuses every such approval.
+func NewChainVerifier(st *store.Store, audience string, skew time.Duration, cur *policy.Current) *record.ChainVerifier {
 	chain := st.ChainVerifier(record.KindAgentSecret, audience, skew)
-	chain.JudgeSeconds = rules.JudgeSeconds
+	if cur != nil {
+		chain.JudgeSeconds = func(name string) (uint32, bool) { return cur.Get().JudgeSeconds(name) }
+	}
 	// The keys of a judged record's request that needed a decision, off the request's own
 	// rows; every other key is one its session got at once, which the release's own re-check
 	// (stillAllowed) holds to the live policy.
@@ -523,17 +615,12 @@ type enrollmentRow struct {
 }
 
 // requester is enrollment e as the policy sees it, read through q: the person it acts for (none
-// for a machine's own session), its service, and the names that person withheld from it
-// (RevokeByApprover's withhold). Its service is its launcher credential's only
-// when the account the enrollment recorded still proves it: `BROKER_SERVICES` for a pod's
-// verified service account, `BROKER_VM_SERVICES` for the Google account a machine's credential
-// subject names (exchange.ReadSubject). A machine login's service name is the machine's own
-// claim, which anyone signed in to Dispatch may approve, so the account is what proves the
-// service. Any other session has none.
+// for a machine's own session), its service (serviceOf), and the names that person withheld from
+// it (RevokeByApprover's withhold).
 // A pod acts for its enrollment's operator only while `BROKER_POD_OPERATORS` (PodOperators)
 // still maps the account the enrollment recorded to that same person (unmappedPersonPod).
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
-// above. A pod whose login carried no person acts for no person.
+// serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
 // was made for, which the approval record, the grant log and the grant list's selection read;
 // mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
@@ -564,22 +651,39 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	var service string
-	if e.Subject != nil && e.Service != nil {
-		switch e.Kind {
-		case "pod":
-			if bound, ok := m.ServicesByAccount[*e.Subject]; ok && bound == *e.Service {
-				service = *e.Service
-			}
-		case "session":
-			if read := exchange.ReadSubject(*e.Subject); read.Kind == exchange.SubjectMachine {
-				if bound, ok := m.VMServicesByAccount[read.Account]; ok && bound == *e.Service {
-					service = *e.Service
-				}
+	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+}
+
+// serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
+// and the answer line of a github_app field names (logGitHubAppAnswer).
+// A pod's service is the one `BROKER_SERVICES` binds the verified service account the enrollment
+// recorded to, and only while that service is its launcher credential's, or one
+// `BROKER_SERVICE_ENROLLERS` (ServiceEnrollers) lists for its launcher credential's service
+// (enroll.PodService, the rule that decides which pods a login launches): a pod a legion-daemon
+// login enrolled under legion-daemon=legion-worker asks as legion-worker, never as
+// legion-daemon. A machine's session's service is its launcher credential's only while
+// `BROKER_VM_SERVICES` lists the account its credential subject names (Subjects' ReadSubject,
+// and the service Exchange lists that account for) for that service. A machine login's service
+// name is the machine's own claim, which anyone signed in to Dispatch may approve, so the account
+// is what proves the service. Any other session has none, and neither does a pod whose account
+// is bound to no service, or to one that is neither its launcher credential's nor listed for it,
+// nor an enrollment with no recorded subject or no launcher service.
+func (m *Machine) serviceOf(e enrollmentRow) string {
+	if e.Subject == nil || e.Service == nil {
+		return ""
+	}
+	switch e.Kind {
+	case "pod":
+		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
+		return service
+	case "session":
+		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
+			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
+				return *e.Service
 			}
 		}
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: service, Withheld: withheld, Restricted: e.Restricted}), nil
+	return ""
 }
 
 // restrictedOperator reports whether Dispatch calls the person e was made for (its operator, the
@@ -715,6 +819,11 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
 // the same names and the same target, since each grant releases its own request's scope.
 func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sessionID string) (Request, error) {
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil)
+}
+
+// create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go).
+func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
 	if !validSessionID(sessionID) {
 		return Request{}, ErrSessionIDInvalid
 	}
@@ -747,10 +856,14 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 		return Request{}, fmt.Errorf("%w: this endpoint accepts only agent_secret authorization_details", record.ErrRequestInvalid)
 	}
 	// The bound on a reason's projects bounds what every reader of the request asks Dispatch, so
-	// a broker that asks Dispatch nothing (no project-access client) takes any reason, as before
-	// the bound (R9).
+	// a broker that asks Dispatch nothing (no project-access client) takes any reason.
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
+			return Request{}, err
+		}
+	}
+	if narrowing != nil {
+		if err := checkNarrowedObject(obj, names); err != nil {
 			return Request{}, err
 		}
 	}
@@ -761,7 +874,15 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	return m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names)
+	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	if narrowing != nil && err == nil {
+		profile := names[0]
+		if len(req.Secrets) > 0 {
+			profile = req.Secrets[0].Name
+		}
+		m.logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
+	}
+	return req, err
 }
 
 // createChecked is Create past the rules a new request object alone is held to — its issuer, no
@@ -769,7 +890,10 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 // broker that holds a project-access client, a fresh jti — and writes the request as Create's doc
 // says. Those rules stay in Create, where a request is new, and createChecked holds the rest, so a
 // test can write through it the request a broker from before one of them would have stored.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string) (Request, error) {
+// With narrowing, a body's github_app field, the request is served as the profile
+// gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
+// judge is refused before it is written.
+func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -799,10 +923,10 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// decides the request: a request naming no lifetime gets the shortest judge seconds of the
 	// keys the judge decides, and one that asks for longer is refused here, before anyone is
 	// asked, as a max-grant tag refuses it. A key the session gets at once beside them is no key
-	// the judge decides, so its own rules entry bounds nothing. The bound comes before the
+	// the judge decides, so its own judge tag bounds nothing. The bound comes before the
 	// max-grant tags, which then read the lifetime the judge would grant. Whether the judge will
 	// hold the request is read now off the same evaluation the transaction below makes; a request
-	// a person decides — a judge key beside a key with no judge entry, or any request on a broker
+	// a person decides — a judge key beside a key with no judge tag, or any request on a broker
 	// that runs no judge — keeps the ordinary lifetime rules.
 	// What Dispatch holds of the requested names' projects, read here on the pool, before the
 	// transaction below takes its locks, so no call to Dispatch holds one; a request holding no
@@ -812,6 +936,25 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	facts, err := m.projectFacts(ctx, enr, names, set)
 	if err != nil {
 		return Request{}, err
+	}
+	if narrowing != nil {
+		// The facts above were read for the stored secret the body names, which the policy
+		// serves under no name of its own where the profiles file gives it none
+		// (policy.Profiles.apply), so they hold no state for a project that secret is tagged
+		// with. The profiles of it carry the tag (policy.Secret.Project), so the choice and
+		// every evaluation after it read the facts of the candidates instead: without them such
+		// a request is refused policy.ErrNoProjectState, the case this choice exists to serve.
+		candidateFacts, err := m.projectFacts(ctx, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		if err != nil {
+			return Request{}, err
+		}
+		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		if err != nil {
+			return Request{}, err
+		}
+		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
+		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
+		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
 	judgeBounded := false
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
@@ -836,7 +979,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 	}
 	sorted := sortedCopy(names)
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts); err != nil {
+	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
 		return Request{}, err
 	} else if ok {
 		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
@@ -847,8 +990,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// The check mint of each GitHub profile the request names, before a row is written and
 	// before anybody is asked (checkProfiles, profile_check.go): a refusal returns here, so the
 	// approval a profile the broker cannot mint would have spent is never asked for.
-	if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
-		return Request{}, err
+	// A request narrowed by a github_app field is never put to a person (below), so it needs none.
+	if narrowing == nil {
+		if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+			return Request{}, err
+		}
 	}
 	assignee := m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
 	tx, err := m.Store.Pool.Begin(ctx)
@@ -869,6 +1015,9 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	e, err := m.evaluate(set, names, requester, obj.Reason)
 	if err != nil {
 		return Request{}, err
+	}
+	if narrowing != nil && e.state == "pending" {
+		return Request{}, gitHubAppFieldRefused(names[0] + " needs a person's decision for this requester, and the record a person decides names neither the profile nor the github_app target")
 	}
 	// A target the profile of a name the policy does not deny cannot serve, and none on a
 	// value-token profile of several accounts, is refused here, before anybody is asked
@@ -921,7 +1070,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			if err := tx.Commit(ctx); err != nil {
 				return Request{}, err
 			}
-			logBrokerMoved(ended, kept.ID, enrollmentID)
+			m.logBrokerMoved(ended, kept.ID, enrollmentID)
 			existing, err := m.Get(ctx, kept.ID)
 			existing.Coalesced = true
 			return existing, err
@@ -935,13 +1084,17 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		if err := tx.Commit(ctx); err != nil {
 			return Request{}, err
 		}
-		logBrokerMoved(ended, kept.ID, enrollmentID)
+		m.logBrokerMoved(ended, kept.ID, enrollmentID)
 		return Request{}, refused
 	}
 	r := newRequest{
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
 		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
+	}
+	if narrowing != nil {
+		readOnly := narrowing.ReadOnly
+		r.gitHubAppField, r.gitHubAppReadOnly = true, &readOnly
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
@@ -962,7 +1115,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		r.pendingExpiresAt = time.Now().Add(m.PendingTTL)
+		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
 		pending, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {
@@ -974,8 +1127,8 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err := tx.Commit(ctx); err != nil {
 		return Request{}, err
 	}
-	logBrokerMoved(ended, r.id, enrollmentID)
-	store.LogGrantEvent(r.createdRequestLogEvent(enr))
+	m.logBrokerMoved(ended, r.id, enrollmentID)
+	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr))
 	// The model judge, for a request this call has just written pending and held for it. It is
 	// called here, past the commit and past the grant-log line, so the judge's own reads find the
 	// request and the record that are now there and nothing it does runs inside the transaction.
@@ -1104,7 +1257,7 @@ func (m *Machine) endBesideReusedGrant(ctx context.Context, enrollmentID string,
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	logBrokerMoved(ended, reused, enrollmentID)
+	m.logBrokerMoved(ended, reused, enrollmentID)
 	return nil
 }
 
@@ -1116,10 +1269,10 @@ func (m *Machine) endBesideReusedGrant(ctx context.Context, enrollmentID string,
 // live grant answered, the reused grant's request (endBesideReusedGrant). Each caller calls it
 // straight after the commit, before anything that can fail, so an end that committed is logged
 // and one that did not never is.
-func logBrokerMoved(ended []store.EndedRequest, newRequest, enrollmentID string) {
+func (m *Machine) logBrokerMoved(ended []store.EndedRequest, newRequest, enrollmentID string) {
 	for _, r := range ended {
-		store.LogGrantEvent(endedRequestLogEvent(brokerMovedEnd, r.EnrollmentID, r.ID))
-		slog.Info(RequestEndedBrokerMovedMessage, "request", r.ID, "record_id", deref(r.RecordID), "new_request", newRequest, "enrollment", enrollmentID)
+		store.LogGrantEvent(m.logger(), endedRequestLogEvent(brokerMovedEnd, r.EnrollmentID, r.ID))
+		m.logger().Info(RequestEndedBrokerMovedMessage, "request", r.ID, "record_id", deref(r.RecordID), "new_request", newRequest, "enrollment", enrollmentID)
 	}
 }
 
@@ -1136,16 +1289,15 @@ func decidedNames(decisions []SecretDecision) []string {
 	return names
 }
 
-// rereadMissing rereads each requested name the live set does not serve (the spec's miss path: a
-// secret created seconds ago is not in the listing yet), bounded per enrollment by MissRereads,
-// and answers the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
+// rereadMissing rereads each requested name the live set does not serve (a secret created
+// seconds ago is not in the listing yet), bounded per enrollment by MissRereads, and answers
+// the set to evaluate against. A name no secret can carry (policy.Current.CheckName:
 // a free-text identifier, or one past Secrets Manager's name limit) stays unknown before it costs
 // a token or a line. A failed reread logs LoadFailedMessage and the name stays unknown — the
-// caller sees UNKNOWN_SECRET exactly as before the miss path existed. A reread that fails once ctx
-// has ended (the caller went away, or its deadline passed) is the request's failure, not Secrets
-// Manager's: it logs nothing and answers ctx's error, so a LoadFailedMessage line always reports
-// the store's failure and never a client that left. It runs before Create's transaction, so no
-// Secrets Manager call holds a row lock.
+// caller sees UNKNOWN_SECRET. A reread that fails once ctx has ended (the caller went away, or its
+// deadline passed) is the request's failure, not Secrets Manager's: it logs nothing and answers
+// ctx's error, so a LoadFailedMessage line always reports the store's failure and never a client
+// that left. It runs before Create's transaction, so no Secrets Manager call holds a row lock.
 func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names []string, set *policy.Set) (*policy.Set, error) {
 	for _, name := range names {
 		if _, ok := set.Secrets[name]; ok {
@@ -1161,7 +1313,7 @@ func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names 
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
-			slog.Error(policy.LoadFailedMessage, "name", name, "error", err)
+			m.logger().Error(policy.LoadFailedMessage, "name", name, "error", err)
 			continue
 		}
 		set = m.Policy.Get()
@@ -1308,7 +1460,7 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 			}
 			e.approver = d.Approver
 		}
-		e.decisions = append(e.decisions, SecretDecision{Name: name, Decision: d.Outcome, Source: d.Source, ProfileDigest: set.Secrets[name].ProfileDigest})
+		e.decisions = append(e.decisions, SecretDecision{Name: name, Decision: d.Outcome, Source: d.Source, ProfileDigest: set.Secrets[name].ProfileDigest, Kind: reachOf(set, name)})
 	}
 	switch {
 	case denied:
@@ -1325,6 +1477,12 @@ type newRequest struct {
 	id, enrollmentID, reason, state, approver, rulesVersion, sessionID, recordID string
 	lifetime                                                                     *int
 	decisions                                                                    []SecretDecision
+	// gitHubAppField marks a request an earlier agent-secrets made with a github_app field
+	// (CreateNarrowed), and gitHubAppReadOnly what that field's read_only said, nil for every
+	// other request. Each name of the request records both (insertRequest), so a release and a
+	// reuse read how the request was made (requestedSecret).
+	gitHubAppField    bool
+	gitHubAppReadOnly *bool
 	// denials are the denied names a reason was named for (evaluation.denials), which
 	// decisionDetail turns into the row's decision_detail, as it does unexplained: whether some
 	// other name was denied with no reason to name.
@@ -1364,7 +1522,7 @@ func (r newRequest) names() []string {
 // Detail: for a denied request, each denied name a reason was named for as
 // "<NAME>: <reason>", several joined with "; " in the request's own name order, and the fixed
 // text of every deny the policy cannot name whenever one occurred, last, so such a refusal reads
-// as it always has and a session told to ask again with a reason is not left to find that its
+// in that fixed text and a session told to ask again with a reason is not left to find that its
 // second ask is refused too. Every other state records none: only a denial has something to
 // explain.
 func (r newRequest) decisionDetail() string {
@@ -1448,8 +1606,8 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 		return err
 	}
 	for _, d := range r.decisions {
-		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, target_account, target_repositories) values ($1,$2,$3,$4,$5,$6,$7)`,
-			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, nullable(d.Target.Account), d.Target.Repositories); err != nil {
+		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
+			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.gitHubAppField, r.gitHubAppReadOnly); err != nil {
 			return err
 		}
 	}
@@ -1554,7 +1712,7 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	store.LogGrantEvent(endedRequestLogEvent(end, requestEnrollment, id))
+	store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, requestEnrollment, id))
 	return nil
 }
 
@@ -1600,15 +1758,15 @@ type Dismissal struct {
 // asked; ErrNotExpired for a record nobody has decided whose deadline has not passed; and
 // ErrTerminal for every other record, one approved, denied or revoked, and a secret request
 // cancelled before its deadline. A secret request cancelled after its deadline is expired, and is
-// dismissed like any other. A person's own machine login is dismissed as before, asking Dispatch
-// nothing of login.
+// dismissed like any other. A person's own machine login is dismissed asking Dispatch nothing of
+// login.
 //
 // The person rule is read on the pool before the transaction (hideUnseenRecord), since it may ask
 // Dispatch, and no call to Dispatch runs in a transaction that holds locks; so is whether a machine
 // login is a person's machine's (personalLogin), from its signed request, and login's member kind,
 // after the rule and only for a record whose list holds login as one of its approvers
 // (dismissApproves). A machine with no client of Dispatch asks neither: every approver stands as
-// before, so whose machine a login is decides nothing.
+// the record names it, so whose machine a login is decides nothing.
 // The rule reads the record's rows rather than its signed request, so a record signed for another
 // broker address is refused an outsider as an unknown id too, not with the error of a request
 // this broker cannot verify.
@@ -1695,7 +1853,7 @@ func (m *Machine) Dismiss(ctx context.Context, recordID, login string) (Dismissa
 	if err := tx.Commit(ctx); err != nil {
 		return Dismissal{}, err
 	}
-	slog.Info(DismissedMessage, "record_id", recordID, "kind", kind, "login", login, "wrote", d.Wrote)
+	m.logger().Info(DismissedMessage, "record_id", recordID, "kind", kind, "login", login, "wrote", d.Wrote)
 	return d, nil
 }
 
@@ -1719,7 +1877,7 @@ func dismissAdmits(groups record.Groups, approver, login string) bool {
 // (restricted_approver.go); and approving nothing, asking nothing, for such a record no arm admits
 // login to, which the transaction refuses whatever it is, so a group read that comes to admit login
 // between the two reads admits nothing unasked. A machine with no client of Dispatch asks nothing,
-// and every approver stands as before.
+// and every approver stands as the record names it.
 func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFacts, personal bool) (approverStanding, error) {
 	approver := deref(facts.approver)
 	switch {
@@ -1831,17 +1989,24 @@ func (m *Machine) endPending(ctx context.Context, scope store.PendingScope, arg 
 		return nil, err
 	}
 	for _, r := range ended {
-		store.LogGrantEvent(endedRequestLogEvent(end, r.EnrollmentID, r.ID))
+		store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, r.EnrollmentID, r.ID))
 	}
 	return ended, nil
 }
 
-// ApplyDecision decides a pending agent_secret record by login, the login of the person deciding
-// it on the broker's own approval page (approval.Page.decide, its one caller). approve=true mints
-// the grant while the requesting enrollment may still take one — live, dormant and holding what
-// the session's next box will adopt, or lapsed with no end written against it yet, where the end
-// the sweep is about to write would leave it dormant (mayGrant below) — and otherwise the
-// request is denied.
+// ApplyPageDecision decides a pending agent_secret record as the person signed in to the broker's
+// own approval page under session (approval.Page.decide, its one caller), whose login decides it.
+// approve=true mints the grant while the requesting enrollment may still take one — live,
+// dormant and holding what the session's next box will adopt, or lapsed with no end written
+// against it yet, where the end the sweep is about to write would leave it dormant (mayGrant
+// below) — and otherwise the request is denied.
+// Before anything else its transaction takes the lock of the session's person and reads the
+// session again under it (store.HoldBrowserSessionTx), and a session no longer live is
+// store.ErrBrowserSessionEnded, deciding nothing. The revoke of the account that signed the
+// session in (enroll.Service.RevokePersonSubject) deletes the session under that same lock, so
+// the decision either commits before the revoke reads the person's sessions, made while the
+// account still held the address, or waits for the revoke and decides nothing: no decision of a
+// replaced account commits after its revoke.
 // It re-reads the record body, recomputes its id, refuses any login but the record's own approver
 // (record.ErrNotApprover) whatever the record's state, and then a person Dispatch calls a
 // restricted member, approving or denying (ErrRestrictedDecider, restricted_approver.go), or one
@@ -1865,14 +2030,14 @@ func (m *Machine) endPending(ctx context.Context, scope store.PendingScope, arg 
 // request row moves with the grant: enroll.Create hands what a predecessor held to the next
 // enrollment of that session name under the same principal. Reading the record's own column
 // would answer an approval given after a move with "the requesting enrollment is no longer live"
-// and mint nothing, which is the half of the incident dispatch://INFRA-1167 reports.
+// and mint nothing.
 //
 // The work is one attempt (applyDecisionAttempt), made again when the request moves out from
 // under it. A session moves once per enrolment, so the attempt after a move reads one enrollment
 // under both of its locks; the bound on how many are made is the one enroll.Service.Create puts
 // on its own retries.
-func (m *Machine) ApplyDecision(ctx context.Context, recordID string, approve bool, login string) (Decision, error) {
-	return m.applyDecision(ctx, recordID, approve, byPerson(login))
+func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approve bool, session store.BrowserSessionRef) (Decision, error) {
+	return m.applyDecision(ctx, recordID, approve, bySession(session))
 }
 
 // ApplyJudgeDecision approves recordID as the model judge running as modelID, writing everything
@@ -1891,7 +2056,7 @@ func (m *Machine) ApplyDecision(ctx context.Context, recordID string, approve bo
 // an approval can commit and grant nothing (decider.judgedRow). The caller's own map is left
 // as it was.
 //
-// This is the judge's one approval. A record the airlock rules do not let it decide is refused
+// This is the judge's one approval. A record its keys' judge tags do not let it decide is refused
 // with record.ErrNotJudgeable and nothing is written; a record a person decided first, or one
 // that expired, comes back as ErrTerminal or ErrExpired, and one the judge no longer holds as
 // ErrJudgeHoldEnded, which are the ordinary answers for a judge that lost the race and no fault
@@ -1935,12 +2100,12 @@ func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judg
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
-// judgeKey reports whether the model judge decides a request for name: the airlock rules give
-// the judge seconds of it, and it is no secret a person approves every release of — one tagged
-// admin, or an anthropic-federation secret (policy.Secret.PersonApprovesEveryRelease) — whatever
-// the rules say.
+// judgeKey reports whether the model judge decides a request for name, and for how long: its
+// judge tag gives the judge seconds of it (policy.Set.JudgeSeconds), and it is no secret a person
+// approves every release of — one tagged admin, or an anthropic-federation secret
+// (policy.Secret.PersonApprovesEveryRelease) — whatever the judge tag says.
 func (m *Machine) judgeKey(set *policy.Set, name string) (uint32, bool) {
-	seconds, judged := m.Airlock.JudgeSeconds(name)
+	seconds, judged := set.JudgeSeconds(name)
 	if !judged || set.Secrets[name].PersonApprovesEveryRelease() {
 		return 0, false
 	}
@@ -2044,13 +2209,14 @@ const judgedKind = "request.judged"
 // leaves the first one nothing to write on, and ends no hold: the approval it could not read may
 // still hold the request's row, and its hold runs out by itself (JudgeHold), which hands the
 // request to its person. Every other row is written as given (JudgedWritten), with no read: an
-// approval the state machine refused before its COMMIT certainly wrote nothing.
-func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (JudgedWrite, error) {
+// approval the state machine refused before its COMMIT certainly wrote nothing. It answers what it
+// did with the row and, for a row it wrote, the verdict it wrote (JudgedLog).
+func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judged map[string]any) (JudgedLog, error) {
 	detail := judgedDetail(judged)
 	wrote := JudgedWritten
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return JudgedLog{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if applied, ok := detail["applied"].(string); ok && applied == AppliedUnknown {
@@ -2064,30 +2230,54 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 			// no connection to write on, so the row is written in a transaction of its own
 			// either way: the row is the one write a run that asked the model must keep.
 			_ = tx.Rollback(ctx)
-			if tx, err = m.Store.Pool.Begin(ctx); err != nil {
-				return "", err
+			// tx takes the new transaction only once it began: the deferred Rollback reads
+			// tx, and a Begin that fails (ctx spent while the read waited) answers none, which
+			// that Rollback would call through and panic on.
+			next, err := m.Store.Pool.Begin(ctx)
+			if err != nil {
+				return JudgedLog{}, err
 			}
+			tx = next
 		case landed:
-			return JudgedAlreadyApplied, nil
+			return JudgedLog{Write: JudgedAlreadyApplied}, nil
 		default:
 			detail["applied"] = false
 		}
 	}
 	// The enrollment is the one the request hangs off now, never the one the record froze, as
-	// every other read of this package is (the package comment's moved session). No lock and no
-	// liveness test: the row is written for the trail, and a verdict on a request whose box has
-	// gone is as worth keeping as one on a live request.
-	var requestID string
-	var enr enrollmentRow
-	if err := tx.QueryRow(ctx, `select req.id, e.id, e.kind, e.operator, c.service, e.runtime_id, coalesce(e.session_id,'')
-		from requests req join enrollments e on e.id = req.enrollment_id
-		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1`, recordID).
-		Scan(&requestID, &enr.ID, &enr.Kind, &enr.Operator, &enr.Service, &enr.RuntimeID, &enr.SessionID); err != nil {
-		return "", err
+	// every other read of this package is (the package comment's moved session). No liveness
+	// test: the row is written for the trail, and a verdict on a request whose box has gone is as
+	// worth keeping as one on a live request. The request's row is taken for share, so a cancel or
+	// a decision already writing it is waited for and the verdict below is the state it left: the
+	// hand-over's update further down would wait for that write anyway, after the state was read.
+	// A row whose approval could not be read takes no lock, since that approval may still hold the
+	// request's row and the row must be written all the same; its verdict reads no state.
+	lock := " for share of req"
+	if wrote == JudgedAppliedUnknown {
+		lock = ""
 	}
+	var requestID, state string
+	var enr enrollmentRow
+	if err := tx.QueryRow(ctx, `select req.id, req.state, e.id, e.kind, e.operator, c.service, e.runtime_id, coalesce(e.session_id,'')
+		from requests req join enrollments e on e.id = req.enrollment_id
+		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1`+lock, recordID).
+		Scan(&requestID, &state, &enr.ID, &enr.Kind, &enr.Operator, &enr.Service, &enr.RuntimeID, &enr.SessionID); err != nil {
+		return JudgedLog{}, err
+	}
+	// The row's verdict is what became of the request, read here and never taken from the
+	// caller: a pending request is its person's from this row on, one already decided, cancelled
+	// or expired is not pending, and a row whose approval could not be read may yet be granted.
+	verdict := JudgedNotPending
+	switch {
+	case wrote == JudgedAppliedUnknown:
+		verdict = AppliedUnknown
+	case state == "pending":
+		verdict = JudgedHandedOver
+	}
+	detail["verdict"] = verdict
 	actor := record.JudgeActor(modelID)
 	if err := audit(ctx, tx, judgedKind, enr.ID, requestID, nil, actor, detail); err != nil {
-		return "", err
+		return JudgedLog{}, err
 	}
 	// The hand-over: a verdict that decides nothing ends the judge's hold in the transaction
 	// that records it, so the request is on its person's list the moment the row is, and
@@ -2096,14 +2286,14 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	// and waiting on it would spend the time the row needs; the hold runs out by itself.
 	if wrote != JudgedAppliedUnknown {
 		if _, err := tx.Exec(ctx, `update requests set judge_until = null where id=$1 and judge_until is not null`, requestID); err != nil {
-			return "", err
+			return JudgedLog{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return JudgedLog{}, err
 	}
-	logGrantRow(judgedKind, actor, enr, requestID, "", rawJSON(detail))
-	return wrote, nil
+	m.logGrantRow(judgedKind, actor, enr, requestID, "", rawJSON(detail))
+	return JudgedLog{Write: wrote, Verdict: verdict}, nil
 }
 
 // approvalLanded reports whether the request recordID names carries the request.judged row an
@@ -2115,8 +2305,9 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 // It reads inside tx, in a savepoint of its own: first the request's row for share, which waits
 // for an approval whose transaction holds that row for update (applyDecisionAttempt) to commit or
 // abort, so the read after it sees the state that settled; then the read itself. The wait is
-// bounded by lock_timeout at half of what is left of ctx (landedWait), so the other half is left
-// to write the row; a wait it ends is an error, and the savepoint's rollback leaves tx to write.
+// bounded by lock_timeout at half of what is left of the run on the machine's clock (landedWait),
+// so the other half is left to write the row; a wait it ends is an error, and the savepoint's
+// rollback leaves tx to write.
 func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string) (bool, error) {
 	if m.testLandedRead != nil {
 		if err := m.testLandedRead(tx.Conn().PgConn().PID()); err != nil {
@@ -2128,7 +2319,7 @@ func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string
 		return false, err
 	}
 	defer sp.Rollback(ctx)
-	if _, err := sp.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", landedWait(ctx).Milliseconds())); err != nil {
+	if _, err := sp.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", m.landedWait(ctx).Milliseconds())); err != nil {
 		return false, err
 	}
 	var one int
@@ -2145,14 +2336,23 @@ func (m *Machine) approvalLanded(ctx context.Context, tx pgx.Tx, recordID string
 }
 
 // landedWait is how long approvalLanded waits for an approval's transaction to end: half of what
-// is left of ctx, or JudgeRowReserve where ctx has no deadline, and never less than a
-// millisecond, since a lock_timeout of zero waits for ever.
-func landedWait(ctx context.Context) time.Duration {
+// is left of the run, to its context's deadline (judgeRunEnd), on the machine's clock, or
+// JudgeRowReserve where the run has no deadline, and never less than a millisecond, since a
+// lock_timeout of zero waits for ever.
+func (m *Machine) landedWait(ctx context.Context) time.Duration {
 	wait := JudgeRowReserve
-	if end, ok := ctx.Deadline(); ok {
-		wait = time.Until(end) / 2
+	if end, ok := judgeRunEnd(ctx); ok {
+		wait = end.Sub(m.clock().Now()) / 2
 	}
 	return max(wait, time.Millisecond)
+}
+
+// JudgedLog is what LogJudged did with the row it was given (Write) and, for a row it wrote, the
+// verdict it wrote (Verdict): what became of the request, read in the row's own transaction.
+// Verdict is empty for JudgedAlreadyApplied, which writes nothing.
+type JudgedLog struct {
+	Write   JudgedWrite
+	Verdict string
 }
 
 // JudgedWrite is what LogJudged did with the row it was given.
@@ -2174,6 +2374,19 @@ const (
 // applied: the approval's answer was lost, and so was the read of whether its own row is there.
 const AppliedUnknown = "unknown"
 
+// The verdict of a request.judged row: what became of the request, never what a model answered.
+// The model's answer for each key is the row's calls (judge.keyCall); this word is the outcome.
+// JudgedGranted and JudgedRefused are written by the decision's own transaction (decider.judgedRow),
+// which alone knows what it did; the judge writes JudgedHandedOver for a row that leaves the
+// request to its person (LogJudged), and JudgedNotPending for one written once the request was
+// already decided, cancelled or expired.
+const (
+	JudgedGranted    = "granted"
+	JudgedRefused    = "refused"
+	JudgedHandedOver = "handed to the person"
+	JudgedNotPending = "not pending"
+)
+
 // judgedDetail is a caller's verdict as the audit row holds it: a copy of what the caller gave,
 // and never nil. Never nil because audit.detail is NOT NULL and a nil map is a null parameter,
 // so a judge that recorded no reasoning records the empty object the column defaults to and
@@ -2188,12 +2401,15 @@ func judgedDetail(judged map[string]any) auditDetail {
 }
 
 // decider is who is deciding a record in one applyDecisionAttempt: a person, named by the login
-// their signed-in session proved, or the model judge, named by the id of the model that decided
-// and carrying the verdict it wrote. Exactly one of the two is ever set, and the constructors
-// below are the only way to build one, so "a judge with a login" and "nobody at all" are not
-// states a caller reaches by filling in a field.
+// their signed-in session proved and carrying that session, or the model judge, named by the id
+// of the model that decided and carrying the verdict it wrote. Exactly one of the two is ever
+// set, and the constructors below are the only way to build one, so "a judge with a login" and
+// "nobody at all" are not states a caller reaches by filling in a field.
 type decider struct {
-	login   string
+	login string
+	// session is the approval-page session a person decides under, which the attempt holds
+	// before anything else (store.HoldBrowserSessionTx); the zero value for the judge.
+	session store.BrowserSessionRef
 	modelID string
 	// judged is the judge's verdict, written as the request.judged audit row inside the
 	// decision's own transaction (D11); nil for a person, who writes no such row.
@@ -2203,10 +2419,12 @@ type decider struct {
 	refusal string
 }
 
-// byPerson is the decider of a decision a person made on the broker's own approval page: the
-// login their Dispatch session names, which the record's approver rule then canonicalizes
-// (record.Body.ApproverLogin).
-func byPerson(login string) decider { return decider{login: login} }
+// bySession is the decider of a decision a person made on the broker's own approval page under
+// session: the login that session is signed in as, which the record's approver rule then
+// canonicalizes (record.Body.ApproverLogin).
+func bySession(session store.BrowserSessionRef) decider {
+	return decider{login: session.Login, session: session}
+}
 
 // byJudge is the decider of a decision the model judge made: the id of the model and the verdict
 // it wrote. No login is ever recorded for it — the judge is no person, and the person who would
@@ -2230,6 +2448,12 @@ func byJudge(modelID string, judged auditDetail) decider {
 func (d decider) judgedRow(next string) auditDetail {
 	row := judgedDetail(d.judged)
 	row["applied"] = next == "granted"
+	// The verdict is what the request became, never what the judge asked for: an approval that
+	// granted nothing is the request's refusal, and the row says refused.
+	row["verdict"] = JudgedRefused
+	if next == "granted" {
+		row["verdict"] = JudgedGranted
+	}
 	return row
 }
 
@@ -2318,7 +2542,14 @@ func (d decider) maySettle(policyApprover, recordApprover string, groups record.
 // TestTheLapsedRowGrantRuleAnswersWhatTheEndThatFollowsDoes, which runs this rule and
 // enroll.Service.EndLapsed over every shape of row and compares their two answers, the way
 // enroll's own serving_test.go pins its copy of a SQL rule against the rule itself.
-const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()))
+//
+// The grant's expiry is written as enroll's is, coalesce(g.expires_at,
+// 'infinity'::timestamptz) > now(), the expression grants_enrollment_live_expiry
+// (store/migrations/0056_grants_live_expiry.up.sql) keys: grantUnexpiredIndexed's text, written
+// out as enroll, which cannot import this package's helper, writes it. The probe so reads the
+// enrollment's unexpired grants as one range of that index and passes over none of its expired
+// grants.
+const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enrollment_id=e.id and g.revoked_at is null and coalesce(g.expires_at, 'infinity'::timestamptz) > now())
 				or exists (select 1 from requests r where r.enrollment_id=e.id and r.state='pending')`
 
 // enrollmentWouldGoDormant is "an end of this box, written now, would leave enrollment e dormant
@@ -2344,13 +2575,19 @@ const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_pr
 // the join below is what keeps that order while reading the enrollment's id off the request: it
 // locks the enrollment alone (for share of e) and takes no lock on the request. Taking no lock on
 // the request is what lets the request move between the two reads. An adoption holds the
-// predecessor's enrollment row for update while it moves the requests off it (enroll.adopt), and
+// predecessor's enrollment row for update while it moves the requests off it (enroll.Service.adopt), and
 // when it commits Postgres rechecks the row this statement locked, never the request row the join
 // read beside it, so the join answers with the predecessor — live, or ended and dormant — though
 // the request hangs off it no longer. So the second read, under a snapshot of its own, reads the
 // request's own enrollment_id, and the attempt is abandoned when the two disagree. Nothing is
 // written against a box the session has moved off, and nothing is denied for a move that was
 // already done when the decision arrived.
+//
+// A person's attempt takes one lock before both, the person's own, and reads its approval-page
+// session under it (store.HoldBrowserSessionTx), deciding nothing for a session no longer live.
+// It is taken first, holding no row, because the subject revoke takes that lock before it locks
+// the enrollments of the logins it ends (enroll.Service.RevokePersonSubject), so an attempt that
+// waited for the revoke holds nothing the revoke waits for.
 func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, approve bool, who decider) (_ Decision, moved bool, _ error) {
 	// One policy snapshot answers this decision: the default lifetime, the re-evaluation below,
 	// and each name's profile fingerprint, which the request records as what it was decided
@@ -2361,7 +2598,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	set := m.Policy.Get()
 	// What Dispatch holds, read on the pool before the transaction takes its locks, and whether
 	// the one deciding may decide this record at all (decisionFacts: the person rule for a person;
-	// for the model judge's grant its project rule, asked again afresh and under JudgeDispatch).
+	// for the model judge's grant its project rule, asked again afresh and under judgeDispatch).
 	// The transaction checks that the request still hangs off the enrollment read here, and makes
 	// another attempt when it moved. The judge's refusal reads none of it: a refusal grants
 	// nothing, its reason reaches only the agent that asked, and the transaction reads the facts
@@ -2378,7 +2615,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// written for a release to refuse. A denial asks nothing, since it releases nothing. The
 	// transaction decides by this answer only while the request still hangs off that enrollment,
 	// and makes another attempt when it moved. It is asked first, on the same reads as
-	// decisionFacts (decisionReads: one JudgeDispatch bound for the judge, afresh), so the
+	// decisionFacts (decisionReads: one judgeDispatch bound for the judge, afresh), so the
 	// project facts' atDecision read is the last read of Dispatch before the transaction and the
 	// facts the decision rests on are under projectaccess.CacheTTL old when it is made. The
 	// judge's refusal reads neither, so it builds no reads at all.
@@ -2395,7 +2632,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var deciderRestricted bool
 	var deciderUnread error
 	if approve || !who.isJudge() {
-		reads, cancel := decisionReads(ctx, who)
+		reads, cancel := m.decisionReads(ctx, who)
 		defer cancel()
 		if approve {
 			if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {
@@ -2414,6 +2651,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		return Decision{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if !who.isJudge() {
+		if err := store.HoldBrowserSessionTx(ctx, tx, who.session, time.Now()); err != nil {
+			return Decision{}, false, err
+		}
+	}
 
 	var body string
 	var createdAt time.Time
@@ -2425,9 +2667,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// Live — not revoked and its lease not lapsed — is the ordinary one. Dormant — revoked_at set
 	// and dormant_since not null: ended by an end of its box while it still held a grant or this
 	// pending request, and kept for the session's next box (enroll.endEnrollment) — is the one
-	// this carry is for, and a grant may land on it: an approval given while the box is gone is
-	// the order dispatch://INFRA-1167 reports, the next enrollment of that session name adopts
-	// the grant with the request (enroll.adopt), the carry sweep revokes it if nobody comes back
+	// this carry is for, and a grant may land on it: an approval given while the box is gone
+	// lands there, the next enrollment of that session name adopts the grant with the request
+	// (enroll.Service.adopt), the carry sweep revokes it if nobody comes back
 	// (enroll.Service.EndCarried), and a person's revoke of the machine login or the sign-in
 	// reaches it as it reaches any grant (endCredential). The third is a row whose lease has
 	// lapsed and against which no end is written yet, the window between the lapse and the sweep
@@ -2439,7 +2681,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// Ended for good is what is left: a row revoked with nothing to carry, and a lapsed row no
 	// end of its box could leave dormant — one that names no session, or names one and records
 	// no principal to enrol under it again, so nothing could ever adopt what it holds. An
-	// approval of a request on such a row is recorded and then denied below, as it always was.
+	// approval of a request on such a row is recorded and then denied below.
 	var mayGrant bool
 	var enr enrollmentRow
 	if err := tx.QueryRow(ctx, `select e.id,
@@ -2498,12 +2740,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		// detail, the lifetime and the reason are what the rules bound — and a person's decision
 		// does not verify that object until further down. So the judge, and the judge alone,
 		// verifies it here; the verification below is the same one and runs once (verifyObject).
-		// Every other check keeps the order it had, and a person's decision reads them all in
-		// the order it always did.
+		// Every other check runs where it runs for a person's decision, in the same order.
 		if err := verifyObject(); err != nil {
 			return Decision{}, false, err
 		}
-		// The judge's grant is held to the rules' bound on what a judge decides; its refusal
+		// The judge's grant is held to the bound its keys' judge tags give it; its refusal
 		// is not, since a refusal grants nothing. Whether it may write at all is the hold's,
 		// read below once the request's own state has been.
 		if approve {
@@ -2514,7 +2755,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			if err != nil {
 				return Decision{}, false, err
 			}
-			if err := record.MayJudge(parsed, obj, m.Airlock.JudgeSeconds, neededADecision(requested)); err != nil {
+			if err := record.MayJudge(parsed, obj, set.JudgeSeconds, neededADecision(requested)); err != nil {
 				return Decision{}, false, fmt.Errorf("judge record %s: %w", recordID, err)
 			}
 		}
@@ -2557,9 +2798,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// denial before the policy is read, naming the request's first name, so it writes no grant
 	// whatever its names: currentPolicyAdmits passes over a name the policy no longer serves, so a
 	// request whose every name left the policy has no name for Evaluate to deny, and would
-	// otherwise be granted. currentPolicyAdmits still runs, so its refusals (the judge's own rules,
-	// a withheld name no one may approve now) leave the request pending as they always did, and a
-	// name it denies is the one the denial names.
+	// otherwise be granted. currentPolicyAdmits still runs, so its refusals (the judge's own two,
+	// a withheld name no one may approve now) leave the request pending, and a name it denies is
+	// the one the denial names.
 	var denied *policyDenial
 	if approve {
 		if enr.Restricted {
@@ -2695,20 +2936,22 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		ev.LifetimeSeconds = *rowLifetime
 	}
 	ev.Reason, ev.Detail, ev.Raw = obj.Reason, detail, rawJSON(rowDetail)
-	store.LogGrantEvent(ev)
+	store.LogGrantEvent(m.logger(), ev)
 	if who.isJudge() {
-		logGrantRow(judgedKind, who.actor(), enr, requestID, grantID, rawJSON(judged))
+		m.logGrantRow(judgedKind, who.actor(), enr, requestID, grantID, rawJSON(judged))
 	}
 	return Decision{RequestID: requestID, State: next, GrantID: grantID, Detail: detail}, false, nil
 }
 
 // decidedUnder records, for each name of a request an approval is granting, the fingerprint of
-// the profile that name is served as in set, the policy snapshot the approval was made against. A
-// request freezes each name's fingerprint when it is created (insertRequest), which is the whole
-// of it for a request the policy grants or denies at once; one that waits for a person — up to
-// PendingTTL, half a day — can be approved across a profiles roll, and what a release compares
-// against must be the entry the approval was given under, else the grant the person just made
-// ends on its first release with a reason that is not true (checkRelease's per-name comparison).
+// the profile that name is served as in set, the policy snapshot the approval was made against,
+// and the hosts and headers of the kind it is behind there (reachOf). A request freezes both for
+// each name when it is created (insertRequest), which is the whole of it for a request the policy
+// grants or denies at once; one that waits for a person — up to PendingTTL, half a day — can be
+// approved across a profiles roll, and what a release compares against must be the entry and the
+// kind the approval was given under, else the grant the person just made ends on its first release
+// with a reason that is not true (checkRelease's per-name comparisons), or a kind narrowed after
+// the request but before the approval leaves the grant wider than what the person approved.
 //
 // The requests row's rules_version is left as the request was written under, and is not moved
 // to this snapshot: it is what makes a release re-check the whole grant (checkRelease), and the
@@ -2717,19 +2960,20 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 // Moving it would skip the re-check for exactly those approvals. A version left behind only
 // makes the re-check run more often than it must, and the fingerprint it compares is this one.
 //
-// One statement over every name of the request, by name, since every row's digest is read from
-// the one snapshot: a stored secret served by its own name records "", as it does at creation.
-// The column keeps its name, airlock_digest, from before profiles. granted is the request's names,
-// read once by the approve path that calls this.
+// One statement over every name of the request, by name, since every row is read from the one
+// snapshot: a stored secret served by its own name behind no kind records "" and no kind, as it
+// does at creation. The column keeps its name, airlock_digest, from before profiles. granted is
+// the request's names, read once by the approve path that calls this.
 func decidedUnder(ctx context.Context, tx pgx.Tx, requestID string, granted []requestedSecret, set *policy.Set) error {
 	names := make([]string, len(granted))
 	digests := make([]string, len(granted))
+	kinds := make([]*string, len(granted))
 	for i, g := range granted {
-		names[i], digests[i] = g.name, set.Secrets[g.name].ProfileDigest
+		names[i], digests[i], kinds[i] = g.name, set.Secrets[g.name].ProfileDigest, reachOf(set, g.name).column()
 	}
-	_, err := tx.Exec(ctx, `update request_secrets s set airlock_digest = v.digest
-		from unnest($2::text[], $3::text[]) as v(name, digest)
-		where s.request_id = $1 and s.name = v.name`, requestID, names, digests)
+	_, err := tx.Exec(ctx, `update request_secrets s set airlock_digest = v.digest, airlock_kind = v.kind::jsonb
+		from unnest($2::text[], $3::text[], $4::text[]) as v(name, digest, kind)
+		where s.request_id = $1 and s.name = v.name`, requestID, names, digests, kinds)
 	return err
 }
 
@@ -2765,12 +3009,12 @@ const PolicyDeniedActor = "broker:policy"
 // otherwise it expires, or its session cancels it and asks again). requester carries the names the
 // session's operator withheld from it, each human tier to the session, so a withheld name that the
 // request got automatically before the withhold is its owner's to approve (anyone's, for a shared
-// secret), whoever the record waits on. A denial releases nothing, so ApplyDecision does
+// secret), whoever the record waits on. A denial releases nothing, so ApplyPageDecision does
 // not ask. A name the current policy grants at once, denies or no longer serves names no
 // approver, so it leaves the approval to the record's approver; Values refuses a grant of the last
 // two at its first read. The one deny it answers for is a name the requesters tag no longer lists
 // this session for (*policyDenial): no owner change could put it back in the session's reach, so
-// ApplyDecision records the request denied rather than leaving a card no one can answer. That
+// ApplyPageDecision records the request denied rather than leaving a card no one can answer. That
 // deny is read in a pass of its own over every name, ahead of every refusal below, because a
 // request holding such a name has to be answered however its other names read: in one pass the
 // first name that cannot be admitted wins, and both of the refusals below can come first — a
@@ -2802,12 +3046,11 @@ const PolicyDeniedActor = "broker:policy"
 //
 // A withheld name is hard to reach, since only names granted automatically are withheld and the
 // name must have changed tier while the request waited. An admin secret is easier: its owner
-// adds the tag while the model is answering, or a deployment writes a judge entry for a name
-// that already carries it, and the judge's own check — made against the policy snapshot of a
-// moment ago — would be the only thing refusing a credential whose tag promises that a person
-// approves every release of it (policy.TagAdmin). That promise is the secret's and not the rules
-// file's to make, so the author of the rules file cannot undo it here either. Both are one
-// comparison to close.
+// adds the tag while the model is answering, or someone writes a judge tag on a secret that
+// already carries it, and the judge's own check — made against the policy snapshot of a moment
+// ago — would be the only thing refusing a credential whose tag promises that a person approves
+// every release of it (policy.TagAdmin). That promise outranks the judge tag, so no judge tag
+// undoes it here either. Both are one comparison to close.
 //
 // A person's path never reaches either guard: a withheld name a person may approve is still
 // theirs to approve, and an admin secret is approved by the person its owner tag names, both on
@@ -2873,9 +3116,10 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 
 // verifyRecordBody re-parses a credential_requests row's stored body and confirms it still hashes
 // to its own id. The append-only trigger should make a mismatch unreachable outside a direct
-// database tamper; ApplyDecision checks it before deciding a record rather than trusting the row
-// blindly. VerifyChain's own re-verification goes through the shared record.ChainVerifier instead
-// (m.Chain), which reproduces this same check as part of its larger chain.
+// database tamper; a decision (applyDecisionAttempt) checks it before deciding a record rather
+// than trusting the row blindly. VerifyChain's own re-verification goes through the shared
+// record.ChainVerifier instead (m.Chain), which reproduces this same check as part of its larger
+// chain.
 func verifyRecordBody(recordID, body string) (record.Body, error) {
 	parsed, err := record.VerifyBodyReproducesID(body, recordID)
 	if err != nil {
@@ -2968,7 +3212,7 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	logGrantRow("grant.revoked", actor, enrollmentRow{ID: owner}, requestID, grantID, rawJSON(auditDetail{}))
+	m.logGrantRow("grant.revoked", actor, enrollmentRow{ID: owner}, requestID, grantID, rawJSON(auditDetail{}))
 	return nil
 }
 
@@ -2984,20 +3228,21 @@ func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, err
 
 // lockLiveEnrollment takes enrollment id's row lock for share inside tx while the enrollment is
 // live (not revoked, lease not lapsed); pgx.ErrNoRows when it is not. Taken before tx writes a
-// request or grant row, the order ApplyDecision takes them in, it keeps endEnrollment off the row
-// until tx commits: EndLapsed skips the locked row and Revoke waits for it, and either then
-// cancels what tx wrote. An enrollment ended while tx waited for the lock is no longer live once
-// Postgres rechecks the row, so tx writes nothing on it.
+// request or grant row, the order applyDecisionAttempt takes them in, it keeps endEnrollment off
+// the row until tx commits: EndLapsed skips the locked row and Revoke waits for it, and either
+// then cancels what tx wrote. An enrollment ended while tx waited for the lock is no longer live
+// once Postgres rechecks the row, so tx writes nothing on it.
 func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
 	var one int
 	return tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for share`, id).Scan(&one)
 }
 
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is
-// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts,
-// which the policy's version does not cover (policy.Set.ServiceOwned). The version does not cover
-// BROKER_POD_OPERATORS either, which decides whom a person's pod acts for. personPodGrant opens
-// the same re-check for each grant such a pod holds.
+// re-checked on every use: who is a service's own session rests on BROKER_SERVICES' accounts and
+// BROKER_SERVICE_ENROLLERS' pairs (Machine.requester), which the policy's version does not cover
+// (policy.Set.ServiceOwned). The version does not cover BROKER_POD_OPERATORS either, which decides
+// whom a person's pod acts for. personPodGrant opens the same re-check for each grant such a pod
+// holds.
 func anyServiceOwned(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.ServiceOwned(g.name) })
 }
@@ -3098,10 +3343,10 @@ func grantLogEvent(kind, actor string, enr enrollmentRow) store.GrantLogEvent {
 // back (endGrant), and both writers of the judge's verdict (LogJudged and
 // applyDecisionAttempt) — so they all build the same line. A request's own decision line sets
 // fields past these three and builds its event itself.
-func logGrantRow(kind, actor string, enr enrollmentRow, requestID, grantID string, raw json.RawMessage) {
+func (m *Machine) logGrantRow(kind, actor string, enr enrollmentRow, requestID, grantID string, raw json.RawMessage) {
 	ev := grantLogEvent(kind, actor, enr)
 	ev.RequestID, ev.GrantID, ev.Raw = requestID, grantID, raw
-	store.LogGrantEvent(ev)
+	store.LogGrantEvent(m.logger(), ev)
 }
 
 // endedRequestLogEvent is one request store.EndPendingRequests has just ended, as its grant-log

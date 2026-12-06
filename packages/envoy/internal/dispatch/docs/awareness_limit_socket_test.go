@@ -3,22 +3,18 @@ package docs
 import (
 	"bufio"
 	"bytes"
-	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
-)
 
-// socketCloseWait is how long the tests here give the service to close a socket it refuses. The
-// filter decides on the frame itself, so the close follows the frame by a round trip.
-const socketCloseWait = 5 * time.Second
+	"github.com/sjawhar/envoy/internal/testcleanup"
+)
 
 // A document socket whose first message names neither a document nor a message type within the
 // bytes the filter reads for them (maxDocumentMessageHeader) is sending nothing this service
@@ -28,7 +24,13 @@ const socketCloseWait = 5 * time.Second
 // show: the filter sits on the connection the upgrade hijacks, which gorilla may read through the
 // hijacked buffered reader instead, so the reader is reset onto the filter
 // (awarenessLimitWriter.Hijack) - without that the frame reaches ygo and the socket stays open.
+//
+// Each case reads the socket until the server closes it or the shared wait gives up
+// (awaitServerClose). One faulty server still passes, since catching it needs a verdict on elapsed
+// wall-clock time, which this repository's tests do not hold: one that closes a refused socket
+// only after a pause on a clock the test does not own, before the give-up.
 func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgrade(t *testing.T) {
+	t.Parallel()
 	// 600 bytes claiming a document name of 100,000: the message names no document, let alone a
 	// type, within the maxDocumentMessageHeader bytes the filter reads for them.
 	unnameable := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
@@ -46,33 +48,22 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 		{name: "600 bytes naming no document", first: unnameable},
 	} {
 		t.Run(message.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, "First.\n")
 			server := newTestServer(t, service)
 			url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID
-			socket, response, err := gws.DefaultDialer.Dial(url, http.Header{"X-Dispatch-User": []string{"mallory"}})
+			socket, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{"mallory"}})
 			if err != nil {
 				t.Fatalf("connect a socket to document %s: response=%#v err=%v", artifactID, response, err)
 			}
-			t.Cleanup(func() { _ = socket.Close() })
+			testcleanup.Add(t, func() { _ = socket.Close() })
 
 			if err := socket.WriteMessage(gws.BinaryMessage, message.first); err != nil {
 				t.Fatalf("send a first message that names no document: %v", err)
 			}
-			if err := socket.SetReadDeadline(time.Now().Add(socketCloseWait)); err != nil {
-				t.Fatalf("set the socket's read deadline: %v", err)
-			}
-			for {
-				_, _, err := socket.ReadMessage()
-				if err == nil {
-					continue // the document the room sends every socket, or its awareness
-				}
-				if errors.Is(err, os.ErrDeadlineExceeded) {
-					t.Fatalf("the socket is still open %v after a %d-byte first message that names neither a document nor a type: want it closed",
-						socketCloseWait, len(message.first))
-				}
-				return
-			}
+			// The filter decides on the frame itself, so the close follows the frame by a round trip.
+			awaitServerClose(t, socket, fmt.Sprintf("a %d-byte first message that names neither a document nor a type", len(message.first)))
 		})
 	}
 }
@@ -104,6 +95,7 @@ func (w *hijackedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // read before the connection's own, so the frame is filtered like any other rather than lost
 // when the reader is reset onto the filter (awarenessLimitWriter.Hijack).
 func TestADocumentSocketsFrameSentBeforeTheUpgradesAnswerIsFiltered(t *testing.T) {
+	t.Parallel()
 	const invented = 10
 	writer := &hijackedWriter{
 		conn:     &scriptedSocket{frames: bytes.NewReader(nil)},

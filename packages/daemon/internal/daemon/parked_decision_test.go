@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -48,9 +47,17 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 		{"the tree lingers before its architect's suspend ran", supervise.StateWorking, true, true},
 		{"the architect's claim failed on a running tree", supervise.StateFailed, false, true},
 	} {
+		// The review's place in Dispatch's log and the document reviewed travel with a design
+		// decision's notice: the decision is kept at that place, so a later approval is weighed
+		// against it by Dispatch's order, and the relay carries both as the notice did, so its
+		// publish asks again of the same review.
+		review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 		for _, decision := range []record.Notice{
-			{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"},
-			{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"},
+			{Kind: "design-approved", Version: 3, Actor: "user:alice",
+				Ref: "dispatch://LEGION-1/spec", Review: review, Artifact: "artifact-1"},
+			{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path",
+				Actor: "user:alice", Ref: "dispatch://LEGION-1/spec", Review: review,
+				Artifact: "artifact-1"},
 			{Kind: "carried-gate-opened", Version: 3, Reason: carried, Actor: "user:alice", Ref: "dispatch://LEGION-9/spec"},
 		} {
 			t.Run(tc.name+"/"+string(decision.Kind), func(t *testing.T) {
@@ -76,12 +83,17 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				}
 				kind, _ := record.SpecDecision(decision.Kind)
 				want := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: kind, Root: "LEGION-1",
-					Ref: decision.Ref, Actor: "user:alice", Version: 3, Reason: decision.Reason}
+					Ref: decision.Ref, Actor: "user:alice", Version: 3, Reason: decision.Reason,
+					Review: decision.Review, Artifact: decision.Artifact}
 				if got := parkedDecisions(t, pool); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 					t.Fatalf("parked decisions %#v, want one %#v", got, want)
 				}
-				if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || kept[0].Ref != decision.Ref || kept[0].Decision != kind || kept[0].Actor != "user:alice" {
+				kept := keptDecisions(t, pool, records, "LEGION-1")
+				if len(kept) != 1 || kept[0].Ref != decision.Ref || kept[0].Decision != kind || kept[0].Actor != "user:alice" {
 					t.Fatalf("kept %#v, want the decision kept for LEGION-1's next admission", kept)
+				}
+				if decision.Review.Seq != 0 && (kept[0].Seq != review.Seq || !kept[0].At.Equal(review.At)) {
+					t.Fatalf("kept at %s, sequence %d; want Dispatch's mark of the review %#v, not the daemon's clock", kept[0].At, kept[0].Seq, review)
 				}
 			})
 		}
@@ -165,8 +177,56 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 	}
 }
 
+// A changes request that the person's approval of the same version followed is not relayed,
+// though the approval's mark carries a time and no sequence, as an approval read from Dispatch
+// without one does: the review is asked at its own mark, which the notice carries
+// (record.Notice.Review), and the two are ordered by Dispatch's times (record.EventMark.After). A
+// review asked at no mark would come after any approval with no sequence and be relayed as the
+// person's word. The control is a changes request Dispatch recorded after that approval, which is
+// the person's word and is relayed.
+func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.T) {
+	t.Parallel()
+	approvedAt := time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		review  record.EventMark
+		relayed bool
+	}{
+		{"the approval followed the review", record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}, false},
+		{"the review followed the approval", record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, true)
+			version := 3
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+					LatestVersion: 3, ApprovedVersion: &version, ApprovedMark: record.EventMark{At: approvedAt}})
+			}); err != nil {
+				t.Fatalf("approve version 3: %v", err)
+			}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
+				supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now}
+			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
+				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
+			if err := runner.notice(ctx, row, notice); err != nil {
+				t.Fatalf("notice: %v", err)
+			}
+			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
+			if relayed := len(told) == 1 && len(kept) == 1; relayed != tc.relayed || !relayed && (len(told) != 0 || len(kept) != 0) {
+				t.Fatalf("relayed %#v and kept %#v, want relayed and kept %v", told, kept, tc.relayed)
+			}
+		})
+	}
+}
+
 // Under a deployment that gates more than one step, a parked root keeps a decision for each
-// document a person reviewed: the decisions document and the spec are two references, so the
+// document a person reviewed: the Verification document and the spec are two references, so the
 // newest-per-reference rule the keep follows (record.Store.AddParkedDecision) keeps both rather
 // than letting the second replace the first. The spec step's reference is the one every release
 // before the step list wrote, so a one-step deployment keeps exactly what it kept before.
@@ -180,9 +240,9 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 		supervisor: sup, project: "legion", now: time.Now}
-	decisions := record.Notice{Kind: "design-approved", Version: 2, Actor: "user:alice", Ref: "dispatch://LEGION-1/artifact/decisions-md"}
+	criteria := record.Notice{Kind: "design-approved", Version: 2, Actor: "user:alice", Ref: "dispatch://LEGION-1/artifact/verification-md"}
 	spec := record.Notice{Kind: "design-approved", Version: 4, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
-	for _, decision := range []record.Notice{decisions, spec} {
+	for _, decision := range []record.Notice{criteria, spec} {
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
 		if err := runner.notice(ctx, row, decision); err != nil {
 			t.Fatalf("relay the approval of %s: %v", decision.Ref, err)
@@ -194,19 +254,73 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 		refs = append(refs, decision.Ref)
 	}
 	slices.Sort(refs)
-	want := []string{"dispatch://LEGION-1/artifact/decisions-md", "dispatch://LEGION-1/spec"}
+	want := []string{"dispatch://LEGION-1/artifact/verification-md", "dispatch://LEGION-1/spec"}
 	if !reflect.DeepEqual(refs, want) {
 		t.Fatalf("kept decisions %v, want one of each document: %v", refs, want)
 	}
 	told := parkedDecisions(t, pool)
-	if len(told) != 2 || told[0].Ref != decisions.Ref || told[0].Version != 2 || told[1].Ref != spec.Ref || told[1].Version != 4 {
+	if len(told) != 2 || told[0].Ref != criteria.Ref || told[0].Version != 2 || told[1].Ref != spec.Ref || told[1].Version != 4 {
 		t.Fatalf("parked-decision notices %#v, want one for each document at its own version", told)
 	}
 }
 
+// A person's changes request that a newer one of the same document replaced is still the person's
+// words, and the workflow tells it when no approval followed it — a late one, or one replayed from
+// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the gate
+// of the document records the newer request as the one told (record.DesignGate.ToldChangesVersion
+// and ToldChangesReason), so the older notice reaching the controller would replace the newer
+// decision kept under the document's ref, and the claim a start holds on it. Here alice asked for
+// changes at version 3 ("cut the migration"), that request was relayed and kept, and a start
+// claimed it; her earlier request at version 2 then reaches the stopped tree. The newer decision
+// stays kept, at its own time, and claimed, and the controller has the one notice.
+func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	noticeTree(t, pool, records, true)
+	told := 3
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+			LatestVersion: 3, ToldChangesVersion: &told, ToldChangesReason: "cut the migration", ToldChangesMark: record.EventMark{Seq: 12}})
+	}); err != nil {
+		t.Fatalf("seed the gate the newer request was told on: %v", err)
+	}
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
+		supervisor: sup, project: "legion", now: time.Now}
+	relay := func(notice record.Notice) {
+		t.Helper()
+		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
+		if err := runner.notice(ctx, row, notice); err != nil {
+			t.Fatalf("relay the changes request at version %d: %v", notice.Version, err)
+		}
+	}
+	const ref = "dispatch://LEGION-1/spec"
+	relay(record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "cut the migration", Actor: "user:alice", Ref: ref})
+	if _, err := pool.Exec(ctx, `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-1'`); err != nil {
+		t.Fatalf("claim the kept decision: %v", err)
+	}
+	newer := keptDecisions(t, pool, records, "LEGION-1")
+	if len(newer) != 1 || newer[0].ClaimedBy == 0 {
+		t.Fatalf("kept before the late request = %+v, want the newer request kept and claimed", newer)
+	}
+
+	relay(record.Notice{Kind: "design-changes-requested", Version: 2, Reason: "name the rollback path", Actor: "user:alice", Ref: ref})
+
+	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || !kept[0].At.Equal(newer[0].At) || kept[0].ClaimedBy != newer[0].ClaimedBy {
+		t.Fatalf("kept after the late request = %+v, want the newer %+v as it stood, claimed", kept, newer[0])
+	}
+	if told := parkedDecisions(t, pool); len(told) != 1 || told[0].Version != 3 {
+		t.Fatalf("parked-decision notices = %+v, want the one of the request at version 3", told)
+	}
+}
+
 // The parked-decision notice goes where every controller notice goes: the outbox's next run
-// publishes it on the project's controller topic, as "parked-decision on <issue>".
-func TestAParkedDecisionIsPublishedOnTheControllerTopic(t *testing.T) {
+// publishes it on the controller's role topic, once the registered controller session holds the
+// role live, as "parked-decision on <issue>".
+func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -214,7 +328,9 @@ func TestAParkedDecisionIsPublishedOnTheControllerTopic(t *testing.T) {
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &holderPublisher{}
+	publisher.holds(legionController, "ses_controller")
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 	decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
@@ -225,9 +341,9 @@ func TestAParkedDecisionIsPublishedOnTheControllerTopic(t *testing.T) {
 	}
 	_, delivered := publisher.snapshot()
 	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	if len(delivered) != 1 || delivered[0].topic != notify.ControllerTopic("legion") || delivered[0].message != "parked-decision on LEGION-1" ||
+	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
 		!reflect.DeepEqual(delivered[0].payload, want) {
-		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, notify.ControllerTopic("legion"))
+		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
 	}
 }
 
@@ -256,7 +372,7 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, issue.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
 		},
@@ -405,13 +521,13 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	// The tree is parked and re-admitted while that start waits out its backoff: generation 3's start
 	// names nothing (the answer is claimed), and its architect comes up and is told its tree.
 	root.Generation = 3
-	putOutboxIssue(t, pool, records, root)
+	readmitOutboxRoot(t, pool, records, root)
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "generation-3-ready", intake.ClaimReady{Issue: root.Key, Role: claim.RoleArchitect, Launch: 1}, engine); err != nil {
 		t.Fatalf("apply generation 3's architect ready: %v", err)
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
 		},
@@ -664,7 +780,7 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admission}, now: time.Now, log: quietLogger(),
+		handlers: []intake.Handler{engine, admission}, engine: engine, now: time.Now, log: quietLogger(),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		},
@@ -696,7 +812,7 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	answer := record.ParkedDecision{Issue: root.Key, Ref: "dispatch://LEGION-208/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice",
 		At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 	root.Generation = 2
-	putOutboxIssue(t, pool, records, root)
+	readmitOutboxRoot(t, pool, records, root)
 	var task string
 	var kept *record.KeptDecisions
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -820,11 +936,8 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		row := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 			Generation: root.Generation, Phase: phase.Admitted, Task: "a person decided on the tree", Kept: &naming}, time.Now())
-		if err := records.Enqueue(ctx, tx, row); err != nil {
-			return err
-		}
-		var id int64
-		if err := tx.QueryRow(ctx, "select max(id) from outbox").Scan(&id); err != nil {
+		id, err := records.EnqueueID(ctx, tx, row)
+		if err != nil {
 			return err
 		}
 		return records.ClaimKeptDecisions(ctx, tx, root.Key, naming, id)

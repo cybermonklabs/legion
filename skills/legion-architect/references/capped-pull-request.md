@@ -1,7 +1,6 @@
 # A capped pull request
 
-Part of `skill://legion-architect`'s wake routing.
-Read it on a `pr-blocked` notice.
+Part of `skill://legion-architect/references/wake-routing.md`: read it on a `pr-blocked` wake.
 
 A `pr-blocked` reason reads `<n> rounds counted, <m> conflict rounds not counted`: judge the cap by `<n>`.
 Only requests for changes count: no tester's fail, no move back.
@@ -13,10 +12,10 @@ Read what every counted round found, choose one, act on it, and post the rounds 
 
 - **Split**: part of the work cannot settle here.
   On a child, it becomes a child of this issue's parent (a child's own architect sends it up with `envoy_publish`);
-  that parent's architect files it after the red-team check with `--blocked-by <this issue>` and releases it at once.
-  On the root, open a `dispatch ask`; the part stays a requirement until the person's answer says otherwise.
+  that parent's architect files it with `--blocked-by <this issue>` and releases it at once.
+  On the root, open a `dispatch ask`; the part stays a requirement until the person says otherwise.
 
 - **Accept the rounds**: each round found less than the one before, and the last found no defect in the change itself.
   A later notice accepts again only when its round found less.
 
-A finding that changes what the spec requires or a check proves is also a spec change ("After approval" in `skill://legion-architect/references/design-gate.md`), never instead of the choice.
+A finding that changes what the spec requires or a check proves is also a spec change, never instead of the choice.

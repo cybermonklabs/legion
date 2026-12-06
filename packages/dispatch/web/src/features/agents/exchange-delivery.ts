@@ -16,7 +16,7 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode, plainDelivery } from "../conversation/delivery";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import type { AgentReply } from "./AgentMessageComposer";
 
 /** The most recent delivery attempt across a root message and every reply under it. */
@@ -64,6 +64,7 @@ export function agentReplyTo(agent: Agent, read: MessageRead, node: MessageWithT
     target: {
       actor: node.author,
       excerpt: node.body,
+      excerptTree: node.body_tree,
       id: node.id,
       parentKind: "message",
       thread: exchangeDelivery(agent, read),

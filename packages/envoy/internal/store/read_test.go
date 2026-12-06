@@ -330,16 +330,16 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 	reg, kv := coldRegistry(t, conn)
 	stale := time.Now().Add(-20 * time.Minute).UnixMilli()
 	for _, sessionID := range []string{"ses_dead", "ses_rewritten"} {
-		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications." + sessionID}, UpdatedAt: stale})
+		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}, UpdatedAt: stale})
 		if _, err := reg.Get(context.Background(), sessionID); err != nil {
 			t.Fatalf("warm %s: %v", sessionID, err)
 		}
 	}
 
 	asked := newGate(t)
-	reaped := make(chan int, 1)
+	reaped := make(chan InterestSweep, 1)
 	go func() {
-		count, err := reg.Reap(func(sessionID string) (bool, error) {
+		sweep, err := reg.Reap(func(sessionID string) (bool, error) {
 			if sessionID == "ses_rewritten" {
 				asked.pass(func() {})
 			}
@@ -348,7 +348,7 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 		if err != nil {
 			t.Errorf("Reap: %v", err)
 		}
-		reaped <- count
+		reaped <- sweep
 	}()
 	waitClosed(t, asked.reached, "the reaper to ask after ses_rewritten")
 	written := make(chan error, 1)
@@ -365,8 +365,8 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 		t.Fatal("Upsert waited on the reaper's liveness check: the reaper held the cache's lock")
 	}
 	asked.open()
-	if count := <-reaped; count != 1 {
-		t.Fatalf("reaped = %d, want ses_dead's interest alone", count)
+	if sweep := <-reaped; sweep != (InterestSweep{Reaped: 1}) {
+		t.Fatalf("Reap = %+v, want only ses_dead's interest deleted", sweep)
 	}
 	if _, err := kv.Get("ses_dead"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("ses_dead's interest after the reaper: %v, want it deleted", err)
@@ -385,9 +385,9 @@ func TestTheReaperKeepsAnInterestWhoseSessionItCouldNotRead(t *testing.T) {
 	if _, err := reg.Get(context.Background(), "ses_unread"); err != nil {
 		t.Fatalf("warm ses_unread: %v", err)
 	}
-	count, err := reg.Reap(func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, 10*time.Minute)
-	if err != nil || count != 0 {
-		t.Fatalf("Reap = %d, %v; want nothing reaped", count, err)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, 10*time.Minute)
+	if err != nil || sweep != (InterestSweep{}) {
+		t.Fatalf("Reap = %+v, %v; want no changes", sweep, err)
 	}
 	if _, err := kv.Get("ses_unread"); err != nil {
 		t.Fatalf("ses_unread's interest after the reaper: %v, want it kept", err)
@@ -409,7 +409,7 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	waitFor(t, 5*time.Second, reg.watcher.Following)
 
 	stale := time.Now().Add(-20 * time.Minute).UnixMilli()
-	putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_x", MachineID: "m1", Topics: []string{"notifications.old"}, UpdatedAt: stale})
+	putInterest(t, delayed.KeyValue, Interest{SessionID: "ses_x", MachineID: "m1", Topics: []string{"notifications.agent.ses_x"}, UpdatedAt: stale})
 	waitFor(t, 5*time.Second, func() bool { _, ok := reg.Cached("ses_x"); return ok })
 
 	js, err := conn.JetStream()
@@ -435,15 +435,15 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 		t.Fatalf("precondition: the copy holds %+v (%v), want the old bucket's stale row", item, ok)
 	}
 
-	count, err := reg.Reap(func(string) (bool, error) { return false, nil }, 10*time.Minute)
+	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, 10*time.Minute)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
 	if _, err := recreated.Get("ses_x"); err != nil {
-		t.Fatalf("ses_x's fresh row (updated_at %d) after a pass that judged the stale row (updated_at %d, reaped=%d): %v, want it kept", fresh, stale, count, err)
+		t.Fatalf("ses_x's fresh row (updated_at %d) after a pass that judged the stale row (updated_at %d, %+v): %v, want it kept", fresh, stale, sweep, err)
 	}
-	if count != 0 {
-		t.Fatalf("the pass reaped %d, want nothing: the only row the bucket holds is one it never judged", count)
+	if sweep != (InterestSweep{}) {
+		t.Fatalf("Reap = %+v, want no changes: the bucket holds a row the pass never judged", sweep)
 	}
 	apply.open()
 	completion.open()

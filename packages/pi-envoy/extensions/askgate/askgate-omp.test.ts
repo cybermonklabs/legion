@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import {
   type Cleanup,
   deliveryFor,
@@ -11,7 +12,11 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
+import charterFrame from "./askgate-system.md" with { type: "text" };
+import ruleFrame from "./rule-check-system.md" with { type: "text" };
 
 // AskGate on the real Oh My Pi: the loader resolves the gate's string-literal imports of the host's
 // own modules (pi-ai, the session context, the settings, the fallback chains) only inside the
@@ -32,12 +37,19 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
+/** The opening line of a frame file, as a provider request's JSON body writes it. The two checks'
+ *  frames differ in it, and it is read from the file, so a reworded frame still matches. */
+function openingInJson(frame: string): string {
+  const opening = frame.trimStart().split("\n")[0] ?? "";
+  if (opening === "") throw new Error("a frame file opens with no line");
+  return JSON.stringify(opening).slice(1, -1);
+}
 /** The system prompt of a request the charter check sends: its own frame heads it. */
 const isGateRequest = (request: Request): boolean =>
-  JSON.stringify(request.body.system ?? "").includes("You are AskGate.");
+  JSON.stringify(request.body.system ?? "").includes(openingInJson(charterFrame));
 /** The rules check's own frame, which a `dispatch ask` brings beside the charter call. */
 const isRuleRequest = (request: Request): boolean =>
-  JSON.stringify(request.body.system ?? "").includes("You are AskGate's rule check.");
+  JSON.stringify(request.body.system ?? "").includes(openingInJson(ruleFrame));
 
 /** The scripted bash call: a `dispatch ask` by the stand-in's literal path, which the gate reads. */
 const ask = (dispatch: string) =>
@@ -86,13 +98,15 @@ async function runSession(options: {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   const { root, home, workspace, sessions } = await ompRoot(omp, "askgate-omp-", cleanup);
 
-  // The `dispatch` the session calls by its literal path.
+  // The `dispatch` the session calls by its literal path. The real one sets the transpiler-cache
+  // key itself: an eval cell's kernel passes its child only the names it allows, and HOME is one
+  // of them, so the key the harness gives omp does not reach the CLI that way.
   const dispatch = path.join(root, "bin", "dispatch");
   await mkdir(path.dirname(dispatch));
   await writeFile(
     dispatch,
     options.cli === "real"
-      ? `#!/bin/sh\nexec "${process.execPath}" "${CLI_ENTRY}" "$@"\n`
+      ? `#!/bin/sh\nexport BUN_RUNTIME_TRANSPILER_CACHE_PATH=${bunCacheOff.BUN_RUNTIME_TRANSPILER_CACHE_PATH}\nexec "${process.execPath}" "${CLI_ENTRY}" "$@"\n`
       : [
           "#!/bin/sh",
           'case " $* " in',
@@ -153,7 +167,7 @@ async function runSession(options: {
   });
   await writeStandinProfile(home, base, options.config ?? []);
 
-  let settled = Promise.withResolvers<void>();
+  let runEnded = Promise.withResolvers<void>();
   const rpc = spawnRpc(
     omp,
     {
@@ -174,14 +188,14 @@ async function runSession(options: {
           frame.type === "agent_end" &&
           !("isTerminal" in frame && frame.isTerminal === false)
         )
-          settled.resolve();
+          runEnded.resolve();
       },
     },
     cleanup
   );
-  settled = Promise.withResolvers<void>();
+  runEnded = Promise.withResolvers<void>();
   rpc.send({ type: "prompt", message: "Ask whether to ship." });
-  await Promise.race([settled.promise, rpc.closed]);
+  await settled("the prompt's run to end", Promise.race([runEnded.promise, rpc.closed]));
   await rpc.end();
   return { requests, sessions };
 }
@@ -247,8 +261,7 @@ test.skipIf(omp === undefined && !onActions)(
         target: "dispatch_ask issue=DSP-1",
       },
     ]);
-  },
-  180_000
+  }
 );
 
 // A write an eval cell makes reaches the gate through the tool bridge, which calls the tool with no
@@ -290,8 +303,7 @@ for (const [language, code] of [
       expect(await gateEntries(sessions)).toMatchObject([
         { tool: "dispatch_ask", outcome: "no-verdict", decision: "allow" },
       ]);
-    },
-    180_000
+    }
   );
 
 // AskGate's enforcement at the CLI, on the real binary with the real CLI and a fake Dispatch: the
@@ -299,6 +311,8 @@ for (const [language, code] of [
 // other form reaches the CLI with no marker and is refused before it sends, which the CLI logs and
 // pi-envoy records as an `unmarked` entry. With the switch off nothing asks any form for a marker.
 const REFUSED = "dispatch ask was not called: AskGate is on for this session";
+/** The CLI's own line that the ask is stored: a command that failed after its post posted once too. */
+const ASKED = "Asked ask-1 on DSP-1";
 /** The ask's argument vector as a JS or Python list literal, the CLI called by its path. */
 const askArgv = (dispatch: string) =>
   JSON.stringify([dispatch, "ask", "--issue", "DSP-1", "--question", "Ship the release today?"]);
@@ -331,17 +345,18 @@ test.skipIf(omp === undefined && !onActions)(
       }),
     });
     expect(asksPosted(requests)).toBe(1);
+    expect(lastTurn(requests)).toContain(ASKED);
     expect(lastTurn(requests)).not.toContain(REFUSED);
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
     ]);
-  },
-  180_000
+  }
 );
 
 // The review of the marker design at cf3f1e021, C1: the gate bound an upload's marker to its own
 // review input, so the CLI refused every reviewed markdown upload by `--path`. The fake Dispatch
-// here takes the upload's form and records the file's bytes.
+// here takes the upload's form and records the file's bytes, behind Dispatch's keyed layer
+// (`keyedLayer`), so each 2xx names the write's key back as Dispatch's own answers do.
 test.skipIf(omp === undefined && !onActions)(
   "the real CLI: a markdown upload by --path is reviewed, carries its marker and posts its bytes once",
   async () => {
@@ -349,17 +364,15 @@ test.skipIf(omp === undefined && !onActions)(
     const uploads: string[] = [];
     const fake = Bun.serve({
       port: 0,
-      async fetch(request) {
+      fetch: keyedLayer(async (request: globalThis.Request) => {
         const route = new URL(request.url).pathname;
-        // The upload reads two things before it posts: the issue's own documents, so it can refuse
-        // a name the issue already carries, and the store's round trip of the markdown, so it can
-        // refuse text the store would change. An empty list and the text as given let it through.
+        // The upload of a Markdown --path file first asks the file round trip about its bytes
+        // (POST /api/v1/markdown/file-round-trip), which this fake answers 503 below, so the
+        // check goes unchecked and the upload goes on. It then reads the issue's own documents
+        // before it posts, so it can refuse a name the issue already carries, and an empty list
+        // lets it through.
         if (request.method === "GET" && route === "/api/v1/issues/DSP-1/artifacts") {
           return Response.json([]);
-        }
-        if (request.method === "POST" && route === "/api/v1/markdown/round-trip") {
-          const sent = (await request.json()) as { markdown?: string };
-          return Response.json({ markdown: sent.markdown });
         }
         if (request.method === "POST" && route === "/api/v1/issues/DSP-1/artifacts") {
           const file = (await request.formData()).get("file");
@@ -371,7 +384,7 @@ test.skipIf(omp === undefined && !onActions)(
         }
         // An unavailable open-asks read arms no run-end self-check.
         return new Response("unavailable", { status: 503 });
-      },
+      }),
     });
     cleanup.push(() => fake.stop(true));
     const { requests, sessions } = await runSession({
@@ -388,12 +401,14 @@ test.skipIf(omp === undefined && !onActions)(
       }),
     });
     expect(uploads).toEqual([brief]);
+    // The command's own line that the upload is stored: a command that failed after its post
+    // (an answer that names no key back, say) still posted the bytes once.
+    expect(lastTurn(requests)).toContain("Uploaded brief.md as version 1");
     expect(lastTurn(requests)).not.toContain("was not called");
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
     ]);
-  },
-  180_000
+  }
 );
 
 for (const [form, firstTurn, config] of [
@@ -447,8 +462,7 @@ for (const [form, firstTurn, config] of [
       expect(await gateEntries(sessions)).toMatchObject([
         { tool: "dispatch_ask", outcome: "unmarked", decision: "revise", verdictMode: "block" },
       ]);
-    },
-    180_000
+    }
   );
 
 // The CLI's checks default to warn: in a session that chose no mode, a gated write with no marker
@@ -466,13 +480,13 @@ test.skipIf(omp === undefined && !onActions)(
       }),
     });
     expect(asksPosted(requests)).toBe(1);
+    expect(lastTurn(requests)).toContain(ASKED);
     expect(lastTurn(requests)).not.toContain(REFUSED);
     expect(lastTurn(requests)).toContain("AskGate is on for this session in warn mode");
     expect(await gateEntries(sessions)).toMatchObject([
       { tool: "dispatch_ask", outcome: "unmarked", decision: "allow", verdictMode: "warn" },
     ]);
-  },
-  180_000
+  }
 );
 
 test.skipIf(omp === undefined && !onActions)(
@@ -489,8 +503,8 @@ test.skipIf(omp === undefined && !onActions)(
       }),
     });
     expect(asksPosted(requests)).toBe(1);
+    expect(lastTurn(requests)).toContain(ASKED);
     expect(lastTurn(requests)).not.toContain(REFUSED);
     expect(await gateEntries(sessions)).toEqual([]);
-  },
-  180_000
+  }
 );

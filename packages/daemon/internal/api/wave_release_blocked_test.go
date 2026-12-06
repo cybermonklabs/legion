@@ -280,7 +280,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
-	if wantWrites := []statusWrite{{blocked, "todo"}, {free, "todo"}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
+	if wantWrites := []statusWrite{{blocked, "todo", 7}, {free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, wantWrites)
 	}
 	// A child the release starts shows its phase's status, in_progress, from its first phase; one
@@ -422,7 +422,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 			t.Fatalf("the record of %s = %#v, want it in %s's tree, planning, at sequence %d", key, recorded, releaseRoot, seq)
 		}
 	}
-	if wantWrites := []statusWrite{{unreleased, "todo"}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
+	if wantWrites := []statusWrite{{unreleased, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want only the triage child's release", statuses.writes)
 	}
 	if listings := slices.Index(statuses.reads, "listing"); listings < 0 || slices.Contains(statuses.reads[listings+1:], "listing") {
@@ -504,7 +504,7 @@ func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testi
 	recorder := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{stuck, free}}, nil)
 
 	refused(t, recorder, http.StatusConflict, "CHILD_NOT_RECORDED")
-	if wantWrites := []statusWrite{{free, "todo"}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
+	if wantWrites := []statusWrite{{free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %s released whatever %s answered", statuses.writes, free, stuck)
 	}
 	if recorded := recordedChild(t, h, free); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != 8 {
@@ -645,7 +645,7 @@ func TestWaveReleaseNamingAChildTwiceKeepsItAheadOfItsChild(t *testing.T) {
 	if want := []string{top, bottom, middle}; !reflect.DeepEqual(response.Released, want) {
 		t.Errorf("release answered released %v, want %v", response.Released, want)
 	}
-	if want := []statusWrite{{middle, "todo"}}; !reflect.DeepEqual(statuses.writes, want) {
+	if want := []statusWrite{{middle, "todo", 7}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Errorf("Dispatch writes = %#v, want %s written once", statuses.writes, middle)
 	}
 }

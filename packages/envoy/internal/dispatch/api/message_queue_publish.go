@@ -2,12 +2,18 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,41 +56,82 @@ func (s *server) mayQueueForUnknownSession(
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
 //
-// The listener's delivery of that copy finds no record of the session and gives it up after its
-// retry window with the agent wake, which brings a released Legion pod back. The session reads the
-// copy from its consumer when it registers again under its id, since that consumer starts at the
-// first message stored on the subject that the session has not acknowledged. A repeat under the
-// same key - the delivery sweep resuming an attempt whose sender died between this publish and its
-// settle, or a Retry in the same mode - is the duplicate the stream reports, not a second copy.
+// The listener's delivery of that copy finds no record of the session, waits once for its agent
+// wait and then reports the agent wake, which brings a released Legion pod back. The session
+// reads the copy from its consumer when it registers again under its id, since that consumer
+// starts at the first message stored on the subject that the session has not acknowledged. A
+// repeat under the same key - the delivery sweep resuming an attempt whose sender died between
+// this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
+// not a second copy.
 //
-// A publish that fails queues nothing: the attempt then settles failed with failure and the
-// publish's own error, so the person can retry it.
+// An ordinary publish error becomes a failed outcome. An exit cutoff is returned separately:
+// the sweep can resume the same attempt under the same key, and a publish that started may
+// still have stored the message.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
-) sendOutcome {
+) (sendOutcome, error) {
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, pending.frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
-		return sendOutcome{failure: queueFailure(failure, err)}
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
-	duplicate, err := s.deps.AgentPublisher.PublishReportingDuplicateWithin(ctx, envelope)
+	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
-		return sendOutcome{failure: queueFailure(failure, err)}
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+			return sendOutcome{}, err
+		}
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	// A duplicate names an envelope JetStream discarded, so the attempt records none, as a send's
 	// does.
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true}
+		return sendOutcome{duplicate: true, queued: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true}
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
 }
 
-// queueFailure is what an attempt records when Dispatch could not queue its message: the
-// listener's "no live session <id>" first, then why the publish failed.
+var (
+	errQueuedPublishNotStartedAtExit = errors.New("the exit deadline passed before Dispatch tried to queue the message")
+	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", bus.ErrUnacknowledged)
+)
+
+const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
+
+// publishQueuedMessage leaves the delivery's own context with the settlement. At shutdown the
+// shared deadline can stop waiting even if the publisher has not returned from NATS. A result
+// already available wins, including the publisher's own verdict about whether NATS stored it.
+func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+	exit := s.natsExit.ctx
+	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	if exit.Err() != nil {
+		return false, errQueuedPublishNotStartedAtExit
+	}
+	publishing, cancel := context.WithCancel(ctx)
+	var admitted atomic.Bool
+	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
+		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
+			return false, errQueuedPublishNotStartedAtExit
+		}
+		return publish(publishing, envelope)
+	})
+	cancel()
+	if answered {
+		return duplicate, err
+	}
+	// If the worker did not acquire permission, claim it now so it cannot start.
+	if admitted.CompareAndSwap(false, true) {
+		return false, errQueuedPublishNotStartedAtExit
+	}
+	slog.Warn(queuedPublishExitWarning, "topic", envelope.Topic, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	return false, errQueuedPublishWaitAtExit
+}
+
+// queueFailure keeps the listener's "no live session <id>" and says why Dispatch could not
+// confirm the queued copy.
 func queueFailure(failure string, err error) string {
 	return failure + "; Dispatch could not queue it for the session: " + err.Error()
 }
@@ -140,7 +187,8 @@ func (r *AgentPublishRecorder) Published() []contracts.Envelope {
 	return slices.Clone(r.envelopes)
 }
 
-// queuedMessages is the body GET /api/v1/messages/_test/queued answers.
+// queuedMessages is the body GET /api/v1/messages/_test/queued and GET
+// /api/v2/_test/messages/queued answer.
 type queuedMessages struct {
 	Queued []queuedMessage `json:"queued"`
 }
@@ -167,7 +215,7 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	recorder, ok := s.deps.AgentPublisher.(*AgentPublishRecorder)
 	if !ok {
-		writeError(w, "QUEUED_ON_BUS", http.StatusNotFound,
+		writeError(w, r, apicode.QueuedOnBus,
 			"this process queues targeted messages on the bus, not in a test hook's recorder")
 		return
 	}

@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,11 +25,19 @@ import (
 // A case reads the gate's verdict, so its server runs the gate under a bound the case owns
 // (newDuplicateTestHandler), never production's duplicateGateTimeout: a read that outruns that
 // bound goes in unchecked, as it must in production, and a case run under it would measure the
-// machine. TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself.
+// machine. The server's clock is held, so the gate's own context never ends on its own, and the
+// bound the case passes is also the read's statement_timeout, which no slowed read reaches.
+// TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound proves the bound itself, on a fake
+// clock it moves.
 
 func createIssueRequest(t *testing.T, handler http.Handler, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+}
+
+func createIssueOnTheSide(t *testing.T, handler http.Handler, body map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return startJSONRequest(t, t.Context(), handler, http.MethodPost, "/api/v1/issues", body)
 }
 
 func createDuplicateTestProject(t *testing.T, handler http.Handler, key string) {
@@ -69,20 +78,33 @@ func requireDuplicateRefusal(t *testing.T, response *httptest.ResponseRecorder) 
 }
 
 // nearCopyVerdictBound is the near-copy gate's bound on a server whose case reads the gate's
-// verdict: the wait Envoy's tests give a step they cannot hurry (testwait.Bounded: a minute, or
-// what the test binary's deadline leaves less a second), not production's duplicateGateTimeout.
-// Under production's bound a read on a loaded machine ran out of it and the create went
-// in unchecked, so a case wanting a refusal failed on the machine's speed, and a case wanting a
-// create passed whatever the gate would have said.
+// verdict: the moment the shared wait gives up (testwait.GiveUpAt), read now, and under -timeout 0
+// a span past the run, not production's duplicateGateTimeout. Under production's bound a read on
+// a loaded machine ran out of it and the create went in unchecked, so a case wanting a refusal
+// failed on the machine's speed, and a case wanting a create passed whatever the gate would have
+// said. The gate also hands the bound to Postgres as the read's statement_timeout, which no clock
+// of the test reaches, so the case passes it rather than only holding the server's clock.
 func nearCopyVerdictBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, time.Minute, time.Second)
+	t.Helper()
+	return sharedWaitBound(t)
+}
+
+// nearCopyVerdictOptions is the server of a case that reads the gate's verdict: its clock held, so
+// no bound on it ends a read or a check on its own; its gate under nearCopyVerdictBound; and a settle
+// past the run, so a document settles only when the case starts it (settleDocumentNow).
+func nearCopyVerdictOptions(t *testing.T) testServerOptions {
+	t.Helper()
+	return testServerOptions{
+		clock: clocktest.Held(), settle: pastTheRun, duplicateBound: nearCopyVerdictBound(t),
+	}
 }
 
 // newDuplicateTestHandler is the server a near-copy case drives: its gate runs under
-// nearCopyVerdictBound.
+// nearCopyVerdictBound on a clock the case holds, and its documents settle only when a case
+// starts it, so no settlement competes with the case's own writes.
 func newDuplicateTestHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{duplicateBound: nearCopyVerdictBound(t)})
+	handler, database, _ := newTestServer(t, nearCopyVerdictOptions(t))
 	return handler, database
 }
 
@@ -161,13 +183,15 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 
 func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 	t.Parallel()
-	handler, _ := newDuplicateTestHandler(t)
+	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
 	createDuplicateTestProject(t, handler, "TEST")
 
 	first := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "TEST", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
+	// Settle the spec before PATCH so the close does not compete with a scheduled settlement.
+	settleDocumentNow(t, deps.Docs.(*docs.Service), database, first.PrimaryArtifactID)
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]string{
 		"status": "done",
 	}, "alice")
@@ -360,25 +384,22 @@ func TestCreateIssueDuplicateRefusesAKeyedCopyOfATitleThatNamesNoIssue(t *testin
 
 func TestCreateIssueDuplicateKeepsACopyThatTemplateIssuesWouldCrowdOut(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newDuplicateTestHandler(t)
 	createDuplicateTestProject(t, handler, "TEST")
 
-	// More issues from one template than the gate answers, each newer than the one the copy
-	// copies and each scoring as high against it: a rule applied after the statement's limit
-	// would read only the newer five, leave them all out, and let the copy through.
+	// Each newer title-only issue scores as high as the original. Filtering those
+	// issues after the limit would leave no room for the original in the answer.
+	const title = "Review TEST-12 against its verification.md before deployment"
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Review TEST-12 against its verification.md",
-		"spec": duplicateSpecAstrolabe,
+		"project": "TEST", "title": title,
 	}))
-	for reviewed := 13; reviewed < 13+duplicateCandidateLimit; reviewed++ {
-		requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-			"project": "TEST", "title": fmt.Sprintf("Review TEST-%d against its verification.md", reviewed),
-			"spec": duplicateSpecAstrolabe,
-		}))
+	titles := make([]string, duplicateCandidateLimit)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("Review TEST-%d against its verification.md before deployment", 13+i)
 	}
+	seedRelatedTitles(t, database, "TEST", titles)
 	body := requireDuplicateRefusal(t, createIssueRequest(t, handler, map[string]any{
-		"project": "TEST", "title": "Review TEST-12 against its verification.md",
-		"spec": duplicateSpecAstrolabe,
+		"project": "TEST", "title": title,
 	}))
 	if len(body.Candidates) != 1 || body.Candidates[0].Key != original.Key {
 		t.Fatalf("candidates = %#v, want only %s", body.Candidates, original.Key)
@@ -472,14 +493,11 @@ func TestCreateIssueDuplicateRefusesACopiedTitleWhoseWordsAreCommon(t *testing.T
 	createDuplicateTestProject(t, handler, "COMMON")
 	// Twelve issues holding the three words of the title below, so each word's document
 	// frequency passes relatedCommonFloor and the picker drops it as a common word.
-	for index := range 12 {
-		requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
-			"project": "COMMON",
-			"title":   fmt.Sprintf("Astrolabe reseat note %s", string(rune('a'+index))),
-			"spec":    "The astrolabe is reseated and its gimbal recalibrated.",
-			"force":   true,
-		}))
+	titles := make([]string, 12)
+	for i := range titles {
+		titles[i] = fmt.Sprintf("Astrolabe gimbal reseat note %d", i)
 	}
+	seedRelatedTitles(t, database, "COMMON", titles)
 	original := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "COMMON", "title": "Astrolabe gimbal reseated", "force": true,
 	}))
@@ -556,75 +574,50 @@ func TestCreateIssueDuplicateRefusesACopiedSpecWhoseListIsRenumbered(t *testing.
 	}
 }
 
-// gateBoundStandIn is a near-copy read that never answers on its own (server.beforeDuplicateRead):
-// it blocks until the context the gate gives it ends, and records the deadline that context
-// carried, when the read began and why it ended, so a case can tell what ended it. wait is the
-// case's own bound on the block, so a gate whose bound is gone fails the case by name rather
-// than holding it to the test binary's deadline.
+// gateBoundStandIn reports the gate's context and lets only that context end the read.
 type gateBoundStandIn struct {
-	wait time.Duration
-
-	mu       sync.Mutex
-	began    time.Time
-	deadline time.Time
-	bounded  bool
-	ended    error
+	began chan context.Context
 }
 
-func (s *gateBoundStandIn) read(ctx context.Context) error {
-	deadline, bounded := ctx.Deadline()
-	began := time.Now()
-	ended := errors.New("the near-copy read's context carries no deadline")
-	if bounded {
-		select {
-		case <-ctx.Done():
-			ended = ctx.Err()
-		case <-time.After(s.wait):
-			ended = fmt.Errorf("the near-copy read's context did not end within %s", s.wait)
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.began, s.deadline, s.bounded, s.ended = began, deadline, bounded, ended
-	return ended
+func (s gateBoundStandIn) read(ctx context.Context) error {
+	s.began <- ctx
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // The gate's bound, production's duplicateGateTimeout, is what ends a read that does not answer.
 // A read held until its context ends (gateBoundStandIn) is ended by that bound: the create of an
 // exact copy of an open issue goes in rather than being refused, is told that no near-copy check
-// was made in that time, and the server logs the bound it ran out of. This case runs under
-// production's bound, which every other case of the gate replaces with one of its own
-// (newDuplicateTestHandler), and nothing in it waits on the machine's speed: the read never
-// answers, however fast the machine is.
+// was made in that time, and the server logs the bound it ran out of. The test moves the
+// server's clock once the read has begun and the production bound is armed.
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
+	fake := clocktest.New(fakeClockEpoch)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe,
 	}))
-	standIn := &gateBoundStandIn{wait: nearCopyVerdictBound(t)}
+	standIn := gateBoundStandIn{began: make(chan context.Context, 1)}
 	served.beforeDuplicateRead = standIn.read
 	logs := captureLogs(t)
 
-	asked := time.Now()
-	response := createIssueRequest(t, handler, map[string]any{
+	bound := fake.Now().Add(duplicateGateTimeout)
+	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "BOUND", "title": title, "spec": duplicateSpecAstrolabe,
 	})
+	gateCtx := testwait.Receive(t, "the gate's read to begin", standIn.began)
+	// A fake deadline context reports its parent's deadline. Read the actual arm on the
+	// fake, which has held the request's start moment since before the create began.
+	fake.AwaitArmedAt(t, "the gate's production bound", bound)
+	if err := gateCtx.Err(); err != nil {
+		t.Fatalf("the gate's read ended before its bound: %v", err)
+	}
+	fake.Set(bound)
+	response := testwait.Receive(t, "the create's answer after the gate's bound", answered)
 	created := requireCreatedIssue(t, response)
-	standIn.mu.Lock()
-	began, deadline, bounded, ended := standIn.began, standIn.deadline, standIn.bounded, standIn.ended
-	standIn.mu.Unlock()
-	if !bounded {
-		t.Fatalf("the gate's read ran under no bound: %v", ended)
-	}
-	// The bound starts inside the request, before the read: its deadline is no sooner than
-	// duplicateGateTimeout after the request was sent, and no later than that after the read began.
-	if deadline.Before(asked.Add(duplicateGateTimeout)) || deadline.After(began.Add(duplicateGateTimeout)) {
-		t.Fatalf("the gate's read had until %s after the request was sent and %s after it began, want %s from a moment between",
-			deadline.Sub(asked), deadline.Sub(began), duplicateGateTimeout)
-	}
-	if !errors.Is(ended, context.DeadlineExceeded) {
+	if ended := gateCtx.Err(); !errors.Is(ended, context.DeadlineExceeded) {
 		t.Fatalf("the gate's read ended with %v, want its bound's %v", ended, context.DeadlineExceeded)
 	}
 	if check, want := createdSuggestions(t, response).NearCopyCheck, nearCopyCheckNotMade(duplicateGateTimeout); check != want {

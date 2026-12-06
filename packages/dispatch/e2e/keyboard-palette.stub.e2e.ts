@@ -1,11 +1,12 @@
-/** The command palette as the page draws it: which rows a route offers, where the arrows go,
+/** @stack stub
+ *  The command palette as the page draws it: which rows a route offers, where the arrows go,
  *  what a filtered list holds, which dialog a row opens, and how the list fits a short or
  *  shrinking window.
  *
  *  Every row here reads what the browser does with one fixed answer - the listing, the focus,
  *  the address a row navigates to, the panels a chord toggles - so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
  */
 import { expect } from "@playwright/test";
 
@@ -18,8 +19,10 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
-import { openIssue, searchPath } from "./keyboard-palette";
+import { modKey, openIssue } from "./keyboard-palette";
+import { searchPath } from "./search";
 import { stubbed } from "./stub/stub-test";
 
 /** One issue per row, so each keeps the title it was written with, and the second project the
@@ -118,7 +121,7 @@ test("a failed palette search keeps its Retry action @pr", async ({ page, scene 
   // timers, which the page's own clock fires.
   await page.clock.install();
   await openIssue(page, scene.failedSearch, "Failed palette search");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   const input = page.getByRole("combobox", { name: "Search" });
   await input.fill("astrolabe");
@@ -162,7 +165,8 @@ test("g d opens the route's project Documents, from an issue key or a project pa
   // `g p` opens the one bar, where a project is a row the reader types their way to, and
   // Enter opens the row it highlights - main's own assertions. The count is the Projects
   // group's rather than main's dialog-wide one, for the reason this row's entry in
-  // `e2e/stub/moved-row-notes.ts` gives, which `e2e/row-map.md` publishes.
+  // `e2e/stub/moved-row-notes.ts` gives, which the row map publishes
+  // (`bun e2e/tools/row-map.ts` generates it, and git does not keep it).
   await input.fill("operations");
   const projects = dialog.getByRole("group", { name: "Projects" });
   await expect(projects).toBeVisible();
@@ -227,7 +231,7 @@ inboxTest(
     // and the movement rows are still absent while the row's own action is offered.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.askId);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
 
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
@@ -264,7 +268,7 @@ boardTest(
     await page.keyboard.press("j");
     await expect(card).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -296,7 +300,7 @@ test("a fresh open starts on an empty query, so it lists the new page's actions 
   await page.goto(`/projects/${scene.project}/issues`);
   await expect(page.getByRole("heading", { level: 1, name: "Core" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await input.fill("astrolabe");
   await expect(dialog.getByRole("option")).toHaveCount(1);
   await page.keyboard.press("Escape");
@@ -314,7 +318,7 @@ test("a fresh open starts on an empty query, so it lists the new page's actions 
       .getByRole("heading", { level: 1, name: "Astrolabe calibration" })
   ).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(input).toHaveValue("");
   await expect(actions.getByRole("option", { name: "Close issue" })).toBeVisible();
 });
@@ -331,7 +335,7 @@ listTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -360,7 +364,7 @@ inboxTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.askId);
     await row.focus();
     await page.keyboard.press("x");
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
 
     const dialog = page.getByRole("dialog", { name: "Search" });
@@ -368,7 +372,7 @@ inboxTest(
     const snooze = actions.getByRole("option", {
       name: "Snooze the focused ask, or every selected ask",
     });
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(snooze).toHaveCount(1);
     await expect
       .soft(actions.getByRole("option", { name: "Select or deselect the selected ask" }))
@@ -382,14 +386,14 @@ inboxTest(
     await page.keyboard.press("Escape");
     await expect(row).not.toBeFocused();
     await expect(bar).toContainText("1 selected");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(snooze).toHaveCount(1);
     await expect.soft(actions.getByRole("option", { name: "Clear the selection" })).toHaveCount(0);
 
     // It runs on the page the palette opened over: the bulk picker takes focus, the mark kept.
     await snooze.click();
     await expect(dialog).toHaveCount(0);
-    await expect(bar.getByRole("combobox", { name: "Snooze selected asks" })).toBeFocused();
+    await expect(listTrigger(bar, "Snooze selected asks")).toBeFocused();
     await expect(bar).toContainText("1 selected");
   }
 );
@@ -403,7 +407,7 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   const stored = () => page.evaluate(() => localStorage.getItem("dispatch.shell.margin:alice"));
   const before = await stored();
 
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const dialog = page.getByRole("dialog", { name: "Search" });
   const actions = dialog.getByRole("group", { name: "Actions" });
   await expect(actions.getByRole("option", { name: "Create issue" })).toBeVisible();
@@ -434,7 +438,7 @@ architectureTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -461,7 +465,7 @@ test("Keyboard shortcuts is a row that opens its own dialog, and a project is a 
 
   // `Go to project…` is no row of its own: its key opens this same bar, where the projects
   // are rows the reader types their way to, and Enter opens the one they chose.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(actions.getByRole("option", { name: "Go to project…" })).toHaveCount(0);
   await page.getByRole("combobox", { name: "Search" }).fill("operations");
   await dialog.getByRole("group", { name: "Projects" }).getByRole("option").click();
@@ -470,7 +474,7 @@ test("Keyboard shortcuts is a row that opens its own dialog, and a project is a 
 
   // A row runs once the bar has closed, so a row that opens another dialog opens it.
   await page.locator("body").focus();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   await actions.getByRole("option", { name: "Keyboard shortcuts" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
@@ -481,7 +485,7 @@ test("the arrows keep the highlighted row in view when the list is longer than t
   scene,
 }) => {
   await openIssue(page, scene.longList, "Long list");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const input = page.getByRole("combobox", { name: "Search" });
   const rows = page
     .getByRole("dialog", { name: "Search" })
@@ -512,7 +516,7 @@ nestedArchitectureTest(
     await page.keyboard.press("j");
     await expect(row).toBeFocused();
 
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -545,7 +549,7 @@ test("on a short window the palette fits the screen and each highlighted row sho
   ] as const) {
     await page.setViewportSize({ height, width });
     await page.locator("body").focus();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(dialog.getByRole("group", { name: "Actions" })).toBeVisible();
     await expect.soft(dialog, `${width}x${height}`).toBeInViewport({ ratio: 1 });
     // The input names a row as the palette opens, and each ArrowDown moves it on. Each move is
@@ -573,7 +577,7 @@ test("a window that shrinks under an open palette keeps the highlighted row in v
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await openIssue(page, scene.shrinkingWindow, "Shrinking window");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press(`${await modKey(page)}+k`);
   const input = page.getByRole("combobox", { name: "Search" });
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Actions" })

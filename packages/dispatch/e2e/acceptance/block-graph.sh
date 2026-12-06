@@ -28,12 +28,13 @@
 # project with a component that has a parent, and writes nothing; `none` proves the server has no
 # architecture source; unset, the script reads no component node and says so on one
 # `SKIP: R12 component …` line) and DEV_SIGNIN_LOGIN (a login the server's dev sign-in route,
-# /auth/_dev/signin, signs in: the local harness has it, a deployed server does not). Editing a
-# comment needs the `person` scope, which this script's bearer does not hold, so the A13 and A15
-# comment sections sign a person in with a cookie jar and edit the comments that person wrote;
-# with DEV_SIGNIN_LOGIN unset each prints one `SKIP: … PATCH /api/v1/comments/{id} needs the
-# person scope …` line and every other section runs; the same holds for the answer part of A6's
-# section, whose answer needs that scope too. It writes two issues in PROJECT, the second a child
+# /auth/_dev/signin, signs in: the local harness has it, a deployed server does not). Only a
+# comment's author edits it (`PATCH /api/v1/comments/{id}`), and the comments the A13 and A15
+# comment sections edit are a person's, so those sections sign that person in with a cookie jar
+# and edit as them; with DEV_SIGNIN_LOGIN unset each prints one `SKIP: … PATCH
+# /api/v1/comments/{id} is sent only by the comment author …` line and every other section runs;
+# the answer part of A6's section skips the same way, since its answer needs the `person` scope,
+# which this script's bearer does not hold. It writes two issues in PROJECT, the second a child
 # of the first, and four asks, three on the child and one on the first; it resolves every ask it
 # can and closes both issues, also when a check fails, and it removes the source `fixture` added
 # the same way.
@@ -394,38 +395,38 @@ grep -q "^Removed in version $removed_in" "$work/out" ||
   fail A2/A15 "dispatch read --ref X@vN prints Removed in version" "$(<"$work/out")"
 pass A2/A15 "dispatch read --ref X@vN prints Removed in version $removed_in"
 
-# A4: decisions.md's two blocks cite two spec blocks; one spec block cites decisions.md's first
+# A4: rollout.md's two blocks cite two spec blocks; one spec block cites rollout.md's first
 # block. block-links lists exactly those links, each in its own direction.
-decisions_slug_ref="dispatch://$key/artifact/decisions-md"
+rollout_slug_ref="dispatch://$key/artifact/rollout-md"
 printf '%s\n\n%s\n' \
   "$(callout first_call "We hold the line: $(block_ref "$spec" hold_line)")" \
   "$(callout second_call "We take the third way: $(block_ref "$spec" third_way)")" \
-  >"$work/decisions.md"
-upload A4 decisions.md "$work/decisions.md"
-decisions="$doc_ref"
-decisions_id="$doc_id"
-[[ "$decisions" == "$decisions_slug_ref" ]] || fail A4 "decisions.md's reference" "got $decisions"
-doc_edit A4 "cite decisions.md's first block from the spec" spec \
-  "$(jq -cn --arg with "A third way stays open: $(block_ref "$decisions" first_call)" \
+  >"$work/rollout.md"
+upload A4 rollout.md "$work/rollout.md"
+rollout="$doc_ref"
+rollout_id="$doc_id"
+[[ "$rollout" == "$rollout_slug_ref" ]] || fail A4 "rollout.md's reference" "got $rollout"
+doc_edit A4 "cite rollout.md's first block from the spec" spec \
+  "$(jq -cn --arg with "A third way stays open: $(block_ref "$rollout" first_call)" \
     '[{op: "replace", find: "A third way stays open.", with: $with}]')"
 
-block_ids A4 decisions-md
+block_ids A4 rollout-md
 id_for A4 "We hold the line: $(block_ref "$spec" hold_line)"
 hold_from="$block_id"
 id_for A4 "We take the third way: $(block_ref "$spec" third_way)"
 third_from="$block_id"
 block_ids A4 spec
-id_for A4 "A third way stays open: $(block_ref "$decisions" first_call)"
+id_for A4 "A third way stays open: $(block_ref "$rollout" first_call)"
 back_from="$block_id"
 
-get "/api/v1/block-links?from=$(q "$decisions")&to=$(q "$spec")"
-want_status 200 A4 "block-links decisions.md -> spec answers"
-expect A4 "block-links decisions.md -> spec has exactly the two links" \
+get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+want_status 200 A4 "block-links rollout.md -> spec answers"
+expect A4 "block-links rollout.md -> spec has exactly the two links" \
   "$(jq -cn --arg a "$hold_from" --arg b "$third_from" '[[$a,"hold_line"],[$b,"third_way"]] | sort')" \
   '[.links[] | [.from.block_id, .to.block_id]] | sort'
-get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$decisions")"
-want_status 200 A4 "block-links spec -> decisions.md answers"
-expect A4 "block-links spec -> decisions.md has exactly the one link" \
+get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$rollout")"
+want_status 200 A4 "block-links spec -> rollout.md answers"
+expect A4 "block-links spec -> rollout.md has exactly the one link" \
   "$(jq -cn --arg a "$back_from" '[[$a,"first_call"]]')" \
   '[.links[] | [.from.block_id, .to.block_id]] | sort'
 
@@ -471,7 +472,7 @@ expect A5 "after Q's edit Q alone moves to $q_version" \
 
 # R6/A10: every block of each document is part of it, and nothing else is.
 for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
-  "decisions.md $decisions $decisions_id" "changes.md $changes $changes_id"; do
+  "rollout.md $rollout $rollout_id" "changes.md $changes $changes_id"; do
   read -r name ref id <<<"$document"
   get "/api/v1/artifacts/$id/blocks"
   want_status 200 R6/A10 "read $name's blocks"
@@ -656,27 +657,32 @@ get "/api/v1/references?from=$(q "$reply_ref")"
 want_status 200 R12 "?from=<reply> answers"
 expect R12 "?from=<reply>'s replies_to node is the comment as its own reference reads it" \
   "[$node]" "$defs"'[.edges[] | select(.kind == "replies_to") | .node | same]'
+# A session's own reference, dispatch://agent/<session id>, names no node the reference graph
+# holds (refs.TargetOf), so /api/v1/references refuses it: the check reads the session as the
+# other end of the ask's followed_by edge.
 get "/api/v1/references?from=$(q "$ask_ref")&kind=followed_by"
 want_status 200 R12 "?from=<ask>&kind=followed_by answers"
-expect R12 "the session following the ask has no recorded facts" \
-  "$(jq -cnS --arg s "$session" '[{kind: "session", id: $s, made_by: [], made_at: null,
-    changed_by: [], changed_at: null, parent: null, parent_version: null}]')" \
-  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | same]'
+expect R12 "the session following the ask carries its store row's facts: made by itself, no parent" \
+  "$(jq -cnS --arg s "$session" --argjson facts "$(wanted "$me" "$me" null null)" \
+    '[{kind: "session", id: $s} + $facts]')" \
+  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | {kind, id} + facts]'
+expect R12 "the session following the ask, never changed, was last changed when it was made" true \
+  '[.edges[] | select(.kind == "followed_by") | .node | .made_at == .changed_at] == [true]'
 node_of R12 "$(block_ref "$list" "$item_paragraph")"
 get "/api/v1/references?from=$(q "$list")"
 want_status 200 R12 "?from=list.md answers"
 expect R12 "R7's mention starts at a block carrying the block's own facts" "[$node]" \
   --arg spec "$spec" \
   "$defs"'[.edges[] | select(.kind == "mentions" and .node.ref == $spec) | .block | same]'
-node_of R12 "$decisions"
-decisions_node="$node"
+node_of R12 "$rollout"
+rollout_node="$node"
 node_of R12 "$spec"
 spec_node="$node"
 node_of R12 "$(block_ref "$spec" hold_line)"
 hold_node="$node"
-get "/api/v1/block-links?from=$(q "$decisions")&to=$(q "$spec")"
-want_status 200 R12 "block-links decisions.md -> spec answers"
-expect R12 "block-links' from is decisions.md as its own reference reads it" "$decisions_node" \
+get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+want_status 200 R12 "block-links rollout.md -> spec answers"
+expect R12 "block-links' from is rollout.md as its own reference reads it" "$rollout_node" \
   "$defs .from | same"
 expect R12 "block-links' to is the spec as its own reference reads it" "$spec_node" \
   "$defs .to | same"
@@ -792,11 +798,11 @@ node_line R12 "dispatch read --issue $child prints its facts" \
   "Node: issue $child_ref · made by session $session" " · changed by session $session" \
   " · part of dispatch://$key"
 
-# The older references route keeps decisions.md, which cites only blocks of the spec, as a source.
+# The older references route keeps rollout.md, which cites only blocks of the spec, as a source.
 get "/api/v1/artifacts/$spec_id/references"
 want_status 200 older-route "GET /artifacts/<spec>/references answers"
-expect older-route "referenced_by keeps decisions.md" 1 \
-  --arg d "$decisions_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
+expect older-route "referenced_by keeps rollout.md" 1 \
+  --arg d "$rollout_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
 
 # A7: a reply names the block it answers. A comment reply through `--reply-to <comment>#b-b2` is a
 # replies_to edge to block b2, listed once, under b2, on ?to=<comment>, and `dispatch read` quotes
@@ -1019,7 +1025,7 @@ reply_block_is() {
 # names b2 with its current text, or its last text and removed. A body holding block HTML is stored
 # byte for byte, and block HTML added elsewhere leaves b2's changed revision where it was.
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A13 PATCH /api/v1/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
+  printf 'SKIP: A13 PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A13 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
 else
   person_comment A13 "the person writes a comment of three paragraphs" \
     $'First.\n\nSecond.\n\nThird.'
@@ -1113,13 +1119,13 @@ fi
 
 # A15, the comment half: a link pinned to a revision of a comment's block reads the block as that
 # revision held it, and says it changed after the person rewords it and was removed after the
-# person deletes it. A message never changes, so a pinned message block is no reference.
+# person deletes it. A message records no revisions, so a pinned message block is no reference.
 get "/api/v1/references?to=$(q "$mx_ref#b-b1@v1")"
 want_status 400 "A15 comment" "?to=<message block>@v1"
 expect "A15 comment" "a pinned message block on ?to= answers 400 INVALID_REFERENCE" \
   '"INVALID_REFERENCE"' '.code'
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
+  printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A15 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
 else
   person_comment "A15 comment" "the person writes comment Y of two paragraphs" $'Alpha.\n\nBeta.'
   y="$posted"
@@ -1292,7 +1298,7 @@ grep -qxF -- "- $tuesday ($tuesday_ref)" "$work/out" ||
 pass A6 "read shows it on the option"
 mapfile -t under < <(grep -A 2 -xF -- "- $monday ($monday_ref)" "$work/out")
 [[ "${#under[@]}" == 3 && "${under[1]}" == "  Referenced by:" &&
-  "${under[2]}" == "  - mentions comment $citing_ref block b1 "* ]] ||
+  "${under[2]}" == "  - mentions from comment $citing_ref block b1 "* ]] ||
   fail A6 "read lists the comment citing the option under that option" \
     "$(printf '%s\n' "${under[@]-}")"
 pass A6 "read lists the comment citing the option under that option"
@@ -1568,7 +1574,14 @@ wait_until() {
 # block's filler is a multiple of the window's 1,200 characters, so that last window is the
 # window's 200-character overlap and the passage, and the passage is most of what it embeds.
 # A one-line ask option is the second half: a search for its text names that option's part.
-get "/api/v1/search/coverage"
+# The server fills its coverage counts in the background once it listens, and the route answers
+# 503 SEARCH_COVERAGE_NOT_FILLED until that fill ends, so a server started a moment ago is read
+# again every 2 s for up to 120 s while it answers so (a9_coverage_filled).
+a9_coverage_filled() {
+  get "/api/v1/search/coverage"
+  [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
+}
+wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then

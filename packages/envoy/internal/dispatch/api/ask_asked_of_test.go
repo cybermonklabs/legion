@@ -17,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The field an ask waits on a person by, and who may write it: PUT /api/v1/asks/{id}/asked-of.
@@ -125,32 +127,6 @@ func askEventCensus(t *testing.T) []string {
 	return census
 }
 
-// sqlWithoutComments is one migration file's SQL with its `--` comments taken off, so the
-// statements can be counted and read.
-func sqlWithoutComments(text string) string {
-	lines := []string{}
-	for _, line := range strings.Split(text, "\n") {
-		if comment := strings.Index(line, "--"); comment >= 0 {
-			line = line[:comment]
-		}
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// sqlStatementsOf splits comment-free SQL into its statements, the trailing semicolon dropped.
-func sqlStatementsOf(text string) []string {
-	statements := []string{}
-	for _, statement := range strings.Split(sqlWithoutComments(text), ";") {
-		if trimmed := strings.TrimSpace(statement); trimmed != "" {
-			statements = append(statements, trimmed)
-		}
-	}
-	return statements
-}
-
 // rowWritingStatement matches a statement that writes a row, which the migration must not hold.
 var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
 
@@ -165,9 +141,9 @@ func TestAskAskedOf(t *testing.T) {
 		target := "/api/v1/asks/" + askID + "/asked-of"
 
 		bearer := sessionRequest(t, handler, http.MethodPut, target, map[string]any{"asked_of": "bob"})
-		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
+		if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 			t.Fatalf("the deployment's shared bearer: status=%d body=%s, want 403 %s",
-				bearer.Code, bearer.Body.String(), codeScopeRequired)
+				bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		if anonymous := handAskTo(t, handler, askID, "bob", ""); anonymous.Code != http.StatusUnauthorized {
 			t.Fatalf("an anonymous caller: status=%d body=%s, want 401", anonymous.Code, anonymous.Body.String())
@@ -472,7 +448,7 @@ func TestAskAskedOf(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", censusPath, err)
 		}
-		statements := sqlStatementsOf(string(censusText))
+		statements := pgmigrate.Statements(string(censusText))
 		if len(statements) != 1 {
 			t.Fatalf("the census holds %d statements (%v), want one", len(statements), statements)
 		}
@@ -488,7 +464,7 @@ func TestAskAskedOf(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", upPath, err)
 		}
-		up := sqlStatementsOf(string(upText))
+		up := pgmigrate.Statements(string(upText))
 		if len(up) != 1 {
 			t.Fatalf("the up holds %d statements (%v), want the one alter", len(up), up)
 		}
@@ -506,12 +482,12 @@ func TestAskAskedOf(t *testing.T) {
 		}
 	})
 
-	// The route is the person's in the table the gate reads, not only in the handler.
-	t.Run("routeScopes lists the route as person-scoped", func(t *testing.T) {
-		scopes, listed := routeScopes["PUT /api/v1/asks/{id}/asked-of"]
-		if !listed || !slices.Equal(scopes, routeScopeSet{model.ScopePerson}) {
-			t.Fatalf("the hand-on route's scopes are %v (listed=%t), want exactly %v",
-				scopes, listed, routeScopeSet{model.ScopePerson})
+	// The route is the person's in the declaration the gate reads, not only in the handler.
+	t.Run("the route's declaration names it person-scoped", func(t *testing.T) {
+		route, declared := declaredRoute("PUT /api/v1/asks/{id}/asked-of")
+		if !declared || !slices.Equal(route.OAuthScopes, routeScopeSet{model.ScopePerson}) {
+			t.Fatalf("the hand-on route's scopes are %v (declared=%t), want exactly %v",
+				route.OAuthScopes, declared, routeScopeSet{model.ScopePerson})
 		}
 	})
 

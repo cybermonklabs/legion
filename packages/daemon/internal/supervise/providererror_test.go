@@ -20,8 +20,8 @@ const providerErrorTaskText = "implement the plan"
 
 // workingClaim is a ready implementer in the turn of its implementing task: where a turn that
 // ends in a provider error ends. set, when it is given, changes the dependencies before the
-// machine is built, which is the only way a case gives the machine the controller's notice
-// path.
+// machine is built, which is the only way a case gives the machine the notice path
+// (Deps.ProviderErrorRunReached).
 func workingClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	return workingClaimOf(t, queuedClaim(), set...)
@@ -121,7 +121,7 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 // costs the claim a prompt failure: chargePrompt retires and then fails a claim past
 // Limits.PromptFailures, which would fail every claim of a project at once in a provider outage
 // — and a credential is the fleet's, so a 401 or a 403 reaches every claim of the project at
-// once (holdsTheIssue).
+// once (classifyProviderError).
 func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
 	for _, status := range []int{401, 403, 408, 429, 529} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
@@ -190,8 +190,8 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 // issue; every other error — 5xx, the four exceptions, and the statusless turn every
 // content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
 // credential, which is the fleet's and not this claim's work: failing every claim whose turn
-// hits one is worse than sending the task again, and the controller is told at six such turns
-// in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
+// hits one is worse than sending the task again, and the notice at providerErrorRunTold comes
+// at six such turns in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
 func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -237,6 +237,138 @@ func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
 	// Two prompts: the task itself and the one send the refusal earned. The malformed request is
 	// not sent again at all.
 	h.wantPrompts(2)
+}
+
+// OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
+// came with, as every refusal the plugin falls back from does: the plugin has moved the session to
+// the next model of its chain, so the next send goes to another model. A gateway relays such a
+// refusal as a 503 or a 400, which on its status alone would climb the ladder or fail the claim,
+// and a request Oh My Pi held after one carries no status at all. The task goes again behind a
+// sentence that names the refusal. A daemon before this one failed the claim here instead and
+// sent nothing again.
+func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
+	for _, status := range []int{0, 400, 503} {
+		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
+			h := workingClaim(t)
+
+			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: status,
+				Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
+
+			h.wantNoFailure()
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("pending %+v, want the task kept and counted one send", p)
+			}
+			message := h.climbs(1, 30*time.Second)
+			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
+				strings.Contains(message, "synthetic refusal text") {
+				t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
+			}
+		})
+	}
+}
+
+// A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
+// person raises the cap, and a refused send costs nothing, so the task climbs the ladder as a
+// statusless error does, and the cause is named rather than "a provider error", so the
+// controller's notice says what to raise.
+func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+	refusal := "Cost cap reached: this session spent $5.01 of its $5.00 cap (--max-cost / session.maxCost), so the next model request was not sent."
+
+	sent := 1
+	for turn := range providerErrorRunTold {
+		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
+		message := h.climbs(sent, promptRetryDelay(turn+1))
+		sent++
+		if !strings.Contains(message, "the session's cost cap") {
+			t.Fatalf("send %d is %q, want it to name the session's cost cap", sent, message)
+		}
+	}
+	if state := h.state(); state != StateWorking {
+		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, providerErrorRunTold)
+	}
+	if len(reasons) != 1 || !strings.Contains(reasons[0], "cost_cap") {
+		t.Fatalf("the controller was told %q, want one notice naming cost_cap", reasons)
+	}
+}
+
+// A route stop as the wire carries it: the result of the daemon's prompt whose run Oh My Pi ended
+// because no model the session may use can serve the turn (`code: "no_route"`, retryable false, no
+// status, its route stop's own text), and pi-legion's report of the same run, which wrote no reply
+// and sent no request: refused, in the plugin's own words, since the pinned Oh My Pi gives an
+// extension no route stop (packages/pi-legion/src/turn-outcome.ts).
+const (
+	noRouteCode = "no_route"
+	noRouteStop = "No model this turn can use may serve it: anthropic/claude-opus-5-5 and the models of its chain " +
+		"are passed over by the turn (spent usage, a usage reserve the policy keeps, a model the turn holds back), " +
+		"and none is cooling, so the turn ends without a request."
+	noRouteReport = "Oh My Pi ended this run with no reply and sent no provider request for it"
+)
+
+// A turn that no model the session may use can serve is named by its class, as the cost cap is,
+// so the sentence the task goes behind and the controller's notice say that no model may serve the
+// session, and none of the stop's own text. It fails nothing: a usage limit or reserve that held
+// the models back clears with time, so the task climbs the ladder.
+func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
+	const want = "no model this session may use can serve its turn (no_route)"
+	if class := classifyProviderError(0, noRouteCode); class.cause != want || class.fails != "" {
+		t.Fatalf("classifyProviderError(0, %q) = %+v, want cause %q and no failure", noRouteCode, class, want)
+	}
+
+	h := workingClaim(t)
+	h.errorTurn(StreamPromptResult{Error: noRouteStop, Code: noRouteCode})
+
+	h.wantNoFailure()
+	if p := h.pending(); p.ProviderErrorRetries != 1 {
+		t.Fatalf("pending %+v, want the task kept and counted one send", p)
+	}
+	message := h.climbs(1, 30*time.Second)
+	if !strings.Contains(message, want) || !strings.HasSuffix(message, providerErrorTaskText) ||
+		strings.Contains(message, "passed over by the turn") {
+		t.Fatalf("the task went again as %q, want it behind a sentence naming %q and none of the stop's own words", message, want)
+	}
+}
+
+// Six turns in a row that no model may serve, each with pi-legion's refused report of the same
+// run, which reaches the daemon before the prompt's result or after it: each turn counts once in
+// the run of provider errors, since its prompt's result judges it and its report, marked prompted,
+// is judged by nothing. So the run reaches six at the sixth turn, not the third, and is handed on
+// once, naming the class. pi-legion reported such a run clean before, and that report ended the
+// run, so the notice never came while the task went again on the ladder.
+func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *testing.T) {
+	var reasons []string
+	h := workingClaim(t, func(d *Deps) {
+		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+	})
+
+	for turn := 1; turn <= providerErrorRunTold; turn++ {
+		result := StreamPromptResult{Error: noRouteStop, Code: noRouteCode}
+		if turn%2 == 1 {
+			h.report(uint64(turn), true, noRouteReport)
+			h.errorTurn(result)
+		} else {
+			h.errorTurn(result)
+			h.report(uint64(turn), true, noRouteReport)
+		}
+		if got := h.claim().ProviderErrorRun; got != turn {
+			t.Fatalf("after turn %d the run of provider errors is %d, want %d: one turn counts once", turn, got, turn)
+		}
+		if want := turn / providerErrorRunTold; len(reasons) != want {
+			t.Fatalf("after turn %d the run was handed on %d times, want %d", turn, len(reasons), want)
+		}
+		h.climbs(turn, promptRetryDelay(turn))
+	}
+
+	h.wantNoFailure()
+	if state := h.state(); state != StateWorking {
+		t.Fatalf("the claim is %s after %d no_route turns, want it working the task it was sent again", state, providerErrorRunTold)
+	}
+	if !strings.Contains(reasons[0], "no model this session may use can serve its turn (no_route)") {
+		t.Fatalf("the controller was told %q, want the notice to name the no_route class", reasons[0])
+	}
 }
 
 // R2: a newer daemon task for the claim replaces the task a provider error took back, and goes at
@@ -295,7 +427,7 @@ func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) 
 // that daemon took the ask back unconfirmed, and its wait for the next send was that daemon's
 // timer, which went with it.
 func olderDaemonsLadderStep(d *Delivery) {
-	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(providerErrorCause(529))
+	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(classifyProviderError(529, "").cause)
 }
 
 // A question an older daemon queued as a task and kept on the provider-error ladder is dropped
@@ -406,9 +538,9 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: testToken})
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 	h.wantState(StateRetired)
-	h.must(RequestOperatorRetry{Claim: testToken})
+	h.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator})
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
 		Phase: phase.Implementing, Generation: 8, Entry: 2})
@@ -512,9 +644,9 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 
 // A new session starts the run of provider errors again: the run counts the turns one session
 // had refused in a row, and the session the claim is about to start has had none. Without the
-// reset a claim the controller was told of once could never be told of again until a turn of it
-// ended with no error at all — and the fresh session the controller starts for it
-// (api's freshSession) is what makes the second notice worth having.
+// reset a claim whose run was handed on once (Deps.ProviderErrorRunReached) could never be handed
+// on again until a turn of it ended with no error at all — and the fresh session the controller
+// starts for it (api's freshSession) is what makes the second notice worth having.
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	h := workingClaim(t)
 	for turn := range providerErrorRunTold {
@@ -522,14 +654,14 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 		h.climbs(turn+1, promptRetryDelay(turn+1))
 	}
 	if got := h.claim().ProviderErrorRun; got != providerErrorRunTold {
-		t.Fatalf("the run of provider errors is %d, want the %d the controller is told at", got, providerErrorRunTold)
+		t.Fatalf("the run of provider errors is %d, want the %d at which it is handed on", got, providerErrorRunTold)
 	}
 	// The claim is in the turn the last send started, as a claim climbing the ladder is; the
 	// fresh session the controller asks for comes between turns, which is where this one is.
 	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.must(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for", By: SuspendedByOperator})
 
-	h.must(RequestForgetSession{Claim: testToken, Session: session})
+	h.must(RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator})
 
 	if got := h.claim().ProviderErrorRun; got != 0 {
 		t.Errorf("the run of provider errors is %d after the session was forgotten, want 0", got)
@@ -539,9 +671,10 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	}
 }
 
-// The one exit from a run of provider errors is the project's controller, told once. There is no
-// hold and no attempt limit behind it.
-func TestTheSixthProviderErrorTurnInARowTellsTheControllerOnce(t *testing.T) {
+// At providerErrorRunTold the run of provider errors is handed to Deps.ProviderErrorRunReached
+// once, and the run goes on past it: a seventh refused turn counts 7. There is no hold and no
+// attempt limit behind the notice.
+func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	type told struct {
 		claim  Claim
 		reason string
@@ -555,14 +688,14 @@ func TestTheSixthProviderErrorTurnInARowTellsTheControllerOnce(t *testing.T) {
 	for turn := range 7 {
 		h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): no.", Model: "claude-opus-4-8"})
 		if turn == 5 && len(notices) != 1 {
-			t.Fatalf("the controller was told %d times at the sixth turn, want once", len(notices))
+			t.Fatalf("the run was handed on %d times at the sixth turn, want once", len(notices))
 		}
 		h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
 	}
 
 	if len(notices) != 1 {
-		t.Fatalf("the controller was told %d times over seven turns, want once", len(notices))
+		t.Fatalf("the run was handed on %d times over seven turns, want once", len(notices))
 	}
 	notice := notices[0]
 	if notice.claim.Issue != "LEGION-209" || notice.claim.Role != claim.RoleImplementer {
@@ -592,7 +725,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
 
-	h.must(RequestStop{Claim: h.token})
+	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
 
 	h.wantState(StateRetired)
 	p := h.pending()
@@ -607,7 +740,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	}
 	h.wantPrompts(1)
 
-	h.must(RequestOperatorRetry{Claim: h.token})
+	h.must(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator})
 	h.relaunched()
 
 	again := h.wantPrompts(2)[1]
@@ -640,7 +773,7 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 		t.Fatalf("pending %+v, want the round's question unconfirmed and waiting on the ladder", p)
 	}
 
-	h.must(RequestStop{Claim: testToken})
+	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 
 	h.wantState(StateRetired)
 	if p := h.claim().Pending; p != nil {
@@ -666,7 +799,7 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 // The same task at the other end of a claim's life. A failure keeps the pending delivery for
 // whoever decides what happens next, and the task the ladder kept is that delivery. The failure
 // here is the one every provider error can end in: the turn the ladder's own send started ended
-// in a malformed request, which holds the issue (holdsTheIssue).
+// in a malformed request, which holds the issue (classifyProviderError).
 func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})

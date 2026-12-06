@@ -4,9 +4,9 @@ import { useLiveSocketState } from "../../api/live-socket";
 import {
   connectionDotConnected,
   connectionDotFailed,
-  dangerText,
   textMutedOnCanvas,
 } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { type DeliveryFreshness, sourceFreshness } from "./lib/freshness";
 
 /** One row naming each source with how long ago it was checked (sourceFreshness): red, with its
@@ -58,6 +58,7 @@ export function SourceFreshness({
               aria-hidden="true"
               className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.red ? connectionDotFailed : connectionDotConnected}`}
             />
+            {/* The page's own line on how fresh a source is. */}
             <span className="truncate">{row.text}</span>
           </span>
         ))}

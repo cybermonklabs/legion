@@ -84,6 +84,7 @@ func unreachableIssuer(t *testing.T) string {
 // serves the broker's client, one that refuses its secret, and one that cannot be reached at
 // all. Each pass writes its own word and the time it was taken, and nothing else of the status.
 func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
+	t.Parallel()
 	st := storetest.Open(t)
 	ctx := context.Background()
 	issuer := oidctest.New(t)
@@ -178,6 +179,7 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 // writes it once more, and the pass that finds the client ready again writes
 // clientCheckReadyMessage once, naming the state it leaves, after which ready writes nothing.
 func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -198,6 +200,43 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 	})
 }
 
+// TestClientCheckLogsNoCredentialOfTheIssuer holds the check's lines to an issuer that carries a
+// credential: BROKER_SIGNIN_ISSUER takes any https URL, or http to a loopback host, userinfo and
+// all, so a token written as its user name reaches the check. The line that names a provider
+// nothing answers for holds no 10-character run of the token, in the issuer or in the error. The
+// token is made up.
+func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	const token = "madeUpIssuerToken0123456789"
+	st := storetest.Open(t)
+	issuer := oidctest.New(t)
+	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	signIn.Issuer = strings.Replace(unreachableIssuer(t), "http://", "http://"+token+"@", 1)
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	var logged clientCheckLog
+	checkSignInClient(context.Background(), signIn, st, &logged)
+	var lines []string
+	for _, r := range capture.Records() {
+		line := r.Level.String() + " " + r.Message
+		r.Attrs(func(a slog.Attr) bool {
+			line += " " + a.Key + "=" + a.Value.String()
+			return true
+		})
+		lines = append(lines, line)
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "WARN "+clientCheckFailedMessage+" ") }) {
+		t.Fatalf("the check logged %q, want its WARN line", lines)
+	}
+	for _, line := range lines {
+		for i := 0; i+10 <= len(token); i++ {
+			if strings.Contains(line, token[i:i+10]) {
+				t.Fatalf("the line %q holds %q of the issuer's token", line, token[i:i+10])
+			}
+		}
+	}
+}
+
 // TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain holds the check's write to the same rule:
 // a pass whose write fails writes clientCheckUnwrittenMessage once, a second pass whose write
 // fails writes nothing, and the first pass that writes again writes clientCheckWrittenMessage
@@ -205,6 +244,7 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 // check's own state is written beside them. The store that fails is a pool on the test's own
 // database, closed before it runs a statement, as a database that stopped answering fails.
 func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -233,6 +273,7 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 // are gone - answers the same facts, which is what keeping them in Postgres is for. Nothing in
 // the answer names the person, the record or the secret.
 func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
+	t.Parallel()
 	f := newApprovalFixture(t)
 	databaseURL := storetest.URL(t)
 	public := newFront(t)
@@ -306,6 +347,7 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 // in once `broker end-sessions ada@example.com` has printed that it ended it, while carol's
 // session stands. The subcommand binds nothing, and refuses an argument it does not know.
 func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
+	t.Parallel()
 	f := newApprovalFixture(t)
 	databaseURL := storetest.URL(t)
 	public := newFront(t)
@@ -383,6 +425,7 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 // applied and brings nothing up to date itself, so an unmigrated database is an error rather
 // than a migration nobody asked for.
 func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
 	out := runBrokerCommand(t, buildBroker(t), databaseURL, "http://127.0.0.1:9", 1, endSessionsCommand, ada)
 	t.Logf("broker %s against an unmigrated database = exit 1: %s", endSessionsCommand, strings.TrimSpace(out))
@@ -409,7 +452,7 @@ func TestEndSessionsDoesNotMigrateTheDatabase(t *testing.T) {
 func runBrokerCommand(t *testing.T, binary, databaseURL, publicURL string, wantExit int, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
-	cmd.Env = append(append(os.Environ(), productionEnv(t)...),
+	cmd.Env = append(append(os.Environ(), productionEnv(t, nil)...),
 		"BROKER_DATABASE_URL="+databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL="+publicURL,

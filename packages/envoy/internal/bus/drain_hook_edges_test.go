@@ -3,15 +3,21 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // discardingCache is a kvwatch.Cache that keeps nothing: these tests read the watcher's consumers,
@@ -23,30 +29,56 @@ func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
 // watchedBucket opens a bucket on client's connection and returns a watcher on it that has
-// finished its first scan, with the server's own view of the bucket's consumers through admin.
-func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string) (*kvwatch.Watcher, func() []string) {
+// finished its first scan, writing its lines through logger, with the server's own view of the
+// bucket's consumers through admin.
+func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger *slog.Logger) (*kvwatch.Watcher, func() []string) {
 	t.Helper()
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
-	watcher := kvwatch.New("drain-test", kv, discardingCache{})
+	watcher := kvwatch.New("drain-test", kv, discardingCache{}, kvwatch.WithLogger(logger))
 	watcher.Start()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	// No span of its own: the first scan can end late on a loaded machine with nothing wrong.
+	ctx := testwait.Context(t)
 	if err := watcher.WaitReady(ctx); err != nil {
 		t.Fatalf("wait for the watcher: %v", err)
 	}
 	admin := testnats.Connect(t, uri)
-	adminJS, err := admin.JetStream()
-	if err != nil {
-		t.Fatalf("admin JetStream: %v", err)
-	}
-	consumers := func() []string { return consumerNames(adminJS, "KV_"+bucket) }
+	consumers := func() []string { return listedConsumers(t, admin, "KV_"+bucket) }
 	if got := consumers(); len(got) != 1 {
 		t.Fatalf("consumers before the drain = %v, want the watcher's one", got)
 	}
 	return watcher, consumers
+}
+
+// listedConsumers lists the stream's consumers through admin, on a JetStream client whose requests
+// wait until the test's own waits on a server give up (testnats.RequestTimeout): the row needs each
+// listing answered, and t.Context() has no deadline, so jetstream would otherwise end each request
+// at its own five seconds, which a loaded machine can outlast with nothing wrong. The client is made
+// for each listing, since the option measures its span when it is made: a listing sent late in the
+// row still ends at the give-up and not past it. A listing that fails fails the test (jetstream's
+// lister reports its error, where nats.go's older one closes its channel and says nothing), so a
+// listing that read nothing is never taken for a stream that carries nothing.
+func listedConsumers(t *testing.T, admin *natsgo.Conn, stream string) []string {
+	t.Helper()
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("admin JetStream: %v", err)
+	}
+	found, err := js.Stream(t.Context(), stream)
+	if err != nil {
+		t.Fatalf("read stream %s: %v", stream, err)
+	}
+	lister := found.ConsumerNames(t.Context())
+	var names []string
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list %s's consumers: %v", stream, err)
+	}
+	return names
 }
 
 // A connection lost while the drain hooks run leaves each watcher's consumer delete unsent, or
@@ -54,8 +86,12 @@ func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string) (*kvwat
 // buffer off ("outbound buffer limit exceeded"), and a request already sent waits out its context.
 // Neither is a failure of the watcher: the server deletes an ordered consumer whose interest is
 // gone on its own (its inactive threshold, 5 s for an ephemeral), so the end is a WARN that says
-// the delete was left to the server, never an ERROR.
+// the delete was left to the server, never an ERROR. The drain's deadline runs on the client's
+// clock (WithClock), which stands still, so only the lost connection ends the hooks' context. The
+// server's delete is nats-server's own timer (JsDeleteWaitTimeDefault, 5 s and up to a second more),
+// which nothing of the bus reaches, so each case waits for it.
 func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		// lose cuts the link at the point the case names and returns once nats.go reconnects.
@@ -67,7 +103,7 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 				return func() {
 					proxy.refuse.Store(true)
 					proxy.drop()
-					waitFor(t, 5*time.Second, "the client to start reconnecting", client.Conn.IsReconnecting)
+					waitFor(t, "the client to start reconnecting", client.Conn.IsReconnecting)
 				}
 			},
 		},
@@ -79,7 +115,7 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 					go func() {
 						select {
 						case <-proxy.swallowed:
-						case <-time.After(5 * time.Second):
+						case <-t.Context().Done():
 							return
 						}
 						proxy.refuse.Store(true)
@@ -90,25 +126,31 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			_, uri := testnats.Start(t)
 			proxy := startRelayProxy(t, uri)
-			logs := captureBusLogs(t)
-			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithReplicas(1), bus.WithName(name))
+			logs := captureBusLogs()
+			clock := clocktest.New(time.Now())
+			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			watcher, consumers := watchedBucket(t, client, uri, "drain_hook_lost")
+			watcher, consumers := watchedBucket(t, client, uri, "drain_hook_lost", logs.logger)
 			lose := test.lose(t, proxy, client)
 			client.AddDrainHook(func(ctx context.Context) {
 				lose()
 				watcher.End(ctx)
 			})
 			watcher.Stop()
-			_ = client.Drain(3 * time.Second)
-			time.Sleep(200 * time.Millisecond)
-			records := warnOrErrorRecords(t, logs, name)
+			testwait.Returns(t, "the drain to return once the connection was lost", func() { _ = client.Drain(3 * time.Second) })
+			// nats.go runs a connection's callbacks on one goroutine, in order, and the close's comes
+			// after every error the connection reported before it, so once the close is logged, every
+			// line the lost connection had to log is in.
+			waitFor(t, "the drained connection's close to be logged", func() bool {
+				return logs.count(t.Name(), "envoy nats connection closed") > 0
+			})
+			records := warnOrErrorRecords(t, logs)
 			for _, record := range records {
 				if strings.HasPrefix(record, "ERROR") {
 					t.Fatalf("a connection lost during the drain hooks logged %q", records)
@@ -117,7 +159,7 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 			if got, want := strings.Join(records, ", "), "WARN drain-test watcher's consumer was left to the server: the connection was lost before its delete"; got != want {
 				t.Fatalf("the drain logged %q, want %q", got, want)
 			}
-			waitFor(t, 15*time.Second, "the server to delete the consumer it lost interest in", func() bool { return len(consumers()) == 0 })
+			waitFor(t, "the server to delete the consumer it lost interest in", func() bool { return len(consumers()) == 0 })
 		})
 	}
 }
@@ -125,61 +167,85 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 // A delivery that finishes just before the drain's deadline leaves the hooks their share of it:
 // the delivery subscriptions drain within all but the drain's last 3 s, or its last 30% when that
 // is less, so the hooks and the connection's drain always keep it, however long a delivery takes.
-// Of the 600 ms that share is of a 2 s drain, the test asks for half, which leaves the scheduler
-// the other half.
+// The drain's deadline and the timers that end its shares run on the client's clock (WithClock),
+// and the delivery is held in its handler until the row ends, so it outlasts the deliveries' share
+// of a 2 s drain: the hooks run once the clock reaches the end of that share, 600 ms before the
+// drain's deadline, and their context ends once the clock reaches that deadline, not before.
 func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	if _, err := client.SubscribeCore("notifications.role.drain-slow", func(*natsgo.Msg) {
 		close(started)
-		time.Sleep(1950 * time.Millisecond)
+		<-release
 	}, "drain-slow"); err != nil {
 		t.Fatalf("subscribe the role lane: %v", err)
 	}
 	if err := client.Conn.Publish("notifications.role.drain-slow", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
-	left := make(chan time.Duration, 1)
+	testwait.Receive(t, "the delivery to reach its handler", started)
+	const timeout, hooksShare = 2 * time.Second, 600 * time.Millisecond
+	deadline := start.Add(timeout)
+	began := make(chan struct{}, 1)
+	ended := make(chan time.Time, 1)
 	client.AddDrainHook(func(ctx context.Context) {
-		deadline, _ := ctx.Deadline()
-		left <- time.Until(deadline)
+		began <- struct{}{}
+		<-ctx.Done()
+		ended <- clock.Now()
 	})
-	_ = client.Drain(2 * time.Second)
-	select {
-	case remaining := <-left:
-		if remaining < 300*time.Millisecond {
-			t.Fatalf("the drain hooks ran with %s of the drain's 2s left, want at least 300ms of the 600ms share they keep", remaining)
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	shareEnd := deadline.Add(-hooksShare)
+	bus.StandJustBefore(t, clock, shareEnd, "the end of the deliveries' share of the drain")
+	bus.RequireNothingYet(t, began, "the drain hooks")
+	clock.Set(shareEnd)
+	testwait.Until(t, "the drain to run its hooks once the deliveries' share ended", func() (struct{}, bool) {
+		select {
+		case <-began:
+			return struct{}{}, true
+		case err := <-drained:
+			t.Fatalf("the drain returned %v and never ran its hooks", err)
+		default:
 		}
-	default:
-		t.Fatal("the drain never ran its hooks")
-	}
+		return struct{}{}, false
+	})
+	bus.EndsOnlyAt(t, clock, deadline, "the drain hooks' context", ended)
+	testwait.Receive(t, "the drain to return once its hooks did", drained)
 }
 
 // The listener drains for 13 s, and its deliveries keep the 10 s they had before the drain hooks:
 // a delivery that takes 9.5 s finishes, the drain reports no error, and the hooks still have their
-// 3 s once it has (bus's drainHookReserve).
+// 3 s once it has (bus's drainHookReserve). The drain's deadline and the timers that end its shares
+// run on the client's clock (WithClock): the row holds the delivery in its handler, moves the clock
+// to 9.5 s into the drain, the deliveries' share still pending, and then lets the delivery finish.
 func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	started := make(chan struct{})
+	release := make(chan struct{})
+	finishDelivery := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finishDelivery)
 	var delivered atomic.Bool
 	if _, err := client.SubscribeCore("notifications.role.drain-window", func(*natsgo.Msg) {
 		close(started)
-		time.Sleep(9500 * time.Millisecond)
+		<-release
 		delivered.Store(true)
 	}, "drain-window"); err != nil {
 		t.Fatalf("subscribe the role lane: %v", err)
@@ -187,27 +253,34 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	if err := client.Conn.Publish("notifications.role.drain-window", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
+	testwait.Receive(t, "the delivery to reach its handler", started)
+	const timeout, delivery = 13 * time.Second, 9500 * time.Millisecond
+	deadline := start.Add(timeout)
 	type observed struct {
 		delivered bool
-		left      time.Duration
+		// bounded is whether a timer due at the drain's deadline, the hooks' context's, was
+		// pending on the client's clock while the hooks ran.
+		bounded bool
 	}
 	ran := make(chan observed, 1)
-	client.AddDrainHook(func(ctx context.Context) {
-		deadline, _ := ctx.Deadline()
-		ran <- observed{delivered: delivered.Load(), left: time.Until(deadline)}
+	client.AddDrainHook(func(context.Context) {
+		ran <- observed{delivered: delivered.Load(), bounded: slices.ContainsFunc(clock.Armed(), deadline.Equal)}
 	})
-	if err := client.Drain(13 * time.Second); err != nil {
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	shareEnd := deadline.Add(-3 * time.Second)
+	clock.AwaitArmedAt(t, "the end of the deliveries' share of the drain", shareEnd)
+	clock.Set(start.Add(delivery))
+	bus.RequireArmed(t, clock, shareEnd, "the deliveries' share, 9.5 s into the drain")
+	bus.RequireNothingYet(t, ran, "the drain hooks")
+	finishDelivery()
+	if err := testwait.Receive(t, "the drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("a 13 s drain of a 9.5 s delivery returned %v, want none", err)
 	}
 	select {
 	case run := <-ran:
-		if !run.delivered || run.left < 2500*time.Millisecond {
-			t.Fatalf("the hooks ran with the delivery finished %v and %s of the drain left, want it finished and about 3.5s left", run.delivered, run.left)
+		if !run.delivered || !run.bounded {
+			t.Fatalf("the hooks ran with the delivery finished %v, their context ending at the drain's deadline %v; want it finished and their context ending there", run.delivered, run.bounded)
 		}
 	default:
 		t.Fatal("the drain never ran its hooks")
@@ -216,46 +289,49 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 
 // A delivery that outlasts the drain's share for deliveries still lets the hooks end the KV
 // watchers, within what is left of the deadline, before the connection closes: closing it with
-// the watchers still subscribed would leave their consumers for the server to time out.
+// the watchers still subscribed would leave their consumers for the server to time out. The drain's
+// deadline and the timers that end its shares run on the client's clock (WithClock), and the
+// delivery is held in its handler until the row ends: Drain returns once the clock reaches the end
+// of the deliveries' share of its 3 s, 2.1 s in, and not before, with its deadline still ahead.
 func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
-	logs := captureBusLogs(t)
-	name := t.Name()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name))
+	logs := captureBusLogs()
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	watcher, consumers := watchedBucket(t, client, uri, "drain_hook_stuck")
+	watcher, consumers := watchedBucket(t, client, uri, "drain_hook_stuck", logs.logger)
 	client.AddDrainHook(watcher.End)
 	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
 	if _, err := client.SubscribeCore("notifications.role.drain-stuck", func(*natsgo.Msg) {
 		close(started)
-		time.Sleep(10 * time.Second)
+		<-release
 	}, "drain-stuck"); err != nil {
 		t.Fatalf("subscribe the role lane: %v", err)
 	}
 	if err := client.Conn.Publish("notifications.role.drain-stuck", nil); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery never reached its handler")
-	}
+	testwait.Receive(t, "the delivery to reach its handler", started)
 	watcher.Stop()
-	began := time.Now()
-	err = client.Drain(3 * time.Second)
+	const timeout = 3 * time.Second
+	drained := make(chan error, 1)
+	go func() { drained <- client.Drain(timeout) }()
+	shareEnd := start.Add(timeout - timeout*3/10)
+	err = bus.EndsOnlyAt(t, clock, shareEnd, "the deliveries' share of the drain", drained)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
-	}
-	if elapsed := time.Since(began); elapsed > 5*time.Second {
-		t.Fatalf("Drain returned after %s, want about its 3s deadline", elapsed)
 	}
 	if got := consumers(); len(got) != 0 {
 		t.Fatalf("consumers right after a drain a stuck delivery held = %v, want none", got)
 	}
-	if got := strings.Join(warnOrErrorRecords(t, logs, name), ", "); got != "" {
+	if got := strings.Join(warnOrErrorRecords(t, logs), ", "); got != "" {
 		t.Fatalf("the drain logged %q, want nothing", got)
 	}
 }
