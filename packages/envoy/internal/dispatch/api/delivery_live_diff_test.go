@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -151,12 +152,21 @@ func TestEveryLiveKindDeclaresItsBehaviourOnItsEntry(t *testing.T) {
 		if classes.read == nil {
 			t.Errorf("%s: no read: a view of this kind answers nothing", kind)
 		}
-		if classes.reads != viewReadsDelivery && classes.reads != viewReadsLegion {
-			t.Errorf("%s: reads = %d: a view reads the deployment's delivery rows or one project's daemon", kind, classes.reads)
+		// A view reads the deployment's delivery rows, one project's daemon, or one project's
+		// eval registry; the first names no project, and every other view names the one project
+		// it shows (viewReads.namesProject).
+		if classes.reads != viewReadsDelivery && classes.reads != viewReadsLegion && classes.reads != viewReadsEvals {
+			t.Errorf("%s: reads = %d: a view reads the deployment's delivery rows, one project's daemon or one project's evals", kind, classes.reads)
 		}
 	}
 	if deliveryLiveKinds[legionBoardView].unownedP0 {
 		t.Error("the Legion board shows no unowned P0 list, so a P0 write must not mark it by itself")
+	}
+	// The Legion board shows its daemon's state, which the Legion state intake's record of that
+	// daemon, a batch of its state events or a whole read, marks by the board's project
+	// (dirtyLegionProject), so the board names its project.
+	if board := deliveryLiveKinds[legionBoardView].reads; board != viewReadsLegion || !board.namesProject() {
+		t.Error("the Legion board does not read its project's daemon, so the intake's record of that daemon marks no board")
 	}
 }
 
@@ -280,19 +290,30 @@ func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
 // moment of it is written from.
 var liveLegionAt = liveFrom.Add(48 * time.Hour)
 
-// liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws:
-// a root in awaiting_children (ACME-1) blocked on its child at work (ACME-2), whose open values
-// grow from the moment of the read at the rates its entry carries, a root in the queue (ACME-3)
-// and a closed child of the first tree (ACME-4), the oldest row the board serves. Once started,
-// ACME-3 has taken a slot: its card moved from the queue to design and its stored row was
-// written again, its values now growing, and ACME-4's row went, so the oldest row the board
-// serves, and the header with it, moved. Each card's issue sets its own priority, so its
-// ResolvedPriority is that priority and its PriorityFrom is nil, the one pair an issue read
-// answers for such an issue (refs.IssuePriorityColumns).
+// liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws,
+// its issues ranked in key order: a root in awaiting_children (ACME-1), which keeps no slot,
+// blocked on its child at work (ACME-2), which holds slot 0 of its own and whose open values grow
+// from the moment of the read at the rates its entry carries; a root in the queue (ACME-3), ready
+// with one of the cap's three slots free; a closed child of the first tree (ACME-4), the oldest row
+// the board serves; and a re-admitted root at admitted, its architect at work on its design and
+// holding slot 2 (ACME-5), with its child mid-phase in retro (ACME-6), which keeps no slot, so that
+// child holds none of its own and its card carries its root's slot as its tree's. Each card that
+// holds a slot carries when Dispatch first recorded that slot. Once started, ACME-3 has taken the
+// last slot, 1: its card moved from the queue to design and its stored row was written again, its
+// values now growing, and ACME-4's row went, so the oldest row the board serves, and the header
+// with it, moved. Each card's issue sets its own priority, so its ResolvedPriority is that
+// priority and its PriorityFrom is nil, the one pair an issue read answers for such an issue
+// (refs.IssuePriorityColumns).
 func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 	grown := at.Sub(liveLegionAt).Hours()
-	growing := func(column string) *legionBoardGrowth {
-		return &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1}
+	// growing is the growth of an open issue at work in column; one that holds no slot of its own
+	// adds no slot hours.
+	growing := func(column string, ownSlot bool) *legionBoardGrowth {
+		growth := &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, WorkLastAt: 1}
+		if ownSlot {
+			growth.SlotHours = 1
+		}
+		return growth
 	}
 	issues := map[string]legionBoardFacts{
 		"ACME-1": {
@@ -304,7 +325,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 			OpenedAt: liveLegionAt.Add(-6 * time.Hour), HoursByPhase: map[string]float64{"design": 1.5, "implementing": 3 + grown},
 			WorkHours: 4.5 + grown, RootKey: "ACME-1", TreeDepth: 1, SlotHours: 3 + grown,
 			WorkFirstAt: new(liveLegionAt.Add(-5 * time.Hour)), WorkLastAt: new(at),
-			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing),
+			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing, true),
 		},
 		"ACME-3": {
 			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{}, RootKey: "ACME-3",
@@ -316,12 +337,40 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 			RootKey: "ACME-1", TreeDepth: 1, SlotHours: 5, WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)),
 			WorkLastAt: new(liveLegionAt.Add(-6 * time.Hour)), UpdatedAt: liveLegionAt.Add(-6 * time.Hour),
 		},
+		// ACME-5's slot hours are the hours it held a slot in design and planning, and the hour since
+		// it took slot 2 at admitted.
+		"ACME-5": {
+			OpenedAt: liveLegionAt.Add(-30 * time.Hour), HoursByPhase: map[string]float64{"design": 3 + grown, "planning": 1},
+			WorkHours: 4 + grown, RootKey: "ACME-5", SlotHours: 4 + grown,
+			WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)), WorkLastAt: new(at),
+			UpdatedAt: liveLegionAt.Add(-12 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign, true),
+		},
+		// ACME-6's slot hours are its implementing, testing and reviewing, the phases that kept its
+		// own slot, and stand while it is in retro.
+		"ACME-6": {
+			OpenedAt: liveLegionAt.Add(-27 * time.Hour), WorkFirstAt: new(liveLegionAt.Add(-26 * time.Hour)), WorkLastAt: new(at),
+			HoursByPhase: map[string]float64{"implementing": 6, "testing": 2, "reviewing": 1.5, "retro": 2 + grown}, WorkHours: 11.5 + grown,
+			ReviewRounds: 1, RootKey: "ACME-5", TreeDepth: 1, SlotHours: 9.5,
+			UpdatedAt: liveLegionAt.Add(-5 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnRetro, false),
+		},
 	}
 	cards := map[string][]legionBoardCard{
+		legion.ColumnDesign: {{
+			Key: "ACME-5", Title: "The re-admitted root", Priority: new(2), ResolvedPriority: new(2),
+			Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-time.Hour)), Slot: new(2),
+			SlotSince: new(liveLegionAt.Add(-time.Hour)), Roles: []string{"architect"}, BlockedBy: []string{},
+			SlotUse: new(legion.SlotUseWorking), Tree: "ACME-5",
+		}},
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+			SlotSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{"implementer"}, BlockedBy: []string{},
+			SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+		}},
+		legion.ColumnRetro: {{
+			Key: "ACME-6", Title: "The child in retro under its root's slot", Priority: new(2), ResolvedPriority: new(2),
+			Phase: legion.PhaseRetro, PhaseSince: new(liveLegionAt.Add(-2 * time.Hour)), TreeSlot: new(2),
+			Roles: []string{"implementer"}, BlockedBy: []string{}, Tree: "ACME-5",
 		}},
 		legion.ColumnAwaitingChildren: {{
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
@@ -336,17 +385,18 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
 		BlockedBy: []string{}, Tree: "ACME-3",
 	}
-	slots, cursorAge := 1, 12
+	slots, cursorAge := 2, 12
 	if started {
 		issues["ACME-3"] = legionBoardFacts{
 			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{"design": 0.25}, WorkHours: 0.25,
 			RootKey: "ACME-3", SlotHours: 0.25, WorkFirstAt: new(at.Add(-15 * time.Minute)), WorkLastAt: new(at),
-			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign),
+			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign, true),
 		}
 		delete(issues, "ACME-4")
-		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
-		cards[legion.ColumnDesign] = []legionBoardCard{queued}
-		slots, cursorAge = 2, 7
+		queued.Slot, queued.SlotSince = new(1), new(at.Add(-15*time.Minute))
+		queued.Roles, queued.SlotUse = []string{"architect"}, new(legion.SlotUseWorking)
+		cards[legion.ColumnDesign] = append([]legionBoardCard{queued}, cards[legion.ColumnDesign]...)
+		slots, cursorAge = 3, 7
 	} else {
 		queued.WaitingPlace = new(1)
 		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}}
@@ -361,7 +411,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: held})
 	}
 	header := legionBoardHeader{
-		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
+		SlotsInUse: slots, SlotCap: new(3), Trees: 3, QueueLength: len(cards[legion.ColumnQueue]),
 		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true, FactsCursorAgeSeconds: new(cursorAge),
 	}
 	for _, entry := range issues {
@@ -1055,13 +1105,136 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 	}
 }
 
+// The evals fixture world: project ACME's logged evals over the 28 days from liveFrom, compared
+// with the 28 days before them.
+var (
+	liveEvalsWindow  = evals.Range{From: liveFrom, To: liveFrom.AddDate(0, 0, 28)}
+	liveEvalsCompare = evals.Range{From: liveFrom.AddDate(0, 0, -28), To: liveFrom}
+)
+
+// liveEval is one logged eval of ACME as the list read states it: version version of its
+// definition, and its one series, whose mean over the window is mean.
+func liveEval(slug string, version int, mean float64) evalListItem {
+	id := evals.EvalID("ACME", slug)
+	definition := evals.Definition{
+		EvalID: id, Version: version, ProjectKey: "ACME", Slug: slug, Name: slug,
+		FailureModes: []evals.FailureMode{}, Unit: "count", TargetJudges: []string{}, Person: "alice",
+		Kind: evals.KindExperiment, Source: evals.SourceLogged, State: evals.StateActive, Links: []evals.Link{},
+		WrittenVia: evals.ViaReading, WrittenBy: model.Actor{Kind: "user", ID: "alice"}, CreatedAt: liveFrom,
+	}
+	series := evals.SeriesValues{
+		Series: evals.Series{
+			EvalID: id, Series: "value", Version: 1, Unit: "count", Role: evals.RoleHeadline, IsPrimary: true,
+			Listed: true, Agg: evals.AggSum, Links: []evals.Link{}, CreatedAt: liveFrom,
+		},
+		Window: evals.Statistics{"mean": &mean}, Compare: evals.Statistics{}, Change: evals.Statistics{},
+		DataSince: new(liveFrom.Format(time.DateOnly)), Days: []evals.DayPoint{},
+	}
+	return evalListItem{ID: id, evalItem: evalItem{
+		Definition: definition, Owner: evalOwnerOf(definition), Series: []evals.SeriesValues{series},
+	}}
+}
+
+// liveEvalsOf is ACME's list read of items, the rows it folded last updated at updated, the
+// refresher's last pass age seconds before the read.
+func liveEvalsOf(updated time.Time, age int, items ...evalListItem) evalListResponse {
+	return evalListResponse{
+		Items: items, Total: len(items), Limit: evalPageDefault,
+		Window: newEvalRange(liveEvalsWindow), Compare: evalCompareRange(&liveEvalsCompare),
+		Freshness: evalFreshness{RowsUpdatedAt: &updated, RefresherAgeSeconds: &age},
+	}
+}
+
+// TestAnEvalWhoseNumbersMovedIsTheOneItemSent: an evals view sends its list eval by eval, by id. A
+// reading that moves one eval's numbers sends that eval alone; a registered eval is upserted with
+// the total that counts it; a new version of a definition sends its eval whole; a day that turned
+// sends the window and the compare range with the eval whose numbers it moved, and no other. The
+// refresher's age, which every read measures afresh, sends nothing by itself, and goes with the
+// freshness when the folded rows' own age moves.
+func TestAnEvalWhoseNumbersMovedIsTheOneItemSent(t *testing.T) {
+	t.Parallel()
+	updated := liveEvalsWindow.To.Add(-time.Hour)
+	three := func(prSize float64, reviewVersion int) []evalListItem {
+		return []evalListItem{liveEval("deploy-frequency", 1, 3), liveEval("pr-size", 1, prSize), liveEval("review-time", reviewVersion, 30)}
+	}
+	held := mustEncodeLive(t, evalsView, liveEvalsOf(updated, 10, three(120, 1)...))
+
+	// A reading moved pr-size's mean, and the refresher's last pass is a minute further back.
+	delta, ok := liveDiff(t, held, mustEncodeLive(t, evalsView, liveEvalsOf(updated, 70, three(140, 1)...)))
+	if !ok {
+		t.Fatal("an eval whose mean moved sent no delta")
+	}
+	set, items, mapNames, counts := liveSections(delta)
+	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{"ACME/pr-size"}) || len(delta.Items["items"].Remove) != 0 {
+		t.Errorf("items.items = upsert %v, remove %v; want ACME/pr-size alone upserted", got, delta.Items["items"].Remove)
+	}
+	if len(set) != 0 || !slices.Equal(items, []string{"items"}) || len(mapNames)+len(counts) != 0 {
+		t.Errorf("set %v, items %v, maps %v, counts %v; want the one list alone", set, items, mapNames, counts)
+	}
+
+	// The refresher's age alone.
+	if delta, ok := diffDeliveryBody(mustEncodeLive(t, evalsView, liveEvalsOf(updated, 130, three(120, 1)...)), held.revs); ok {
+		t.Errorf("the refresher's age alone sent %+v", delta)
+	}
+
+	// lead-time registered, which sorts between deploy-frequency and pr-size.
+	delta, ok = liveDiff(t, held, mustEncodeLive(t, evalsView, liveEvalsOf(updated, 5, liveEval("deploy-frequency", 1, 3),
+		liveEval("lead-time", 1, 45), liveEval("pr-size", 1, 120), liveEval("review-time", 1, 30))))
+	if !ok {
+		t.Fatal("a registered eval sent no delta")
+	}
+	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{"ACME/lead-time"}) {
+		t.Errorf("items.items.upsert = %v, want the registered eval", got)
+	}
+	if set, _, _, _ := liveSections(delta); !slices.Equal(set, []string{"total"}) {
+		t.Errorf("set = %v, want the total that counts it", set)
+	}
+
+	// The rows a pass rewrote are younger: the freshness goes whole, its refresher age with it.
+	delta, ok = liveDiff(t, held, mustEncodeLive(t, evalsView, liveEvalsOf(updated.Add(2*time.Hour), 5, three(120, 1)...)))
+	if !ok {
+		t.Fatal("younger rows sent no delta")
+	}
+	var freshness evalFreshness
+	if err := json.Unmarshal(delta.Set["freshness"], &freshness); err != nil || freshness.RefresherAgeSeconds == nil ||
+		*freshness.RefresherAgeSeconds != 5 || !freshness.RowsUpdatedAt.Equal(updated.Add(2*time.Hour)) {
+		t.Errorf("set.freshness = %s (%v), want the rows' new age with the refresher's", delta.Set["freshness"], err)
+	}
+
+	// A target set: review-time's third version.
+	delta, ok = liveDiff(t, held, mustEncodeLive(t, evalsView, liveEvalsOf(updated, 10, three(120, 3)...)))
+	if !ok {
+		t.Fatal("a new version sent no delta")
+	}
+	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{"ACME/review-time"}) {
+		t.Errorf("items.items.upsert = %v, want the eval whose definition moved", got)
+	}
+
+	// The day turned: the window and the compare range are a day on, and pr-size's mean moved.
+	turned := liveEvalsOf(updated, 10, three(150, 1)...)
+	turned.Window = newEvalRange(evals.Range{From: liveEvalsWindow.From.AddDate(0, 0, 1), To: liveEvalsWindow.To.AddDate(0, 0, 1)})
+	turned.Compare = evalCompareRange(&evals.Range{From: liveEvalsCompare.From.AddDate(0, 0, 1), To: liveEvalsCompare.To.AddDate(0, 0, 1)})
+	delta, ok = liveDiff(t, held, mustEncodeLive(t, evalsView, turned))
+	if !ok {
+		t.Fatal("a turned day sent no delta")
+	}
+	if set, _, _, _ := liveSections(delta); !slices.Equal(set, []string{"compare", "window"}) {
+		t.Errorf("set = %v, want the window and the compare range", set)
+	}
+	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{"ACME/pr-size"}) || len(delta.Items["items"].Remove) != 0 {
+		t.Errorf("items.items = upsert %v, remove %v; want ACME/pr-size alone upserted, the eval whose mean the turned day moved", got, delta.Items["items"].Remove)
+	}
+}
+
 // TestTheLiveFixturesAreWhatTheDiffWrites holds packages/contracts/fixtures/live, which the
 // contracts' and the dashboard's Bun tests read, to the frames this package writes: a timeline
 // snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
 // freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, and an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
+// its events and its end, an agent view's responder verdict, the one agent frame whose data
+// Dispatch writes itself, and an evals view's snapshot, the delta of a reading and a
+// registration, and the snapshot after them, which applying that delta to the first gives whole.
+// It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
 // no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
@@ -1100,7 +1273,8 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Ninety minutes on, ACME-3 took a slot and ACME-4's row went (liveLegionBoard).
 	legionHeld := mustEncodeLive(t, legionBoardView, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	// ACME-2's grown values differ between bodies, but the subscriber grows its held entry.
+	// ACME-2's, ACME-5's and ACME-6's grown values differ between bodies, but the subscriber grows
+	// its held entries.
 	// Compare the sent sections directly rather than using liveDiff's exact body comparison.
 	legionDelta, ok := diffDeliveryBody(mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true)), legionHeld.revs)
 	if !ok {
@@ -1108,10 +1282,25 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 	if sent, set := slices.Sorted(maps.Keys(legionDelta.Maps["issues"])), slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(sent, []string{"ACME-3", "ACME-4"}) ||
 		string(legionDelta.Maps["issues"]["ACME-4"]) != "null" || !slices.Equal(set, []string{"columns", "header"}) {
-		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's values only grew", sent, set)
+		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's, ACME-5's and ACME-6's values only grew", sent, set)
 	}
 	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt
+
+	// ACME's evals: a reading moved pr-size's mean, and lead-time was registered, which sorts
+	// between deploy-frequency and pr-size; the pass that wrote their rows left the folded rows
+	// younger, so the freshness goes whole.
+	evalsAt := liveEvalsWindow.To.Add(-time.Hour)
+	evalsHeld := mustEncodeLive(t, evalsView, liveEvalsOf(evalsAt.Add(-time.Hour), 40,
+		liveEval("deploy-frequency", 1, 3), liveEval("pr-size", 1, 120), liveEval("review-time", 2, 30)))
+	evalsNext := mustEncodeLive(t, evalsView, liveEvalsOf(evalsAt, 5,
+		liveEval("deploy-frequency", 1, 3), liveEval("lead-time", 1, 45), liveEval("pr-size", 1, 140), liveEval("review-time", 2, 30)))
+	evalsDelta, ok := liveDiff(t, evalsHeld, evalsNext)
+	if !ok {
+		t.Fatal("the evals fixture's change sent no delta")
+	}
+	evalsDelta.Sub, evalsDelta.Seq, evalsDelta.ChangedAt = "evals-1", "44", &evalsAt
+	evalsHeldAt := evalsAt.Add(-time.Hour)
 
 	event := liveFixtureEventFrame(t)
 	frames := map[string]any{
@@ -1132,10 +1321,13 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			Type: "error", Sub: "timeline-1", Code: "DELIVERY_NOT_CONFIGURED",
 			Message: "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery",
 		},
-		"events_start.json": liveEventsStart("events-1", 41, true),
-		"event.json":        event,
-		"ended.json":        liveEnded("events-1", liveEndedBehind),
-		"agent.json":        liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"events_start.json":   liveEventsStart("events-1", 41, true),
+		"event.json":          event,
+		"ended.json":          liveEnded("events-1", liveEndedBehind),
+		"agent.json":          liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),
+		"evals_snapshot.json": evalsHeld.snapshot("evals-1", 43, &evalsHeldAt),
+		"evals_delta.json":    evalsDelta,
+		"evals_after.json":    evalsNext.snapshot("evals-1", 44, &evalsAt),
 	}
 	for name, frame := range frames {
 		got, err := json.MarshalIndent(frame, "", "  ")
@@ -1183,6 +1375,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	}
 	for name, kind := range map[string]string{
 		"subscribe_timeline.json": deliveryLiveTimeline,
+		"subscribe_evals.json":    evalsView,
 		"subscribe_events.json":   liveEventsView,
 		"subscribe_agent.json":    liveAgentView,
 	} {
@@ -1192,14 +1385,19 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			continue
 		}
 		// Each fixture carries every member its view's kind takes: a delivery or events view its
-		// resume, an agent view its session_id and no resume.
+		// resume, an agent view its session_id and no resume. A delivery view's is one the hub
+		// holds (parseDeliveryLiveView).
 		var err error
 		complete := false
 		switch kind {
-		case deliveryLiveTimeline:
+		case deliveryLiveTimeline, evalsView:
 			var resume *DeliveryLiveResume
 			resume, err = decodeLiveResume[DeliveryLiveResume](frame.Resume)
-			complete = resume != nil && frame.View.Window != nil && frame.View.Query != nil
+			complete = resume != nil && frame.View.Window != nil && frame.View.Query != nil &&
+				(kind != evalsView || frame.View.Project != nil)
+			if _, refusal := parseDeliveryLiveView(frame.View.DeliveryLiveView); refusal != nil {
+				t.Errorf("%s: the hub refuses its view: %+v", name, refusal)
+			}
 		case liveEventsView:
 			var resume *EventsLiveResume
 			resume, err = decodeLiveResume[EventsLiveResume](frame.Resume)

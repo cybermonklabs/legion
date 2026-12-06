@@ -1,7 +1,7 @@
 // Package metrics computes the Legion measures — work time to merge, phase time by worker type,
-// rework, and splitting and follow-ups (dispatch://INFRA-1077, the spec's "The four Legion
-// metrics" and "Rule details"), and slot wait and idle time by role (dispatch://INFRA-2916, D3):
-// each issue's facts, and the six folds over the day parts built from those facts (folds.go).
+// rework, and splitting and follow-ups, and slot wait and idle time by role:
+// each issue's facts, which legionfacts stores, and the six folds the Legion evals read over the
+// day parts built from those facts (folds.go).
 //
 // It is split the way api/delivery_pipeline.go is split: ReadProject and ReadIssues make every
 // database read a computation needs, and ProjectFactsClosed and ProjectFilings turn that
@@ -14,8 +14,8 @@
 //     fields are legion/state.go's; a field a daemon never sent is a field this package has no
 //     observation of, never an assumption, and one it stopped sending has a `null` observation
 //     from the read that no longer carried it. An issue's tree comes from the daemon's own `tree`
-//     where a read carried one (dispatch://INFRA-980 adds it) and from the parent chain
-//     otherwise, so nothing here takes a slot holder for a root.
+//     where a read carried one and from the parent chain otherwise, so nothing here takes a slot
+//     holder for a root.
 //   - The precedence of the phase-time segments lives in exactly one ordered list, segments.go's
 //     `precedence`, and each segment is one function.
 package metrics
@@ -563,12 +563,11 @@ func (p *Population) placedKeys(scope []string) []string {
 }
 
 // TreeLinks is every issue of the project by the issue above it, and "" for an issue nothing
-// stands above it: the one read of a project's tree links. Nothing in this slice calls it: it is
-// exported for the Legion facts consumer of a later slice (dispatch://INFRA-5577), which climbs
-// and descends the links to state which stored rows a change to an issue can move, and the links
-// state the same tree this package's own scope holds (treeScopeKeys), because both take the one
-// tree step (legion.TreeAbove). An issue the project does not hold has no entry, so a walk that
-// reaches it stops.
+// stands above it: the one read of a project's tree links. It is exported for the Legion facts
+// pass (legionfacts), which climbs and descends them to state which stored rows a change to an
+// issue can move, and the links state the same tree this package's own scope holds
+// (treeScopeKeys), because both take the one tree step (legion.TreeAbove). An issue the
+// project does not hold has no entry, so a walk that reaches it stops.
 //
 // It makes two reads, one for each fact the step reads: what the daemon reports of every issue
 // of the project (legion.ReadCurrent's Reported, the read the board and this package's own
@@ -928,9 +927,9 @@ func (p *Population) readObservations(ctx context.Context, tx pgx.Tx, project st
 // for each: legion.ReadCurrent's Reported, the read the Legion board makes too, of the whole
 // project rather than the scope's keys (legion.TreeNode), in the transaction readSampled takes
 // the scope's observations in. Of the read's Newest, the board's cards, it keeps the daemon's
-// admission block alone (Admission), so a reader that numbers the waiting line from it reads the
-// block of the moment the observations are of; the rest go unused here, which is the cost of one
-// read answering the rule for both readers.
+// admission block alone (Admission), so a stored row's waiting line reads the block of the moment
+// its observations are of; the rest go unused here, which is the cost of one read answering the
+// rule for both readers.
 func (p *Population) readReported(ctx context.Context, tx pgx.Tx, project string) error {
 	current, err := legion.ReadCurrent(ctx, tx, project)
 	if err != nil {

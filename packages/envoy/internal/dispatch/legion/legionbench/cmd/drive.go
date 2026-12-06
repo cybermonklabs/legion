@@ -217,7 +217,7 @@ func drive(args []string) error {
 	if err != nil {
 		return err
 	}
-	logStart, err := fileSize(o.serverLog)
+	logStart, err := legionbench.FileSize(o.serverLog)
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func drive(args []string) error {
 	stopWatch()
 	watcher.Wait()
 	windowEnd := time.Now()
-	logEnd, err := fileSize(o.serverLog)
+	logEnd, err := legionbench.FileSize(o.serverLog)
 	if err != nil {
 		return err
 	}
@@ -627,7 +627,7 @@ func judgeEvents(r *report, events []appended, frames []frame) float64 {
 	}
 	longest := slices.Max(append(gaps, 0))
 	r.result("events count=%d first_push_median_ms=%.1f first_push_p90_ms=%.1f longest_gap_ms=%.1f over_bound=%d",
-		len(events), median(gaps), percentile(gaps, 0.9), longest, over)
+		len(events), legionbench.Median(gaps), percentile(gaps, 0.9), longest, over)
 	return longest
 }
 
@@ -702,7 +702,7 @@ func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64
 	}
 	longest := slices.Max(append(gaps, 0))
 	r.result("facts_changes count=%d push_median_ms=%.1f push_p90_ms=%.1f longest_gap_ms=%.1f over_bound=%d",
-		len(changes), median(gaps), percentile(gaps, 0.9), longest, over)
+		len(changes), legionbench.Median(gaps), percentile(gaps, 0.9), longest, over)
 	if len(changes) == 0 {
 		r.fail("the events caused no issue_facts change the drive saw, so no push of an entry was judged")
 	}
@@ -762,9 +762,9 @@ func recomputeStats(lines []recompute) (map[string]stats, float64, float64) {
 	}
 	counted := map[string]stats{}
 	for cause, values := range byCause {
-		counted[cause] = stats{Count: len(values), MedianMs: median(values), P90Ms: percentile(values, 0.9)}
+		counted[cause] = stats{Count: len(values), MedianMs: legionbench.Median(values), P90Ms: percentile(values, 0.9)}
 	}
-	return counted, median(all), percentile(all, 0.9)
+	return counted, legionbench.Median(all), percentile(all, 0.9)
 }
 
 // gzipped is how many bytes body takes under gzip at its default level.
@@ -774,13 +774,4 @@ func gzipped(body []byte) int {
 	_, _ = writer.Write(body)
 	_ = writer.Close()
 	return packed.Len()
-}
-
-// fileSize is how long path is now.
-func fileSize(path string) (int64, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return 0, err
-	}
-	return info.Size(), nil
 }

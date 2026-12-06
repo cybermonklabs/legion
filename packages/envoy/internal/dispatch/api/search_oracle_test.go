@@ -2776,14 +2776,25 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		vector[dimension] = 1
 		embedder.vectors[kind.word] = vector
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	_, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: [2]string{"ANSA", "BETA"},
 		since:  searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
 		oldest: map[string]string{},
 	}
-	createTestProject(t, handler, fixture.projects[:]...)
 	ctx := context.Background()
+	// The two projects are made by SQL, as a project made before the eval registry is, so they
+	// hold no seeded evals-md (evals.Store.UnseededProjects): the corpus, and the statistics the
+	// planner reads, are the rows the steps below write and no others. A project the route creates
+	// holds its seeded evals-md, whose blocks and nodes move the plan of searchQueryMeaning's issue
+	// arm onto the walk of embeddings_cosine_issue, whose reach on these near-duplicate vectors is
+	// not the exact sort's (searchMeaningScan): reachable would then differ from main's statement's
+	// for a reason that is not the statement's text.
+	if _, err := database.Pool.Exec(ctx,
+		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice'), ($2, $2, 'alice')`,
+		fixture.projects[0], fixture.projects[1]); err != nil {
+		t.Fatalf("write the projects %s and %s: %v", fixture.projects[0], fixture.projects[1], err)
+	}
 	items := []any{fixture.projects[0], fixture.projects[1], searchResultsBase, searchResultsItems}
 	for _, step := range []struct {
 		what, statement string

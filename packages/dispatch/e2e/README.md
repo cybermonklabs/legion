@@ -361,6 +361,14 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+The copy rows of `e2e/ask-header-sweep.e2e.ts` (`holdsCopied`, `holdsFailedCopy`) and its sweep of a closed issue's answered decision block
+take their first reading only once the header's copy control (`[data-copy-ref] button`) is visible, as `cardLine` in `e2e/ask-header-at-width.e2e.ts` does.
+That block can draw its "Answered by" from the document's text (`GET /api/v1/artifacts/{id}/text`)
+before the issue's asks (`GET /api/v1/issues/{key}/asks`) answer,
+while who asked, when and the copy control share the loaded ask's provenance
+(`askHeaderFacts` in `web/src/features/ask-body/AskHeader.tsx`).
+A reading taken on "Answered by" alone would measure a header that has not finished drawing.
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,

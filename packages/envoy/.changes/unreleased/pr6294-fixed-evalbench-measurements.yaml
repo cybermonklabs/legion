@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The evalbench explainer uses Dispatch's connection settings, including disabled JIT, so its
+  plans run under the same session policy as the reads it measures. A timed read of a marked
+  cut now fails when no statement was attributed to that read, rather than passing with an
+  unmeasured database time of zero. Loading a measurement fixture also clears its rebuild
+  moved-day records where that table exists, without rejecting an older supported schema
+  that has no such table.
+time: 2026-12-05T20:18:12Z
+custom:
+    Issue: pr6294

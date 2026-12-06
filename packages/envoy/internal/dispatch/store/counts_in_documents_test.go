@@ -2,6 +2,7 @@ package store
 
 //ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
 //ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
+//ci:reads .dispatch/architecture/dispatch-server.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's count and the connections a serving process opens
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
 import (
@@ -15,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// Every count the three documents of the connection-count check state of this package's pools,
+// Every count the documents of the connection-count check state of this package's pools,
 // held to the constant that decides it, from the shared pool to the listeners, with the sum's own
 // terms, the per-process total and the two-process ceiling beside them. Three rounds of
 // dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
@@ -43,16 +44,17 @@ import (
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
-// Keep it to the counts these three documents state of this package. A number another package
+// Keep it to the counts these documents state of this package. A number another package
 // owns belongs to that package's own registration (the heartbeat and the live window are
 // internal/dispatch/processes'), and a number of something else - a migration version, a review
 // round - belongs to no entry anywhere here.
 func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 	t.Parallel()
 	const (
-		site      = "docs/site/src/content/docs/dispatch/running-dispatch.md"
-		readme    = "packages/envoy/cmd/dispatch/README.md"
-		storeArch = ".dispatch/architecture/dispatch-store.md"
+		site       = "docs/site/src/content/docs/dispatch/running-dispatch.md"
+		readme     = "packages/envoy/cmd/dispatch/README.md"
+		storeArch  = ".dispatch/architecture/dispatch-store.md"
+		serverArch = ".dispatch/architecture/dispatch-server.md"
 	)
 	number := docnumbers.Number
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -78,6 +80,10 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 		{File: storeArch, Pattern: `per caller of the keyword fill's hold, ` + number,
 			Number: LeasePoolSize,
 			Says:   "the lease pool's connections, one per leased name and per hold caller"},
+		{File: serverArch, Pattern: `the lease pool holds ` + number + ` connections \(` + "`store.LeasePoolSize`" + `\)`,
+			Number: LeasePoolSize, Says: "the lease pool's connections with the refresher's lease"},
+		{File: serverArch, Pattern: `a serving process opens at most ` + number + ` connections to Postgres \(` + "`store.ConnectionsPerProcess`" + `\)`,
+			Number: ConnectionsPerProcess, Says: "the connections a serving process opens at most"},
 
 		// The rest of the pool table, each row stating the constant beside its name, and the
 		// site page's enumeration of the same pools in prose, where four of the counts are

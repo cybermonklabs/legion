@@ -8,245 +8,173 @@ import { measured } from "./measure";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 
-// The tables the reset keeps: every table of the schema is on the list below, reached from one
-// on it through a foreign key (the closure below), emptied by the store's own deletes
-// (`storeDeletes`), or here with the reason it stays.
-//   - The builds and the processes. Every server process publishes its build's assets once, at
-//     boot (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136), and in
-//     two-process mode each answers the other build's chunks from there; it registers once, at
-//     boot (server_processes, migration 0135), and GET /api/v1/dashboard/builds reads the builds
-//     the live ones serve from it. server_build_announcements holds the one announcement of each
-//     build the fleet serves (internal/dispatch/startup/started.go), and owner_lock_legacy_mark is
-//     written by the boot triggers of the two kept tables above (migration
-//     20261115200014_owner_lock_legacy_gate).
-//   - A live process's own state, keyed by no row a scenario writes: its leases (duty_holds, whose
-//     renewal that finds no row drops the hold, internal/dispatch/duty/hold.go), the period each
-//     leased loop last served (duty_passes), its CI reconcile passes (ci_reconcile_passes, whose
-//     identity a restart would hand to a pass still running, internal/dispatch/cireconcile/
-//     passes.go), its embedder (embedder_active) and the embedder's token bucket, which the
-//     migration seeds and the server only updates (embeddings_rate_limit,
-//     internal/dispatch/embedqueue/claim.go).
-//   - The records that a one-time fill is done or still owed. A migration inserts each of
-//     embeddings_project_key_backfill, search_items_fill, priority_members_fill and
-//     issue_resolved_fill, and without it the fill stops for good and its readers stay on their
-//     slow path (internal/dispatch/api/leased_fill.go); without document_search_backfill no
-//     process starts (internal/dispatch/store/document_search_fill.go). issue_sessions_fill and
-//     session_titles_backfill hold a fill still owed, which the fill deletes when it ends;
-//     session_projects_filled and search_coverage_filled mark a fill done (GET
-//     /api/v1/search/coverage answers 503 without the second); parent_status_fix and
-//     text_tree_rebuild record a boot fix and the hourly display-tree fill of each version;
-//     access_events_scrubbed is a marker no code reads yet (migration
-//     20261116085957_project_access_changes).
-//   - schema_migrations, the schema's own rows: boot applies every version it does not hold.
-//   - The search coverage counts (search_coverage_counts, search_coverage_deltas, migration
-//     20261124011834): the reset's own deletes fire their triggers, which write the minus deltas
-//     the next fold adds to the counts, so the counts come out equal to the emptied tables; a
-//     delete of either would leave the counts holding the rows this reset removed.
-//   - text_trees, a cache keyed by the text's own SHA-256 (internal/dispatch/pmdoc/
-//     display_json.go), which answers the same text with the same tree whoever wrote it.
-//   - comment_watermarks, whose deferred triggers on comments write a list's row again at the
-//     reset's commit, so a delete here would not hold; the comment list's validator hashes the
-//     issue's created_at for that reason (internal/dispatch/api/comment_queries.go).
-//   - The question-map revisions (question_document_revisions, question_owner_revisions,
-//     question_project_revisions and question_version_revisions, migration 20261203165018).
-//     Their stamps only rise, including when a key is reused, so a live process's parsed-block
-//     cache and a reader's validator cannot mistake a new row for the old row under that key.
-//   - The cursors over an event log that outlives the reset or that a live process tracks in
-//     memory. outbox_kept_expiry_cursor follows the NATS stream, which a bus run keeps across
-//     every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first
-//     notice and record it against the restarted event ids. block_index_event_cursors moves to
-//     the greater of its row and the block index's own in-memory event horizon
-//     (internal/dispatch/docs/block_index_roll.go), which only rises and which no reset of the
-//     log moves back, so a delete here would not move the tick back either.
-//     suggestion_outcome_cursor stays and is written back (`rewrites` below).
-const tables = [
-  "agent_tokens",
-  // The read-only personal tokens (migration 20261120023712), a table of their own beside
-  // agent_tokens that no foreign key reaches.
-  "agent_read_tokens",
-  "architecture_sources",
-  "legion_current",
-  "legion_observations",
-  "legion_reads",
-  "legion_settings",
-  "delivery_settings",
-  "delivery_changes",
-  // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into
-  // delivery_changes: a row a scenario left pending would land in the next scenario's log.
-  "delivery_changes_pending",
-  "delivery_session_group_members",
-  "delivery_session_groups",
-  "delivery_run_jobs",
-  "delivery_runs",
-  "delivery_pull_requests",
-  // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
-  "branch_commits",
-  "user_issue_state",
-  "user_agent_state",
-  // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
-  // key reaches: a pin a row leaves behind would order the next row's Agents list and put its
-  // sessions in the next row's sidebar.
-  "user_agent_pin",
-  "user_agent_read",
-  "user_agent_reply_read",
-  "user_agent_thread_dismissed",
-  "user_threads",
-  "events",
-  // Each session's stored title (migration 20261117100008), which a trigger on events writes. No
-  // foreign key reaches it, so the closure below does not find it: a title a row stored would
-  // otherwise name a session of the same id in the next row's Delivery and Pipeline pages.
-  "session_titles",
-  // Each (issue, session) pair a session event names, with the first time of the session's
-  // events on the issue (migration 20261204124950), which triggers on events keep, as they keep
-  // session_titles. The reset below is a DELETE FROM, which fires events_issue_sessions_deleted,
-  // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
-  // beside that trigger.
-  "issue_sessions",
-  // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
-  // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
-  // the closure below does not find them: a row a scenario stored would show its issue's facts on
-  // the board of a later scenario whose issue takes the same key. Each Legion filing
-  // (20261117100007) goes with its project too; it is named here beside them.
-  "issue_facts",
-  "issue_facts_cursor",
-  "issue_facts_computed",
-  "issue_filings",
-  "refs",
-  "messages",
-  "broadcasts",
-  "comment_fallback_copies",
-  "comments",
-  "asks",
-  "doc_checkpoints",
-  "doc_snapshots",
-  "doc_updates",
-  "artifact_versions",
-  "artifacts",
-  "issue_external_links",
-  "issues",
-  "projects",
-  "people",
-  // The cross-project priority and its tuple log (INFRA-2947, migration
-  // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
-  // does not find them and they are named here: a priority a row wrote would otherwise stand
-  // in the next row's rail count, and its id would already be taken, since a priority is ended
-  // by its state and its node row stays.
-  "priority_tuples",
-  "priority_nodes",
-  // The step records Legion's daemon writes of an issue, and their tuple log (the
-  // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
-  // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
-  // the issue key the next row's issue takes again.
-  "workflow_tuples",
-  "workflow_nodes",
-  // The keyword table of each past version of the searchable text, and its fill's cursor row
-  // (the `search_text_versions` migration). No foreign key reaches either table, so the closure
-  // below does not find them: a row's versions would otherwise answer the next row's search at a
-  // past time, under the issue keys the next row's issues take again, and the fill's cursor would
-  // name a position in the log this reset emptied.
-  "search_text_versions",
-  "search_text_versions_fill",
-  "user_sessions",
-  // The stored projections, queues and memos of the rows above, keyed by an issue key, a
-  // priority id, a document's or a text's uuid, a session id, a person or a pull request the fake
-  // GitHub seeds again. No foreign key ties them to a table on this list, so the closure below does
-  // not find them, and a row one scenario left would stand in a later one's answer under the key
-  // that scenario's seed takes again.
-  // The `advances` membership of each priority (migration 20261203101732_priority_members), whose
-  // recompute runs on an issue's insert under a parent and on a move of its parent, never on a
-  // delete: a member one scenario placed under a parent would draw in the next one's work table of
-  // the same priority, under the same issue key.
-  "priority_members",
-  // The search copies and their queues. The reset's own deletes of issues, texts and documents
-  // queue rows here, and the second pass below empties them, so search_items and its queue go
-  // together: the queue alone would leave the copies its rows were to delete.
-  "search_items",
-  "search_items_queue",
-  "search_term_queue",
-  "search_coverage_issues",
-  "document_search",
-  // Each search a person made, with its opened hits (`on delete cascade`).
-  "search_records",
-  "embeddings",
-  "embedding_issue_sources",
-  "embedding_window_states",
-  // What each document's references and blocks are owed, and its excerpts' state.
-  "reference_excerpt_backoff",
-  "reference_excerpt_freshness",
-  "reference_excerpt_owed",
-  "refs_forms_owed",
-  // The Decisions read's live and bootstrap queues carry no foreign key either. The delete of
-  // refs_forms_owed relays a source that still exists into the live queue, and the reset's repeat
-  // delete pass empties what the relay wrote.
-  // kept for one release: decisions-ref-repair
-  "refs_decisions_forms_owed",
-  // kept for one release: decisions-ref-repair
-  "refs_decisions_forms_seed_owed",
-  "refs_grammar_owed",
-  "block_grammar_owed",
-  "doc_compaction_owed",
-  // The kept answers of keyed writes under the logins every scenario reuses, with their steps
-  // (`on delete cascade`), which name event ids and last_seq values the reset restarts.
-  "request_keys",
-  // Who a session is and what it reaches, under the session ids the fake Envoy lists again; the
-  // roster's projection goes with it (`on delete cascade`).
-  "session_owners",
-  "session_projects",
-  "session_reached_projects",
-  "route_roster",
-  // Groups with their members (`on delete cascade`), and the debts and proofs of the people the
-  // reset signs in again.
-  "access_groups",
-  "machine_login_revocations",
-  "broker_revocations",
-  "dpop_proofs",
-  // A question's runs, with their frames and posts (`on delete cascade`).
-  "going_requests",
-  // What the fake GitHub's repositories, runs and pull requests answered, which the next
-  // scenario's fake answers again under the same names.
-  "spec_check_results",
-  "spec_check_run_reads",
-  "commit_holds",
-  "commit_pull_reads",
-  "deploys",
-  "delivery_reconcile_progress",
-  "delivery_run_warnings",
-  "github_rate_limits",
-  "github_read_attempts",
-  "pull_request_attribution_moves",
-  "pull_request_link_reads",
-  "pull_request_reads_owed",
-  "pull_request_reviews",
-  "pull_request_window_checks",
-  "pull_request_window_facts",
-  "merge_window_merge_groups",
-  "merge_window_passes",
-  "merge_window_post_attempts",
-  "merge_window_repositories",
-  "merge_window_verdicts",
-  // Keyed by an event id, which the reset restarts.
-  "outbox_role_copy_expiries",
-  "outbox_role_undelivered_notes",
-  "event_horizon",
-  "graph_backfill_horizon",
+// What the reset empties is read from the schema: every ordinary table of the `public` schema
+// except the ones `keptTables` names. A table a later migration adds is emptied between
+// scenarios with nobody writing it down here.
+//
+// Nothing has to be named here for the reset to reach a table, and the control that holds this
+// is `e2e/reset-unnamed-table.e2e.ts`: its row writes into a table nothing here names, runs the
+// reset, and reads that table back empty.
+
+/** The tables the reset must not empty, each beside the reason it stays.
+ *
+ *  Everything else in `public` is emptied, so an entry here is a judgement a later reader must
+ *  be able to check: it says what happens in the world when the reset takes this table's rows,
+ *  never that keeping them is safer.
+ *
+ *  Nine of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
+ *  are entries here, each for what its own absence does to the code that reads it. The comment
+ *  under this list says what the reset does to the others. */
+const keptTables: readonly { table: string; why: string }[] = [
+  {
+    table: "schema_migrations",
+    why: "Which migrations this database has run. A server process applies the migrations at boot and runs the ones this table does not name, so a reset that emptied it would make the next process to start run all of them again over the objects they already created, and fail on the first.",
+  },
+  {
+    table: "dashboard_builds",
+    why: "The web build each server process serves, published here once, at boot. In two-process mode each process answers the other build's chunk requests from these rows, and GET /api/v1/dashboard/builds reads the builds the live processes serve. Nothing publishes a build again while a process runs, so a reset that emptied these rows would leave both processes serving a build the database no longer holds.",
+  },
+  {
+    table: "dashboard_assets",
+    why: "The files of those builds, published beside them at boot and read whenever a page asks for a chunk of the other process's build.",
+  },
+  {
+    table: "dashboard_build_assets",
+    why: "Which file belongs to which build: the same publication at boot, and the join a chunk request reads through.",
+  },
+  {
+    table: "server_processes",
+    why: "The registry of the processes serving now, one heartbeated row each. A process whose row has gone asks the registry to admit it again (processes.Registration.renew), and GET /api/v1/dashboard/builds reads the builds of the live rows, so a reset that emptied it would make every process re-admit itself mid-scenario and leave that read answering nothing until they had.",
+  },
+  {
+    table: "duty_holds",
+    why: "The leases the running processes hold now. A renewal that reaches no row tells its holder that another process took the lease, and the holder stops the loop that lease guards (duty/hold.go, TryHold). A stack of this suite takes no lease while the fake Envoy stands in for NATS - no row in 40 samples through a whole run - so emptying this table costs nothing on almost every reset and a stopped sweep on the one where a process does hold one.",
+  },
+  {
+    table: "search_coverage_filled",
+    why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
+  },
+  {
+    table: "question_document_revisions",
+    why: "A document's revision, which a question-map poll (GET /api/v1/references/questions) answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_owner_revisions",
+    why: "The revision of the owner of a source, an issue or a document no issue owns, which a question-map poll answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_project_revisions",
+    why: "The revision of a project's access rule, which a question-map poll answers 304 from. Its revision is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  {
+    table: "question_version_revisions",
+    why: "The stamp of one stored version of a document, which the question map's parsed-blocks cache reads. Its stamp is the sum of the weights of its rows and 0 where it has none, and it only rises, including when a key is reused, so a live process's parsed-blocks cache and a reader's validator cannot mistake a new row for the old row under that key. Emptied, every key would read 0 again (migration 20261203165018).",
+  },
+  // The eight rows below are each a migration's own: the migration inserts it once, when it runs,
+  // nothing inserts it again, and each is read as exactly one row. The suite measured what
+  // emptying them costs: with document_search_backfill emptied, the next server to boot logged
+  // "read the document_search fill's progress: no rows in result set" and exited 1, and the
+  // harness refused to start at all. The other seven are read the same way.
+  // `e2e/reset-kept-rows.e2e.ts` checks that the reset keeps each of these rows, and a new row of
+  // this kind goes into its `oneRowTables` too.
+  {
+    table: "document_search_backfill",
+    why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
+  },
+  {
+    table: "embeddings_project_key_backfill",
+    why: "The same shape for the project key each embedding carries (migration 20261109120100): the fill reads `select kind, id from embeddings_project_key_backfill for update`, over the one row the migration inserted, and nothing inserts it again.",
+  },
+  {
+    table: "search_items_fill",
+    why: "The one row that says how far the fill of search_items for the items stored before that release has got (migration 20261201082431). A process's fill reads `select done from search_items_fill` and `select kind, id, done from search_items_fill`, each over one row, and nothing inserts it again: a fill that finds no row logs that it has no record to keep its place in, and that process never fills (store.ErrSearchItemsFillGone, api.runLeasedFill).",
+  },
+  {
+    table: "priority_members_fill",
+    why: "The one row that says how far the boot fill of priority_members for the issues stored before that release has got (migration 20261203101734). A process reads it as one row, `select done from priority_members_fill` and the fill's `select cursor, done from priority_members_fill for update`, and nothing inserts it again: with no row, every priorities read of a process that has not already read the fill done walks the issues instead of priority_members for the rest of that process's life, and a process that boots after such a reset never fills the table, since its fill finds no progress row and stops (store.ErrPriorityMembersProgressGone).",
+  },
+  {
+    table: "priority_members_fields_fill",
+    why: "The one row that says how far the boot fill of the seven issue values priority_members stores on each row has got (migration 20261206010102). The fill reads it as one row, its cursor, its migration_xid and done, and nothing inserts it again: a fill that finds no row stops for good (store.ErrPriorityMembersFieldsProgressGone), and the priorities read takes those values from the issues rather than from priority_members until that row reads done (api.priorityMembersFieldsFilled), so a reset that emptied it would leave every process that boots after it on that slower read.",
+  },
+  {
+    table: "issue_resolved_fill",
+    why: "The same shape for the issue_resolved fill (migration 20261205103102): one row of cursor, migration_xid and done, which the fill reads and nothing inserts again. A fill that finds no row stops for good (store.ErrIssueResolvedProgressGone), and the listing keeps the walk for the values issue_resolved holds until that row reads done.",
+  },
+  {
+    table: "suggestion_outcome_cursor",
+    why: "The one row holding the last event the suggestion sweep read (migration 0154), which that sweep reads as `select event_id from suggestion_outcome_cursor for update`. Emptied, it leaves the sweep reading no row at all. Kept as an earlier scenario left it, it names an event id of a scenario that has ended, under which the reset restarts the events sequence, so the sweep would read no event of the next scenario. So the reset keeps the row and writes event_id back to the null its migration seeded (`rewrites`).",
+  },
+  {
+    table: "embeddings_rate_limit",
+    why: "The one row the embedder calls draw their tokens from (migration 0078, 200,000 at the start). The draw is an update of that row returning what it took, so with the row gone it takes nothing and every embedding waits for a refill that no row records.",
+  },
 ];
 
-// The node and tuple store (migration 20261109013400), which the closure above never reaches:
-// it walks foreign keys from a named table to the tables that reference it, and the key runs the
-// other way - `comments`, `document_blocks` and `block_refs` carry it into `graph_nodes` - so
-// naming them empties the rows and leaves the nodes those rows project. A reseeded database then
-// holds nodes whose rows are gone, which `envoy-dispatch census --store` reads as "a live node no
-// row projects". `graph_tuples` carries no foreign key at all. So the two are emptied here
-// instead, by a delete of their own, and locked beside the closure's tables so the reset still
-// holds every table it empties.
+// Beside the rows a scenario itself wrote, the reset empties the tables below, and what
+// emptying each one does is the reason it is safe to empty.
 //
-// The schema's own nodes stay: migration 20261109051232 seeds one `supertag` node per block type
-// and one `attribute` node per attribute, with their base-attribute and `attribute_of` tuples,
-// and nothing writes them again until a migration runs. They are the block schema the server
-// installs (pmdoc/schemanodes) and the targets `block_pointer_targets` reads for `graph_edges`,
-// so a reset that took them would leave the instance with no block type at all. `source_event`
-// tells them apart for nothing: the kind does, and that is what these predicates keep.
+// Among the cursors, horizons, queues and markers of this schema, the reset empties these:
+//
+// - event_horizon, the highest event id a reader may read. The row names an event by its id and
+//   by that event's created_at, and both statements that touch it skip a row whose event is gone
+//   (events/horizon.go), so a row kept past a reset of the event log already answered nothing.
+// - duty_passes, the period each leased sweep last ran a pass in. Emptied, the next tick of a
+//   sweep runs its pass rather than finding the period served, which is one more pass of work
+//   the scenarios pay for on their own timers anyway.
+// - embeddings, each keyed by the id of a document or a comment the reset deletes. A kept
+//   embedding is the text of a scenario that has ended, and the rows that read search seed what
+//   they read after the reset.
+// - search_term_queue, the terms owed indexing, each naming an issue, an artifact or an item the
+//   reset deletes.
+// - search_text_versions_fill, the keyword fill's one cursor row, which names the last event the
+//   fill wrote the keyword rows of (search_text_versions, emptied beside it). The fill creates it
+//   again, at no event, on its next pass (textversions/fill.go, createCursorQuery), where a row
+//   kept past a reset of the event log would name a position in the log the reset emptied.
+// - session_titles_backfill, a migration's own row too (20261117100016), which says that the fill
+//   of session_titles for the events stored before that release is owed and how far it has got.
+//   Unlike the eight rows above, it is read as one row or none: the fill deletes it once it is
+//   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
+//   this reset, which empties session_titles and events beside it.
+// - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
+//   the event log, and where the stored figures stand in the change log. Every server process
+//   runs that refresher (evals.Store.RunRefresher, which cmd/dispatch starts), so this table and
+//   the three below it can hold rows when the reset runs. With no row, the refresher's next pass
+//   reads the database as one no pass has committed on
+//   (evals/refresher_work.go, page; evals/figures_refresher.go, figureChanges): it starts each
+//   cursor at its log's head, and the rebuild such a pass begins is of the families whose rows
+//   are served (eval_days_serving) or whose figures are built (eval_figures_built), both of
+//   which the reset empties beside it, so it begins none.
+// - eval_days_walks, how far each of the refresher's walks over the days has built. With no row,
+//   each walk begins at the first input day of what it walks (evals/refresher_work.go, walk), so
+//   the walks build every day of the next scenario's inputs, among them the days of any change
+//   the cursors pass over by starting at the logs' heads.
+// - eval_days_owed, the days a write left owing a rewrite, each a project's day whose rows
+//   (eval_days, eval_day_members) the reset deletes beside it. With no row, the next pass owes no
+//   day a rewrite (evals/refresher_reads.go, owedDays).
+// - eval_rebuild_walks, how far each walk of a rebuild has built, by the rebuild's id. The reset
+//   empties eval_rebuilds beside it, so the next pass finds no rebuild building
+//   (evals/rebuild.go, readRebuild), as on a database that never began one.
+//
+// The rest of what the reset empties beside a scenario's own rows is per-scenario data or a
+// cache of it: each such table is keyed by a row the reset deletes, or is written again by the
+// process that reads it. No name of that rest is written here. The reset reads its targets from
+// pg_class each time it runs, so a table a later migration adds is emptied the day it exists,
+// and a list of today's names repeated in this comment is a thing that migration would make
+// false with nobody reading it.
+
+// The node and tuple store (migration 20261109013400) is the one place the reset empties only
+// part of a table. Migration 20261109051232 and the type migrations after it seed one `supertag`
+// node per block type and one `attribute` node per attribute, with their base-attribute and
+// `attribute_of` tuples, and nothing writes them again until a migration runs. They are the block
+// schema the server installs (pmdoc/schemanodes) and the targets `block_pointer_targets` reads for
+// `graph_edges`, so a reset that took them would leave the instance with no block type at all.
+// So the schema read leaves these two tables out of its targets, and each is emptied by a delete
+// of its own that keeps those rows and takes every row a scenario wrote, after the projections
+// that name its nodes (`comments`, `document_blocks` and `block_refs` carry a foreign key into
+// `graph_nodes`; `graph_tuples` carries none). They are locked beside the targets, so the reset
+// still holds every table it empties. `source_event` tells the seeded rows apart for nothing: the
+// kind does, and that is what these predicates keep.
 //
 // Each entry's `rows` is the one text of the rows the reset takes from its table, which the probe
 // counts and the delete takes, so "rows at the start" counts exactly what the delete removes.
@@ -269,6 +197,19 @@ const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }
 export function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
+
+// The kept tables as one SQL list. The reset interpolates it twice, into the check that every
+// kept name is a table of this schema and into the read that leaves those tables out of the
+// targets, and one list is what makes those two the same set.
+const keptTableList = keptTables.map((kept) => sqlLiteral(kept.table)).join(", ");
+
+// The store's own tables as one SQL list, which the reset leaves out of the schema read's targets
+// and locks beside them, so the one list is what the read skips and the lock takes.
+const storeTableList = storeDeletes.map((entry) => sqlLiteral(entry.table)).join(", ");
+
+// The rows the reset writes back, as one SQL list, which the reset locks beside the tables it
+// empties.
+const rewriteTableList = rewrites.map((entry) => sqlLiteral(entry.table)).join(", ");
 
 export async function insertExternalLink(issueKey: string, url: string): Promise<void> {
   await sql(
@@ -468,15 +409,38 @@ export async function restoreRetiredBuilds(): Promise<void> {
 // user_issue_state), and PostgreSQL breaks the cycle by aborting one side: the reset, or a server
 // request or sweep. Such a transaction can start at any moment: a page an earlier scenario left
 // open refetches whenever the live stream tells it to, and the server runs its own sweeps on
-// timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it can empty: the
-// tables it names, and every table whose foreign keys reach them, which a cascading delete empties
-// too. It never waits while it holds one of those locks. Each try takes them all with NOWAIT; when
-// one is held, the try lets go of every lock it took and names that table's holders, and the next
-// try first waits for that one table while it holds none, so the wait cannot close a cycle. Once
-// it holds them all, nothing else touches those tables until the block commits; the reset's other
-// locks are on the tables' own sequences, which only an insert into one of those tables advances.
-// The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is never let go
-// ends the row at the row's own deadline, and the line naming its holders is the reset's last.
+// timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it empties: each
+// ordinary table of the `public` schema that `keptTables` does not name, which the block reads
+// from pg_class at the moment it runs, less the one that keeps a retired build's values
+// (`retiredBuildsTable`), and the store's two (`storeDeletes`), which it empties in part. Each
+// try takes them all with NOWAIT; when one is held, the try lets go of every lock it took and names
+// that table's holders, and the next try first waits for that one table while it holds none, so
+// that wait cannot close a cycle. Once it holds them all, nothing else touches those tables until
+// the block commits. Its other locks are on the tables' own sequences, which only an insert into
+// one of those tables advances, and those of the restore at its end (`restoreRetiredBuildsBlock`):
+// the row locks of its update of `dashboard_builds`, and the lock of its drop of
+// `retiredBuildsTable`. These are the two waits the block can make while it holds the tables. No
+// cycle runs through them, because no transaction waits for one of the tables while it holds one
+// of those locks. These are the writers of `dashboard_builds` rows:
+//   - the dashboard's `Publish` and `Prune` (`dashboard/dashboard.go`);
+//   - the statement trigger `server_processes_last_live` (migration 20261130115613), in each delete
+//     of `server_processes`, which is a statement of its own (`processes/processes.go`, `Deregister`
+//     and `prune`);
+//   - this harness: `retireTheServedBuild`, `restoreRetiredBuilds` and the `finally` of
+//     `e2e/reset-retired-build.e2e.ts`.
+// Each of them reads and writes only kept tables and `retiredBuildsTable`, except a publish whose
+// row reads `owner_lock_protocol` 0, an earlier build's. Its BEFORE INSERT trigger
+// `dashboard_builds_owner_lock_legacy_arrival` (migration 20261115200014), which runs the function
+// `owner_lock_legacy_arrival`, takes the owner lock gate, a transaction advisory lock that the block
+// never takes, and writes `owner_lock_legacy_mark`, which is one of the tables. The trigger runs
+// before the insert takes its row lock, and after it the publish reads and writes only the
+// dashboard's kept tables. So while the block holds the tables, such a publish waits before it
+// holds a row lock.
+// A publish that holds a row lock already holds that table, and the block waits for it while it
+// holds none. Only this harness touches `retiredBuildsTable`, and the block first ends every other
+// backend of the harness (below). The lock loop's wait has no bound of its own (`lock_timeout` 0
+// for the block): a table that is never let go ends the row at the row's own deadline, and the line
+// naming its holders is the reset's last.
 //
 // A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
 // row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
@@ -550,6 +514,7 @@ async function resetDatabaseOnce(): Promise<void> {
         counts text[] := '{}';
         contended regclass;
         holders text;
+        missing text[];
         others int[];
         other int;
         ended int[] := '{}';
@@ -598,22 +563,30 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The closure a TRUNCATE ... CASCADE of these tables would empty, which is the closure
-        -- the deletes below reach. packages/envoy/internal/pgmigrate/touched.go
-        -- (reachedByForeignKeys) walks the same closure for a migration's truncate.
-        WITH RECURSIVE truncated(rel) AS (
-          SELECT unnest(ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[])
-          UNION
-          SELECT c.conrelid::regclass
-            FROM pg_constraint c JOIN truncated ON c.confrelid = truncated.rel
-            WHERE c.contype = 'f'
-        )
-        SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
-        -- Every table this block empties, which is the closure plus the store's own two, and every
+        -- A kept name that no table of this schema carries excuses nothing, and the migration
+        -- that renamed or dropped the table would leave the name here unread. The list is
+        -- checked against the schema instead, so such a name fails the reset and names itself.
+        SELECT array_agg(name ORDER BY name) INTO missing
+          FROM unnest(ARRAY[${keptTableList}]::text[])
+            AS kept(name)
+          WHERE to_regclass('public.' || quote_ident(name)) IS NULL;
+        IF missing IS NOT NULL THEN
+          RAISE EXCEPTION 'the reset keeps tables this schema has not got: %', missing;
+        END IF;
+        -- Every ordinary table of the public schema but those, the store's own two and the one
+        -- that keeps a retired build's values (\`retiredBuildsTable\`), which the restore at the
+        -- block's end reads and drops, in a fixed order, which is the order the locks below are
+        -- taken in. A table a later migration adds is a target the day it exists, with nobody
+        -- naming it here.
+        SELECT array_agg(c.oid::regclass ORDER BY c.relname) INTO targets
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r'
+            AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}, ${sqlLiteral(retiredBuildsTable)}]::text[]);
+        -- Every table this block empties, which is the targets plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
         -- touch as well, so nothing writes a node or a tuple between the projection's delete and
         -- theirs, and no pass reads a cursor between the log's delete and its write-back.
-        locked := targets || ARRAY[${[...storeDeletes, ...rewrites].map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
+        locked := targets || ARRAY[${storeTableList}, ${rewriteTableList}]::regclass[];
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -646,18 +619,19 @@ async function resetDatabaseOnce(): Promise<void> {
         phase_start := clock_timestamp();
         -- Unlike TRUNCATE, a DELETE fires the row triggers, and some write another table: the
         -- delivery tables log their own deletions into delivery_changes, a delete of a text's
-        -- references or blocks owes refs_forms_owed its source, and a delete of an issue, a
-        -- text or a document queues search_items_queue and search_term_queue. So a pass that
-        -- emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes again.
-        -- refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
+        -- references or blocks owes refs_forms_owed its source, a delete of an issue, a text or a
+        -- document queues search_items_queue and search_term_queue, and the search coverage counts'
+        -- triggers (migration 20261124011834) write delta rows when a delete takes an item away. So
+        -- a pass that emptied a table whose deletion fires one (pg_trigger's tgtype bit 8) probes
+        -- again. refs_forms_owed is such a table too (refs_forms_owed_decisions_relay, migration
         -- 20261126040100): its relay writes refs_decisions_forms_owed only for a source that still
         -- exists, so once the sources are gone a later pass empties what it wrote.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
         LOOP
-          -- Almost every row dirties a handful of the closure's tables, and emptying the ones that
-          -- hold no rows is most of what a TRUNCATE of all of them cost. Each table is probed
+          -- Almost every row dirties a handful of those tables, and emptying the ones that hold
+          -- no rows is most of what the old TRUNCATE of all of them cost. Each table is probed
           -- instead, and only the ones holding rows are emptied; on the first pass each of those
           -- is counted as well, for the record.
           deletes := '{}';

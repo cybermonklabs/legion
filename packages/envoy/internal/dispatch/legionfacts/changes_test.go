@@ -68,9 +68,9 @@ func changesLogged(t *testing.T, pool *store.Pool, seq int64) []delivery.Change 
 }
 
 // markedDays is the UTC days a change names, each once and in order: the day of its t_old and the
-// day of its t_new, where each is set. They are the days a later reader of per-day rows rewrites
-// for that change (R6), so for a facts change they must be the issue's close day before the change
-// and after it, and no other.
+// day of its t_new, where each is set. They are the days the eval day-row refresher rewrites for
+// that change (evals' refresher_work.go), so for a facts change they must be the issue's close day
+// before the change and after it, and no other.
 func markedDays(change delivery.Change) []string {
 	days := []string{}
 	for _, at := range []*time.Time{change.TOld, change.TNew} {

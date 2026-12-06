@@ -90,3 +90,29 @@ func TestScansWithoutIndexCondOfNameABitmapIndexScanByItsHeapScansRelation(t *te
 		}
 	}
 }
+
+// ReadsOf names how a plan reads one relation, each way once and in byte order: an index scan by
+// its index (filteredJoinPlan's scans of owners and pets), a bitmap heap scan by the indexes of
+// the Bitmap Index Scans its bitmap is built from and never by itself (bitmapOrPlan's BitmapOr of
+// t_a and t_b7, bitmapRecheckPlan's one scan of t_a_idx), any other read by its node type
+// (bitmapOrPlan's Seq Scan of u), and a relation the plan does not read by nothing.
+func TestReadsOfNamesEachIndexAPlanReadsARelationByAndEachOtherReadByItsType(t *testing.T) {
+	joined := OnePlan(t, []byte(filteredJoinPlan))
+	for _, c := range []struct {
+		name     string
+		plan     json.RawMessage
+		relation string
+		want     []string
+	}{
+		{bitmapOrPlan, fixturePlan(t, bitmapOrPlan), "t", []string{"t_a", "t_b7"}},
+		{bitmapOrPlan, fixturePlan(t, bitmapOrPlan), "u", []string{"Seq Scan"}},
+		{bitmapRecheckPlan, fixturePlan(t, bitmapRecheckPlan), "t", []string{"t_a_idx"}},
+		{"filteredJoinPlan", joined, "owners", []string{"owners_pkey"}},
+		{"filteredJoinPlan", joined, "pets", []string{"pets_pkey"}},
+		{"filteredJoinPlan", joined, "t", nil},
+	} {
+		if got := ReadsOf(t, c.plan, c.relation); !slices.Equal(got, c.want) {
+			t.Errorf("ReadsOf(%s, %s) = %q; want %q", c.name, c.relation, got, c.want)
+		}
+	}
+}

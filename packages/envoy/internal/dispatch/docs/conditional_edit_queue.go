@@ -26,9 +26,14 @@ const maxQueuedConditionalEdits = 32
 // locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
 // gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
 // (the api package's testHookLockNamespace), a person's marks' (the api package's
-// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
-// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
-// repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
+// personMarksLockNamespace), the stored eval figures' (the evals package's lockProjectFigures),
+// the eval refresher's watch of a person's write (the evals package's watchLockNamespace), an
+// eval rebuild's refold records' (the evals package's refoldLockNamespace), the issue
+// dependencies' (api's lockProjectIssueDependencies), the deployment's own issue
+// dependencies' (api's lockDeploymentIssueDependencies), the boot's repository rename pass's
+// (the store package's repoRenameLockNamespace), the delivery change log's (the delivery
+// package's lockChangesStatement, 6900) and the Legion observations' (the legion package's
+// ObservationsLockKey, 6901), none of them this one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
