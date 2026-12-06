@@ -19,7 +19,7 @@ import {
 } from "../builders/documents";
 import { issueDetail, issueReferenceSummary, issueSummary, issuesList } from "../builders/issues";
 import { references } from "../builders/references";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import {
   LONG_TITLE,
   projectBandsState,
@@ -521,6 +521,7 @@ export const projectReferencesNotesText = defineGetEntry(projectReferencesState,
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.notesId}/text`,
+  headers: READS_ASKS,
 });
 
 export const projectReferencesNotesAsks = defineGetEntry(projectReferencesState, {

@@ -14,7 +14,7 @@ import {
   putMeDocumentRead,
 } from "../builders/artifacts";
 import { issueCoverage, issueDetail } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { EXTERNAL_LINKS_TITLE, externalLinksState, UNSAFE_URL } from "../states/external-links";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
 
@@ -110,6 +110,7 @@ export const externalLinksArtifactText = defineGetEntry(externalLinksState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */

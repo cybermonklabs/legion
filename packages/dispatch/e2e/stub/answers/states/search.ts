@@ -121,9 +121,13 @@ export interface SearchPhoneScene {
   readonly firstIssueKey: string;
 }
 
-/** The ask's answer, past its three-line clamp. */
+/** The ask's answer, past its three-line clamp. It holds the term twice, so the ask's text holds it
+ *  three times and its hit scores above the first issue's spec, which holds it twice. At one score
+ *  the two hits would tie on recency too, since both read their one issue's `updated_at`, and the
+ *  search's last key, their random ids, would order them anew each run
+ *  (`packages/envoy/internal/dispatch/api/search.go#searchPageAndTailReading`). */
 const LONG_ANSWER =
-  "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the instrument's serial number, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.";
+  "Keep the astrolabe on the chart table during every crossing, and recalibrate its rete against the meridian at local noon whenever the sky is clear enough to take a clean sighting. Log each reading beside the dead-reckoning position in the ship's book, note the observer and the serial number of the astrolabe, and send any drift larger than half a degree to the instrument maker before the next voyage leaves port.";
 
 export const searchPhoneState = defineState({
   id: "search-phone",

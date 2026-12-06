@@ -4,7 +4,8 @@
  *
  *  The seed is the file's own one, through the API: a comment thread on `CORE-1` anchored on its
  *  spec, an answered ask on `CORE-2` and an answered decision block in `CORE-3`'s spec. The texts
- *  are `threads-order.ts`'s, which the rows read through its `REPLIES` and `foldParts`.
+ *  are `threads-order.ts`'s, which the rows read through its `REPLIES` and `foldParts`. The state
+ *  is made once the spec has settled the block's answer into its second version.
  *
  *  Both states hold the same fixed ids, so a row of the unread state is served the entries of the
  *  read state wherever the thread's read mark changes nothing in the answer: neither row sends a
@@ -48,6 +49,25 @@ async function indexedBlockAsk(api: StateHarness["api"]): Promise<string> {
     if (row !== undefined) return row.id;
     if (Date.now() > deadline) {
       throw new Error(`the decision block ${DECISION_BLOCK} never reached the Inbox`);
+    }
+    await Bun.sleep(100);
+  }
+}
+
+/** Waits until the document `artifactId` holds a version past `version`. An answer to a block's
+ *  ask writes the ask's state into the block at once and arms the settlement that saves it as the
+ *  document's next version once the settle delay has passed (`DISPATCH_TEST_SETTLE_DELAY`,
+ *  `e2e/run-server.sh`), as `e2e/inbox-reading-pane.ts`'s seed waits for it. */
+async function settledPast(
+  api: StateHarness["api"],
+  artifactId: string,
+  version: number
+): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    if ((await api.latestVersion(artifactId)) > version) return;
+    if (Date.now() > deadline) {
+      throw new Error(`document ${artifactId} never settled past version ${version}`);
     }
     await Bun.sleep(100);
   }
@@ -114,10 +134,14 @@ function threadsOrderState(id: string, readThrough: number) {
         title: "Replay window",
       });
       const blockAskId = await indexedBlockAsk(api);
+      const unanswered = await api.latestVersion(blockIssue.primary_artifact_id);
       await api.answerAsk(blockAskId, { expected_edited_at: null, selected: ["The last hour"] });
       for (const body of REPLIES) {
         await api.createComment(blockIssue.key, { ask_id: blockAskId, body }, asSession);
       }
+      // The entries answer the spec as its settlement leaves it, at its second version; a read
+      // inside the settle delay answers the first, unsettled, so the state waits for the second.
+      await settledPast(api, blockIssue.primary_artifact_id, unanswered);
 
       // The ask's own thread read through its `readThrough`th reply (`readAskThrough`): its
       // replies are the only comments on its issue.

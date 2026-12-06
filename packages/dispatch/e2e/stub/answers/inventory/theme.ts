@@ -21,7 +21,7 @@ import {
 } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { themeState } from "../states/theme";
 import { displayTree, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -297,6 +297,7 @@ export const themeArtifactText = defineGetEntry(themeState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+  headers: READS_ASKS,
 });
 
 export const themeAsk = defineGetEntry(themeState, {

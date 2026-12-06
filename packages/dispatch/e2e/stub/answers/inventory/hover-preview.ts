@@ -20,7 +20,7 @@ import {
   issuesList,
   putMeIssueState,
 } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { hoverPreviewState } from "../states/hover-preview";
 import { displayTree, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -195,6 +195,7 @@ export const hoverPreviewTargetSpecText = defineGetEntry(hoverPreviewState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.targetSpecId}/text`,
+  headers: READS_ASKS,
 });
 
 export const hoverPreviewSource = defineGetEntry(hoverPreviewState, {

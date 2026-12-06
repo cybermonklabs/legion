@@ -24,7 +24,7 @@ import {
   issuesList,
 } from "../builders/issues";
 import { projects } from "../builders/projects";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { navBadgeState, navState } from "../states/nav";
 import { textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -330,6 +330,7 @@ export const navArtifactText = defineGetEntry(navState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */

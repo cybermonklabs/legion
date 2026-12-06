@@ -24,7 +24,7 @@ import {
 } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { agentNameLongState, agentNameState, LONG_TITLE } from "../states/agent-name";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -683,6 +683,7 @@ export const agentNameRunSpecText = defineGetEntry(agentNameState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.runSpecId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the running issue's spec: already at the version the Spec tab shows. */

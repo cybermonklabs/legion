@@ -1,9 +1,12 @@
 /** `defineGetEntry`: an `http` inventory entry for a `GET` the signed-in reader sends (plan D4).
  *
  *  Every family's entries of reads share one request shape (a path, an optional query, the
- *  reader), so this states only those and leaves `defineHttpEntry` the rest. A `path` or a `query`
- *  that is a function of the state's ids makes the entry need that state's ids (inventory test
- *  row 8); a plain string or record needs none. */
+ *  reader, and the headers the page sends beside its own on that route), so this states only those
+ *  and leaves `defineHttpEntry` the rest. A `path` or a `query` that is a function of the state's
+ *  ids makes the entry need that state's ids (inventory test row 8); a plain string or record
+ *  needs none. */
+import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
+
 import type { StubHttpAnswer } from "./answer";
 import {
   type AnswerComparison,
@@ -18,6 +21,12 @@ type Query = Readonly<Record<string, string>>;
 
 const READER: RequestPrincipal = { kind: "user", login: "alice" };
 
+/** What the page sends on a read of a text route beside the headers of every read:
+ *  `Dispatch-Asks: 1` (`web/src/api/client.ts#readsAsks`), which has Dispatch serve markdown with
+ *  none of an ask block's server-owned attributes. A read without it is served the form kept for
+ *  the readers of the release before, whose ask blocks keep their state, answerer and time. */
+export const READS_ASKS: Readonly<Record<string, string>> = { [DISPATCH_ASKS_HEADER]: "1" };
+
 export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswer>(
   state: StateDefinition<Ids, Scene>,
   def: {
@@ -29,6 +38,8 @@ export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswe
     readonly query?: Query | ((ids: Ids) => Query);
     /** Who sends the read; the reader `alice` unless the row's claim is another's. */
     readonly principal?: RequestPrincipal;
+    /** The headers the page sends on this route beside those of every read (`READS_ASKS`). */
+    readonly headers?: Readonly<Record<string, string>>;
   }
 ): HttpInventoryEntry<IdMap, A> {
   return defineHttpEntry(state, {
@@ -43,6 +54,7 @@ export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswe
         path: typeof def.path === "function" ? def.path(ids) : def.path,
         ...(query === undefined ? {} : { query }),
         principal: def.principal ?? READER,
+        ...(def.headers === undefined ? {} : { headers: def.headers }),
       };
     },
   });

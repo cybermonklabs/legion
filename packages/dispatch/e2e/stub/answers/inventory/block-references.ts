@@ -18,7 +18,7 @@ import {
 import { issueComments } from "../builders/comments";
 import { issueCoverage, issueDetail, issueReferenceSummary } from "../builders/issues";
 import { references } from "../builders/references";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import {
   blockReferencesCommentState,
   blockReferencesState,
@@ -277,6 +277,7 @@ export const blockReferencesPlanText = defineGetEntry(blockReferencesState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.planId}/text`,
+  headers: READS_ASKS,
 });
 
 /** What references the plan: the decisions paragraph citing its block, the row the panel draws. */
@@ -459,6 +460,7 @@ export const blockReferencesTwiceSpecText = defineGetEntry(blockReferencesTwiceS
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.targetSpecId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the target's spec before the page marks it: no version read. */
@@ -766,6 +768,7 @@ export const blockReferencesCommentPlanText = defineGetEntry(blockReferencesComm
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.planId}/text`,
+  headers: READS_ASKS,
 });
 
 export const blockReferencesCommentIssueComments = defineGetEntry(blockReferencesCommentState, {

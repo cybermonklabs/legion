@@ -18,7 +18,7 @@ import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import { issueCoverage, issueDecisions, issueDetail, issueSubscribers } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { SPEC_PRIMARY_TITLE, specPrimaryState } from "../states/spec-primary";
 import { textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -382,6 +382,7 @@ export const specPrimaryArtifactText = defineGetEntry(specPrimaryState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */

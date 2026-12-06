@@ -16,7 +16,7 @@ import { issueComments } from "../builders/comments";
 import { issueDetail, issueReferenceSummary, issueSubscribers } from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { PLAN_TAB_TITLE, planTabState } from "../states/plan-tab";
 import { type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -384,6 +384,7 @@ export const planTabPlanText = defineGetEntry(planTabState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.planId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The first task, which the second needs: the title of the second task's `needs` row. */

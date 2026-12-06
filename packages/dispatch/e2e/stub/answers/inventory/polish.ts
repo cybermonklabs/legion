@@ -16,7 +16,7 @@ import { issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import { issueCoverage, issueDetail, issueSummary, issuesList } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { polishState } from "../states/polish";
 import { textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
@@ -252,6 +252,7 @@ export const polishArtifactText = defineGetEntry(polishState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */

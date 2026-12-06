@@ -14,7 +14,7 @@
  *  it, as the recording it replaced held no socket. */
 import { artifact, artifactText, artifactVersion } from "../builders/artifacts";
 import { issueCoverage, issueDetail } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import type { PastVersionState } from "../states/past-version";
 import { type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -128,6 +128,7 @@ export function pastVersionEntries(
       ],
       minted: ["/token"],
       path: (ids) => `/api/v1/artifacts/${ids.specId}/text`,
+      headers: READS_ASKS,
     }),
     defineGetEntry(state, {
       id: `${def.family}-artifact-version`,

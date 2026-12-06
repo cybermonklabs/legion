@@ -157,7 +157,8 @@ export const searchGroupResults = defineGetEntry(searchGroupState, {
 
 const ASK_ANSWERED = "2026-12-04T18:11:47.887321Z";
 
-/** The phone state's answered ask, whose answer runs past its three-line clamp. */
+/** The phone state's answered ask, whose answer runs past its three-line clamp. Its text holds the
+ *  term three times, so it scores between the issue and the spec (`states/search.ts#LONG_ANSWER`). */
 function askHit(ids: IdMap) {
   return {
     kind: "ask" as const,
@@ -167,7 +168,7 @@ function askHit(ids: IdMap) {
     snippet:
       "Where does the <mark>astrolabe</mark> live between voyages? On the chart table In the captain&#39;s cabin Keep the <mark>astrolabe</mark> on the chart table during",
     snippet_tree: displayTree("search-ask-snippet"),
-    rank: 0.0027322405185855802,
+    rank: 0.003783102162548753,
     href: `/issues/${ids.firstIssueKey}/asks/${ids.askId}`,
     ask: {
       state: "answered" as const,
@@ -183,8 +184,8 @@ function askHit(ids: IdMap) {
   };
 }
 
-/** The phone row's search: the issue, the ask, the spec and the comment, the comment fourth, and
- *  the record the opened hit names. */
+/** The phone row's search: the issue, the ask, the spec and the comment, in the order of their
+ *  scores, which no two of them share, and the record the opened hit names. */
 export const searchPhoneResults = defineGetEntry(searchPhoneState, {
   id: "search-phone-results",
   answer: (ids) =>

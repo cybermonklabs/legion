@@ -11,7 +11,7 @@ import { artifact, artifactBlocks, artifactText } from "../builders/artifacts";
 import { askThread, issueAsks } from "../builders/asks";
 import { meReplies } from "../builders/inbox";
 import { issueDetail } from "../builders/issues";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { threadsOrderReadState, threadsOrderUnreadState } from "../states/threads-order";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
@@ -284,7 +284,7 @@ function commentListRow(ids: IdMap) {
   };
 }
 
-/** `CORE-3`'s spec, at the version the block's answer wrote. */
+/** `CORE-3`'s spec, at the version the settlement of the block's answer saved. */
 function blockSpec(ids: IdMap) {
   return artifact({
     id: ids.blockSpecId,
@@ -468,6 +468,7 @@ export const threadsOrderBlockSpecText = defineGetEntry(threadsOrderReadState, {
   ],
   minted: ["/token", "/asks/0/answered_at"],
   path: (ids) => `/api/v1/artifacts/${ids.blockSpecId}/text`,
+  headers: READS_ASKS,
 });
 
 export const threadsOrderBlockAsk = defineGetEntry(threadsOrderReadState, {

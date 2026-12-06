@@ -17,7 +17,7 @@ import { issueComments } from "../builders/comments";
 import { issueCoverage, issueDecisions, issueDetail, issueSubscribers } from "../builders/issues";
 import { projects } from "../builders/projects";
 import { whoamiEventHeadReadFailed } from "../builders/whoami";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { shellState, shellWhoamiFaultState } from "../states/shell";
 import { defineHttpEntry, type InventoryEntry } from "../types";
 
@@ -204,6 +204,7 @@ export const shellMarginArtifactText = defineGetEntry(shellState, {
   ],
   minted: ["/token"],
   path: (ids) => `/api/v1/artifacts/${ids.marginSpecId}/text`,
+  headers: READS_ASKS,
 });
 
 /** The reader's read of the spec before the page marks it: no version read. */
