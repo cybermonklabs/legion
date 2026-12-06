@@ -327,10 +327,24 @@ interface Visit {
   /** Opens with the new issue page turned on for alice, which stays on for every visit after it:
    *  so it is the walk's last visit (`walkOf`). */
   readonly outline?: true;
-  /** An asset the page asks for only after what `shows` finds is drawn - a chunk a control loads
-   *  as it mounts - which the visit waits to see answered before it ends, so no next `goto`
-   *  cancels its request. */
-  readonly answers?: RegExp;
+  /** A control that loads `chunk` as it mounts, drawn only after what `shows` finds is. The visit
+   *  waits to see `chunk` answered 200 before it ends, so no next navigation cancels its request.
+   *  A page of a build whose dist holds no file `chunk` matches - an earlier release - draws
+   *  neither, so the visit asks for them only of a page whose build holds it (`mountsOn`). This
+   *  tree's build, A, must hold it (`walkOf`). */
+  readonly mounts?: {
+    readonly chunk: RegExp;
+    readonly shows: (page: Page) => readonly Locator[];
+  };
+}
+
+/** What `visit` mounts on a page of the build whose dist is `dist`: its `mounts` where `dist` holds
+ *  a file the chunk matches, and nothing where it holds none. */
+function mountsOn(visit: Visit, dist: Dist): Visit["mounts"] {
+  const { mounts } = visit;
+  return mounts !== undefined && [...dist.files.keys()].some((file) => mounts.chunk.test(file))
+    ? mounts
+    : undefined;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -565,10 +579,15 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
-      answers: /^\/assets\/markdown-table-model-parts-[^/]+\.js$/,
+      // The table's sort control is its frame's, which a release from before the frame never
+      // draws, so it is what the visit mounts rather than what it shows.
       loads: ["editor", "markdown-table-model"],
+      mounts: {
+        chunk: /^\/assets\/markdown-table-model-parts-[^/]+\.js$/,
+        shows: (page) => [tableSortControl(page)],
+      },
       route: "/projects/:key/documents/:slug",
-      shows: (page) => [...openDocument(page, shown.document), tableSortControl(page)],
+      shows: (page) => openDocument(page, shown.document),
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
@@ -627,7 +646,8 @@ function isAsset(url: URL): boolean {
 }
 
 /** Every visit of the walk, held to e2e/two-builds-routes.ts: a visit for each route and for each
- *  lazy piece, and the visit that turns the new issue page on last of all. */
+ *  lazy piece, the visit that turns the new issue page on last of all, and each chunk a visit
+ *  mounts held by this tree's dist. */
 function walkOf(seed: Seeded): readonly Visit[] {
   const planned = visits(seed);
   expect(
@@ -644,6 +664,12 @@ function walkOf(seed: Seeded): readonly Visit[] {
     planned.findIndex((visit) => visit.outline),
     "the visit that turns the new issue page on is the walk's last"
   ).toBe(planned.length - 1);
+  expect(
+    planned
+      .filter((visit) => visit.mounts !== undefined && mountsOn(visit, given.dists.a) === undefined)
+      .map((visit) => `${visit.url}: ${visit.mounts?.chunk}`),
+    "this tree's dist holds every chunk a visit mounts"
+  ).toEqual([]);
   return planned;
 }
 
@@ -657,6 +683,8 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const planned = walkOf(await seedEveryRoute());
+  /** The build of the page every visit runs, which decides what each visit mounts. */
+  const dist = given.dists[pageProcess];
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -715,7 +743,8 @@ async function walk(
   try {
     for (const visit of planned) {
       problems = [];
-      const shows = visit.shows(page);
+      const mounts = mountsOn(visit, dist);
+      const shows = [...visit.shows(page), ...(mounts?.shows(page) ?? [])];
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
@@ -731,15 +760,14 @@ async function walk(
           .toBe(true);
         if (problems.length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
-          const answered = visit.answers;
-          if (answered !== undefined) {
+          if (mounts !== undefined) {
             await expect
               .poll(
                 () =>
                   [...answers].some(
-                    ([path, statuses]) => answered.test(path) && statuses.includes(200)
+                    ([path, statuses]) => mounts.chunk.test(path) && statuses.includes(200)
                   ),
-                { message: `${answered} was answered 200 by ${assetsFrom}` }
+                { message: `${mounts.chunk} was answered 200 by ${assetsFrom}` }
               )
               .toBe(true);
           }
@@ -759,7 +787,6 @@ async function walk(
     await context.close();
   }
 
-  const dist = given.dists[pageProcess];
   expect
     .soft(
       failures,
@@ -1096,7 +1123,9 @@ async function roll(
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
-      const shows = visit.shows(page);
+      // The tab runs the outgoing build's page, so its build decides what the visit mounts.
+      const mounts = mountsOn(visit, from.dist);
+      const shows = [...visit.shows(page), ...(mounts?.shows(page) ?? [])];
       const problems: string[] = [];
       try {
         // What `withIssuePage`'s init script sets for a new document, set in this one.
