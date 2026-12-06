@@ -82,6 +82,26 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
+	// A pull request new to the record is a new pull request of its issue, and it ends the slot
+	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull
+	// request's own, since the row is read by its repository and number, and it ends nothing.
+	if recorded == nil {
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.SlotBinding != nil {
+			ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
+			if err != nil {
+				return err
+			}
+			if ends {
+				if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
@@ -89,6 +109,24 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+// endsSlotBinding compares a new pull request with the binding's approval. Different numbers
+// end the binding. Equal numbers also end it if the issue still records that number in another
+// repository, compared without case and under configured renames (sameRepository). With no
+// recorded row of the bound number, the number alone decides, as on main.
+func (e *Engine) endsSlotBinding(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (bool, error) {
+	bound := issue.SlotBinding.PullRequest
+	if pr.Number != bound {
+		return true, nil
+	}
+	repositories, err := e.store.PullRequestRepositoriesOfNumber(ctx, tx, issue.Key, bound)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(repositories, func(repo string) bool {
+		return !e.sameRepository(repo, pr.Repo)
+	}), nil
 }
 
 // issueSpelling is the name of its issue's own repository, as the issue's record keeps it
@@ -1097,6 +1135,13 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	row, ok := w.row(s.issue.Phase, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: s.issue.Phase, CloseWaits: !view.wait.Done()})
 	if !ok {
 		return nil, nil
+	}
+	// The move out of merging ends the slot binding of its approval (enterVerifying ends it on the
+	// table's move, and leave on a move to done): verifying holds no slot (record.MainRule), and a
+	// binding left live there would mark a start in retro, an implementer's phase while the issue
+	// waits (phase.RoleFor), for a slot no pass gives.
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return nil, err
 	}
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {

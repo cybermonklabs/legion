@@ -1,12 +1,15 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
 import stop from "../fixtures/agent-stream-stop.json";
 import {
+  completedShellOutput,
   isAgentStreamTurnFrame,
   isShellCommandReport,
   isTypableCommandName,
   parseAgentStreamInterrupt,
   parseAgentStreamInterruptAnswer,
+  shellCommandFrom,
+  shellCommandReportOutput,
 } from "./agent-stream";
 
 // The one rule the session's publisher lists a command by and the page accepts one by: a name a
@@ -21,6 +24,27 @@ test("a command name is one token a person can type", () => {
   expect(isTypableCommandName("nul\u0000name")).toBe(false);
   expect(isTypableCommandName("del\u007f")).toBe(false);
   expect(isTypableCommandName("c1\u0085")).toBe(false);
+});
+
+describe("the command a person's message says to run", () => {
+  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
+    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
+    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
+    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
+    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
+  });
+
+  test("is nothing for a message that is no command, a bare mark included", () => {
+    expect(shellCommandFrom("printf hi")).toBeUndefined();
+    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
+    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
+    expect(shellCommandFrom("")).toBeUndefined();
+    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
+    // starts no empty shell.
+    expect(shellCommandFrom("!")).toBeUndefined();
+    expect(shellCommandFrom("!   ")).toBeUndefined();
+    expect(shellCommandFrom("!\n")).toBeUndefined();
+  });
 });
 
 // The one rule the session writes a `!command`'s report by and the Agents page reads it back by:
@@ -47,6 +71,46 @@ test("a turn's text is the report of the `!` message whose body it carries", () 
   );
   expect(isShellCommandReport("!ls\t\n\nThe command printed nothing.", "!ls\t")).toBe(true);
   expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
+});
+
+test("a shell command report keeps everything after the original command and separator", () => {
+  const output = "```\none.txt\n```\n\nThe command printed one line.";
+  expect(shellCommandReportOutput(`! ls\t\n\n${output}`, "! ls\t")).toBe(output);
+  expect(shellCommandReportOutput(`!ls\n\n${output}`, "! ls\t")).toBeUndefined();
+  expect(shellCommandReportOutput("!true\n\n", "!true")).toBe("");
+});
+
+test.each([
+  ["normal exit", "```\nhello\n```"],
+  ["empty output", "The command printed nothing."],
+  ["nested fences", "````\n```text\nhello\n```\n````"],
+  ["nonzero exit", "The command printed nothing.\n\nThe command ended with exit status 3."],
+  ["stopped", "The command printed nothing.\n\nThe command was stopped."],
+  ["killed", "The command printed nothing.\n\nThe command was killed by SIGTERM."],
+  [
+    "cut, timed out and withheld",
+    [
+      "```\nhello\n```",
+      "The output was cut at 8000 characters.",
+      "The command was stopped after 120000 ms.",
+      "The agent was not handed this output: this session is no longer the one open here.",
+    ].join("\n\n"),
+  ],
+  [
+    "failed to start",
+    "The command printed nothing.\n\nThe command could not start: shell not found.",
+  ],
+])("returns the complete output of a %s report", (_form, output) => {
+  const body = "! printf hello\t";
+  expect(completedShellOutput(`${body}\n\n${output}`, body)).toBe(output);
+});
+
+test("a spawn failure with multiline details is not a completed report", () => {
+  const body = "!pwd";
+  for (const lineBreak of ["\n", "\r", "\r\n"]) {
+    const output = `The command printed nothing.\n\nThe command could not start: shell not found${lineBreak}Check settings.`;
+    expect(completedShellOutput(`${body}\n\n${output}`, body)).toBeUndefined();
+  }
 });
 
 // The Go readers use the same rows, including values at and just past the wire limits.

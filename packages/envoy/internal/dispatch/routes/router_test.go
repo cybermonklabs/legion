@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1455,6 +1456,87 @@ func TestStaticHandlerServesBuiltAssets(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
 	if response.Code != http.StatusNotFound || response.Body.String() != "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n" {
 		t.Fatalf("missing asset: status %d body %q", response.Code, response.Body.String())
+	}
+}
+
+// The web build writes each chunk's hidden source map into dist/source-maps, beside dist/assets,
+// and no path the static handler serves answers one, to a signed-in person or to anyone else:
+// /source-maps and every path below it are a 404 before any file is looked for, and so is every
+// path whose last element ends in .map, in any case, before any file or the asset store is looked
+// at. A map left in dist/assets or at the dist's root, or published under assets/ by another build,
+// would otherwise be served to anyone as a file of the build. A map is read at
+// GET /api/v2/source-maps/{file} alone.
+func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
+	t.Parallel()
+	const sourceMap = `{"version":3,"sources":["packages/dispatch/web/src/main.tsx"]}`
+	dist := t.TempDir()
+	for name, content := range map[string]string{
+		"index.html":                      "<!doctype html>",
+		"assets/index-a1b2c3.js":          "console.log(1)",
+		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked.js.map":            sourceMap,
+		"assets/leaked-case.js.MAP":       sourceMap,
+		"leaked.js.map":                   sourceMap,
+	} {
+		path := filepath.Join(dist, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("make the directory of %s: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	store := &fakeAssetStore{assets: map[string]string{
+		"source-maps/index-a1b2c3.js.map": sourceMap,
+		"assets/leaked-store.js.map":      sourceMap,
+	}}
+	sessions := &memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.WebDistDir = dist
+		options.AssetStore = store
+		options.Sessions = sessions
+		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+	})
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("parse session cookie: %v", err)
+	}
+	get := func(path string, signedIn bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		if signedIn {
+			request.AddCookie(cookie)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if chunk := get("/assets/index-a1b2c3.js", false); chunk.Code != http.StatusOK || chunk.Body.String() != "console.log(1)" {
+		t.Fatalf("the chunk itself: status %d body %q, want 200 and the chunk: the rig serves its dist", chunk.Code, chunk.Body.String())
+	}
+	const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
+	for _, path := range []string{
+		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/index-a1b2c3.js.map",
+		"/assets/leaked.js.map", "/assets/leaked-case.js.MAP", "/assets/leaked-store.js.map", "/leaked.js.map",
+	} {
+		for _, signedIn := range []bool{true, false} {
+			if response := get(path, signedIn); response.Code != http.StatusNotFound || response.Body.String() != notFound {
+				t.Errorf("%s (signed in: %t): status %d body %q, want 404 STATIC_NOT_FOUND", path, signedIn, response.Code, response.Body.String())
+			}
+		}
+	}
+	// A page of the app whose last element ends in .map is still the app's page: a person's login
+	// is an email, and .map is a domain.
+	for _, path := range []string{"/people/someone@example.map", "/issues/ACME-1/artifact/route.map"} {
+		if response := get(path, true); response.Code != http.StatusOK || response.Body.String() != "<!doctype html>" {
+			t.Errorf("%s: status %d body %q, want 200 and the app's page", path, response.Code, response.Body.String())
+		}
+	}
+	for _, keys := range store.calls {
+		if slices.ContainsFunc(keys, func(key string) bool {
+			return strings.HasPrefix(key, "source-maps/") || strings.EqualFold(filepath.Ext(key), ".map")
+		}) {
+			t.Errorf("the static handler asked the store for %q, a map's key", keys)
+		}
 	}
 }
 
