@@ -503,7 +503,7 @@
         "an Activity row pins into the review margin and unpins from it": 2.31,
         "an Activity row says a mention that could not be delivered was not delivered": 1.82,
         "an Activity row whose comment event carried the body in part links to the whole comment": 5.28,
-        "the Activity tab lists the event rows the Conversation does not draw @pr": 2.8,
+        "the Activity tab lists the event rows the Conversation does not draw": 2.8,
         "the activity line formats a quoted question": 2.68,
         "the margin's pinned event line formats the same quoted question": 2.91
       },
@@ -1307,14 +1307,14 @@
         "a person's message to a role with no entry, of a project that answers, is kept for the role's first session": 1.83
       },
       "delivery-live.e2e.ts": {
-        "a merge appears without a reload, and the page issues no delivery GET @pr": 1.75,
+        "a merge appears without a reload, and the page issues no delivery GET": 1.75,
         "a production job's success shows the deploy before its run ends": 1.76,
         "a reconcile-style re-write sends no frame": 1.91,
         "after every socket is dropped, the page resumes and equals the GET answer @pr": 1.99,
         "an issue title change reaches the page": 1.79,
         "each delta carries only what changed": 1.88,
         "the Pipeline page updates live": 1.89,
-        "the freshness row says Live with the last change, and Reconnecting while dropped @pr": 1.53
+        "the freshness row says Live with the last change, and Reconnecting while dropped": 1.53
       },
       "delivery-queued.e2e.ts": {
         "a broadcast keeps a session that stopped after it was ticked, and queues for it": 2.53,
@@ -2184,7 +2184,7 @@
         "inbox selection › a folded mark stops counting, comes back with its band, and leaves Escape a way out": 3.09,
         "inbox selection › a late bulk-snooze refusal re-marks only its refused row after Clear": 2.67,
         "inbox selection › a refusal reaches the reader even when the optimistic snooze empties the view": 3.21,
-        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked": 2.35,
+        "inbox selection › a refused bulk snooze names the count and keeps the refused rows marked @pr": 2.35,
         "inbox selection › ask positions follow the order the bands show them, not the server's": 2.44,
         "inbox selection › the bulk picker is inert while its pick is in flight": 2.76,
         "inbox selection › x marks rows, h snoozes every marked ask into Later, and Escape clears the selection": 3.13,
@@ -3028,7 +3028,7 @@
       "task-items.e2e.ts": {
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (dark)": 2.71,
         "a comment's ticked and unticked task items show a ticked and an unticked checkbox (light)": 2.68,
-        "a reply under a decision inside a document shows the checkboxes with no bullet @pr": 2.69,
+        "a reply under a decision inside a document shows the checkboxes with no bullet": 2.69,
         "under forced colors a comment's ticked and unticked task items still look different (dark)": 2.36,
         "under forced colors a comment's ticked and unticked task items still look different (light)": 2.76
       },
