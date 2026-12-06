@@ -353,6 +353,7 @@ export type AskEditEventPayload = z.output<typeof WrittenAskEditEventPayloadSche
  * stays narrow.
  */
 const inboundAskEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   id: askFields.id.optional(),
   opened_event_id: askFields.opened_event_id,
   kind: z.string().optional(),

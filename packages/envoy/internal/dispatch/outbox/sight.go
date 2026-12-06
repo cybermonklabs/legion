@@ -231,23 +231,15 @@ var errNoSightReader = errors.New("the outbox has no store to read the holder's 
 // heldUnseen is the skip of a role forward whose holder may not be shown the event's project.
 const heldUnseen = "the role's holder does not see the event's project"
 
-// withholdUnseenHolders judges the holder of every role forward of events that would reach one
-// (resolveRoleHolders) by the rule every session's own copy is judged by (destinations.withheld,
-// access.SessionSeesProjectClause): a holder that may not be shown the event's project is sent
-// nothing, and the forward counts as reached (roleForward.skip), as one to the event's own actor
-// does, so the event is published and the role's later events are not held back for it. The sight
-// of every such holder for every such event's project is read in one statement on the outbox's
-// pool, under its gate, and once more, after the listener is asked again with the gate free, where
-// the verdict rested on a list of an expired listener record (readSight). A read that fails, or a
-// Deps with no store, leaves each forward it would have judged pending with nothing sent
-// (roleForward.err, heldStateUnresolved), backed off and resolved again, as a holder whose claim
-// could not be read is, and a listener record that stays expired leaves so each forward whose
-// verdict rests on a list of it alone (sightOf). A forward the event already reached, one kept
-// for a role nobody holds (whose handover judges the holder it reaches, handOverKeptCopy), and one
-// that sends nothing whatever is judged by nothing here (roleForward.reachesHolder), nor is an
-// event that names no project (destinations.withheld).
-//
-// A withheld forward is logged with the event, the project, the role and the holder, at Info.
+// withholdUnseenHolders checks each role forward that would reach a holder.
+// One sight read covers the event projects and the referenced projects in batchEvent.issueScope.
+// readSight holds the gate for SQL, but releases it before a listener refresh.
+// It repeats the statement once if an expired listener list required a refresh.
+// Each forward keeps the verdicts for its copy mask (roleForward.copySight).
+// A hidden event project skips that forward as reached, with nothing sent, and logs it at Info.
+// A failed read leaves the forward pending (heldStateUnresolved).
+// A list that stays expired leaves only the dependent forwards pending.
+// Already reached forwards, keeps, skips and events with no project need no check.
 func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	var judged []*destination
 	var owners []*batchEvent
@@ -269,6 +261,7 @@ func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent)
 			owners = append(owners, event)
 			holders[forward.holder] = struct{}{}
 			projects[event.event.Project] = struct{}{}
+			scopeProjects(event.issueScope, projects)
 		}
 	}
 	if len(judged) == 0 {
@@ -280,6 +273,7 @@ func withholdUnseenHolders(ctx context.Context, deps Deps, events []*batchEvent)
 	}
 	for index, dest := range judged {
 		forward, event := dest.forward, owners[index]
+		forward.copySight = sight
 		sees, err := sightOf(sight, read, forward.holder, event.event.Project)
 		if err != nil {
 			err = fmt.Errorf("read whether the role's holder %s sees project %s: %w", forward.holder, event.event.Project, err)
@@ -303,17 +297,14 @@ func (forward *roleForward) judgeHolderSight(sees bool, err error, event slog.At
 	}
 }
 
-// withholdFromUnseenHolder judges the holder forward names, a live holder of role that a copy of
-// item would reach outside a batch's own read of its holders - the handover behind a keep
-// (handOverKeptCopy) and the expiry pass's forward of a copy whose keep ended
-// (keepExpiredCopiesAgain) - as withholdUnseenHolders judges a batch's forwards: a holder that may
-// not be shown the project the event names (carriedProject) is sent nothing, the forward reached
-// with nothing sent (heldUnseen), logged at Info; a payload whose project cannot be read, a Deps
-// with no store and a sight that could not be judged leave the forward pending with nothing sent
-// (heldStateUnresolved). The sight is read in one statement on the outbox's pool under its gate,
-// and again after the listener is asked where the verdict rested on a list of an expired listener
-// record (readSight). A forward that keeps, skips or is pending already (roleForward.reachesHolder),
-// and an event that names no project, are judged by nothing here.
+// withholdFromUnseenHolder checks a handover or expiry forward outside a batch.
+// It includes referenced projects before its one session-sight read when maskIssueNames is true.
+// The forward keeps that scope and sight for its copy mask.
+// readSight holds the gate only for SQL and can repeat once after a listener refresh.
+// A hidden event project skips the forward as reached, with nothing sent, and logs it at Info.
+// An unread project, payload or sight leaves the forward pending (heldStateUnresolved).
+// A missing store does too. No unjudged copy is sent.
+// Keeps, skips, pending forwards and events with no project need no check.
 func withholdFromUnseenHolder(ctx context.Context, deps Deps, role string, item contracts.Envelope, forward *roleForward) {
 	if !forward.reachesHolder() {
 		return
@@ -328,8 +319,19 @@ func withholdFromUnseenHolder(ctx context.Context, deps Deps, role string, item 
 	case deps.Store == nil:
 		err = errNoSightReader
 	default:
-		sight, read := readSight(ctx, deps, []string{forward.holder}, []string{project})
-		sees, err = sightOf(sight, read, forward.holder, project)
+		projects := []string{project}
+		if forward.maskIssueNames {
+			if forward.issueScope, err = loadCopyScopeOf(ctx, deps, item); err == nil && forward.issueScope != nil {
+				named := map[string]struct{}{project: {}}
+				scopeProjects(forward.issueScope, named)
+				projects = slices.Sorted(maps.Keys(named))
+			}
+		}
+		if err == nil {
+			sight, read := readSight(ctx, deps, []string{forward.holder}, projects)
+			forward.copySight = sight
+			sees, err = sightOf(sight, read, forward.holder, project)
+		}
 	}
 	if err != nil {
 		err = fmt.Errorf("read whether the role's holder %s sees the project of %s: %w", forward.holder, item.EventID, err)
@@ -349,21 +351,20 @@ func carriedProject(item contracts.Envelope) (string, error) {
 	return carried.Project, nil
 }
 
-// fallbackSight is what one fallback pass read of whether the sessions its copies reach may be
-// shown their events' projects (readSight): one statement, before the pass decides any row, over
-// every session whose own topic a claimed row of a judged event is bound for and every project
-// those rows' events name (fallbackEvent.judged), as a batch reads its sessions' sight in one
-// statement (lookups.loadSight), and one more once the listener is asked again where the verdict
-// rested on a list of an expired listener record. A session the pass names only as it decides a
-// row - a role destination's holder - is read then, alone, and kept for the pass's later rows. A
-// read that failed answers its error to every row that asks after it, and a pair whose verdict
-// still rests on a list of an expired listener record answers errListenerRecordExpired to its
-// own rows alone (sightOf), each of which counts an attempt on the row and backs it off, as any
-// decision that fails does. A pass none of whose events is judged reads nothing.
+// fallbackSight caches one fallback pass's session-project verdicts.
+// Before deciding rows, it reads sessions on their own subjects for each judged event's project.
+// An issue scope adds its referenced projects and includes sessions of the other events too.
+// A newly resolved role holder is read later, once, against that event project and all scope projects.
+// readSight can repeat the statement once after a listener refresh, with the SQL gate released.
+// A failed read is returned to every row that needs it.
+// An expired list fails only rows whose pair still depends on that list (sightOf).
+// Those rows count an attempt and retry. No unjudged copy is sent.
+// With no judged event and no issue scope, the pass reads no sight.
 type fallbackSight struct {
-	ctx  context.Context
-	deps Deps
-	read map[[2]string]pairSight
+	ctx      context.Context
+	deps     Deps
+	read     map[[2]string]pairSight
+	projects []string
 	// askedAgain is whether a read of the pass has asked the listener again (readSight), or found
 	// that its refresh asked nothing (Deps.RefreshListenerRecord answering false), and still left a
 	// pair unjudged: the pass's later reads then read once (readSightOnce), so a pass asks a
@@ -378,21 +379,25 @@ type pairSight struct {
 	err  error
 }
 
-// newFallbackSight is the pass's fallbackSight, the own sessions of its rows of judged events
-// read.
-func newFallbackSight(ctx context.Context, deps Deps, copies []fallbackCopy, events map[int64]fallbackEvent) *fallbackSight {
+// newFallbackSight reads the pass's initial sessions and projects, including its issue scope.
+func newFallbackSight(ctx context.Context, deps Deps, copies []fallbackCopy, events map[int64]fallbackEvent, scope *issueCopyScope) *fallbackSight {
 	sight := &fallbackSight{ctx: ctx, deps: deps, read: map[[2]string]pairSight{}}
 	sessions, projects := map[string]struct{}{}, map[string]struct{}{}
+	scopeProjects(scope, projects)
 	for _, held := range copies {
 		event, found := events[held.eventID]
 		session, ofASession := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix)
-		if !found || !ofASession || !event.judged() {
+		if !found || !ofASession || (!event.judged() && scope == nil) {
 			continue
 		}
 		sessions[session] = struct{}{}
 		projects[event.event.Project] = struct{}{}
 	}
-	sight.load(slices.Sorted(maps.Keys(sessions)), slices.Sorted(maps.Keys(projects)))
+	read := slices.Sorted(maps.Keys(projects))
+	if scope != nil {
+		sight.projects = read
+	}
+	sight.load(slices.Sorted(maps.Keys(sessions)), read)
 	return sight
 }
 
@@ -421,12 +426,16 @@ func (s *fallbackSight) load(sessions, projects []string) {
 	}
 }
 
-// sees answers whether session may be shown project's events, reading the pair alone where the
-// pass has not read it yet.
+// sees returns the cached verdict for session and project.
+// If absent, it reads that session against project and every scope project, then caches each pair.
 func (s *fallbackSight) sees(session, project string) (bool, error) {
 	pair := [2]string{session, project}
 	if _, read := s.read[pair]; !read {
-		s.load([]string{session}, []string{project})
+		projects := slices.Clone(s.projects)
+		if !slices.Contains(projects, project) {
+			projects = append(projects, project)
+		}
+		s.load([]string{session}, projects)
 		if s.err != nil {
 			return false, s.err
 		}

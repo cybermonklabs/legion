@@ -37,18 +37,24 @@ type Reader struct {
 	Shared  bool
 	Project string
 	Session string
+	// Topic selects the issue-topic reader for issue references: public projects and Project.
+	// Session references still use every shared reader, including listed limited members.
+	Topic bool
 }
 
 // SharedReader is the reader of a copy to a subject many sessions may read, for an event of
 // project.
 func SharedReader(project string) Reader { return Reader{Shared: true, Project: project} }
 
+// TopicReader is the reader of an issue's or project's bus topic.
+func TopicReader(project string) Reader { return Reader{Shared: true, Project: project, Topic: true} }
+
 // SessionReader is the reader of a copy to session's own subject.
 func SessionReader(session string) Reader { return Reader{Session: session} }
 
-// Readers reads which sessions a Reader may not learn of (Hidden), through q, as the server's own
-// work. One Readers serves one pass of its caller's: whether some reader may be hidden anything is
-// read once (MayHide), and each person a reader's sight is read for is resolved once (people).
+// Readers reads which sessions and references a copy's reader cannot see.
+// One Readers serves one pass. It reads deployment limits and each project's shared-reader row once.
+// It also resolves each person and reads each session's tied people once.
 type Readers struct {
 	q access.Querier
 	// hides is whether a reader may not see some session (MayHide), read once; nil until read.
@@ -59,6 +65,16 @@ type Readers struct {
 	// people is each person a reader's sight was read for, as the visibility argument the access
 	// clauses read (personReaders).
 	people map[string][]byte
+	// shared caches sharedReadersQuery by project.
+	// owners caches sessionOwners by session. Both maps are allocated only on their first use.
+	shared map[string]sharedRow
+	owners map[string][]string
+}
+
+// sharedRow is one project's sharedReadersQuery row: the projects its open shared reader sees,
+// and the logins of the limited members the project lists.
+type sharedRow struct {
+	sees, limited []string
 }
 
 // NewReaders is a Readers that reads through q.
@@ -66,14 +82,9 @@ func NewReaders(q access.Querier) *Readers {
 	return &Readers{q: q, people: map[string][]byte{}}
 }
 
-// mayHideQuery is whether a project is private, and whether a reader may not see some session:
-// access.SightMayWithholdSQL over every project, which a private project or a limited member makes
-// true. It reads one row however many projects there are; a deployment with none reads one row of
-// nulls, which a limited member alone makes true.
-var mayHideQuery = `
-	select coalesce(bool_or(p.visibility = 'private'), false), bool_or(` + access.SightMayWithholdSQL("p") + `)
-	from (values (1)) as deployment (one)
-	left join projects p on true`
+// mayHideQuery reads whether any project is private and whether any reader can hide a session.
+// It returns one row even when no project exists.
+var mayHideQuery = `select exists (select 1 from projects where visibility = 'private'), ` + access.AnySightMayWithholdSQL()
 
 // MayHide reads once whether a reader may not see some session (mayHideQuery), and with it whether
 // a project is private (Readers.private). With neither a private project nor a limited member,
@@ -105,7 +116,7 @@ func (r *Readers) Hidden(ctx context.Context, reader Reader, sessions []string) 
 	}
 	sessions = slices.Compact(slices.Sorted(slices.Values(sessions)))
 	if reader.Shared {
-		viewers, err := r.sharedReaders(ctx, reader.Project)
+		viewers, err := r.sharedReaders(ctx, reader.Project, true)
 		if err != nil {
 			return nil, err
 		}
@@ -145,21 +156,31 @@ var sharedReadersQuery = `
 	                 where subject.key = $1 and limited.member_kind = 'restricted'
 	                   and ` + store.PersonSeesProjectSQL("limited.email", "limited.member_kind", "subject") + `), '{}')`
 
-// sharedReaders is every reader of a subject of project's that many sessions may read, as the
-// visibility argument the access clauses read: a viewer who sees no private project other than
-// project, and each limited member project lists, resolved as that person (personReaders).
-func (r *Readers) sharedReaders(ctx context.Context, project string) ([][]byte, error) {
-	var sees, limited []string
-	if err := r.q.QueryRow(ctx, sharedReadersQuery, project).Scan(&sees, &limited); err != nil {
-		return nil, fmt.Errorf("read the readers of project %s's subjects: %w", project, err)
+// sharedReaders returns an open viewer of public projects and project.
+// includeLimited adds each limited member listed on project.
+// The project row is read once per pass. personReaders resolves the listed members.
+func (r *Readers) sharedReaders(ctx context.Context, project string, includeLimited bool) ([][]byte, error) {
+	row, read := r.shared[project]
+	if !read {
+		if err := r.q.QueryRow(ctx, sharedReadersQuery, project).Scan(&row.sees, &row.limited); err != nil {
+			return nil, fmt.Errorf("read the readers of project %s's subjects: %w", project, err)
+		}
+		if r.shared == nil {
+			r.shared = map[string]sharedRow{}
+		}
+		r.shared[project] = row
 	}
-	members, err := r.personReaders(ctx, limited, "a limited member project "+project+" lists")
-	if err != nil {
-		return nil, err
+	var members [][]byte
+	if includeLimited {
+		var err error
+		members, err = r.personReaders(ctx, row.limited, "a limited member project "+project+" lists")
+		if err != nil {
+			return nil, err
+		}
 	}
 	// The open reader is resolved as access.Resolve resolves an open viewer: AnyPrivate is whether
 	// any project is private (MayHide), so with none it sees every session, as such a viewer does.
-	open := access.VisibilityArgument(model.Viewer{Open: true, Sees: sees, AnyPrivate: r.private})
+	open := access.VisibilityArgument(model.Viewer{Open: true, Sees: row.sees, AnyPrivate: r.private})
 	return append([][]byte{open}, members...), nil
 }
 
@@ -175,8 +196,7 @@ var unseenByAnyQuery = `
 // unseenByAny is which of sessions some viewer of viewers, each a visibility argument, does not
 // see, in one statement.
 func unseenByAny(ctx context.Context, q access.Querier, sessions []string, viewers [][]byte) (map[string]bool, error) {
-	encoded := append(append([]byte{'['}, bytes.Join(viewers, []byte{','})...), ']')
-	rows, err := q.Query(ctx, unseenByAnyQuery, sessions, encoded)
+	rows, err := q.Query(ctx, unseenByAnyQuery, sessions, viewersArray(viewers))
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions a copy's readers do not see: %w", err)
 	}
@@ -192,26 +212,32 @@ func unseenByAny(ctx context.Context, q access.Querier, sessions []string, viewe
 	return unseen, rows.Err()
 }
 
+// viewersArray encodes visibility arguments as the JSON array that unseenByAnyQuery reads.
+func viewersArray(viewers [][]byte) []byte {
+	return append(append([]byte{'['}, bytes.Join(viewers, []byte{','})...), ']')
+}
+
 // ownSight is which of sessions the session reader may not learn of on its own subject: those some
 // person tied to it does not see (access.SessionClause), and, for a reader tied to nobody, those
 // that acted in a private project its recorded token list (session_token_projects) does not name.
 func (r *Readers) ownSight(ctx context.Context, reader string, sessions []string) (map[string]bool, error) {
-	rows, err := r.q.Query(ctx, `select login from session_owners where session_id = $1 order by login`, reader)
-	if err != nil {
-		return nil, fmt.Errorf("read the persons session %s is tied to: %w", reader, err)
-	}
-	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the persons session %s is tied to: %w", reader, err)
-	}
-	if len(logins) == 0 {
-		return r.untiedSight(ctx, reader, sessions)
-	}
-	viewers, err := r.personReaders(ctx, slices.Compact(logins), "a person session "+reader+" is tied to")
+	viewers, err := r.tiedReaders(ctx, reader)
 	if err != nil {
 		return nil, err
 	}
+	if len(viewers) == 0 {
+		return r.untiedSight(ctx, reader, sessions)
+	}
 	return unseenByAny(ctx, r.q, sessions, viewers)
+}
+
+// tiedReaders resolves each person tied to session, or returns none for an untied session.
+func (r *Readers) tiedReaders(ctx context.Context, session string) ([][]byte, error) {
+	logins, err := r.sessionOwners(ctx, session)
+	if err != nil || len(logins) == 0 {
+		return nil, err
+	}
+	return r.personReaders(ctx, logins, "a person session "+session+" is tied to")
 }
 
 // untiedSightQuery keeps, of $1 the sessions, each that acted in a private project that $2's
@@ -240,4 +266,51 @@ func (r *Readers) untiedSight(ctx context.Context, reader string, sessions []str
 		hidden[session] = true
 	}
 	return hidden, nil
+}
+
+// sessionOwners reads and caches the distinct logins tied to session, in login order.
+// session_owners has no unique key. The query puts duplicate logins together for slices.Compact.
+func (r *Readers) sessionOwners(ctx context.Context, session string) ([]string, error) {
+	if logins, read := r.owners[session]; read {
+		return logins, nil
+	}
+	rows, err := r.q.Query(ctx, `select login from session_owners where session_id = $1 order by login`, session)
+	if err != nil {
+		return nil, fmt.Errorf("read the persons session %s is tied to: %w", session, err)
+	}
+	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the persons session %s is tied to: %w", session, err)
+	}
+	logins = slices.Compact(logins)
+	if r.owners == nil {
+		r.owners = map[string][]string{}
+	}
+	r.owners[session] = logins
+	return logins, nil
+}
+
+// ReferenceViewers returns the JSON array of viewers that bound a copy's issue references.
+// A topic uses only the open shared reader. A kept lane adds each listed limited member.
+// A session uses its tied people, or an open viewer when untied.
+// The caller narrows session viewers to the projects its session-sight read allowed.
+func (r *Readers) ReferenceViewers(ctx context.Context, reader Reader) ([]byte, error) {
+	if _, err := r.MayHide(ctx); err != nil {
+		return nil, err
+	}
+	if reader.Shared {
+		viewers, err := r.sharedReaders(ctx, reader.Project, !reader.Topic)
+		if err != nil {
+			return nil, err
+		}
+		return viewersArray(viewers), nil
+	}
+	viewers, err := r.tiedReaders(ctx, reader.Session)
+	if err != nil {
+		return nil, err
+	}
+	if len(viewers) == 0 {
+		viewers = [][]byte{access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: r.private})}
+	}
+	return viewersArray(viewers), nil
 }

@@ -38,6 +38,13 @@ body: |-
   An issue's collaborators, on both API versions, list no session the reader may not see: such a
   session has no row, no title and no Legion entry, and no other session's entry names it as the
   session that took its role.
+  Bus copies use the API's issue-reference mask. A session copy names only issues that session
+  sees. Topic copies keep the event's own project and public projects. Kept-role copies also
+  respect each listed limited member. Topic and kept-role payloads list shortened or omitted
+  fields in optional `withheld`, which a kept copy retains at handover. Stored events stay whole.
+  The same mask now holds event `advances` to the priority-node read rule: an open reader keeps
+  the entries and a limited reader reads none. A kept-role copy lists removed advances in
+  `withheld`.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

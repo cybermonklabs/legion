@@ -250,6 +250,7 @@ export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
  * valid event header, and `forced` is read loosely for the same reason.
  */
 export const IssueEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   title: issueFields.title.optional(),
   labels: issueFields.labels.optional(),
   status: issueFields.status.optional(),
@@ -433,6 +434,7 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    withheld: referenceChangesFields.withheld,
   })
   .readonly();
 

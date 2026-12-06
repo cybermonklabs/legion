@@ -486,3 +486,47 @@ func TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances(t *testing.T) {
 		t.Errorf("lena's event %d advances %v, but her issue read advances %v", event.ID, payload.Advances, issue.Advances)
 	}
 }
+
+// An open viewer keeps the same advances in the issue read and feed, even with a limited member.
+func TestAnOpenReadersFeedAndIssueReadKeepAdvances(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorldThen(t, true, func(w hiddenParentWorld) {
+		w.ok(t, "alice", http.MethodPost, "/api/v1/priorities", map[string]any{
+			"id": "record-goal", "title": "An advance in the event record",
+		}, http.StatusCreated)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-2", map[string]any{
+			"advances": []string{"record-goal"},
+		}, http.StatusOK)
+		seedPeople(t, w.database, "lena")
+		if _, err := w.database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'lena'`); err != nil {
+			t.Fatalf("make lena a limited member: %v", err)
+		}
+		listOnProject(t, w.database, "PUBA", "person", "lena")
+	})
+	want := []model.IssueAdvance{{ID: "record-goal"}}
+	stored := w.newestRecord(t, "PUBA-2", "issue.updated")
+	for _, person := range []string{"alice", "bob"} {
+		if viewer := personViewer(t, w.database, person); !viewer.Open {
+			t.Fatalf("%s's viewer is %+v, want an open viewer", person, viewer)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			response := w.ok(t, person, http.MethodGet, "/api/"+version+"/issues/PUBA-2", nil, http.StatusOK)
+			issue := decodeBody[model.Issue](t, response)
+			if !slices.Equal(issue.Advances, want) {
+				t.Errorf("%s's %s issue read advances %v, want %v", person, version, issue.Advances, want)
+			}
+			events, _ := w.feedEvents(t, person, feedTarget(version, "PUBA-2"))
+			event, held := events[stored.id]
+			if !held {
+				t.Fatalf("%s's %s feed has no event %d", person, version, stored.id)
+			}
+			var payload model.IssueEventPayload
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatalf("decode event %d: %v", event.ID, err)
+			}
+			if !slices.Equal(payload.Advances, want) {
+				t.Errorf("%s's %s event advances %v, want %v", person, version, payload.Advances, want)
+			}
+		}
+	}
+}

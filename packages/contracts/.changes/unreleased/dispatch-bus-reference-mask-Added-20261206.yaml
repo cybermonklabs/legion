@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch bus payloads can carry optional `withheld`, a list of fields that a topic or kept-role
+  copy omitted or shortened. These values are unknown, not empty. A reader that needs them reads
+  the issue with its own credential. New session copies and API answers omit the field. A kept
+  copy retains it at handover. Payload readers preserve the list without requiring it on older
+  events.
+time: 2026-12-06T08:57:58Z

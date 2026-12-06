@@ -1,8 +1,8 @@
 ---
 title: Event outbox
 parent: dispatch-server
-depends_on: [contracts, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text]
-paths: [packages/envoy/internal/dispatch/outbox]
+depends_on: [contracts, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text]
+paths: [packages/envoy/internal/dispatch/outbox, packages/envoy/internal/dispatch/eventmask]
 ---
 The publisher turns each event still owed to Envoy (`published_at IS NULL`) into deliveries: its owner's topic, its route and its author and follower routes. One process publishes at a time, under a hold it renews. It sends each owner's events to each destination in order, retries a failed destination with exponential backoff, and records what a batch came to in one statement. It is the one package of the server that imports the generated Go contracts, because the envelope it publishes is the contract. Each destination it reaches is appended to the event's `published_destinations`, and that record is a contract of its own: besides the retry, which publishes only the destinations not yet recorded, `GET /api/v1/agents/{session_id}/answers` (`sessionanswers.List`) lists a person's event for a session exactly when that session's own topic is recorded there. A destination NATS refuses for good is not recorded there: it goes into `refused_destinations` with its error (Failure classes, below), and the retry skips it too. A change to which routes reach a session, or to what is recorded, changes what every agent is shown on its next model request.
 
@@ -153,6 +153,44 @@ A batch reads this once for all its sends, after it plans them (`maskChains`), a
 With no project private and no limited member every copy is the stored one, and the outbox reads one statement for it and nothing more (`mayHide`): once for each batch, fallback pass and handover whose copies name a session other than their own reader.
 The API masks what a request's viewer reads by the same rule (`api/delivery_sight.go`), and the stored rows, the events and the send keep the true state.
 A frame the API sends itself, a mention's or a message's through the listener and the copy of a message it queues for a session no store of the listener's holds, is masked by the rule of the outbox's copy to the same destination (`api/delivery_frames.go`, `deliverymask.Readers`): the session's own subject, or, for a role route, the role's kept lane.
+
+## Issue references
+
+Every copy uses the API's issue-payload mask (`eventmask.IssuePayload.Mask` in `internal/dispatch/eventmask`, called by `copyMasks.maskIssues`).
+The shared `eventmask` package belongs to this component and serves both the API and the outbox.
+The stored event remains the owner's read.
+The mask changes only the copy.
+A session's own subject, a direct role forward and a held fallback copy use that session's sight.
+The batch adds referenced projects to `readLookups` and `withholdUnseenHolders`.
+The fallback pass adds them to `fallbackSight`.
+A handover or expiry forward adds them to its holder check's one sight read (`withholdFromUnseenHolder`).
+It reads project ownership from the issue, ask or document row, not from the key's spelling.
+An unread sight sends no unjudged copy.
+A payload whose references cannot be read fails the batch.
+In the fallback pass, a handover or the expiry pass, that error fails only the event's own copies.
+
+An issue or project topic sees the event's own project and every public project, but no other private project.
+A role's kept lane uses the shared reader from `deliverymask.Readers`, including every limited member the event's project lists.
+A kept-lane copy can therefore hide a public project's key that the topic copy keeps.
+Both masks use the same `deliverymask.Reader` for each copy.
+The topic marker changes issue-reference sight, not session sight.
+A topic and kept lane of one project share the session-mask cache (`sessionMaskReader`).
+
+The mask sets a hidden parent to null, ends ancestors before the first hidden issue, and removes hidden blockers and changed references.
+It sets the priority source and resolved priority to null when the source is outside the visible ancestor chain.
+A topic or kept-lane payload lists each shortened or removed field in optional `withheld`.
+A new session copy carries no `withheld`.
+A handover preserves a kept copy's `withheld`, since it cannot restore fields that the earlier mask removed.
+The expiry pass applies the current reader's mask before it forwards or keeps a copy again.
+The same mask reads `advances` by `priority_nodes`' open-viewer rule.
+A topic reader remains open and keeps every entry.
+A session tied to a limited member loses the entries, with no `withheld`.
+A shared reader that includes a listed limited member loses them and lists `advances` in `withheld`.
+
+The batch, fallback and expiry reads also report whether any project is private or any member is limited (`access.AnySightMayWithholdSQL`).
+Each role forward carries that fact to its holder check.
+With neither, issue masking adds no statement and changes no payload bytes.
+A copy whose reader's sight hides nothing it can change is sent as built, its envelope not decoded.
 
 ## Failure classes
 

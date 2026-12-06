@@ -205,6 +205,7 @@ export type CommentEventPayload = z.output<typeof WrittenCommentEventPayloadSche
  */
 export const CommentEventPayloadSchema = z
   .object({
+    withheld: referenceChangesFields.withheld,
     id: commentFields.id.optional(),
     /** The project document the comment is on, null on an issue comment: with `anchor`'s
      *  `artifact_id` and the issue key, what tells a comment on a document from one on an issue. */

@@ -17,7 +17,16 @@ The credential's resolution, `access.Resolve` and the API's own work run on `Dep
 A hidden object answers as a missing one: a read that finds no row takes the route's answer for a missing object, and so does a write whose row a policy refuses (`42501` naming a row-level security policy).
 A field that names an issue the server checked or derived names no issue its reader does not see, in any answer (`issue_sight.go`): the reader sees an issue where a row of `issues` answers under its row security, the read `GET /api/v1/issues/{key}` makes.
 An issue's `parent` reads `null` in the issue reads, the listings, the write answers (the PATCH, a claim, an import of an existing issue, every answer of a status change), the graph's issue nodes (`refs.loadIssueNodes`), the architecture tree and the near-copy checks; the listings' `?parent=` answers a parent the reader does not see as a key no issue holds.
-The event feeds and the live socket's events view read each event's payload through `maskIssueEvents` (`event_issue_sight.go`), after `maskDeliveryEvents`: `parent`, `ancestors`, `priority_from` with `resolved_priority`, `blocked_by`, `references_changed` and a pull request's `from` and `to` read as for an issue that does not exist, and a child's or a result's event of an issue the reader does not see is not answered.
+The event feeds and live socket call `maskIssueEvents` after `maskDeliveryEvents`.
+That wrapper and the outbox use one issue-payload mask, `eventmask.IssuePayload.Mask` (`internal/dispatch/eventmask`).
+It masks `parent`, `ancestors`, `priority_from` with `resolved_priority`, `blocked_by`, `references_changed`, and a pull request's `from` and `to`.
+Each field reads as for an issue that does not exist.
+It leaves `components.inherited_from` and `forced.past` alone: each names an issue of the event's own project, which every reader of the event sees.
+A child or result event whose issue the reader cannot see is absent.
+API answers carry no `withheld`.
+The same mask holds `advances` to the existing open-viewer rule of `priority_nodes`.
+A viewer that is not open reads `advances` as `[]`, as in the issue read.
+An open viewer keeps every stored entry.
 The stored payloads of `issue.created`, `issue.updated` and `issue.closed` record the owner's read, regardless of the writer.
 The request's transaction reads its issue by key before and after the write (`ownerIssueRead`).
 It also counts the changed edges and the new spec's reference changes as the owner (`issueEdgeChanges`, `docs.countVersionChanges`).

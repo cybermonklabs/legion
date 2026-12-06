@@ -143,6 +143,7 @@ export type ArtifactCreatedEventPayload = z.output<typeof WrittenArtifactCreated
 /** What a reader of the bus makes of an `artifact.created` payload: the three fields of the
  *  document a renderer names it by, each optional, and everything else dropped. */
 export const ArtifactCreatedEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact: z
     .object({
       id: artifactFields.id.optional(),
@@ -187,6 +188,7 @@ export type ArtifactVersionEventPayload = z.output<typeof WrittenArtifactVersion
  *  each optional, and of the version only its number and summary. The version number is read as
  *  the stored field, so a fractional one is refused; no writer emits one. */
 export const ArtifactVersionEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact_id: artifactVersionEventPayloadFields.artifact_id.optional(),
   name: artifactVersionEventPayloadFields.name.optional(),
   version: z
