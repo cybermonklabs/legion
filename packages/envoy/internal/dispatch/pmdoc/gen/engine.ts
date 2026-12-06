@@ -7,10 +7,14 @@ import { Transform } from "prosemirror-transform";
 import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 
+/** The block schema the document service embeds and serves (pmdoc's schema/blocks.json), which a
+ *  browser's editor is built with. */
+export function readBlockSchema() {
+  return JSON.parse(readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8"));
+}
+
 export function createEngine(readOnly: boolean, blockId: BlockIdGenerator, stagedMath = false) {
-  const blockSchema = JSON.parse(
-    readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
-  );
+  const blockSchema = readBlockSchema();
   if (stagedMath) blockSchema.version++;
   return createHeadlessProof({ blockSchema, readOnly, blockId });
 }

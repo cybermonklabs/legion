@@ -24,6 +24,7 @@ import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { mathCreatable, withoutEmptyInlineMath } from "./math.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -195,6 +196,9 @@ export async function createHeadlessProof(
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
       },
+      // A blank line goes between an item's paragraph holding text and a sublist right after it
+      // that cannot interrupt it (./empty-list-paragraph.ts).
+      join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words (./without-empty-texts.ts).

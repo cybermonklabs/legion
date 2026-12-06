@@ -375,62 +375,155 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 	}
 }
 
+// mathLookaheadTail is the paragraph after each lookahead body: a try from one of the body's
+// openers that ran past its line would hide this formula.
+const mathLookaheadTail = "\n\nValid $x_1$.\n"
+
+// mathFailedLookaheadOpeners is the failed-lookahead body's largest size, 30,000 characters.
+const mathFailedLookaheadOpeners = 10_000
+
+// mathHeldGroupOpeners is each held-group body's largest size.
+const mathHeldGroupOpeners = 50_000
+
+// mathFailedLookahead is openers `$a ` tries, none of which closes on its line, then the tail.
+func mathFailedLookahead(openers int) string {
+	return strings.Repeat("$a ", openers) + mathLookaheadTail
+}
+
+// parseCreatingMath is Parse of markdown as a build that creates math reads it, as
+// parseMathRendering(markdown, true) is ParseRendering's. It asks this parse for the math reading
+// rather than through CreateStagedForTest: a counted leaf's parent runs the leaf's operation beside
+// the package's other tests, which that process-wide switch would reach.
+func parseCreatingMath(markdown string) (*Node, error) {
+	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, "", NewWriteBudget(), nil, true, false)
+	if err != nil {
+		return nil, err
+	}
+	ensureBlockIDs(doc, mintBlockID)
+	return doc, nil
+}
+
+// TestMathFailedInlineLookaheadGrowsLinearly counts the parse of `$a ` openers that close nowhere
+// on their line (mathFailedLookaheadShapes): a try that walked the rest of the line from each
+// opener would cost each one the line's length. At its largest size the openers stay text and
+// the next paragraph's formula still reads.
 func TestMathFailedInlineLookaheadGrowsLinearly(t *testing.T) {
-	restore := CreateStagedForTest()
-	defer restore()
-	const full = 30_000
-	body := strings.Repeat("$a ", full/3) + "\n\nValid $x_1$.\n"
-	doc, err := Parse(body)
+	doc, err := parseCreatingMath(mathFailedLookahead(mathFailedLookaheadOpeners))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Children) != 2 || TextContent(doc.Children[0]) != strings.TrimSpace(strings.Repeat("$a ", full/3)) ||
+	if len(doc.Children) != 2 || TextContent(doc.Children[0]) != strings.TrimSpace(strings.Repeat("$a ", mathFailedLookaheadOpeners)) ||
 		MathSource(doc.Children[1].Children[1]) != "x_1" {
 		t.Fatal("failed inline lookahead changed text or hid the next formula")
 	}
-	timeGrowsLinearly(t, linearRow{
-		name: "failed inline math lookahead", full: full,
-		input: func(size int) func() (string, error) {
-			markdown := strings.Repeat("$a ", size/3) + "\n\nValid $x_1$.\n"
-			return func() (string, error) { return parsed(Parse(markdown)) }
-		},
-	})
+	runLinearRow(t)
 }
 
+// mathFailedLookaheadShapes is TestMathFailedInlineLookaheadGrowsLinearly's one leaf. It replaces
+// a timed row, so its targets are u/2 for the 3 characters of `$a ` (countedReading).
+func mathFailedLookaheadShapes() []countedShape {
+	// Go 1.27.3 reading.
+	return []countedShape{mathLookaheadShape("failed inline math lookahead", "Parse", parseCreatingMath,
+		mathFailedLookahead, mathFailedLookaheadOpeners,
+		countedReading{past: 429, most: 433.944, scanMost: 3.012, pastMost: 1716, bytesPastMost: 68.31908571428572, targetC: 1.5, bytesTargetC: 1.5})}
+}
+
+// TestMathHeldGroupLookaheadGrowsLinearly counts the read of a line of `\text{` groups that each
+// open a try (mathHeldGroupShapes): unclosed, nested and closed, and closed one after another. A
+// try that indexed the line's held groups again from each opener, or walked again the groups an
+// earlier try passed, would cost each opener the line's length.
 func TestMathHeldGroupLookaheadGrowsLinearly(t *testing.T) {
-	restore := CreateStagedForTest()
-	defer restore()
+	runLinearRow(t)
+}
+
+// mathHeldGroupShapes is TestMathHeldGroupLookaheadGrowsLinearly's leaves, one for each line.
+// They replace timed rows, so their targets are u/2 for the characters one opener adds: 7 for
+// `$\text{`, and 9 for `$\text{` and `a}` or for `$\text{a}` (countedReading).
+func mathHeldGroupShapes() []countedShape {
+	var shapes []countedShape
+	// Go 1.27.3 readings.
 	for _, row := range []struct {
-		name  string
-		width int
-		line  func(int) string
+		name    string
+		line    func(int) string
+		reading countedReading
 	}{
-		{"unclosed groups", len(`$\text{`), func(size int) string { return strings.Repeat(`$\text{`, size) }},
-		{"nested closed groups", len(`$\text{a}`), func(size int) string {
-			return strings.Repeat(`$\text{`, size) + strings.Repeat("a}", size) + " $"
-		}},
-		{"separate closed groups", len(`$\text{a}`), func(size int) string { return strings.Repeat(`$\text{a}`, size) }},
+		{"unclosed groups", func(openers int) string { return strings.Repeat(`$\text{`, openers) },
+			countedReading{past: 481, most: 481.93504, scanMost: 7.0024, pastMost: 1924, bytesPastMost: 1714.8891428571428, targetC: 3.5, bytesTargetC: 3.5}},
+		{"nested closed groups", func(openers int) string {
+			return strings.Repeat(`$\text{`, openers) + strings.Repeat("a}", openers) + " $"
+		}, countedReading{past: 875, most: 876.0344, scanMost: 9.00272, pastMost: 3500, bytesPastMost: 755.7924571428572, targetC: 4.5, bytesTargetC: 4.5}},
+		{"separate closed groups", func(openers int) string { return strings.Repeat(`$\text{a}`, openers) },
+			countedReading{past: 586.5, most: 587.43536, scanMost: 9.0024, pastMost: 2346, bytesPastMost: 1869.7925485714286, targetC: 4.5, bytesTargetC: 4.5}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			timeGrowsLinearly(t, linearRow{
-				name: row.name, full: 50_000 * row.width,
-				input: func(size int) func() (string, error) {
-					markdown := row.line(size/row.width) + "\n\nValid $x_1$.\n"
-					return func() (string, error) {
-						tree, err := ParseRendering(markdown)
-						if err != nil {
-							return "", err
-						}
-						last := tree.Children[len(tree.Children)-1]
-						if len(last.Children) != 3 || MathSource(last.Children[1]) != "x_1" {
-							t.Fatal("held group lookahead hid the next line's formula")
-						}
-						return parsed(tree, nil)
-					}
-				},
-			})
-		})
+		shapes = append(shapes, mathLookaheadShape(row.name, "ParseRendering", readingMath,
+			func(openers int) string { return row.line(openers) + mathLookaheadTail }, mathHeldGroupOpeners, row.reading))
 	}
+	return shapes
+}
+
+// readingMath is ParseRendering of markdown as a build that creates math reads it.
+func readingMath(markdown string) (*Node, error) {
+	return parseMathRendering(markdown, true)
+}
+
+// mathLookaheadShape counts parse(body(n)), at openers/growthStep and openers openers. At each
+// size the formula after the body must still read; the check reads the tree's fields in test code
+// alone, so the count holds the parse only.
+func mathLookaheadShape(shape, operation string, parse func(string) (*Node, error), body func(int) string, openers int, reading countedReading) countedShape {
+	leaf := linearShape(shape, operation, "opener")
+	leaf.reading = reading
+	leaf.sizes = [2]int{openers / growthStep, openers}
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		markdown := body(size)
+		return size, len(markdown), func() countedResult {
+			doc, err := parse(markdown)
+			if err != nil {
+				t.Fatalf("%s at %d openers: %v", leaf.name, size, err)
+			}
+			last := doc.Children[len(doc.Children)-1]
+			if len(last.Children) != 3 || last.Children[1].Type != "math_inline" ||
+				len(last.Children[1].Children) != 1 || last.Children[1].Children[0].Text != "x_1" {
+				t.Fatalf("%s at %d openers hid the next line's formula", leaf.name, size)
+			}
+			return countedResult{tree: doc}
+		}
+	}
+	return leaf
+}
+
+// mathRepeatedComments is the repeated-comment source's largest size: 100,000 comments, 300,001
+// characters.
+const mathRepeatedComments = 100_000
+
+// TestMathCanonicalSourceDropsRepeatedCommentsLinearly counts the canonical form of a letter then
+// `%` comments, each followed by a letter on the next line (mathRepeatedCommentShapes). Each
+// comment goes with its line ending and the letters meet with no space, since no control word
+// stands before any of them. Reading whether one does from the lexer state kept as the source is
+// written (withoutComments), and not by walking back over the text written before each comment,
+// keeps the work linear in the comments.
+func TestMathCanonicalSourceDropsRepeatedCommentsLinearly(t *testing.T) {
+	runLinearRow(t)
+}
+
+// mathRepeatedCommentShapes is TestMathCanonicalSourceDropsRepeatedCommentsLinearly's one leaf. It
+// replaces no row, so its targets are u/2 for the 3 characters of `%\nb` (countedReading). At each
+// size the canonical form must be the letters alone.
+func mathRepeatedCommentShapes() []countedShape {
+	leaf := linearShape("a letter then comments each followed by a letter", "CanonicalInlineSource", "comment")
+	leaf.sizes = [2]int{mathRepeatedComments / growthStep, mathRepeatedComments}
+	// Go 1.27.3 reading.
+	leaf.reading = countedReading{past: 22, most: 22.00392, pastMost: 88, bytesPastMost: 11.983725714285715, targetC: 1.5, bytesTargetC: 1.5}
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		source, want := "a"+strings.Repeat("%\nb", size), "a"+strings.Repeat("b", size)
+		return size, len(source), func() countedResult {
+			canonical := CanonicalInlineSource(source, false)
+			if canonical != want {
+				t.Fatalf("%s at %d comments: the canonical form is %d bytes, want the %d letters alone", leaf.name, size, len(canonical), len(want))
+			}
+			return countedResult{text: canonical, rendered: true}
+		}
+	}
+	return []countedShape{leaf}
 }
 
 func TestMathMarksSurviveBothCRDTWriters(t *testing.T) {
@@ -653,13 +746,17 @@ func TestFindMarkReadsAnInlineFormulaAsOneRun(t *testing.T) {
 			if listed := ListMarks(doc); !slices.Equal(listed, want) {
 				t.Errorf("ListMarks = %+v, want %+v", listed, want)
 			}
-			if covering := ids(AnchorMarksCovering(doc, Range{From: 12, To: 15})); !slices.Equal(covering, []string{"s1"}) {
+			anchors := func(r Range) []Mark {
+				covering, _ := MarksCovering(doc, r)
+				return covering
+			}
+			if covering := ids(anchors(Range{From: 12, To: 15})); !slices.Equal(covering, []string{"s1"}) {
 				t.Errorf("a range in the text after the formula is covered by %v, want the suggestion", covering)
 			}
-			if covering := ids(AnchorMarksCovering(doc, Range{From: 8, To: 11})); !slices.Equal(covering, []string{"c1", "s1"}) {
+			if covering := ids(anchors(Range{From: 8, To: 11})); !slices.Equal(covering, []string{"c1", "s1"}) {
 				t.Errorf("the formula's range is covered by %v, want the comment and the suggestion", covering)
 			}
-			if covering := ids(AnchorMarksCovering(doc, Range{From: 1, To: 17})); !slices.Equal(covering, []string{"s1"}) {
+			if covering := ids(anchors(Range{From: 1, To: 17})); !slices.Equal(covering, []string{"s1"}) {
 				t.Errorf("the whole span is covered by %v, want the suggestion", covering)
 			}
 

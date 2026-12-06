@@ -4,6 +4,7 @@ import { documentFromJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless";
 import { canonicalInlineSource } from "../src/math";
 import { serverBlockSchema } from "./block-schema-fixture";
+import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import { mathCanonicalData, mathPropertyRows } from "./math-testdata";
 
 const stagedSchema = { ...serverBlockSchema, version: serverBlockSchema.version + 1 };
@@ -205,4 +206,23 @@ test("soft breaks keep the formula boundary on the same written line", async () 
     }
     expect(live.toJSON()).toEqual(before);
   }
+});
+
+// A comment after a letter, then a letter on the next line, many times over: each comment goes
+// with its line ending, and the letters meet with no space, since no control word stands before
+// any of them. Reading whether one does from the lexer state kept as the source is written, and
+// not from the text written before each comment, keeps the cost linear in the comments.
+const repeatedComments: CostShape = {
+  name: "a letter then comments each followed by a letter",
+  grow: (comments) => `a${"%\nb".repeat(comments)}`,
+  full: 100_000,
+};
+
+test("a source of 100,000 comments after letters reads in time linear in its comments", () => {
+  const small = Math.floor(repeatedComments.full / growthStep);
+  expect(canonicalInlineSource(repeatedComments.grow(small))).toBe(`a${"b".repeat(small)}`);
+  const canonical = parsedWithinCostBounds("canonicalInlineSource", repeatedComments, (source) =>
+    canonicalInlineSource(source)
+  );
+  expect(canonical).toBe(`a${"b".repeat(repeatedComments.full)}`);
 });

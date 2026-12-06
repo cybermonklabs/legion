@@ -305,6 +305,46 @@ func TestApplyOperationReplaceWithAnInlineFormulaContinuesTheTextblock(t *testin
 	}
 }
 
+// A formula written inside an inline code span stands beside the code, not inside it: inline code
+// cannot hold a formula (pmdoc.AddSpanMarks), so the code span stops at the formula and goes on
+// after it, the formula's source carries no mark, and a bold or link span around the match still
+// covers the formula. The document holds math, so its build reads the formula.
+func TestApplyOperationReplaceWithAFormulaInsideInlineCodeLeavesTheFormulaOutOfTheCode(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	parse := func(t *testing.T, markdown string) *pmdoc.Node {
+		t.Helper()
+		restore := pmdoc.CreateStagedForTest()
+		defer restore()
+		tree, err := parseInput(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	for _, row := range []struct{ document, with, want string }{
+		{"Before $x_1$ `code after` rest.\n", "$y$", "Before $x_1$ `code `$y$ rest.\n"},
+		{"Before $x_1$ `code after` rest.\n", "see $y$ now", "Before $x_1$ `code see `$y$` now` rest.\n"},
+		{"Before $x_1$ **bold after** rest.\n", "$y$", "Before $x_1$ **bold $y$** rest.\n"},
+		{"Before $x_1$ [link after](https://a.example/1) rest.\n", "$y$", "Before $x_1$ [link $y$](https://a.example/1) rest.\n"},
+	} {
+		t.Run(row.document+"/"+row.with, func(t *testing.T) {
+			next, err := applyAlone(parse(t, row.document), model.EditOp{Op: "replace", Find: "after", With: row.with})
+			if err != nil {
+				t.Fatalf("replace with %q: %v", row.with, err)
+			}
+			if want := parse(t, row.want); !next.Equal(want) {
+				got, _ := next.JSON()
+				wanted, _ := want.JSON()
+				t.Fatalf("replace with %q wrote\n%s\nwant\n%s", row.with, got, wanted)
+			}
+			if back, err := pmdoc.ReadBack(next); err != nil || !back.Equal(next) {
+				rendered, _ := pmdoc.Render(next)
+				t.Fatalf("the replace does not read back from %q: %v", rendered, err)
+			}
+		})
+	}
+}
+
 // An accepted suggestion whose replacement holds an inline formula continues the textblock the
 // suggestion stands in, as an edit's `with` does: its edge whitespace kept, and no paragraph of its
 // own. The build reads the formula because the document already holds math.
