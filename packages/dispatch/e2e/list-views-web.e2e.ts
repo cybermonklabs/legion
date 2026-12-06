@@ -309,7 +309,11 @@ test("web: every drawn list, pane count, claim, ask, credential and sidebar coun
     await expect(agentRow(agents.page, initial.session_id)).toBeVisible();
     await expect(machine.page.getByText("1 session · 1 in a pane", { exact: true })).toBeVisible();
     const margin = detail.page.getByRole("complementary", { name: "Review margin", exact: true });
-    await expect(margin).toContainText("Already open in the margin?");
+    const olderAsk = margin
+      .locator("[data-margin-item]")
+      .filter({ hasText: "Already open in the margin?" });
+    await expect(olderAsk).toBeVisible();
+    const olderAskId = await olderAsk.getAttribute("data-margin-item");
     for (const { page } of pages) await expect(sidebarInbox(page)).toHaveText(/^Inbox\s*1$/);
 
     const joinedAt = Date.now();
@@ -413,11 +417,37 @@ test("web: every drawn list, pane count, claim, ask, credential and sidebar coun
         exact: true,
       })
     ).toHaveCount(0, { timeout: Math.max(1, INBOX_MS - (Date.now() - answered)) });
-    await expect(margin.locator(`[data-margin-item="${ask.id}"]`)).toHaveAttribute(
-      "data-margin-section",
-      "decided",
-      { timeout: Math.max(1, INBOX_MS - (Date.now() - answered)) }
-    );
+    // An unanchored answered ask stays in the Conversation, not the margin's history.
+    await expect(
+      detail.page.locator(`li[data-turn="ask:${ask.id}"] [data-ask-state-label]`)
+    ).toHaveText("Answered", {
+      timeout: Math.max(1, INBOX_MS - (Date.now() - answered)),
+    });
+    await expect
+      .poll(
+        () =>
+          margin.evaluateAll((panels) =>
+            panels.map((panel) => ({
+              loaded:
+                panel.querySelector(
+                  '[aria-label="Margin review items"]:not([aria-busy="true"])'
+                ) !== null,
+              errors: panel.querySelectorAll('[role="alert"]').length,
+              items: Array.from(panel.querySelectorAll("[data-margin-item]"), (card) => ({
+                id: card.getAttribute("data-margin-item"),
+                section: card.getAttribute("data-margin-section"),
+              })),
+            }))
+          ),
+        { timeout: Math.max(1, INBOX_MS - (Date.now() - answered)) }
+      )
+      .toEqual([
+        {
+          loaded: true,
+          errors: 0,
+          items: [{ id: olderAskId, section: "needs-you" }],
+        },
+      ]);
     await expect(
       machine.page
         .locator(`[data-testid="window-pane"][data-agent="${joined.session_id}"]`)
