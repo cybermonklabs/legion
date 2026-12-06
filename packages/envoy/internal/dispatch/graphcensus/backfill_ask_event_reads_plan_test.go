@@ -23,23 +23,6 @@ const askPlanFiller = 20000
 // (migration 0030), keyed by payload->>'id' over the four ask types.
 const askPayloadIndex = "events_ask_payload_id"
 
-// askRowsReadAsItStood is askRowsRead as it stood before it read each ask's events in one
-// aggregate: a scalar subquery for its first ask.opened and another for its newest event of the
-// three types, each ordered by id with a limit, which the planner may answer by walking
-// events_pkey from either end until the ask's first match. The test holds askRowsRead to
-// answering, for every ask, the events this answers.
-var askRowsReadAsItStood = `
-	select k.id::text, k.author, k.created_at, k.state, k.answer, k.resolution,
-	       coalesce(anchor.ref_key, ''), coalesce(owner.ref_key, ''), coalesce(document.ref_key, ''),
-	       coalesce((select e.id from events e
-	                 where e.payload->>'id' = k.id::text and e.type = 'ask.opened'
-	                 order by e.id limit 1), $2),
-	       coalesce((select e.id from events e
-	                 where e.payload->>'id' = k.id::text and e.type in ('ask.opened', 'ask.answered', 'ask.resolved')
-	                 order by e.id desc limit 1), $2)` + askRowsOwed + `
-	  and k.id = any($1::uuid[])
-	order by k.id`
-
 // askPlanStatistics states, over seedAskEventPlan's events, statistics of the events of
 // dispatch-seed's database at scale 0.6729, over which a first boot's asks pass ran, from the
 // counts its seed report gives: 902,967 events, of which 841,064 are its five filler types in
@@ -71,25 +54,23 @@ var askPlanStatistics = []string{`
 // locks (askRowsRead) to reading the events of each ask of the batch by one probe of
 // events_ask_payload_id, keyed by the ask, whatever the size of the event log before them, and to
 // answering for each ask the ask.opened that recorded it and the newest event that wrote its
-// answer state. As it stood, two subqueries ordered by id with a limit, it was planned over a
-// seeded copy of 427,625 events, whose last 27,625 were the asks', as a walk of events_pkey to
-// each ask's first match: each ask of a batch read 413,122 events for its ask.opened and 13,183
-// for its answer, 12.5 s for a batch of 200 asks. That plan needs a log that large to be chosen,
-// so this test holds the read's own shape, which leaves no walk to choose.
+// answer state. An order by id with a limit lets the planner walk events_pkey to each ask's first
+// match. This test requires bounded event probes directly, without needing that slow plan to be
+// chosen again.
 //
 // The seed is one batch of asks naming no node (backfillBatch), after askPlanFiller filler events:
 // one with no event, one answered with no ask.opened, and the others opened, some then answered,
 // answered and resolved, opened again, or edited and named by a comment.created, neither of which
 // writes an answer state. The read must answer, for every ask, the lowest id of its ask.opened and
-// the highest of its three answer-state types, as the seed recorded them, the store's sentinel
-// where it has none, and the read as it stood must answer the same. Then, on the seeded database's
-// statistics (askPlanStatistics), with hash and merge joins off and under each plan-cache mode,
-// every read of events in the analyzed plan must be a probe of events_ask_payload_id by its first
-// key, run once for each ask of the batch, that examines no event but the batch's own of the
-// index's types (relationReads): no walk of events, no read of it whole, and no bitmap AND with an
-// index read whole. The control is the same read with events_ask_payload_id dropped inside the
-// explaining transaction, as a database without the index stands: it must plan, run, and fail the
-// check under both modes with a read of events that ran.
+// the highest of its three answer-state types, as the seed recorded them, and the store's sentinel
+// where it has none. Then, on the seeded database's statistics (askPlanStatistics), with hash and
+// merge joins off and under each plan-cache mode, every read of events in the analyzed plan must
+// be a probe of events_ask_payload_id by its first key, run once for each ask of the batch, that
+// examines no event but the batch's own of the index's types (relationReads): no walk of events,
+// no read of it whole, and no bitmap AND with an index read whole. The control is the same read
+// with events_ask_payload_id dropped inside the explaining transaction, as a database without the
+// index stands: it must plan, run, and fail the check under both modes with a read of events that
+// ran.
 func TestTheAskBatchReadsEachAsksEventsByOneProbe(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -104,14 +85,9 @@ func TestTheAskBatchReadsEachAsksEventsByOneProbe(t *testing.T) {
 	for index, row := range batch {
 		ids[index] = row.askID
 	}
-	for _, read := range []struct{ name, sql string }{
-		{"the ask batch", askRowsRead},
-		{"the ask batch as it stood", askRowsReadAsItStood},
-	} {
-		opened, settled := askBatchEvents(t, pool, read.sql, ids)
-		requireSameEvents(t, read.name+"'s ask.opened", opened, wantOpened, backfillBatch)
-		requireSameEvents(t, read.name+"'s newest answer-state event", settled, wantSettled, backfillBatch)
-	}
+	opened, settled := askBatchEvents(t, pool, ids)
+	requireSameEvents(t, "the ask batch's ask.opened", opened, wantOpened, backfillBatch)
+	requireSameEvents(t, "the ask batch's newest answer-state event", settled, wantSettled, backfillBatch)
 
 	for _, statistic := range askPlanStatistics {
 		if _, err := pool.Exec(ctx, statistic); err != nil {
@@ -169,13 +145,13 @@ func eventsExamined(t *testing.T, plan []byte) float64 {
 	return examined
 }
 
-// askBatchEvents runs read, askRowsRead or a statement of its columns, over the batch ids, and
-// answers the two events it gave each ask: its ask.opened and its newest answer-state event.
-func askBatchEvents(t *testing.T, pool *store.Pool, read string, ids []string) (opened, settled map[string]int64) {
+// askBatchEvents runs askRowsRead over the batch ids and answers the two events it gave each ask:
+// its ask.opened and its newest answer-state event.
+func askBatchEvents(t *testing.T, pool *store.Pool, ids []string) (opened, settled map[string]int64) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
 		select id, opened, settled
-		from (`+read+`) as batch (id, author, created_at, state, answer, resolution, anchor, owner, document, opened, settled)
+		from (`+askRowsRead+`) as batch (id, author, created_at, state, answer, resolution, anchor, owner, document, opened, settled)
 	`, ids, graphstore.NoEvent)
 	if err != nil {
 		t.Fatalf("read the ask batch: %v", err)

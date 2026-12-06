@@ -1484,8 +1484,8 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
 // 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate graph_edges,
 // keeps that list, with 20261120122700's filter of the tuple arm and 20261125163553's test of the
-// asks arms. Seven arms answer only the rows of their table that name no node (armGatedPerRow):
-// the four over comments, document blocks and block references, which answer nothing here, since
+// asks arms. Seven arms answer only the rows of their table that name no node: the four over
+// comments, document blocks and block references (armEmptyHere), which answer nothing here, since
 // the seed names the node of every such row it writes, and the asks arms of anchored_to and
 // owned_by and the ask_followers arm of followed_by, which answer the seed's rows, since the seed
 // leaves those rows for a server's first boot to mark (the decisions step's first phase).
@@ -1496,17 +1496,24 @@ var (
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-// armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes
-// (graphArmCount): the test that keeps it to the rows of its own table that name no node.
-var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+// armEmptyHere matches an arm of graph_edges over comments, document_blocks or block_refs that
+// answers only the rows of its table that name no node. The seed names the node of every row it
+// writes to those tables, so such an arm answers nothing here. It leaves out, by their tables, the
+// asks and ask_followers arms, which test node_kind the same way: the seed writes their rows
+// naming no node, so each of them must answer a row.
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
 // list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. Each of the four arms the store answers for over comments, document blocks and
-// block references holds no row of its own, since every such row the seed writes names its node;
-// its pair is still held to a count in the view, which is where the store's arm answers those rows.
+// day it lands. Each of the four arms over comments, document blocks and block references
+// (armEmptyHere) holds no row of its own, since every row the seed writes to those tables names
+// its node; where its literals state a pair, that pair is still held to a count in the view,
+// which is where the store's arm answers those rows. The asks arms of anchored_to and owned_by and
+// the ask_followers arm of followed_by test node_kind the same way, but the seed writes their rows
+// naming no node, so each is held to a row of its own like any other arm: the store's arm answers
+// their pairs too, so a count of a pair could pass with such an arm empty.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1520,8 +1527,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		rows := armRows(t, database, index, arm)
 		switch {
 		case rows > 0:
-		case armGatedPerRow.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+		case armEmptyHere.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
