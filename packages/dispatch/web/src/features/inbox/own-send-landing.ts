@@ -316,8 +316,6 @@ export function useInboxOwnSend({
     holdPastRead: (id: string) => {
       if (ownSendOut(id) === true) heldPastRead.current.add(id);
     },
-    /** Whether the list holds row `id` past a read for the reader's own Send still out. */
-    keptPastRead: (id: string): boolean => heldPastRead.current.has(id),
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
       return {

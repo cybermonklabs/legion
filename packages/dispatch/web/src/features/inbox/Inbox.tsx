@@ -1936,6 +1936,12 @@ function InboxBody({
    *  (`forgetPaneReturn`), and at a step of the selection taken with the focus outside the column
    *  (`move`), so a reader who left the column is owed no hand-off. */
   const paneFocus = useRef<{ element: Element; question: string | undefined } | null>(null);
+  /** The list row that holds the reader's focus: what the hand-off of a row its own Send takes
+   *  out of the list reads once a commit has taken the row away (below `paneScroller`). Noted by
+   *  the document's `focusin` below, since a focus moved into the row the column already shows -
+   *  a pick of that row, Escape from the column - commits nothing, and again after each commit;
+   *  null while no row holds the focus. */
+  const rowFocus = useRef<HTMLElement | null>(null);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
   // commit, as the selection's own settling is (`pane-selection.ts`), and dropped here rather
@@ -1991,6 +1997,7 @@ function InboxBody({
     const followFocus = () => {
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
+      rowFocus.current = rowAround(focused);
       phoneBarFocus.current = null;
       if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
         const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
@@ -2159,42 +2166,48 @@ function InboxBody({
   // scroll, whoever caused the loss, and `j`, `k` and Enter answer from there as they do from the
   // body. It runs on the layout lane, in the commit that draws the column again. A focus the
   // column lost while it still shows the same question - an editor a press opened in place - is
-  // none of this hand-off's, and nor is one that has gone somewhere by then. `focusLost`, not the
-  // body alone, so an engine that names a removed element focused until its focus fixup is read
-  // the same way.
+  // none of this hand-off's, and nor is one that has gone somewhere by then. The one exception is
+  // the form of the reader's own Send on that question (`ownSend.leaving`): a Send whose read-back
+  // still lists the question lets its form go with the column still showing it, and that form
+  // hands off nothing itself (`useSendFormRef`). `focusLost`, not the body alone, so an engine
+  // that names a removed element focused until its focus fixup is read the same way.
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null || noted.element.isConnected) return;
     const stop = lostFocusStop();
     if (stop === undefined) return;
     paneFocus.current = null;
-    if (stop !== null && paneSelection.id !== noted.question) {
+    const question = noted.question;
+    if (
+      stop !== null &&
+      (paneSelection.id !== question || (question !== undefined && ownSend.leaving(question)))
+    ) {
       stop.focus({ preventScroll: true });
     }
   });
-  /** The list row that holds the reader's focus beside the column while the list holds it past a
-   *  live read for their own Send still out (`ownSend.keptPastRead`), noted after each commit;
-   *  null while no such row holds it. */
-  const pastReadFocus = useRef<Element | null>(null);
-  // That row's hand-off. Once the write answers, the row follows the read and takes the focus
-  // with it to the body, and the column's own hand-off above reads no focus in the column. So the
-  // focus goes to the column's own focus stop, with no scroll, as the focus an own Send from the
-  // column took does, and the column's hand-off carries it from there to the next question's
-  // stop. A commit that draws no column waits for the one the selection's settling makes, as the
-  // column's hand-off does. A focus the reader has placed somewhere else by then is left there.
+  // The hand-off of a list row beside the column that holds the reader's focus (`rowFocus`) and
+  // leaves because its own Send lets it follow the read (`ownSend.leaving`): at the read itself
+  // while the column shows that row and the Send is out, and at the read the write's answer
+  // brings once it has answered, a row the list kept past a read included. The row takes the
+  // focus with it to the body, and the column's own hand-off above reads no focus in the column,
+  // the focus having been in the list. So the focus goes to the column's own focus stop, with no
+  // scroll (`lostFocusStop`), as the focus an own Send from the column took does, and the
+  // column's hand-off carries it from there to the next question's stop. A focus the reader has
+  // placed somewhere else by then is left there.
   useLayoutEffect(() => {
-    const noted = pastReadFocus.current;
-    if (noted !== null && !noted.isConnected) {
+    const noted = rowFocus.current;
+    const id = noted?.dataset.inboxRow;
+    if (
+      noted?.isConnected === false &&
+      mode === "columns" &&
+      id !== undefined &&
+      ownSend.leaving(id)
+    ) {
       const stop = lostFocusStop();
       if (stop === undefined) return;
-      pastReadFocus.current = null;
       stop?.focus({ preventScroll: true });
-      return;
     }
-    const row = rowAround(document.activeElement);
-    const id = row?.dataset.inboxRow;
-    pastReadFocus.current =
-      mode === "columns" && id != null && ownSend.keptPastRead(id) ? row : null;
+    rowFocus.current = rowAround(document.activeElement);
   });
   // A bar replacement can remove or hide its focused control without a focus event. Remember
   // the origin before the commit, then land only if no other control took focus in the meantime.
