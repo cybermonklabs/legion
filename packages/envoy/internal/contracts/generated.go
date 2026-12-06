@@ -668,6 +668,28 @@ const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
 
+// DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
+// returns the fresh ID the request's access-log line names as request_id.
+const DispatchTimingHeader = "Dispatch-Timing"
+const DispatchTimingIDHeader = "Dispatch-Timing-Id"
+
+// AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
+func AllowsDispatchTiming(method, route string) bool {
+	switch method {
+	case "GET":
+		switch route {
+		case "/api/v1/asks/{id}", "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/artifacts/{id}/comments", "/api/v1/agents/{session_id}/messages":
+			return true
+		}
+	case "POST":
+		switch route {
+		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+			return true
+		}
+	}
+	return false
+}
+
 // The direct session message header and the v1 session upload field are optional source
 // markers. These are generated from packages/contracts so the dashboard and server use
 // the same field names and values in requests and the server's access log.

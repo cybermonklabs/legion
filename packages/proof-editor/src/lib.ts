@@ -132,6 +132,7 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
+import { nonInterruptingSublistJoin, sublistOnMarkerLineSchema } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -814,6 +815,7 @@ async function theConstruction(
         : []
     )
     .use(blockIdPlugins)
+    .use(sublistOnMarkerLineSchema)
     .use(history)
     .use(listener)
     .use(collab)
@@ -880,6 +882,9 @@ async function theConstruction(
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
         },
+        // A blank line goes between an item's paragraph holding text and a sublist right after it
+        // that cannot interrupt it (./empty-list-paragraph.ts).
+        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
     })
