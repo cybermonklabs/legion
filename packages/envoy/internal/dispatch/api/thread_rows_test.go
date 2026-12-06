@@ -36,8 +36,8 @@ func replyIDsOf(replies any) []string {
 	return ids
 }
 
-// actorNames is each decoded actor of actors as kind:id, in order.
-func actorNames(actors any) []string {
+// decodedActorNames is each decoded actor of actors as kind:id, in order.
+func decodedActorNames(actors any) []string {
 	list, _ := actors.([]any)
 	names := make([]string, 0, len(list))
 	for _, actor := range list {
@@ -98,7 +98,7 @@ func requireRowForm(t *testing.T, h http.Handler, target, route, query, thread s
 	if count, counted := row["reply_count"].(float64); !counted || int(count) != len(want) {
 		t.Errorf("%s?%s&replies=row: the row of %s carries reply_count %v, want %d", target, query, thread, row["reply_count"], len(want))
 	}
-	if got := actorNames(row["authors"]); !slices.Equal(got, authors) {
+	if got := decodedActorNames(row["authors"]); !slices.Equal(got, authors) {
 		t.Errorf("%s?%s&replies=row: the row of %s carries the authors %v, want %v", target, query, thread, got, authors)
 	}
 	rest := maps.Clone(row)
@@ -276,7 +276,7 @@ func requireReplyPages(t *testing.T, h http.Handler, target string, limit int, w
 				t.Errorf("GET %s%s answers an empty reply_parents, want it absent", target, query)
 			}
 			for id, actor := range named {
-				parents[id] = actorNames([]any{actor})[0]
+				parents[id] = decodedActorNames([]any{actor})[0]
 			}
 		}
 		if !maps.Equal(parents, page.parents) {
