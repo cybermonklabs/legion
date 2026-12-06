@@ -62,6 +62,7 @@
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!.github/scripts/testdata/dispatch-worker-image/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
       "!packages/envoy/going/testdata/filtered-answers.json",
