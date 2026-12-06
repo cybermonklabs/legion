@@ -735,10 +735,12 @@ func relayedRevisions(rig *taskRig, claim string) []uint64 {
 
 // listenerGrantWithoutTaskBucket is a publish grant of a listener of machine machineID that gives
 // consumer delivery and holds none of the task bucket's reads: natsgrant.Listener less those reads
-// (natsgrant.KVRead of legiontasks.Bucket), less the listener state and last-seen buckets' calls
-// (natsgrant.ListenerState, natsgrant.LastSeen) and less the known-session bucket's purge. It is
-// spelled here from the names that grant is built from, as listenerGrantBeforeSessionConsumers
-// spells the one before session consumers.
+// (natsgrant.KVRead of legiontasks.Bucket) and less the known-session bucket's purge. It holds the
+// listener state and last-seen buckets' calls as a rendered grant does (natsgrant.ListenerState,
+// natsgrant.LastSeen), so a listener under it opens its lease and its last-seen bucket, and a rig
+// on it opens its delivery ledger in the listener state bucket (testDeliveryLedger). It is spelled
+// here from the names that grant is built from, as listenerGrantBeforeSessionConsumers spells the
+// one before session consumers.
 func listenerGrantWithoutTaskBucket(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	allow := []string{
@@ -766,6 +768,8 @@ func listenerGrantWithoutTaskBucket(machineID string) []string {
 			"$JS.FC."+stream+".>",
 		)
 	}
+	allow = append(allow, natsgrant.ListenerState(machineID)...)
+	allow = append(allow, natsgrant.LastSeen()...)
 	return append(allow,
 		"$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket,
 		"$JS.API.CONSUMER.CREATE."+bus.Stream+".*",
