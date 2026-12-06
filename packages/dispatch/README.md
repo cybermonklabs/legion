@@ -16,6 +16,13 @@ feed keep the issue, Inbox, documents, and sidebar current.
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
+The Inbox keeps a row under the reader's focus or pointer when another read removes it from the list.
+This includes a priority change that puts the row outside the current filter.
+The row stays in its previous group until the reader moves away.
+A hand-on is made with Hand this question to, in the card's More actions menu.
+A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
+These rules do not depend on whether another row shares the group.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
