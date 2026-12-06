@@ -31,20 +31,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Subject is the one subject Dispatch publishes its fleet's build on, mirrored by
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api.ts. A subject of the
-// notification stream (bus.StreamSubjects'
-// notifications.dispatch.>), so the publish is a JetStream publish with an acknowledgement, and the
-// stream's duplicate window recognises a second publish of one announcement.
+// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
+// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// JetStream acknowledges the publish because the notification stream serves this subject
+// (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
 const Subject = "notifications.dispatch.server.started"
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
 
-// Payload is a server.started envelope's payload, mirrored by DispatchServerStartedPayload in
-// packages/contracts/src/dispatch-api.ts: the commit every live server process serves, and when
-// the fleet was found serving it (the announcement's announced_at, on the database's clock), in
-// UTC to the second. The time is named started_at because the TypeScript schema reads that name.
+// Payload holds the commit every live server process serves and when the database clock
+// showed the fleet serving it (announced_at), in UTC to the second. The server.started
+// envelope uses started_at for that time, as DispatchServerStartedPayload defines in
+// packages/contracts/src/dispatch-api-events.ts.
 type Payload struct {
 	Commit    string    `json:"commit"`
 	StartedAt time.Time `json:"started_at"`

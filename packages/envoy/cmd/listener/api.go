@@ -93,11 +93,10 @@ func hasCapability(capabilities []string, value string) bool {
 
 // frameDeliveryMode reads the canonical delivery mode from a targeted Dispatch frame's
 // payload the same way the receiving client reads it: an exact, case-sensitive "delivery" key
-// at the top level and an exact, case-sensitive "mode" key inside it. The receiving client
-// (packages/envoy-client/src/delivery.ts's parseDispatchFrame) gets there via JSON.parse plus
-// plain object property access, which is exact and case-sensitive in JavaScript; the wire key
-// is fixed lower-case ("delivery") in packages/contracts/src/dispatch-api.ts. Decoding straight
-// into a Go struct would be a *second, more lenient* reader of the same bytes:
+// at the top level and an exact, case-sensitive "mode" key inside it. The client parser
+// parseDispatchFrame (packages/envoy-client/src/delivery.ts) calls readDispatchPayload.
+// That reader and DispatchTargetedFrameSchema in packages/contracts/src/dispatch-api-targeted.ts
+// use the lowercase "delivery" key. Direct decoding into a Go struct would be more lenient:
 // encoding/json matches JSON object keys case-insensitively when no exact match exists, so a
 // payload carrying both the receiver's exact "delivery" key and a same-key-different-case
 // sibling like "Delivery" could make that lenient decode read the sibling's mode while the
@@ -173,10 +172,10 @@ func payloadDeliveryMode(payload string) (mode string, err error) {
 	return frameDeliveryMode(framed)
 }
 
-// isDeliveryMode reports whether value is one of the three targeted-delivery modes. The list is
-// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api.ts, spelled here as the Dispatch
-// server spells it in its own `validDelivery`: the two sides talk over HTTP, not a shared Go
-// import.
+// isDeliveryMode reports whether value is one of the targeted delivery modes.
+// packages/contracts/src/dispatch-api-constants.ts defines DELIVERY_CAPABILITIES.
+// The Dispatch server checks the same modes in validDelivery. The two packages use HTTP,
+// not a shared Go import.
 func isDeliveryMode(value string) bool {
 	return value == "aside" || value == "btw" || value == "steer"
 }

@@ -18,7 +18,8 @@ import (
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
 // stable id, a name and the agent sessions it holds. A pull request whose first session is a
 // member shows the group as its Parent agent, under ParentAgentValue, instead of the session.
-// Mirrors packages/contracts/src/dispatch-api.ts's DeliverySessionGroup exactly.
+// The contracts package generates DeliverySessionGroup from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type SessionGroup struct {
 	ID        string      `json:"id"`
 	Name      string      `json:"name"`

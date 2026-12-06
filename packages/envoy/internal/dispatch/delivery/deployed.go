@@ -24,10 +24,9 @@ const DeployedEventType = "issue.deployed"
 // every unpublished event, and the event feed and the event log carry it, whoever the actor is.
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
 
-// IssueDeployedEventPayload is an issue.deployed event's payload, mirrored by
-// IssueDeployedEventPayload in packages/contracts/src/dispatch-api.ts and decoded by the Legion
-// daemon's intake: the pull request (its repository and number), the production run that shipped
-// it, and when that run's production job completed, in UTC.
+// IssueDeployedEventPayload holds the pull request, the production run that shipped it, and
+// the time that run's production job completed in UTC. The Legion daemon decodes this payload.
+// packages/contracts/src/dispatch-api-issues.ts defines the TypeScript IssueDeployedEventPayload.
 type IssueDeployedEventPayload struct {
 	Repo        string    `json:"repo"`
 	Number      int       `json:"number"`

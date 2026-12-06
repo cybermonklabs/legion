@@ -208,7 +208,7 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			t.Errorf("without X-Forwarded-For, address = %v, want the connection's 192.0.2.4", lines[3]["address"])
 		}
 
-		synctest.Sleep(previousTokenLogWindow - time.Second)
+		synctest.Sleep(PreviousTokenLogWindow - time.Second)
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
 		lineCount(4, "the same caller a second short of ten minutes")
 		synctest.Sleep(time.Second)
@@ -264,24 +264,24 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 
 	authenticate(strings.Repeat("u", 1000), "/"+strings.Repeat("p", 1000))
 	line := logged()[0]
-	if userAgent, path := line["user_agent"].(string), line["path"].(string); len(userAgent) != previousTokenCallerBytes || len(path) != previousTokenCallerBytes {
-		t.Errorf("logged a %d-byte user agent and a %d-byte path, want each cut to %d", len(userAgent), len(path), previousTokenCallerBytes)
+	if userAgent, path := line["user_agent"].(string), line["path"].(string); len(userAgent) != PreviousTokenCallerBytes || len(path) != PreviousTokenCallerBytes {
+		t.Errorf("logged a %d-byte user agent and a %d-byte path, want each cut to %d", len(userAgent), len(path), PreviousTokenCallerBytes)
 	}
 
-	for caller := len(tokens.logged); caller < previousTokenCallers; caller++ {
+	for caller := len(tokens.logged); caller < PreviousTokenCallers; caller++ {
 		authenticate(fmt.Sprintf("agent/%d", caller), "/api/v1/whoami")
 	}
 	before := len(logged())
 	authenticate("one-past-the-bound", "/api/v1/whoami")
 	authenticate("one-past-the-bound", "/api/v1/whoami")
-	if remembered, lines := len(tokens.logged), len(logged())-before; remembered != previousTokenCallers || lines != 2 {
-		t.Errorf("past the bound: %d callers remembered and %d lines for two requests of one caller, want %d and 2", remembered, lines, previousTokenCallers)
+	if remembered, lines := len(tokens.logged), len(logged())-before; remembered != PreviousTokenCallers || lines != 2 {
+		t.Errorf("past the bound: %d callers remembered and %d lines for two requests of one caller, want %d and 2", remembered, lines, PreviousTokenCallers)
 	}
 }
 
 // Whoever holds a value on its way out writes the User-Agent and the X-Forwarded-For header, and
-// the previous-token log remembers up to previousTokenCallers of them for ten minutes, so a
-// remembered caller may cost it no more than the first previousTokenCallerBytes of each field,
+// the previous-token log remembers up to PreviousTokenCallers of them for ten minutes, so a
+// remembered caller may cost it no more than the first PreviousTokenCallerBytes of each field,
 // however long the header it sent.
 //
 // The heap is read so that the machine's processor count does not move the reading. HeapAlloc
@@ -318,9 +318,9 @@ func TestARememberedCallerHoldsOnlyItsClippedFields(t *testing.T) {
 	runtime.KeepAlive(tokens)
 	// 2x the worst-case clipped bytes covers the previousTokenCaller struct (two string headers)
 	// and the map's own slot overhead. The 64 callers hold 25.7 KB of these 64 KiB.
-	if limit := int64(callers * 2 * previousTokenCallerBytes * 2); grown > limit {
+	if limit := int64(callers * 2 * PreviousTokenCallerBytes * 2); grown > limit {
 		t.Errorf("remembering %d callers, each sending a %d-byte User-Agent and X-Forwarded-For, grew the heap by %d bytes, want at most %d: a remembered caller keeps the whole header it sent, not its first %d bytes",
-			callers, headerBytes, grown, limit, previousTokenCallerBytes)
+			callers, headerBytes, grown, limit, PreviousTokenCallerBytes)
 	}
 }
 
@@ -341,14 +341,14 @@ func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 		}
 
 		authenticate("first") // the first sweep's mark
-		synctest.Sleep(previousTokenLogWindow / 2)
+		synctest.Sleep(PreviousTokenLogWindow / 2)
 		authenticate("remembered")
-		synctest.Sleep(previousTokenLogWindow / 2)
+		synctest.Sleep(PreviousTokenLogWindow / 2)
 		authenticate("sweeper") // sweeps "first" away; "remembered" is half a window old
-		for caller := len(tokens.logged); caller < previousTokenCallers; caller++ {
+		for caller := len(tokens.logged); caller < PreviousTokenCallers; caller++ {
 			authenticate(fmt.Sprintf("agent/%d", caller))
 		}
-		synctest.Sleep(previousTokenLogWindow / 2) // "remembered" lapses; the next sweep is not due
+		synctest.Sleep(PreviousTokenLogWindow / 2) // "remembered" lapses; the next sweep is not due
 		before := len(logged())
 		for range 5 {
 			authenticate("remembered")
