@@ -38,6 +38,7 @@
 | `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
 | `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
+| `LEGION_GH_SESSION_REST_BUDGET` | sets | The session's hourly allowance of REST calls to api.github.com, which the pane's `legion gh` keeps to, from `github_session_rest_budget`. |
 | `LEGION_LEAK_CHECKER_MANIFEST_SHA256` | sets | The deployment's leak-check manifest digest, which a pane's `legion gh` holds the installed check to. |
 | `LEGION_CONTROLLER` | sets | `1` on the controller's own pane, which the plugin classifies the session by. |
 | `LEGION_SLACK_CHANNELS` | sets | The controller pane's Slack channels, always empty here: only a controller enrolled with the secrets broker may have them. |

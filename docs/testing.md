@@ -99,7 +99,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -727,6 +727,32 @@ under `packages/dispatch`, and each command runs there.
   `drop database … with (force)`, which refuses a login that is not a superuser, as CI's is not,
   while an autovacuum worker is attached (the doc of `dropDatabase` says why).
 
+## A Dispatch browser row
+
+A row of the Dispatch browser suite (`packages/dispatch/e2e`) follows these rules, in which each `e2e/` path is under `packages/dispatch`:
+
+- A row binds `page`, `browser` or `context`, and a file it writes goes under
+  `testInfo.outputPath()`. A claim that needs no browser goes in `e2e/__tests__/` or a Go test
+  (`e2e/no-browser-rows.ts`).
+- A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
+  `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
+- A helper whose next step depends on what the page shows reads it with `settledState`
+  (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
+- An assertion fails with the change reverted, and what decides its scope, such as the seeding
+  or a selector, is asserted too and seen failing once: a selector that cannot fail is no guard.
+- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`, and takes its
+  timeout from `rowLimit(...)` (`e2e/__tests__/bounded-subprocess.ts`).
+- A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
+  `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
+- A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line
+  beside it.
+- In an Inbox test, move focus and the pointer off a row before you expect it to leave the list:
+  the Inbox keeps the row under the reader's hand drawn (`ViewportAnchor`, `heldRow`), and
+  `.check()` and `.click()` leave the pointer on it.
+- In the windowed Agents list, role queries skip a hidden row where CSS locators, `getByText` and
+  counts do not (`shownAgentRows` and `agentRow` in `e2e/agents.ts`), and `toBeHidden()` passes
+  when nothing matches, so put `toHaveCount(1)` beside it where the row must be mounted.
+
 ## Unix sockets in Go tests
 
 A unix socket path must be 107 bytes or shorter. Linux's `sun_path` holds 108 bytes with the
@@ -1006,7 +1032,6 @@ verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
-The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 
 `TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
@@ -1174,8 +1199,8 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), on the same line as the race detector, so one run of the package's tests serves both detectors, and on the package's lines of `envoy-go`'s two plain steps for what the race build leaves out or shrinks: "Test what the race build cannot run at all or at full size" (`envoy-go-race-impossible`) for the memory bounds and the render storms, and "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" (`envoy-go-alone`) for the xid window rows.
-The `envoy_go_race_docs` and `envoy_go` filters in `.github/ci-filters.yaml` select them.
+CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), on the same line as the race detector, so one run of the package's tests serves both detectors, and on the package's lines of `envoy-go`'s two plain steps for what the race build leaves out or shrinks: "Test what the race build cannot run at all or at full size" (`envoy-go-race-impossible`) for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" (`envoy-go-alone`) for the xid window rows.
+The `envoy_go_race_docs` and `envoy_go` filters, which the changes job computes when it runs (`.github/ci-notes/ci.md`, "The changes job computes its filters when it runs"), select them.
 Both are slow suites: the merge queue runs each when the queue's own generator selects it against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
@@ -1566,6 +1591,15 @@ reminder.
   two zones are 26 hours apart, so the local date moves on whatever the time of day, and Bun
   applies a TZ set at run time.
 
+## A `legion gh` test that spends a session's REST budget
+
+`legion gh` charges each REST call to api.github.com to the session's budget of the UTC hour the call starts in, and each UTC hour starts a new budget (`ghBudget.reserve` in `packages/daemon/cmd/legion/gh_budget.go`).
+So a test on the real clock whose claim needs two budgeted calls in one budget, such as a refusal once the budget is spent, fails for the hour alone when its calls fall on both sides of an hour's start.
+`TestTheGuardReadsTheVisibilityOverGraphQLPastTheBudget` failed so twice in daemon-go leg 1 of cybermonklabs/legion#6964 at `f3c42f66`, in two runs that crossed 19:00:00Z: its second call found a new budget, and the guard read the visibility over REST rather than GraphQL.
+
+- Such a test makes its calls and its checks through `ghBudgetWithinOneHour` (`packages/daemon/cmd/legion/gh_budget_test.go`). The attempt it is given makes the calls in a rig of its own and returns the checks, which run only for an attempt that began and ended in one UTC hour. An attempt across an hour's start runs once more, in a new rig; a test takes far less than an hour, so the second attempt stays within one.
+- A test of the hour's change itself sets the budget's clock instead (`ghBudgetRig` in `gh_budget_state_test.go`).
+
 ## A writer a test holds
 
 A test that needs a live socket's writer held, so that frames queue behind it while the test
@@ -1766,7 +1800,7 @@ Nothing in this record may change what a test decides.
 The stamper reads the log and never the harness, so the harness's output goes to the same file, with the same writer, as before the record existed; a stamper that cannot start, is killed or is cut off leaves an incomplete record and its own error output in the entry's recorder log, which the wait prints in the harness's group, and every file the recorder writes for the record is written so that a failure to write it cannot end the recorder.
 A harness's CPU seconds stay its own: the recorder runs it in a subshell of its own and reads `times` there, and a subshell starts with no children's seconds, so nothing else the recorder started can reach that number; where `times` cannot be written or read, the CPU is written `?`, never 0.
 The upload warns rather than fails when it finds no file (`if-no-files-found: warn`), since a job whose every harness step was skipped by its `if:` queues nothing and is rightly green.
-The upload step has `continue-on-error: true` in each job that queues harnesses, so an upload that fails is a red mark on that step alone: the job, and the ci-ok report that reads its status, keep the harnesses' verdict, and the reader's UNKNOWN for a job with no artifact covers the lost record.
+The upload step has `continue-on-error: true` in each job that queues shell harnesses, so an upload that fails is a red mark on that step alone: the job, and the ci-ok report that reads its status, keep the harnesses' verdict, and the reader's UNKNOWN for a job with no artifact covers the lost record.
 
 The one thing the record changes for a harness is buffering: the pool exports `PYTHONUNBUFFERED=1` to it, so a Python harness, and a Python program a harness runs, writes each line when it prints it.
 Without it those lines reach the log when the program ends and carry that one time — a wrong time, which reads as a true one, where a missing record reads as missing.
@@ -1862,6 +1896,81 @@ Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` fr
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
 `.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
+
+## What a spec costs the browser lane
+
+Paths in this section are from `packages/dispatch` where that directory holds them, and from the repository root otherwise.
+
+In most merge groups the full browser lane is the last check to finish, and its slowest leg
+decides when it finishes. So the time a spec adds to its leg is time each change in the merge
+queue waits.
+
+A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the
+merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and
+uploads as `dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
+no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is
+not in it. A row is one test in one project. Its time is the duration of every attempt it ran,
+summed, since a retry is time its leg spent. An attempt Playwright skipped counts no time, and a
+file whose every row was skipped is not listed. `e2e/tools/shard-weights.ts` reads a row's time
+the same way. A test runs once in each project that takes it: `chromium` by its file, and
+`iphone`, `webkit` and `firefox` by a tag in its title (packages/dispatch/e2e/README.md, "Projects"). So a spec that
+four projects run can cost up to four times its tests.
+
+To measure the lane, read the report of a passed merge-group run of ci.yaml. A run whose change
+did not select the browser lane holds no such report, and `gh run download` then fails. The
+report of a passed run is the one its last attempt uploaded. This prints every spec with a row
+that ran, the costliest first, with its rows, its share of the lane's row time and the projects
+that ran it, and fails on a report that holds none:
+
+```bash
+gh run list --repo cybermonklabs/legion --workflow ci.yaml --event merge_group --status success --limit 10
+run=<run id> # a passed run from the list above
+attempt="$(gh run view "$run" --repo cybermonklabs/legion --json attempt --jq .attempt)"
+dir="$(mktemp -d)"
+gh run download "$run" --repo cybermonklabs/legion --name "dispatch-browser-report-$attempt" --dir "$dir"
+jq -er '
+  [.. | objects | select(has("tests") and has("file")) as $spec
+    | $spec.tests[] | .projectName as $project
+    | [.results[] | select(.status != "skipped") | .duration] | select(length > 0)
+    | {file: $spec.file, project: $project, seconds: (add / 1000)}]
+  | (map(.seconds) | add // 0) as $lane
+  | if $lane == 0 then error("no row of this report ran") else . end
+  | group_by(.file)
+  | map({file: .[0].file, rows: length, seconds: (map(.seconds) | add),
+         projects: (map(.project) | unique | join(" "))})
+  | sort_by(-.seconds)
+  | (["seconds", "rows", "share", "projects", "file"] | @tsv),
+    (.[] | [(.seconds | round), .rows, "\(.seconds / $lane * 1000 | round / 10)%",
+            .projects, .file] | @tsv)
+' "$dir/report.json"
+```
+
+A spec that only the multiprocess, embedder or visual job runs is not in that report. Read the
+time of each job's browser step instead:
+
+```bash
+gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
+```
+
+To measure a new spec before it merges, run the full lane on its pull request and read that
+run's report with the same commands. Add the label `lane:dispatch_browser` to the pull request.
+The label takes effect at the next push, or when you close and reopen the pull request, and
+each later push runs the full lane again, so take the label off once the run passes
+(`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`). Then set
+`run` to the passed ci.yaml run of the pull request's head, and run the commands above from the
+`attempt=` line on:
+
+```bash
+pr=<number>
+gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
+# after the next push, once the CI run of the new head has passed:
+head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
+run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
+```
+
+One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread
+on the shard job's browser step). Compare a spec's row-seconds with the lane's in the same run,
+not with another run's.
 
 ## A test asserts no count of work a broker may repeat
 

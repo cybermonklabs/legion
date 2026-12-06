@@ -16,7 +16,8 @@ import "path/filepath"
 // It is the one rule of every Go reader of a state home, so one environment names one state home
 // to all of them: the leak guard's cache of the repositories GitHub answered public
 // (leakguard); `legion gh`'s call log, the file its guard's visibility reads hand their counts
-// through, and its help cache (cmd/legion); and the legions registry (registry.Path).
+// through, its help cache and its session REST budget (cmd/legion); and the legions registry
+// (registry.Path).
 func StateHome(env func(name string) string) string {
 	if state := env("XDG_STATE_HOME"); filepath.IsAbs(state) {
 		return state

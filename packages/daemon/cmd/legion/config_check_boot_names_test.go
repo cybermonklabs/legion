@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -203,11 +204,14 @@ const paneEnvValue = "x"
 
 // providerKeyRefusal is what `legion config check` prints for a `provider_keys` entry of one of
 // the listed names, by the layer that refuses it: the loader for the six gh variables the
-// daemon sets on every pane and pod (config.PaneGitHubNames) and for every name
-// runtime.PaneVariableRefusal refuses, each in the loader's own words, and the one rule of the
-// tmux runtime for the rest, which a pane carries because the runtime sets them.
+// daemon sets on every pane and pod (config.PaneGitHubNames), for the session REST budget it sets
+// on every pane and pod from github_session_rest_budget (ghconfig.SessionRESTBudgetVariable) and
+// for every name runtime.PaneVariableRefusal refuses, each in the loader's own words, and the one
+// rule of the tmux runtime for the rest, which a pane carries because the runtime sets them.
 func providerKeyRefusal(name string) string {
 	switch why := runtime.PaneVariableRefusal(name, ""); {
+	case name == ghconfig.SessionRESTBudgetVariable:
+		return "provider_keys names " + name + ", which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name\n"
 	case slices.Contains(config.PaneGitHubNames, name):
 		return "provider_keys names " + name + ", which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR," +
 			" GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them)," +
@@ -220,12 +224,14 @@ func providerKeyRefusal(name string) string {
 
 // paneVariableRefusal is what `legion config check` prints for a `runtime.tmux.pane_env` entry of
 // that name, or "" for a name the operator may set there (paneEnvTheOperatorMaySet). The loader
-// reads a credential-shaped name and then runtime.PaneVariableRefusal, each in its own words,
-// before the tmux runtime's rule reads the git identity every launch sets and the names the
-// runtime sets on a pane itself.
+// reads the session REST budget, a credential-shaped name and then runtime.PaneVariableRefusal,
+// each in its own words, before the tmux runtime's rule reads the git identity every launch sets
+// and the names the runtime sets on a pane itself.
 func paneVariableRefusal(name string) string {
 	_, identity := (runtime.GitIdentity{}).Env()[name]
 	switch why := runtime.PaneVariableRefusal(name, paneEnvValue); {
+	case name == ghconfig.SessionRESTBudgetVariable:
+		return "runtime.tmux.pane_env entry 1: the daemon sets it from github_session_rest_budget on every pane itself\n"
 	case runtime.HoldsSecretValue(name):
 		return credentialShapedPaneVariable
 	case why != "":
