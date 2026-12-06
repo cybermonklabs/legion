@@ -13,10 +13,14 @@
  * server holds (`src/table-editing.ts`, `src/progressive-build.ts`). The next rows load the
  * corpus's `table-header-only` fixture each of those three ways and hold that the load leaves the
  * table as the engine reads it and writes it as the engine writes it, that the first sync writes
- * nothing to the Yjs document, and that the repair then runs at the table's first edit; and that
- * the wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The last
- * holds the writer: what the live editor writes is what the engine writes, so a document it saves
- * and loads again reads as the engine reads it.
+ * nothing to the Yjs document, and that the repair then runs at the table's first edit. Another
+ * writer's change is no edit of this reader's either: the two rows after them send the same table
+ * to an open editor as a peer's Yjs update, and hold that the editor writes nothing back and that
+ * the table's first edit repairs it, and that the reader's undo of deleting that table, through
+ * y-prosemirror's own undo manager, brings it back repaired. The next holds that the wrapped
+ * `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds the
+ * writer: what the live editor writes is what the engine writes, so a document it saves and loads
+ * again reads as the engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -30,6 +34,7 @@ import {
 } from "@milkdown/kit/prose/state";
 import { tableEditingKey } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment, undo } from "y-prosemirror";
 import * as Y from "yjs";
 import { type DocumentReading, readDocument } from "../src/document-reading";
 import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
@@ -303,6 +308,106 @@ test("the live document's first sync of a header-only table writes nothing, and 
       ).toBeGreaterThan(0);
     },
     { access: "edit", blockSchema: serverBlockSchema, ydoc }
+  );
+});
+
+/** Appends the blocks of `tree` to the editor's document `ydoc` as another writer's change, as an
+ *  agent's write through the API reaches the room: a peer brought up to date with `ydoc` appends
+ *  them in one transaction, and `ydoc` takes what the peer holds that it lacks. */
+function appendAsAnotherWriter(ydoc: Y.Doc, tree: ProseMirrorNode): void {
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+  const theirs = new Y.Doc();
+  prosemirrorToYXmlFragment(tree, theirs.getXmlFragment("prosemirror"));
+  // `prosemirrorToYXmlFragment` writes elements and text alone, never a hook.
+  const blocks = theirs
+    .getXmlFragment("prosemirror")
+    .toArray()
+    .map((block) => block.clone() as Y.XmlElement | Y.XmlText);
+  peer.transact(() => {
+    peer.getXmlFragment("prosemirror").push(blocks);
+  });
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
+}
+
+test("a header-only table another writer sends to the open editor writes nothing back, and the first edit inside it repairs the empty body row", async () => {
+  const { markdown } = headerOnlyTable();
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ handle, view, ydoc }) => {
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown(markdown));
+      // Counted from right after their change, so every update counted is this editor's.
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the other writer's change was repaired as it arrived: its empty body row holds cells their document does not"
+      ).toEqual(UNREPAIRED);
+      expect(
+        emptyCellRows(handle.getMarkdown()),
+        "after the other writer's change the live editor writes a body row of empty cells their document does not hold"
+      ).toEqual([]);
+      expect(
+        updates,
+        "the editor wrote back to the Yjs document as the other writer's change arrived"
+      ).toBe(0);
+
+      // A transaction that only moves the caret, at which the binding would write a repair the
+      // editor made of their change and the Yjs document does not hold.
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+      expect(
+        updates,
+        "the first transaction after the other writer's change, which only moved the caret, wrote to the Yjs document"
+      ).toBe(0);
+
+      typeInTheFirstHeaderCell(view);
+
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the first edit of the table did not repair its empty body row"
+      ).toEqual(REPAIRED);
+    },
+    { access: "edit", blockSchema: serverBlockSchema }
+  );
+});
+
+test("a reader's undo, through y-prosemirror's undo manager, of deleting a header-only table another writer sent brings the table back repaired", async () => {
+  const { markdown } = headerOnlyTable();
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ depths, view, ydoc }) => {
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown(markdown));
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the other writer's change was repaired as it arrived: its empty body row holds cells their document does not"
+      ).toEqual(UNREPAIRED);
+
+      // The undo is of a delete, not of a typed character: the block-id stamp after a first edit's
+      // repair carries `addToHistory: false`, so y-prosemirror writes the edit, its repair and the
+      // stamp in one Yjs transaction its undo manager does not capture, and Mod-z on that edit is
+      // prosemirror-history's, a local edit the repair follows anyway.
+      const { table, at } = firstTable(view.state.doc);
+      view.dispatch(view.state.tr.delete(at, at + table.nodeSize));
+      expect(
+        depths().yjs,
+        "y-prosemirror's undo manager did not capture the reader's delete of the table"
+      ).toBe(1);
+
+      // y-prosemirror's undo puts the table back in the Yjs document as the other writer sent it,
+      // and brings it to the editor as a change marked `isUndoRedoOperation`: the reader's own,
+      // which the repair follows, as it did before another writer's change was skipped.
+      expect(undo(view.state), "y-prosemirror's undo manager undid nothing").toBe(true);
+      expect(
+        rows(firstTable(view.state.doc).table),
+        "the reader's undo brought the other writer's table back without the repair"
+      ).toEqual(REPAIRED);
+    },
+    { access: "edit", blockSchema: serverBlockSchema }
   );
 });
 
