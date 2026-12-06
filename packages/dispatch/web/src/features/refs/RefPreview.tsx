@@ -7,9 +7,11 @@ import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
-import { LabelPill, StatusPill } from "../../components/Pill";
+import { PriorityBadge } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
+import { LabelPill } from "../../components/Pill";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   linkText,
@@ -435,23 +437,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
         <StatusPill>{statusText(issue.status)}</StatusPill>
-        {priority.level === null ? null : (
-          // Read-only on purpose: the card is a tooltip whose body is one link, so the editable
-          // `PriorityControl` every other surface uses cannot live inside it, and the issue an
-          // inherited priority comes from is its key's text, not the link other surfaces draw.
-          <span className="inline-flex flex-wrap items-baseline">
-            <span
-              className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
-            >
-              P{priority.level}
-            </span>
-            {priority.from === null ? null : (
-              <span className={`ml-1 text-xs ${textMutedOnSurface}`}>
-                {` · from ${priority.from}`}
-              </span>
-            )}
-          </span>
-        )}
+        <PriorityBadge priority={priority} />
         {(issue.labels ?? []).map((label) => (
           <LabelPill key={label}>{label}</LabelPill>
         ))}

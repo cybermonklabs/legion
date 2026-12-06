@@ -5,16 +5,17 @@ import type {
   AnswerAskInput,
   Ask,
   AskRead,
-  AskUrgency,
   Comment,
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { UrgencyNotch, urgencyAccent, urgencyMarks } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   card,
   pageQuietText,
@@ -23,7 +24,7 @@ import {
 } from "../../theme/shell-classes";
 import { AskBody } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
-import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";
+import { useNotchRoom } from "../ask-body/AskHeader";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
@@ -36,7 +37,6 @@ import { AskRecipients } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -104,7 +104,7 @@ export interface AskCardProps {
  * role `main`'s colour has: the card is the page's paper inside its hairline rule, the line of
  * its copy handles is the quiet grey, and the asker's control, which opens the copy handles, is
  * the quiet grey a reader acts on. What the card's children draw - the ask body, its header and
- * the urgency notch (`ask-body/AskHeader.tsx`), the recipients, the thread - is theirs.
+ * the urgency notch (`components/list/urgency.tsx`), the recipients, the thread - is theirs.
  *
  * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
  * pairs each text class with the nearest enclosing ground of the same file across both branches
@@ -118,20 +118,11 @@ const ON_PAGE = {
   quietAct: `${pageQuietText} hover:text-page-muted`,
 } as const;
 
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
-const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
-};
-
 /**
  * One ask on every surface: the ask body (`ask-body/AskBody.tsx`), which draws the ask's
  * question, options and answer parts and its settled record, and the ask's one header on their
  * first line (`ask-body/AskHeader.tsx`), inside the card's own frame. The card holds what its
- * surfaces alone draw - the urgency notch (the header's `AskUrgencyNotch`), the recipients, the
+ * surfaces alone draw - the urgency notch (`UrgencyNotch` of `components/list/urgency.tsx`), the recipients, the
  * session's copy handles, the edit history, the references and the ask's thread - and draws each
  * above the body or below it, never between its parts: the thread above it where the reader's
  * thread order puts the answer box at the foot (Oldest first), else below it. It also holds the
@@ -193,7 +184,7 @@ export function AskCard({
   const urgency = askUrgency(displayedAsk.urgency);
   // The row of room above the frame that the urgency notch hangs into, which a phone's reading
   // view leaves out (`useNotchRoom`). There the card starts its question 8 px under its top edge,
-  // and its urgency mark stands in the view's strip beside the title (`AskUrgencyNotch`), so the
+  // and its urgency mark stands in the view's strip beside the title (`UrgencyNotch`), so the
   // question starts under the strip whatever the urgency.
   const notchRoom = useNotchRoom(displayedAsk, inBlock);
   const dense = useContext(ReadingViewSlotsContext) !== null;
@@ -358,7 +349,7 @@ export function AskCard({
       className={
         inBlock
           ? "relative mt-3"
-          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${notchRoom ? "mt-3" : ""} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${ON_PAGE.frame} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+          : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-4 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-5 pb-4"} ${notchRoom ? "mt-3" : ""} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${ON_PAGE.frame} ${urgencyAccent(urgency, "page")}`}`
       }
       // The one handle on a card as a whole, carrying the question the card draws: a page-level
       // key that must not fire while the reader is answering an ask (the issue page's priority
@@ -367,9 +358,10 @@ export function AskCard({
       // `Inbox.tsx`). Neither asks for a test id.
       data-ask-card={displayedAsk.id}
       data-testid={`ask-${displayedAsk.id}`}
+      {...(!inBlock ? urgencyMarks("accent") : {})}
     >
       {questionReads}
-      <AskUrgencyNotch ask={displayedAsk} inBlock={inBlock} />
+      <UrgencyNotch ask={displayedAsk} inBlock={inBlock} />
       {/* The options and the answer box sit on the side of the thread the order puts its reply
           box: before the thread in Newest first, after it in Oldest first. The two blocks
           are one keyed list, so a change of order moves the thread to the other side of the

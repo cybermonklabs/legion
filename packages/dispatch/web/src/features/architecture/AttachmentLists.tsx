@@ -8,7 +8,7 @@ import type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
-import { StatusPill } from "../../components/Pill";
+import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";

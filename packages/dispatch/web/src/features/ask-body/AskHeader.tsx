@@ -1,29 +1,19 @@
 import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import { hasUrgencyNotch, UrgencyBlockPill, UrgencyNotch } from "../../components/list/urgency";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
-import {
-  askBlockPill,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-  pageFailedText,
-  pageLabelChip,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
+import { badgeLow, pageLabelChip } from "../../theme/classes";
 import {
   badgeBlocking,
   pageQuietText,
-  surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { askUrgency } from "../inbox/ask-urgency";
-import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
+import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -31,7 +21,7 @@ import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/r
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
-import { ASK_LINE_WORDS, ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
+import { ASK_LINE_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
 
 /**
@@ -100,20 +90,11 @@ export interface AskHeaderProps {
 
 const PILL_CLASS = "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
 
-/** The urgency notch's text colour, matching the urgency badge of the same level. */
-const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: badgeBlocking.text,
-  high: badgeHigh.text,
-  low: badgeLow.text,
-  med: badgeMed.text,
-};
-
 /**
  * Each colour the header draws inside `NoTooltips` (`components/tooltips.tsx`), the new issue
  * page's, by the role `main`'s colour has, as the ask body's own elements draw theirs: the first
- * line is the quiet words that qualify the question, the state label the page's label chip, and
- * the urgency notch stands on the page's paper in the colour of its level
- * (`PAGE_URGENCY_NOTCH_TEXT`).
+ * line is the quiet words that qualify the question and the state label the page's label chip.
+ * The urgency notch's page colours live with `UrgencyNotch` in `components/list/urgency.tsx`.
  *
  * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
  * pairs each text class with the nearest enclosing ground of the same file across both branches
@@ -121,61 +102,16 @@ const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
  * paper and the page's words with `main`'s card.
  */
 const ON_PAGE = {
-  notch: pagePaperBg,
   quiet: pageQuietText,
   state: pageLabelChip,
 } as const;
 
-/** The urgency notch's words inside `NoTooltips`, matching `AskCard`'s `PAGE_URGENCY_ACCENT` on
- *  the page's paper. */
-const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: pageFailedText,
-  high: pageStateText.waiting,
-  low: pageQuietText,
-  med: "text-page-question",
-};
-
-/** Whether an ask draws its urgency notch, which hangs over the top edge of its card's own
- *  frame: that frame must be positioned and leave a row of room above it. A card inside a
- *  decision block draws none - the block's header has the urgency pill. */
-function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
-  return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
-}
-
 /** Whether a card's frame leaves the row of room above it that its urgency notch hangs into: the
  *  open card's (`AskCard`) and each record's (`AskCompletionCard`). In a phone's reading view the
- *  mark stands in the view's strip instead (`AskUrgencyNotch`), so the frame there leaves none. */
+ *  mark stands in the view's strip instead (`UrgencyNotch`), so the frame there leaves none. */
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   return hasUrgencyNotch(ask, inBlock) && !inReadingView;
-}
-
-/** The urgency mark a card's frame wears (`hasUrgencyNotch`): the open card's (`AskCard`) and
- *  each record's (`AskCompletionCard`), drawn as a child of the positioned frame it hangs over.
- *  In a phone's reading view it stands in the view's strip beside the title instead
- *  (`StripMark`), so the question starts under the strip whatever the urgency. */
-export function AskUrgencyNotch({
-  ask,
-  inBlock,
-}: {
-  ask: Pick<Ask, "urgency">;
-  inBlock: boolean;
-}): ReactNode {
-  const tooltips = useTooltips();
-  const dense = useContext(ReadingViewSlotsContext) !== null;
-  if (!hasUrgencyNotch(ask, inBlock)) return null;
-  const urgency = askUrgency(ask.urgency);
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
-  const notch = (
-    <span
-      aria-hidden="true"
-      className={dense ? notchClass : `absolute -top-2 left-3 ${notchClass}`}
-      data-ask-urgency-notch=""
-    >
-      {ASK_SHARED_WORDS.urgency[urgency].toUpperCase()}
-    </span>
-  );
-  return dense ? <StripMark>{notch}</StripMark> : notch;
 }
 
 /** The asker's name, as the one naming rule spells it, and the tooltip the host puts on it. */
@@ -318,14 +254,9 @@ function askHeaderFacts(
         {ASK_LINE_WORDS.malformed}
       </span>
     ) : (
-      <span
-        className={`${PILL_CLASS} ${askBlockPill[block.urgency].bg} ${askBlockPill[block.urgency].text}`}
-        data-dispatch-ask-pill={block.urgency}
-      >
-        {ASK_SHARED_WORDS.urgency[block.urgency]}
-      </span>
+      <UrgencyBlockPill urgency={block.urgency} />
     );
-  const notch = ask === undefined ? null : <AskUrgencyNotch ask={ask} inBlock={inBlock} />;
+  const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
   // A block reads its own attributes alone, so a later withdrawal never shows on a saved version;
   // every other place reads the ask row, whose resolution names how a resolved ask ended.
   const resolution = block === undefined ? ask?.resolution : undefined;

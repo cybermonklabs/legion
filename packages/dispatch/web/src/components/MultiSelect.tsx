@@ -211,7 +211,7 @@ interface SharedProps {
   readonly triggerClassName?: string;
   /** The id of an element whose words describe the trigger (`aria-describedby`), heard after its
    *  name: words the trigger does not show, as the priority's "P0, from ACME-1" for a level it
-   *  inherits, whose badge shows P0 alone (`PriorityControl.tsx`). */
+   *  inherits, whose badge shows P0 alone (`list/priority.tsx`). */
   readonly triggerDescribedBy?: string;
   /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
    *  stands in a `<select>`'s place and has to take its box, the text's line is the place to

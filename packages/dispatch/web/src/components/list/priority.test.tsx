@@ -22,11 +22,11 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "../../api/types";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { issuePriority } from "./issue-priority";
-import { PriorityControl, PriorityEditor } from "./PriorityControl";
-import { useIssuePriority } from "./useIssuePriority";
+import { issuePriority } from "../../features/issue/issue-priority";
+import { useIssuePriority } from "../../features/issue/useIssuePriority";
+import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
+import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
+import { PriorityControl, PriorityEditor } from "./priority";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

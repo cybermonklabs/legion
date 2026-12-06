@@ -1,11 +1,15 @@
-import { type IssueStatus, statusText } from "../features/project/board-model";
-import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
+import { type IssueStatus, statusText } from "../../features/project/board-model";
+import {
+  pageStatusDoneText,
+  pageStatusIdleText,
+  pageStatusProgressText,
+} from "../../theme/classes";
 
 /**
  * An issue's status mark: one shape and one colour for each of three groups of status, the
  * prototype's `.st-*` - a tick once the work is done, a half-filled circle while it moves, an
  * empty circle for every other status, a status Dispatch does not know among them. The shapes
- * are data here, so the React component (`StatusGlyph.tsx`) and the DOM builder below, which the
+ * are data here, so the React component (`status.tsx`) and the DOM builder below, which the
  * document editor's titles and the issue page's rows draw with, draw the same mark.
  *
  * The mark is a shape and not text because the page's typeface holds only the characters its
@@ -105,14 +109,16 @@ export function statusGlyphClassName(status: string): string {
 const SVG = "http://www.w3.org/2000/svg";
 
 /** `status`'s mark as an svg element of `document`, for a caller that draws DOM and not React:
- *  the document editor's reference titles and the issue page's rows. The same element, attribute
- *  for attribute, that `StatusGlyph` renders for a status: an image named by the status's words. */
+ *  the document editor's reference titles and the issue page's rows. Apart from `data-list-form`,
+ *  the same element `StatusGlyph` renders for a status: an image named by the status's words. */
 export function statusGlyphElement(document: Document, status: string): SVGSVGElement {
   const glyph = statusGlyph(status);
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("aria-label", statusText(status));
   svg.setAttribute("class", statusGlyphClassName(status));
   svg.setAttribute("data-status-glyph", glyph);
+  svg.setAttribute("data-list-part", "status");
+  svg.setAttribute("data-list-form", "dom-glyph");
   svg.setAttribute("role", "img");
   svg.setAttribute("viewBox", GLYPH_VIEW_BOX);
   for (const shape of GLYPH_SHAPES[glyph]) {

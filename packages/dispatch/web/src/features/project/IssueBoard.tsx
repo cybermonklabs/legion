@@ -24,8 +24,10 @@ import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { Pill, StatusPill } from "../../components/Pill";
+import { Pill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
@@ -46,7 +48,6 @@ import {
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";

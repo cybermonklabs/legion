@@ -2286,7 +2286,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "current.text",
   },
   {
-    file: `${FEATURES}/issue/PriorityControl.tsx`,
+    file: "packages/dispatch/web/src/components/list/priority.tsx",
     holds: "the priority badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
   },

@@ -41,6 +41,7 @@ import type {
   Project,
   UpdateIssueInput,
 } from "../../api/types";
+import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -49,7 +50,6 @@ import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { pickLabel } from "./issue-field-writes";
 import { issuePriority } from "./issue-priority";
-import { PriorityControl } from "./PriorityControl";
 import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";

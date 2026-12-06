@@ -4,9 +4,9 @@ import { flushSync } from "react-dom";
 
 import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
+import { PriorityEditor } from "../../components/list/priority";
+import { StatusOutline } from "../../components/list/status";
 import { approvalPillClassName } from "../../components/Pill";
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   bgTransparent,
   pageLabelChip,
@@ -29,7 +29,6 @@ import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries, isProjectRoot } from "../issue/gated-steps";
-import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
@@ -124,12 +123,7 @@ export function IssuePropertiesRow({
           every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
           since the page's typeface lacks ◐; it hides itself from assistive technology and holds
           no words, so its span only centres it on the pill while the select stretches. */}
-      <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
-      >
-        <span className="self-center">
-          <StatusGlyph glyph={statusGlyph(status)} />
-        </span>
+      <StatusOutline status={status}>
         {/* Sized to the status it shows, as the prototype's pill is; a browser with no
             `field-sizing` draws the select at its longest option, which is its own width. */}
         <select
@@ -145,7 +139,7 @@ export function IssuePropertiesRow({
             </option>
           ))}
         </select>
-      </label>
+      </StatusOutline>
       {/* The priority and the assignee stay enabled while another write is in flight and queue a
           pick behind it, as the status does and as their own controls say: a press straight out
           of the title's editor lands on them. */}

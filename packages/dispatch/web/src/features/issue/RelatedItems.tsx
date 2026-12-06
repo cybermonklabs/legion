@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
+import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
 import {
@@ -12,7 +13,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { statusText } from "../project/board-model";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 
@@ -149,13 +149,19 @@ function itemKindLabel(kind: string): string {
 /** Where a suggestion's owner stands: an issue's lifecycle status, a document's `project/slug`.
  *  `SearchOwner` is one flat shape whose issue fields are absent on a document and the other way
  *  round, so each is read where it is and an owner carrying neither reads as nothing. */
-function ownerStanding(owner: SearchOwner): string {
+function ownerStanding(owner: SearchOwner): ReactNode {
   const status = owner.status;
   if (status !== undefined) {
-    return statusText(status);
+    return (
+      <StatusWord className="min-w-0 [overflow-wrap:anywhere]" status={status} wording="plain" />
+    );
   }
   const { project, slug } = owner;
-  return project === undefined || slug === undefined ? "" : `${project}/${slug}`;
+  return (
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      {project === undefined || slug === undefined ? "" : `${project}/${slug}`}
+    </span>
+  );
 }
 
 /** The owner as the link names it: an issue's `KEY Title`, a document's name. An owner missing
@@ -183,7 +189,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
         <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
           {itemKindLabel(item.kind)}
         </span>
-        <span className="min-w-0 [overflow-wrap:anywhere]">{ownerStanding(owner)}</span>
+        {ownerStanding(owner)}
       </div>
       <a
         className={`block min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}

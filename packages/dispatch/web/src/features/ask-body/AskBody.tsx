@@ -4,6 +4,8 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { UrgencyWord } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -35,7 +37,6 @@ import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
-import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
@@ -301,10 +302,7 @@ export function AskBody({
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where the card's notch would say
   // it: for an ask so urgent it carries one.
-  const urgencyText =
-    urgencyWord && (urgency === "blocking" || urgency === "high")
-      ? ASK_LINE_WORDS.urgency[urgency]
-      : undefined;
+  const drawsUrgencyWord = urgencyWord && (urgency === "blocking" || urgency === "high");
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
@@ -553,11 +551,9 @@ export function AskBody({
           {dot}
         </>
       ) : null}
-      {urgencyText === undefined ? null : (
+      {!drawsUrgencyWord ? null : (
         <>
-          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
-            {urgencyText}
-          </span>
+          <UrgencyWord urgency={urgency} {...marks?.pageChrome} />
           {dot}
         </>
       )}

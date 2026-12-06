@@ -9,8 +9,8 @@ import {
   referenceTargetsQuery,
 } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
+import { PriorityDetails } from "../../components/list/priority";
+import { StatusDetails, StatusGlyph } from "../../components/list/status";
 import {
   pageAvatar,
   pageFailedText,
@@ -31,7 +31,6 @@ import {
 } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PrioritySource } from "../issue/PrioritySource";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -82,13 +81,7 @@ import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import {
-  CONTROL_LABELS,
-  DUE_DATE_REFUSALS,
-  FILE_WORDS,
-  issueStatusWord,
-  PROGRESS_NOUNS,
-} from "./page-words";
+import { CONTROL_LABELS, DUE_DATE_REFUSALS, FILE_WORDS, PROGRESS_NOUNS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
@@ -553,26 +546,11 @@ export function IssueMarginPanel({
         sections={sections}
       >
         <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
-            {...pageChrome}
-          >
-            <StatusGlyph glyph={statusGlyph(status)} />
-            {issueStatusWord(status)}
-          </span>
+          <StatusDetails status={status} />
         </Row>
         {/* The priority the issue works at, and the issue it inherits it from beside it. */}
         <Row glyph={UPRIGHT_BAR} label={PROPERTY_LABELS.priority}>
-          {worksAt.level === null ? (
-            none
-          ) : (
-            <>
-              <span className="font-semibold" {...authorText}>
-                P{worksAt.level}
-              </span>
-              <PrioritySource from={worksAt.from} />
-            </>
-          )}
+          {worksAt.level === null ? none : <PriorityDetails priority={worksAt} />}
         </Row>
         <Row glyph="●" label={PROPERTY_LABELS.assignee}>
           {issue.assignee === null ? (

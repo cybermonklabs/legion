@@ -1,8 +1,9 @@
 import { useDroppable } from "@dnd-kit/core";
 import type { ReactNode } from "react";
 
+import { StatusRail } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
-import { selectedCardBorder, textPrimaryOnSurface } from "../../theme/classes";
+import { selectedCardBorder } from "../../theme/classes";
 import { borderDefault, focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
   type BoardColumn,
@@ -48,12 +49,7 @@ export function CollapsedColumn({
         data-testid="board-column-rail"
       >
         <Pill>{column.issues.length}</Pill>
-        <span
-          className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
-          style={{ writingMode: "vertical-rl" }}
-        >
-          {label}
-        </span>
+        <StatusRail status={column.status} />
       </div>
     </section>
   );

@@ -12,11 +12,11 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type { Ask, AskUrgency, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
-import { askUrgency } from "./ask-urgency";
 
 /** One row of the Inbox list: an open ask, or a thread of the reader's own. */
 export type InboxListRow = { kind: "ask"; ask: InboxRow } | { kind: "thread"; thread: MyReplyRow };

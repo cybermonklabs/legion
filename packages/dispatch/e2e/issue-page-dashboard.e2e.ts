@@ -45,7 +45,7 @@
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
+import { URGENCY_LABELS } from "../web/src/components/list/urgency-words";
 import {
   ASK_APPROVAL_WORDS,
   ASK_DECLINE_WORDS,
@@ -58,7 +58,6 @@ import {
   DECISION_LINE_WORDS,
   DECISION_STATE_WORDS,
 } from "../web/src/features/decision-card/decision-card-words";
-import { URGENCY_LABELS } from "../web/src/features/inbox/ask-urgency";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   AUTHOR_TEXT_ATTRIBUTE,

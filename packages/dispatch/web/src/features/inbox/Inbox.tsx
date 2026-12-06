@@ -31,6 +31,9 @@ import type { FilterChip } from "../../components/filter-chips";
 import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PriorityControl, PriorityTag } from "../../components/list/priority";
+import { UrgencyBadge } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -70,7 +73,6 @@ import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
@@ -113,7 +115,6 @@ import {
 import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
@@ -169,7 +170,7 @@ import {
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
-import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowKindIcon } from "./RowMarks";
 import {
   BulkSnoozingContext,
   ROW_SNOOZE_SELECTOR,
@@ -521,8 +522,8 @@ function ShortRowFrame({
             className="flex min-w-0 flex-1 basis-40 items-baseline gap-2"
             data-inbox-row-context=""
           >
-            <RowPriorityTag priority={rowPriority(row)} />
-            <RowUrgencyMark urgency={rowUrgency(row)} />
+            <PriorityTag priority={rowPriority(row)} />
+            <UrgencyBadge urgency={rowUrgency(row)} />
             {owner}
           </div>
           {actions === undefined ? null : (
@@ -827,7 +828,7 @@ function InboxCardRow({
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
           data-inbox-card-actions=""
         >
-          <RowUrgencyMark urgency={askUrgency(ask.urgency)} />
+          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
           {ask.issue_key === null ? null : (
             <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
           )}

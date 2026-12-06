@@ -1,7 +1,7 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
-import { statusGlyph } from "../web/src/components/status-glyph";
+import { statusGlyph } from "../web/src/components/list/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import {

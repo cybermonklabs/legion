@@ -1,11 +1,6 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
-import { usePageWords } from "../../components/tooltips";
-import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -16,10 +11,17 @@ import {
   badgeSelectPageWrapper,
   badgeSelectTrigger,
   badgeSelectWrapper,
-} from "./badge-select";
-import { inheritedPriorityWords, type PriorityView } from "./issue-priority";
-import { PrioritySource } from "./PrioritySource";
-import { type IssuePriorityWrite, useIssuePriority } from "./useIssuePriority";
+} from "../../features/issue/badge-select";
+import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
+import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
+import { authorText } from "../../features/issue-page/page-structure";
+import { ReferenceLink } from "../../features/refs/ReferenceLink";
+import { buildDispatchReference } from "../../features/refs/routes";
+import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { type ListMarks, MultiSelect } from "../MultiSelect";
+import { QueryError } from "../QueryError";
+import { usePageWords } from "../tooltips";
 
 /** The option that stands for no priority: a pick of it unsets the issue's priority. */
 const UNSET = "";
@@ -139,6 +141,8 @@ export function PriorityEditor({
       <span
         aria-busy={waitsForAnswer || undefined}
         className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        data-list-part="priority"
+        data-list-form={variant === "header" ? "header" : "control"}
         {...badgeReachHandlers()}
       >
         <MultiSelect
@@ -229,5 +233,103 @@ function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNo
         />
       ))}
     </svg>
+  );
+}
+
+/**
+ * Where an inherited priority comes from, drawn after the level: " · from ACME-1", the key a link
+ * to that issue with the preview every reference shows, so "P0 · from ACME-1" reads whole. It
+ * draws nothing where the priority is the issue's own or there is none (`PriorityView.from`).
+ * Inside `NoTooltips` the words are the page's (`CONTROL_LABELS.priority_from`) in its quiet
+ * grey, and the key is the author's text in the page's ink, as the components line draws the
+ * issue its set is inherited from.
+ */
+export function PrioritySource({
+  className = "",
+  from,
+}: {
+  /** Classes of the line beside the level, for a host that lays it out. */
+  className?: string;
+  from: string | null;
+}): ReactNode {
+  const page = usePageWords();
+  if (from === null) return null;
+  const reference = buildDispatchReference({ key: from, kind: "issue" });
+  return (
+    <span
+      className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+      {...page?.pageChrome}
+    >
+      {" · "}
+      {page?.CONTROL_LABELS.priority_from ?? "from"}{" "}
+      {page === null ? (
+        <ReferenceLink reference={reference} />
+      ) : (
+        <span {...page.authorText}>
+          <ReferenceLink
+            className={`dispatch-inline-link underline ${pageInkText} [overflow-wrap:anywhere]`}
+            reference={reference}
+          />
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The owning issue's priority, with inherited provenance in its name and tooltip. */
+export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+  const { from, level } = priority;
+  if (level === null) return null;
+  const tone = priorityBadge[level];
+  const words = from === null ? undefined : inheritedPriorityWords(level, from);
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
+      data-inbox-priority={`P${level}`}
+      data-list-part="priority"
+      data-list-form="tag"
+      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
+    >
+      P{level}
+    </span>
+  );
+}
+
+/** A reference preview's read-only priority: its enclosing link owns every press. */
+export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNode {
+  if (priority.level === null) return null;
+  return (
+    <span
+      className="inline-flex flex-wrap items-baseline"
+      data-list-part="priority"
+      data-list-form="badge"
+    >
+      <span
+        className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+      >
+        P{priority.level}
+      </span>
+      {priority.from === null ? null : (
+        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${priority.from}`}</span>
+      )}
+    </span>
+  );
+}
+
+/** The Details row's plain priority level and its linked provenance. */
+export function PriorityDetails({ priority }: { priority: PriorityView }): ReactNode {
+  if (priority.level === null) return null;
+  return (
+    <>
+      <span
+        className="font-semibold"
+        data-list-part="priority"
+        data-list-form="details"
+        {...authorText}
+      >
+        P{priority.level}
+      </span>
+      <PrioritySource from={priority.from} />
+    </>
   );
 }

@@ -2,12 +2,12 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
+import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { issueStatusWord } from "./page-words";
 
 /**
  * What a child issue's row of the outline draws beside its title (R12, the
@@ -71,7 +71,7 @@ export function ChildIssueFacts({
       data-child-facts=""
       data-child-status={child.status}
     >
-      <span {...pageChrome}>{issueStatusWord(child.status)}</span>
+      <StatusWord status={child.status} wording="page" {...pageChrome} />
       {blockers.length === 0 ? null : (
         // Two keys run together read as one key ("CORE-2CORE-3"), so each follows the last
         // after a comma and a space, as a reader reads a list of keys in a line of text.

@@ -1,5 +1,5 @@
 import { dispatchOrigins } from "../../api/origins";
-import { statusGlyphElement } from "../../components/status-glyph";
+import { statusGlyphElement } from "../../components/list/status-glyph";
 import type { AgentText } from "../refs/AgentName";
 import type { CopiedReference } from "../refs/copy-references";
 import { issueReferenceName } from "../refs/issue-reference-name";

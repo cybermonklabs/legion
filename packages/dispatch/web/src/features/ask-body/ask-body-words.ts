@@ -10,14 +10,14 @@
  *
  * Two tables are other files', and this list reads them where they are (`ASK_SHARED_WORDS`): how
  * a closed question was closed, `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which the issue page's
- * list reads too, and each urgency's word, `inbox/ask-urgency.ts`'s `URGENCY_LABELS`. So does one
+ * list reads too, and each urgency's word, `components/list/urgency-words.ts`'s `URGENCY_LABELS`. So does one
  * word: an empty box's refusal, which every box that sends a draft shares
  * (`inbox/draft-store.ts`).
  *
  * This file, as every file under `features/ask-body/`, imports no file under
  * `features/issue-page/` (R22).
  */
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 

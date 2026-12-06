@@ -7,9 +7,15 @@ import {
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
+import {
+  type UrgencyMarks,
+  urgencyAccent,
+  urgencyMarks,
+  urgencyTint,
+} from "../../components/list/urgency";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 
 /**
@@ -476,7 +482,7 @@ export interface AskBlockHost {
  * removes it. The state stamped here is the block's own attribute; the card mounted into the
  * shell stamps the state it shows over it, the server's read of the ask where it holds one
  * (`AskBlockCard`), since the block no longer records an answer. */
-type AskBlockStamps = {
+type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;
   readonly "data-dispatch-ask-state": string;
   readonly "data-dispatch-ask-malformed": "true" | undefined;
@@ -500,11 +506,12 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
   return {
     contentClass: malformed ? textMutedOnSurfaceMuted : textPrimaryOnSurface,
     foldsOptions: !malformed,
-    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${askUrgencyAccent[facts.urgency]} ${askBlockTint[facts.urgency]}`,
+    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${urgencyAccent(facts.urgency, "main")} ${urgencyTint(facts.urgency)}`,
     stamps: {
       "data-dispatch-ask-urgency": facts.urgency,
       "data-dispatch-ask-state": facts.state,
       "data-dispatch-ask-malformed": malformed ? "true" : undefined,
+      ...urgencyMarks("accent"),
     },
   };
 }
