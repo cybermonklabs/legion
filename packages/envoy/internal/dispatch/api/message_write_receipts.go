@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -43,11 +43,13 @@ func messageDeliverySettled(attempt model.MessageDelivery) bool {
 		attempt.State == model.DeliveryStateFailed && attempt.WriteReceiptExpiredAt == nil
 }
 
+// writeReceiptHorizon is the listener's gone horizon that Dispatch's boot read
+// (ENVOY_SESSION_GONE_HORIZON), else its default, which the listener's session.GoneHorizon is.
 func (s *server) writeReceiptHorizon() time.Duration {
 	if s.deps.DeliveryGoneHorizon > 0 {
 		return s.deps.DeliveryGoneHorizon
 	}
-	return session.GoneHorizon
+	return contracts.SessionGoneHorizon
 }
 
 func (s *server) writeReceiptRetry() time.Duration {

@@ -140,6 +140,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_CLAIM_STALE_MS,
+  SESSION_GONE_HORIZON_MS,
   SESSION_HEARTBEAT_MS,
   SESSION_LIVE_WINDOW_MS,
 } from "../src/envoy-session";
@@ -999,6 +1000,12 @@ const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_T
 // that arrangement, so the pane's refresh and the listener's window cannot drift apart.
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
+
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = ${SESSION_GONE_HORIZON_MS} * time.Millisecond
 
 // SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
 // the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.

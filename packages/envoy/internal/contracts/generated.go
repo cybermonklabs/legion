@@ -757,6 +757,12 @@ const DispatchAsOfFilledThroughHeader = "Dispatch-As-Of-Filled-Through"
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = 3600000 * time.Millisecond
+
 // SessionClaimStale is how long a session's role claim may go unrefreshed before a reader treats
 // the process that wrote it as gone, which allows three missed heartbeats at SessionHeartbeat.
 // Generated from SESSION_CLAIM_STALE_MS in packages/contracts so session.ClaimStaleAfter and the

@@ -37,6 +37,15 @@ export const SESSION_HEARTBEAT_MS = 90_000;
 export const SESSION_LIVE_WINDOW_MS = 300_000;
 
 /**
+ * How long past its last registration a session's record still stands for a session that is
+ * unresponsive, not dead: `session.GoneHorizon` (`packages/envoy/internal/session/state.go`), the
+ * default of `ENVOY_SESSION_GONE_HORIZON`. Only past it is the session gone. Generated into Go as
+ * `contracts.SessionGoneHorizon` so the listener's default and the write-receipt deadline Dispatch
+ * falls back to when its boot names no horizon are one number.
+ */
+export const SESSION_GONE_HORIZON_MS = 3_600_000;
+
+/**
  * How long a session's role claim may go unrefreshed before a reader treats the process that
  * wrote it as gone. At `SESSION_HEARTBEAT_MS` this allows three missed heartbeats before a reader
  * assumes the holder is gone. The Legion daemon reads it to time the last copy of a notice the

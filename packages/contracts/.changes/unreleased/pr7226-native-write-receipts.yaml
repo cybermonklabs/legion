@@ -1,5 +1,5 @@
 kind: Added
-body: Defines optional pending, written and unconfirmed native-write receipts, the written timestamp and the write_receipt_expired_at timestamp of Dispatch's own expiry on message delivery attempts. Missing fields retain the earlier acceptance behavior.
+body: Defines optional pending, written and unconfirmed native-write receipts, the written timestamp and the write_receipt_expired_at timestamp of Dispatch's own expiry on message delivery attempts. Missing fields retain the earlier acceptance behavior. SESSION_GONE_HORIZON_MS declares the listener's default gone horizon, one hour, which Go reads as contracts.SessionGoneHorizon.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
