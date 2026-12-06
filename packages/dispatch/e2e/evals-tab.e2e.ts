@@ -1260,11 +1260,12 @@ type BoxSource = "layout" | "evals" | "mixed";
 // height as the browser laid it out at the last change of the page while its box stood, and at
 // the change that drew it, at each of `BOX_WIDTHS`. The layout view (dispatch://INFRA-2918) is
 // proved here too: `page.goto` takes the boot hold, which keeps the large evals views of the Legion
-// and experiment kinds until the first screen has painted, so the Legion and Logged boxes are first
-// sized from the layout views. The row asserts that each of them was (the source `traceSection`
-// writes beside its parts) and, for every section, that each tile it draws is as tall as the tile
-// its box laid out, as sized from the layout view where it was and at its last layout; the other
-// parts that differ are logged.
+// and experiment kinds until the first screen has painted, so the Legion and Logged boxes lay their
+// evals out from the layout views before the evals views. The row asserts that each of them did,
+// and laid no part out from views of both sources (the source `traceSection` writes beside its
+// parts), and, for every section, that each tile it draws is as tall as the tile its box laid out,
+// as sized from the layout view where it was and at its last layout; the other parts that differ
+// are logged.
 test("each section below the target cards draws at the height of the box it showed, at 360 px and at 1440 px @evals k4", async ({
   page,
 }) => {
@@ -1384,17 +1385,30 @@ test("each section below the target cards draws at the height of the box it show
       string,
       Partial<Record<BoxSource, TracedBox>>
     > | null;
-    // The Legion and Logged boxes were sized from the layout views, which `page.goto` takes the
-    // hold for, and from no mixture of sources: the evals views' later answer may have taken the
-    // boxes over before their sections drew, so each source's latest layout is kept.
+    // The Legion and Logged boxes laid their parts out from the layout views, which `page.goto`
+    // takes the hold for, and none from views of both sources: the evals views' later answer may
+    // have taken the boxes over before their sections drew, so each source's latest layout is
+    // kept. A box reads a kind from its evals view for good once that view has painted
+    // (`boxViews.ts`), so parts laid out from the layout view were laid out before it; had the
+    // evals view painted first there would be none, the Logged box's reads of every view being
+    // mixed (the CI and delivery kinds have no layout view). A layout of the Logged box can be
+    // mixed and lay nothing out: while no view it reads holds an eval it reads every view's state
+    // (`viewsReadBy`), the CI and delivery views' from their evals view, the only one they have,
+    // and the experiment view's from its evals view until its layout view answers. The Legion
+    // layout view, which holds no logged eval here, follows the Legion evals view on the server as
+    // the experiment one follows its own, so it can land and be drawn before the experiment one.
+    // The box lays nothing out until the experiment view, which holds the one logged eval, has
+    // answered, and reads that view alone from then on (`sectionBoxes.test.tsx`).
     for (const id of ["legion", "logged"] as const) {
-      const sources = Object.keys(boxSources?.[id] ?? {});
-      expect(sources, `at ${width} px, the sources the ${id} box was sized from`).toContain(
-        "layout"
-      );
-      expect(sources, `at ${width} px, the sources the ${id} box was sized from`).not.toContain(
-        "mixed"
-      );
+      const sources = boxSources?.[id] ?? {};
+      expect(
+        sources.layout ?? [],
+        `at ${width} px, the parts the ${id} box laid out from the layout view`
+      ).not.toEqual([]);
+      expect(
+        sources.mixed ?? [],
+        `at ${width} px, the parts the ${id} box laid out from views of both sources`
+      ).toEqual([]);
     }
     /** Each part the section drew that its box laid out differently: its figure in `box`'s layout
      *  beside its height as the section first drew it. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, test as bunTest, expect } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import {
@@ -27,6 +28,7 @@ import { type BoxView, boxViewsOf } from "./boxViews";
 import type { EvalSeriesValues } from "./chart-model";
 import { LaterSectionContent } from "./laterSections";
 import { layoutItemOf } from "./layout";
+import { LAYOUT_KINDS } from "./layoutViews";
 import { SectionBox } from "./sectionBoxes";
 import type { LaterSectionId } from "./sectionCharts";
 import { SectionColumn } from "./sectionLayout";
@@ -560,32 +562,66 @@ test("a section that draws nothing of its views shows no box", async () => {
   expect(box.childElementCount).toBe(0);
 });
 
-/** Section `id`'s box over `boxes` alone, in the tab's column `width` px wide, on a page that keeps
- *  the trace of its boxes (the browser row's init script, `e2e/evals-tab.e2e.ts`): what the page
- *  holds once the box is shown, the parts of each section's latest box and the figures of its
- *  boxes under the source each was sized from. */
-async function tracedBox(
-  id: LaterSectionId,
-  boxes: readonly BoxView[],
-  width = 360
-): Promise<{ parts: Record<string, unknown>; sources: Record<string, Record<string, unknown>> }> {
-  restoreLayout = installTextLayout(width);
-  const parts: Record<string, unknown> = {};
-  const sources: Record<string, Record<string, unknown>> = {};
-  Object.assign(globalThis, { __evalsBoxParts: parts, __evalsBoxSources: sources });
-  const { container } = render(
+/** Section `id`'s box over `boxes` in the tab's column, under the providers a box reads. */
+function boxPage(id: LaterSectionId, boxes: readonly BoxView[], client: QueryClient): ReactElement {
+  return (
     <MemoryRouter>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
+      <QueryClientProvider client={client}>
         <SectionColumn className="flex flex-col">
           <SectionBox id={id} scope={SCOPE} views={boxes} />
         </SectionColumn>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  await waitFor(() => expect(container.querySelector("[data-section-box]")).not.toBeNull());
+}
+
+/** A page that keeps the trace of its boxes (the browser row's init script,
+ *  `e2e/evals-tab.e2e.ts`): the parts of each section's latest box, and the figures of its boxes
+ *  under the source each was sized from. */
+function keepTrace(): {
+  parts: Record<string, unknown>;
+  sources: Record<string, Record<string, unknown>>;
+} {
+  const parts: Record<string, unknown> = {};
+  const sources: Record<string, Record<string, unknown>> = {};
+  Object.assign(globalThis, { __evalsBoxParts: parts, __evalsBoxSources: sources });
   return { parts, sources };
+}
+
+/** Section `id`'s box over `boxes` alone, in the tab's column `width` px wide, on a page that keeps
+ *  the trace of its boxes (`keepTrace`): what the page holds once the box is shown. */
+async function tracedBox(
+  id: LaterSectionId,
+  boxes: readonly BoxView[],
+  width = 360
+): Promise<{ parts: Record<string, unknown>; sources: Record<string, Record<string, unknown>> }> {
+  restoreLayout = installTextLayout(width);
+  const trace = keepTrace();
+  const { container } = render(
+    boxPage(id, boxes, new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  );
+  await waitFor(() => expect(container.querySelector("[data-section-box]")).not.toBeNull());
+  return trace;
+}
+
+/** Section `id`'s box in the tab's column at a phone's width, on a page that keeps the trace of its
+ *  boxes (`keepTrace`), laid out over each of `steps` in turn: the boxes' views as the tab's views
+ *  land one after another. The figures of its boxes under the source each was sized from, once
+ *  the last step has been laid out. */
+async function tracedSteps(
+  id: LaterSectionId,
+  steps: readonly (readonly BoxView[])[]
+): Promise<Record<string, unknown>> {
+  restoreLayout = installTextLayout(360);
+  const { sources } = keepTrace();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const [first = [], ...rest] = steps;
+  const { rerender } = render(boxPage(id, first, client));
+  // Past the column's first reading, at the end of the first frame (`SectionColumn`), before which
+  // the box lays nothing out.
+  await afterFrameAndTasks();
+  for (const boxes of rest) rerender(boxPage(id, boxes, client));
+  return sources[id] ?? {};
 }
 
 for (const source of SOURCES) {
@@ -652,4 +688,81 @@ test("the Logged box's source is that of the views that hold an eval, mixed wher
   expect(await sourceOf([delivery, evalsView("experiment", [])], ["experiment"])).toEqual([
     "mixed",
   ]);
+});
+
+/** `view` before it answers: out, or held. */
+function unanswered(view: EvalsViewState): EvalsViewState {
+  return { ...view, answer: undefined, items: [], status: "subscribed" };
+}
+
+/** The kinds the Logged section reads where every source is on, in the tab's order. */
+const LOGGED_KINDS = ["delivery", "legion", "ci", "experiment"] as const;
+
+/** The Logged section's box views on the browser row's page (`e2e/evals-tab.e2e.ts`, k4) as its
+ *  views land: the evals views of `LOGGED_KINDS`, of which `painted` have painted and the rest are
+ *  out or held, and the layout views of the kinds that have one (`LAYOUT_KINDS`), of which
+ *  `answered` have answered. The experiment view holds the one logged eval, as there. */
+function loggedLanding(painted: readonly string[], answered: readonly string[]): BoxView[] {
+  const widget = logged(
+    named(
+      evalItem("widget-size", "experiment", [compared("size", "bytes", { value: 120 }, null)]),
+      "widget size"
+    )
+  );
+  const views = LOGGED_KINDS.map((kind) =>
+    evalsView(kind, kind === "experiment" ? [widget] : [], null)
+  );
+  return boxViewsOf(
+    views.map((view) => (painted.includes(view.kind) ? view : unanswered(view))),
+    views
+      .filter((view) => LAYOUT_KINDS.includes(view.kind))
+      .map((view) => layoutOf(answered.includes(view.kind) ? view : unanswered(view)))
+  );
+}
+
+test("the Logged box lays nothing out from views of both sources, whichever layout view lands first", async () => {
+  // Before any view has answered, then the CI and delivery views painted and the layout views
+  // answering, one by one, while the Legion and experiment evals views are held, then the hold
+  // gone.
+  const legionFirst = await tracedSteps("logged", [
+    loggedLanding([], []),
+    loggedLanding(["delivery", "ci"], ["legion"]),
+    loggedLanding(["delivery", "ci"], ["legion", "experiment"]),
+    loggedLanding(LOGGED_KINDS, ["legion", "experiment"]),
+  ]);
+  // The Legion layout view, which holds no logged eval, answered first: the box read every view's
+  // state, the Legion view's from its layout view and the others' from their evals view, and laid
+  // nothing out while the experiment view was held.
+  expect(Object.keys(legionFirst)).toEqual(["evals", "mixed", "layout"]);
+  expect(legionFirst.mixed).toEqual([]);
+  expect(JSON.stringify(legionFirst.layout)).toContain('"part":"tile widget-size"');
+  reset();
+  const experimentFirst = await tracedSteps("logged", [
+    loggedLanding([], []),
+    loggedLanding(["delivery", "ci"], ["experiment"]),
+    loggedLanding(["delivery", "ci"], ["legion", "experiment"]),
+    loggedLanding(LOGGED_KINDS, ["legion", "experiment"]),
+  ]);
+  expect(Object.keys(experimentFirst)).toEqual(["evals", "layout"]);
+  expect(JSON.stringify(experimentFirst.layout)).toContain('"part":"tile widget-size"');
+});
+
+test("a box whose evals view painted before its layout view answered lays nothing out from the layout view", async () => {
+  // The Legion and experiment evals views painting at once, as with no hold, before their layout
+  // views answer.
+  const loggedBox = await tracedSteps("logged", [
+    loggedLanding([], []),
+    loggedLanding(LOGGED_KINDS, []),
+    loggedLanding(LOGGED_KINDS, ["legion", "experiment"]),
+  ]);
+  expect(Object.keys(loggedBox)).toEqual(["evals"]);
+  reset();
+  const legion = legionViews("a step", "unnamed");
+  const layoutsOut = legion.map((view) => layoutOf(unanswered(view)));
+  const legionBox = await tracedSteps("legion", [
+    boxViewsOf(legion.map(unanswered), layoutsOut),
+    boxViewsOf(legion, layoutsOut),
+    boxViewsOf(legion, legion.map(layoutOf)),
+  ]);
+  expect(Object.keys(legionBox)).toEqual(["evals"]);
 });
