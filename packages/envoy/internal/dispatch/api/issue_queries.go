@@ -458,14 +458,26 @@ const issueProgressLateral = `
 // payload, and the shadow cannot take a filter on it to an index, so counted as
 // issueProgressLateral counts them the read builds the state of every issue in the database. So
 // it takes the candidate keys first, the issues whose whole-issue events at or before the cut name
-// this issue as their parent (asof.IssuesNamingParent, through events_issue_parent), and builds
-// the state of those issues alone; the shadow's own parent_key still decides which of them it
-// counts.
+// this issue as their parent (asof.IssuesNamingParent, through events_issue_parent), each once
+// (issueCandidates), and then reads each candidate's state by its key in a lateral fenced by
+// offset 0; the shadow's own parent_key still decides which of them it counts.
+// issueChildrenStatementAtCut says why each read by a candidate is such a lateral.
 var issueProgressLateralAtCut = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c where c.parent_key = i.key and c.key in (` + asof.IssuesNamingParent(`i.key`) + `)
+		from ` + issueCandidates(asof.IssuesNamingParent(`i.key`)) + `
+		cross join lateral (select c.status from issues c where c.key = candidate.candidate_key and c.parent_key = i.key offset 0) c
 	) progress on true`
+
+// issueCandidates is the derived table candidate, whose one column candidate_key is each key
+// that candidates, a select of issue keys that names a key once for each of its events
+// (asof.IssuesNamingParent, asof.IssuesNamingBlocker), names, once. No shadowed table has a column
+// of that name, so no unqualified column of a statement that reads it beside a shadow is
+// ambiguous. The forms at a cut read each candidate by its key in a lateral fenced by offset 0
+// (issueChildrenStatementAtCut says why).
+func issueCandidates(candidates string) string {
+	return `(select distinct n.issue_key as candidate_key from (` + candidates + `) n) candidate`
+}
 
 // issueAdvancesColumns are the three values every issue read answers for its `advances`
 // relations, in advancesScan's order: the live priority ids the issue's own row states now, the
@@ -1898,17 +1910,21 @@ const issueExternalLinksStatement = `select url, kind from issue_external_links 
 // issueBlocksStatement reads the keys of the issues an issue blocks, $1 its key: those whose
 // blocked_by names it, sorted as blocked_by is. It answers one row for any key, '{}' for none. Its
 // filter is the one issue_links_target (target_key, kind) indexes.
-var issueBlocksStatement = issueBlocksSelect(``)
+var issueBlocksStatement = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
 // issueBlocksStatementAtCut is issueBlocksStatement for a read at a cut (asof). At a cut
 // target_key is a value the issue_links shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueBlocksStatement's filter alone builds the state of every
 // issue in the database. So it takes the candidate keys first, the issues whose whole-issue
 // events name this issue in blocked_by (asof.IssuesNamingBlocker, through
-// events_issue_blocked_by), and builds the state of those issues alone; the shadow's own
-// target_key still decides the answer.
-var issueBlocksStatementAtCut = issueBlocksSelect(`
-			and issue_key in (` + asof.IssuesNamingBlocker(`$1`) + `)`)
+// events_issue_blocked_by), each once (issueCandidates), and then reads each candidate's links by
+// its key in a lateral fenced by offset 0; the shadow's own target_key still decides the answer.
+// issueChildrenStatementAtCut says why each read by a candidate is such a lateral.
+var issueBlocksStatementAtCut = issueBlocksSelect(issueCandidates(asof.IssuesNamingBlocker(`$1`)) + `
+		cross join lateral (
+			select l.issue_key from issue_links l
+			where l.issue_key = candidate.candidate_key and l.target_key = $1 and l.kind = 'blocked_by' offset 0
+		) l`)
 
 // issueBlocksStatementAt is the statement of the issues an issue blocks for a read under ctx:
 // issueBlocksStatementAtCut when ctx carries a cut, else issueBlocksStatement.
@@ -1920,12 +1936,12 @@ func issueBlocksStatementAt(ctx context.Context) string {
 }
 
 // issueBlocksSelect is the text of issueBlocksStatement and of its form at a cut,
-// issueBlocksStatementAtCut, so the two read alike: candidates is the filter the form at a cut
-// adds after the target's ("" for none).
-func issueBlocksSelect(candidates string) string {
+// issueBlocksStatementAtCut, so the two answer alike: from is the from list and the filter of the
+// links the statement answers, whose one unqualified issue_key it aggregates.
+func issueBlocksSelect(from string) string {
 	return `
 		select coalesce(array_agg(issue_key order by issue_key), '{}')
-		from issue_links where target_key = $1 and kind = 'blocked_by'` + candidates + `
+		from ` + from + `
 	`
 }
 
@@ -2076,26 +2092,41 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // already names, the planner dropped the child keys from the condition and read issue_links by
 // kind alone. The claim is two columns of the child's own row, which this statement already
 // reads, so it costs no join at all.
-var issueChildrenStatement = issueChildrenSelect(`parent_key = $1`, `issues i join subtree s on i.parent_key = s.key`, `i.parent_key = $1`)
+var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `issues i join subtree s on i.parent_key = s.key`,
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 // issueChildrenStatementAtCut is issueChildrenStatement for a read at a cut (asof). At a cut
 // parent_key is a value the issues shadow takes from a payload, and the shadow cannot take a
 // filter on it to an index, so issueChildrenStatement's filters build the state of every issue in
 // the database, once for the children and once for each step of the walk. So each read by
 // parent_key takes the candidate keys first, the issues whose whole-issue events at or before the
-// cut name that parent (asof.IssuesNamingParent, through events_issue_parent), and builds the
-// state of those issues alone; the shadow's own parent_key still decides the answer. The walk
-// reads each walked issue's candidates in a lateral of its own, keyed by that issue, and then each
-// candidate's state by its key: a candidate test in the join's condition, correlated with both of
-// its sides, is no join PostgreSQL can turn into a semi-join, so it would build every issue's
-// state before it joined them. The lateral names each candidate once (distinct), since the
-// candidate read names an issue once for each of its events that name the parent.
+// cut name that parent (asof.IssuesNamingParent, through events_issue_parent), each once
+// (issueCandidates: the candidate read names an issue once for each of its events that name the
+// parent), and then reads each candidate's state by its key; the shadow's own parent_key still
+// decides the answer. The walk takes each walked issue's candidates in a lateral keyed by that
+// issue, and the statement reads each direct child it answers again by its rollup's key.
+//
+// Each read of the issues shadow by a candidate is a lateral that reads that one key, fenced by
+// offset 0, which changes no row: so the plan is a nested loop over the candidates, which
+// PostgreSQL can neither flatten into a join nor reorder. The planner's estimate of the
+// candidates grows with every event that names the parent, at any time, and a join it is free to
+// plan it can then plan as one that builds every issue's state and joins the candidates to it. On
+// the database of TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates, once it held
+// 30,100 issues that no read answers, a third of them parented to the issue only after the cut,
+// the walk's step, written as a join of its candidates to issues, estimated 66,270 candidates
+// where it read 3 and merge-joined them to a scan of issues_pkey that built the state of 35,127
+// issues: 187,700 shared blocks, against 171 before those issues. A test of the candidates in the
+// join's condition, correlated with both of its sides, fares no better: PostgreSQL cannot turn it
+// into a semi-join, so it builds every issue's state before it joins them.
 var issueChildrenStatementAtCut = issueChildrenSelect(
-	`parent_key = $1 and key in (`+asof.IssuesNamingParent(`$1`)+`)`,
+	issueCandidates(asof.IssuesNamingParent(`$1`))+`
+			cross join lateral (select i.key, i.status, i.updated_at from issues i where i.key = candidate.candidate_key and i.parent_key = $1 offset 0) c`,
 	`subtree s
-			cross join lateral (select distinct n.issue_key from (`+asof.IssuesNamingParent(`s.key`)+`) n) candidate
-			join issues i on i.key = candidate.issue_key and i.parent_key = s.key`,
-	`i.parent_key = $1 and i.key in (`+asof.IssuesNamingParent(`$1`)+`)`)
+			cross join lateral `+issueCandidates(asof.IssuesNamingParent(`s.key`))+`
+			cross join lateral (select c.key, c.status, c.updated_at from issues c where c.key = candidate.candidate_key and c.parent_key = s.key offset 0) i`,
+	`rollup r
+		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
+	``)
 
 // issueChildrenStatementAt is the children's statement for a read under ctx:
 // issueChildrenStatementAtCut when ctx carries a cut, else issueChildrenStatement.
@@ -2107,14 +2138,16 @@ func issueChildrenStatementAt(ctx context.Context) string {
 }
 
 // issueChildrenSelect is the text of issueChildrenStatement and of its form at a cut,
-// issueChildrenStatementAtCut, so the two read every column alike: children is the filter of the
-// walk's first issues, $1's direct children, over issues unaliased; step is the from list of the
-// walk's recursive term, which joins each walked issue, aliased s, to its own children, aliased
-// i; and answered is the filter of the direct children the statement answers, aliased i.
-func issueChildrenSelect(children, step, answered string) string {
+// issueChildrenStatementAtCut, so the two read every column alike: children is the from list and
+// the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
+// reads unqualified; step is the from list of the walk's recursive term, which joins each walked
+// issue, aliased s, to its own children, aliased i; answers is the from list of the direct
+// children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
+// the statement's where clause with a space after it ("" for none).
+func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
-			select key as root, key, 1 as depth, status, updated_at from issues where ` + children + `
+			select key as root, key, 1 as depth, status, updated_at from ` + children + `
 			union
 			select s.root, i.key, s.depth + 1, i.status, i.updated_at
 			from ` + step + `
@@ -2131,12 +2164,12 @@ func issueChildrenSelect(children, step, answered string) string {
 		       ` + issueRowLinksColumn + `,
 		       blockers.keys,
 		       ` + issueClaimColumns + `
-		from issues i join rollup r on r.root = i.key
+		from ` + answers + `
 		left join lateral (
 			select array_agg(l.target_key order by l.target_key) as keys
 			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
-		where ` + answered + ` order by i.key
+		` + answered + `order by i.key
 	`
 }
 

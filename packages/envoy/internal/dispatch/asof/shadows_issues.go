@@ -230,9 +230,9 @@ func IssueUnchangedAfter(issue, cut string) string {
 //
 // At a cut parent_key is a value the issues shadow takes from a payload, and PostgreSQL pushes no
 // filter on it into the shadow, a NOT MATERIALIZED member (Shadows), so a read by parent_key
-// builds the state of every issue to keep the few under the parent. A reader takes the candidate
-// keys from this select first, as key in (...) or through a distinct, and the shadow then builds
-// the state of those issues alone; api's issueChildrenStatementAtCut and
+// builds the state of every issue to keep the few under the parent. A reader takes each candidate
+// key from this select once, through a distinct (api's issueCandidates), and the shadow then
+// builds the state of those issues alone; api's issueChildrenStatementAtCut and
 // issueProgressLateralAtCut read it.
 //
 // The issues it names are a superset of the issues whose state at the cut has that parent. That
@@ -250,30 +250,30 @@ func IssuesNamingParent(parent string) string {
 // so an issue that several of them name reads once for each. target is a SQL expression, such as
 // $1, which the select casts to text. It names events bare, so in a statement bound to a cut it
 // reads the events shadow, and the planner reads it from the GIN index events_issue_blocked_by
-// (migration 20261205233001) by the containment test. Its test that blocked_by is an array with
-// at least one element, jsonb_typeof(payload->'blocked_by') = 'array' and payload->'blocked_by'
-// <> '[]'::jsonb, repeats the index's predicate word for word: the containment test does not
-// prove those clauses to the planner, and without them the planner cannot use the partial index.
-// A GIN index has no order by time, so that read takes every whole-issue event that names target
-// and drops those after the cut by created_at. It is for a statement at a cut alone: a present
-// read by target_key keeps the table's own index, issue_links_target.
+// (migration 20261205233001) by the containment test. Its type test is the index's whole
+// predicate, so it tests the payload by containment alone, and a bitmap heap scan's recheck of
+// each match reads the payload once: a test of the payload that the predicate needed repeated here
+// would be rechecked as well, and would read a payload out of its row once more for each match
+// (the migration's header gives the measurement). A GIN index has no order by time, so that read
+// takes every whole-issue event that names target and drops those after the cut by created_at. It
+// is for a statement at a cut alone: a present read by target_key keeps the table's own index,
+// issue_links_target.
 //
 // At a cut target_key is a value the issue_links shadow takes from a payload, and PostgreSQL
 // pushes no filter on it into the shadow, so a read by target_key builds the state of every
-// issue to keep the few that name the target. A reader takes the candidate keys from this select
-// first, as issue_key in (...), and the shadow then builds the state of those issues alone; api's
-// issueBlocksStatementAtCut reads it.
+// issue to keep the few that name the target. A reader takes each candidate key from this select
+// once, through a distinct (api's issueCandidates), and the shadow then builds the state of those
+// issues alone; api's issueBlocksStatementAtCut reads it.
 //
 // The issues it names are a superset of the issues whose links at the cut name target. The
 // shadow's targets are the text elements of the blocked_by array in the payload of the issue's
 // newest whole-issue event at or before the cut (issueLinksShadow), and model.Issue.BlockedBy
-// writes each element as a JSON string, so for each target that array is a non-empty array that
-// holds the string target, and so contains the one-string array this select tests it with. An
-// issue that dropped target before the cut is named too, by its earlier events, so a reader keeps
-// its own filter on target_key beside this one, and that filter decides the answer.
+// writes each element as a JSON string, so for each target that array holds the string target,
+// and so contains the one-string array this select tests it with. An issue that dropped target
+// before the cut is named too, by its earlier events, so a reader keeps its own filter on
+// target_key beside this one, and that filter decides the answer.
 func IssuesNamingBlocker(target string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList +
-		` and jsonb_typeof(e.payload->'blocked_by') = 'array' and e.payload->'blocked_by' <> '[]'::jsonb` +
 		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
 }
 

@@ -11,18 +11,19 @@
 -- With it, the read first takes the keys of the issues whose whole-issue events name the target,
 -- and builds the state of those issues alone; the shadow's own links still decide the answer.
 --
--- The predicate's type list is asof.IssueStateTypes word for word, in its order
--- (asof.TestEachEventIndexNamesTheTypesItsShadowReads): the planner uses a partial index only when
--- it can prove that the read's condition implies the predicate. The predicate also holds
--- jsonb_typeof(payload->'blocked_by') = 'array' and payload->'blocked_by' <> '[]'::jsonb, a
--- blocked_by that is an array with at least one element, so a whole-issue event whose blocked_by
--- names no issue adds no entry. The read's containment test does not prove those clauses to the
--- planner, so asof.IssuesNamingBlocker repeats them word for word. model.Issue.BlockedBy is
--- `json:"blocked_by"` with no omitempty, so a nil list is written as JSON null, and the shorter
--- payload->'blocked_by'->0 is not null would index every such event: under ->0 a JSON null or a
--- scalar reads as its own first element. The two clauses keep out JSON null, a scalar, an object,
--- an empty array and a missing key, and never raise, where jsonb_array_length raises on a value
--- that is not an array, and one such payload would fail the build.
+-- The predicate names the type list of asof.IssueStateTypes word for word, in its order, and
+-- nothing else (asof.TestEachEventIndexNamesTheTypesItsShadowReads): the planner uses a partial
+-- index only when it can prove that the read's condition implies the predicate, and the read's own
+-- type test proves this one, so the read tests the payload by its containment test alone. A
+-- jsonb_path_ops index answers lossily, so the bitmap heap scan rechecks each match, and it
+-- rechecks every clause of the predicate that the read repeats beside its index condition, each of
+-- which reads the payload anew. With two more clauses on the payload in the predicate, a payload
+-- out of its row was read three times for each match: a probe of the two predicates on one table,
+-- whose read matched 33 events, 30 of them with a TOASTed payload, read 291 blocks in its heap scan
+-- with them and 94 with this predicate. The predicate keeps no event out for its payload, so each
+-- whole-issue event whose blocked_by is JSON null or [] adds one entry, under a key no read of a
+-- target uses: about 2,100 entries an hour at the last measured rate, against about 450 when the
+-- predicate kept those events out (the issue's spec, v5).
 --
 -- A GIN index has no order by time. So the read takes from it every whole-issue event whose
 -- blocked_by names the target, at any time, and drops those after the cut by their created_at,
@@ -36,9 +37,9 @@
 -- entries into the index at once and no read pays for a list.
 --
 -- The size of the index was not measured on production. Each insert of an issue.created,
--- issue.updated or issue.closed whose blocked_by names an issue adds one entry for each issue it
--- names, and the outbox's publish update writes them again for the event's new row version until
--- vacuum removes the dead version.
+-- issue.updated or issue.closed adds one entry for each issue its blocked_by names, or one entry
+-- where it names none, and the outbox's publish update writes them again for the event's new row
+-- version until vacuum removes the dead version.
 --
 -- Built concurrently outside the runner's transaction because events is past
 -- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
@@ -48,4 +49,4 @@
 -- until then, and slower.
 create index concurrently if not exists events_issue_blocked_by
     on events using gin ((payload->'blocked_by') jsonb_path_ops) with (fastupdate = off)
-    where type in ('issue.created', 'issue.updated', 'issue.closed') and jsonb_typeof(payload->'blocked_by') = 'array' and payload->'blocked_by' <> '[]'::jsonb;
+    where type in ('issue.created', 'issue.updated', 'issue.closed');
