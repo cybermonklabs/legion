@@ -6431,6 +6431,42 @@
       ]
     }
   },
+  "layout-rule-answers-option": {
+    "reading": "DisplayLatest",
+    "markdown": "Keep the second group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Keep the second group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-answers-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which group of the issue header stays on its first line at a phone's width? - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which group of the issue header stays on its first line at a phone's width? - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "layout-rule-broadcast-reply": {
     "reading": "DisplayBody",
     "markdown": "Standing down; build is green.",
@@ -6443,6 +6479,81 @@
             {
               "type": "text",
               "text": "Standing down; build is green."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-component-prose": {
+    "reading": "DisplayLatest",
+    "markdown": "One part of the dashboard.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "One part of the dashboard."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-decision-heading": {
+    "reading": "DisplayLatest",
+    "markdown": "## Seed one corpus for both review layers",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Seed one corpus for both review layers"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-plan-task-t0-body": {
+    "reading": "DisplayLatest",
+    "markdown": "Write the route table.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Write the route table."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-plan-task-t1-body": {
+    "reading": "DisplayLatest",
+    "markdown": "Draw each page and read the locator that says it is drawn.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Draw each page and read the locator that says it is drawn."
             }
           ]
         }
@@ -6495,6 +6606,69 @@
                   "text": "A page is read once it is drawn, never as a loading skeleton."
                 }
               ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-runbook": {
+    "reading": "DisplayLatest",
+    "markdown": "# Runbook\n\nRestart, reseed, reopen the signed-in URL.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Runbook"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Restart, reseed, reopen the signed-in URL."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-ship-option": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-rule-ship-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Ship the recipient-order fix?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ship the recipient-order fix?"
             }
           ]
         }

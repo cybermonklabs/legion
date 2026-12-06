@@ -229,7 +229,7 @@ const firstChild = defineGetEntry(layoutStressState, {
 
 /** Only structural sub-block ids differ between the synthesized and server Yjs documents.
  *  Listed block ids, text, marks and every other attribute are compared by value. */
-function structuralIds(node: DisplayTreeNode, path = ""): string[] {
+export function structuralIds(node: DisplayTreeNode, path = ""): string[] {
   return [
     ...(UNLISTED_BLOCK_NODE_TYPES[node.type] ? [`${path}/attrs/blockId`] : []),
     ...(node.content ?? []).flatMap((child, index) =>

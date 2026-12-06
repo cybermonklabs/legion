@@ -30,6 +30,150 @@ const AGENT_VIEWS: readonly (readonly [string, readonly string[]])[] = [
   ],
 ];
 
+/** The pages that read the shell and a few short lists of their own. */
+const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
+  ["not-found", []],
+  ["machines", []],
+  ["machine", []],
+  ["credentials-machine", ["layout-rule-capabilities", "layout-rule-machine-logins"]],
+  // The table question's chips read the questions that cite the spec and the table ask.
+  [
+    "answers",
+    [
+      "layout-rule-answered",
+      "layout-stress-issue-spec-questions",
+      "layout-stress-issue-table-questions",
+    ],
+  ],
+  // The page names comments whose words cite `INFRA-5206`, whose chip reads a summary Dispatch
+  // refuses.
+  ["person", ["layout-rule-person-nodes", "layout-stress-unknown-summary"]],
+  [
+    "settings",
+    [
+      "layout-rule-capabilities",
+      "layout-rule-credential-grants",
+      "layout-rule-agent-tokens",
+      "layout-rule-signins",
+      "layout-rule-api-whoami",
+      "layout-rule-daemon-acme",
+      "layout-rule-daemon-core",
+      "layout-rule-daemon-ops",
+      "layout-rule-daemon-stress",
+      "layout-rule-default-assignees",
+      "layout-rule-settings-architecture-sources",
+      "layout-rule-settings-delivery",
+    ],
+  ],
+  // The Inbox opens its first row, the spec decision, whose reading draws the live spec, and the
+  // open approval, whose reading the approval family's entries answer. A session title names
+  // `INFRA-5206`, whose chip reads a summary Dispatch refuses.
+  [
+    "inbox",
+    [
+      "layout-stress-replies-inbox",
+      "layout-stress-unknown-summary",
+      "layout-stress-issue",
+      "layout-stress-issue-ask",
+      "layout-stress-issue-asks",
+      "layout-stress-issue-subscribers",
+      "layout-stress-issue-spec",
+      "layout-stress-issue-spec-text",
+      "layout-stress-issue-spec-blocks",
+      "layout-rule-spec-doc",
+      "layout-stress-approval-spec",
+      "layout-stress-approval-verification",
+      "layout-stress-approval-spec-version",
+    ],
+  ],
+  // The four issues the priorities' descriptions name, whose chips read their summaries.
+  [
+    "priorities",
+    [
+      "layout-stress-priorities",
+      "layout-rule-summary-core-21",
+      "layout-rule-summary-core-24",
+      "layout-rule-summary-ops-10",
+      "layout-rule-summary-ops-8",
+    ],
+  ],
+  [
+    "priorities-backlog",
+    ["layout-stress-me-state", "layout-stress-priorities", "layout-rule-backlog-issues"],
+  ],
+  [
+    "priorities-in-flight",
+    ["layout-stress-me-state", "layout-stress-priorities", "layout-rule-in-flight-issues"],
+  ],
+  [
+    "priority",
+    [
+      "layout-stress-me-state",
+      "layout-stress-priorities",
+      "layout-rule-priority-issues",
+      "layout-rule-parent-issue",
+      "layout-rule-priority-history",
+    ],
+  ],
+  [
+    "project-board",
+    ["layout-stress-me-state", "layout-stress-architecture-sources", "layout-rule-project-issues"],
+  ],
+  [
+    "project-issues",
+    [
+      "layout-stress-me-state",
+      "layout-stress-architecture-sources",
+      "layout-rule-project-open-issues",
+    ],
+  ],
+  ["project", ["layout-stress-architecture-sources", "layout-rule-architecture"]],
+  ["project-architecture", ["layout-stress-architecture-sources", "layout-rule-architecture"]],
+  ["project-documents", ["layout-stress-architecture-sources", "layout-rule-unlinked-documents"]],
+  // The runbook's page draws its live document beside its ask and its references.
+  [
+    "project-document",
+    [
+      "layout-rule-runbook-by-slug",
+      "layout-rule-runbook",
+      "layout-rule-runbook-blocks",
+      "layout-rule-runbook-text",
+      "layout-rule-runbook-comments",
+      "layout-rule-runbook-subscribers",
+      "layout-rule-runbook-asks",
+      "layout-rule-runbook-ask",
+      "layout-rule-runbook-references",
+      "layout-rule-runbook-doc",
+    ],
+  ],
+  // The new issue page draws the issue's documents as an outline, with its architecture and the
+  // chips its texts name.
+  [
+    "issue-spec-outline",
+    [
+      "layout-stress-me-state",
+      "layout-stress-priorities",
+      "layout-stress-architecture-sources",
+      "layout-stress-issue",
+      "layout-stress-issue-asks",
+      "layout-stress-issue-open-asks",
+      "layout-stress-issue-comments",
+      "layout-stress-issue-messages",
+      "layout-stress-issue-subscribers",
+      "layout-stress-issue-unread-replies",
+      "layout-stress-issue-coverage",
+      "layout-stress-issue-decisions",
+      "layout-stress-issue-results",
+      "layout-stress-issue-spec-blocks",
+      "layout-stress-issue-plan-blocks",
+      "layout-stress-issue-verification-blocks",
+      "layout-rule-decisions-blocks",
+      "layout-rule-architecture",
+      "layout-rule-outline-targets",
+    ],
+  ],
+];
+
 const ISSUE_READS = [...LAYOUT_STRESS_ISSUE_PAGE, ...LAYOUT_STRESS_ISSUE_TABS];
 
 const ISSUE_ROUTES = [
@@ -64,6 +208,7 @@ function issueRow(route: string, extra: readonly string[] = []): RowSpec {
 
 export const layoutRuleRows: readonly RowSpec[] = [
   ...AGENT_VIEWS.map(([route, extra]) => row(route, [...SHELL, ...extra])),
+  ...SHELL_PAGES.map(([route, extra]) => row(route, [...SHELL, ...extra])),
   row("broadcasts", [...SHELL, "layout-rule-broadcasts"]),
   row(
     "broadcast",

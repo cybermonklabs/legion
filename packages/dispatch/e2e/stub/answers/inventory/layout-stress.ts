@@ -201,7 +201,7 @@ export const layoutStressAgents = defineGetEntry(layoutStressState, {
 
 /** The projects: the workspace's two, the delivery fixture's `ACME` (which its SQL writes) and
  *  the stress layer's 80-character one, with each one's open asks. */
-const projectsAnswer = () =>
+export const projectsAnswer = () =>
   projects(
     [
       { key: "ACME", name: "Acme", open_asks: 0, created_at: at("17:56:29.234293") },
@@ -763,7 +763,7 @@ const CHILD_ACTIVE = [
 
 /** The stress issue as `GET /api/v1/issues/CORE-1` answers it: every header property the stress
  *  layer writes over the review corpus's workflow issue. */
-const stressIssueAnswer = (ids: IdMap) =>
+export const stressIssueAnswer = (ids: IdMap) =>
   issueDetail({
     key: "CORE-1",
     title: STRESS_TITLE,

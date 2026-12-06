@@ -26,7 +26,7 @@ export interface LayoutStressIdRead {
 }
 
 /** An issue key as an id name's tail: `CORE-6229` is `Core6229`. */
-const keyName = (key: string): string =>
+export const keyName = (key: string): string =>
   key.replace(/^(.)(.*)-/, (_, first: string, rest: string) => `${first}${rest.toLowerCase()}`);
 
 const read = (

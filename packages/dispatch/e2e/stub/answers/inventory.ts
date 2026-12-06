@@ -21,7 +21,10 @@ import { layoutInventory } from "./inventory/layout";
 import { layoutMeasureInventory } from "./inventory/layout-measure";
 import { layoutRuleAgentViewsInventory } from "./inventory/layout-rule-agent-views";
 import { layoutRuleBroadcastsInventory } from "./inventory/layout-rule-broadcasts";
+import { layoutRuleIssueListsInventory } from "./inventory/layout-rule-issue-lists";
 import { layoutRuleIssuesInventory } from "./inventory/layout-rule-issues";
+import { layoutRuleProjectsInventory } from "./inventory/layout-rule-projects";
+import { layoutRuleShellPagesInventory } from "./inventory/layout-rule-shell-pages";
 import { layoutStressInventory } from "./inventory/layout-stress";
 import { layoutStressGithubInventory } from "./inventory/layout-stress-github";
 import { layoutStressIssueInventory } from "./inventory/layout-stress-issue";
@@ -90,6 +93,9 @@ export const inventory: readonly InventoryEntry[] = [
   ...layoutRuleIssuesInventory,
   ...layoutRuleAgentViewsInventory,
   ...layoutRuleBroadcastsInventory,
+  ...layoutRuleShellPagesInventory,
+  ...layoutRuleIssueListsInventory,
+  ...layoutRuleProjectsInventory,
 ];
 
 function buildInventoryIndex(

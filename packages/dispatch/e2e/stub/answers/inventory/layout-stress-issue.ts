@@ -596,7 +596,7 @@ export const layoutStressMeState = defineGetEntry(layoutStressState, {
 // --- The shell's reads on this page -------------------------------------------------------
 
 /** A priority's id: its title as the server makes it one, words joined by hyphens. */
-const priorityId = (title: string): string =>
+export const priorityId = (title: string): string =>
   title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -741,7 +741,7 @@ export const layoutStressPriorities = defineGetEntry(layoutStressState, {
 });
 
 /** CORE's one architecture source, the fake GitHub's repository of its fifteen components. */
-const architectureAnswer = () =>
+export const architectureAnswer = () =>
   architectureSources([
     {
       project: "CORE",

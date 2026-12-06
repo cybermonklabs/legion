@@ -59,6 +59,22 @@ export const issueAsks = defineBuilder(
   []
 );
 
+/** `GET /api/v1/me/answers`: what the reader answered, newest first; none by default. */
+export const myAnswers = defineTextBuilder(
+  {
+    name: "myAnswers",
+    route: "/api/v1/me/answers",
+    method: "GET",
+    status: 200,
+  },
+  {
+    rows: [],
+    total: 0,
+    limit: 50,
+    offset: 0,
+  }
+);
+
 export const snoozeAsk = defineBuilder(
   {
     name: "snoozeAsk",

@@ -15,6 +15,22 @@ export const whoami = defineBuilder(
   }
 );
 
+/** `GET /api/v1/whoami`: the signed-in reader and the scopes the session holds; alice, as a
+ *  person, by default. */
+export const apiWhoami = defineBuilder(
+  {
+    name: "apiWhoami",
+    route: "/api/v1/whoami",
+    method: "GET",
+    status: 200,
+  },
+  {
+    kind: "user",
+    login: "alice",
+    scopes: ["person"],
+  }
+);
+
 /** `/auth/whoami`'s refusal when the event log's head cannot be read: the 503 the server's
  *  `event-head` fault point makes it answer (`routes/whoami_fault_test.go`). */
 export const whoamiEventHeadReadFailed = defineBuilder(

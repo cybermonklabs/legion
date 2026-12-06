@@ -50,6 +50,54 @@ export const architectureSources = defineBuilder(
   []
 );
 
+/** `GET /api/v1/settings/architecture-sources`: every project's architecture sources, none by
+ *  default. */
+export const settingsArchitectureSources = defineBuilder(
+  {
+    name: "settingsArchitectureSources",
+    route: "/api/v1/settings/architecture-sources",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+/** `GET /api/v1/settings/project-default-assignees`: each project's default assignee, none by
+ *  default. */
+export const projectDefaultAssignees = defineBuilder(
+  {
+    name: "projectDefaultAssignees",
+    route: "/api/v1/settings/project-default-assignees",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
+/** `GET /api/v1/settings/delivery`: the deployment's delivery settings; null by default, a
+ *  deployment that wrote none. */
+export const deliverySettings = defineBuilder(
+  {
+    name: "deliverySettings",
+    route: "/api/v1/settings/delivery",
+    method: "GET",
+    status: 200,
+  },
+  null
+);
+
+/** `GET /api/v1/projects/{key}/legion/daemon`: the Legion daemon a project's state is read from;
+ *  null by default, a project that names none. */
+export const legionDaemon = defineBuilder(
+  {
+    name: "legionDaemon",
+    route: "/api/v1/projects/{key}/legion/daemon",
+    method: "GET",
+    status: 200,
+  },
+  null
+);
+
 /** `GET /api/v1/projects/{key}/architecture`: the project's component tree as its sources last
  *  synced it, by default no source and no component. */
 export const projectArchitecture = defineTextBuilder(

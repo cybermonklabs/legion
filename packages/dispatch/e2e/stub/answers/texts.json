@@ -1375,5 +1375,50 @@
     "name": "layout-rule-broadcast-reply",
     "markdown": "Standing down; build is green.",
     "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-rule-answers-question",
+    "markdown": "Which group of the issue header stays on its first line at a phone's width? - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-answers-option",
+    "markdown": "Keep the second group on the first line and move every other property into Details - measured on production at every width from 360 to 1920 pixels, where a row",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-ship-question",
+    "markdown": "Ship the recipient-order fix?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-ship-option",
+    "markdown": "Ship",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-component-prose",
+    "markdown": "One part of the dashboard.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-runbook",
+    "markdown": "# Runbook\n\nRestart, reseed, reopen the signed-in URL.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-decision-heading",
+    "markdown": "## Seed one corpus for both review layers",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-plan-task-t0-body",
+    "markdown": "Write the route table.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-plan-task-t1-body",
+    "markdown": "Draw each page and read the locator that says it is drawn.",
+    "reading": "DisplayLatest"
   }
 ]
