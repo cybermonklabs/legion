@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -62,18 +63,19 @@ const (
 // The hour each answer builder of this file stages from time.Now() (this one, serviceOnlyToken,
 // liveJobNamedToken, readOnlyToken, machineLoginToken, and the answers two tests build inline) is
 // state staged during the run, as the test builds the answer: no TestMain, package variable or
-// shared fixture builds one answer for several tests. Only the verifier reads it, its cache taking
-// the sooner of its TTL and the expiry (answerCache.remember), on the same real clock that staged
-// it, and no verdict reads it. A test whose verifier runs on a fake (ciphertoken.Options.Now)
-// stages its expiry from that fake instead, as liveNamedTokenAt lets it.
+// shared fixture builds one answer for several tests. Only the verifier reads it, and no verdict
+// does: the expiry describes the answer, and what the verifier's cache keeps the answer by is the
+// eight seconds of validity each builder states (ciphertoken.Introspection.ValidFor), counted from
+// its introspection's send on the verifier's clock. A test whose verifier runs on a fake
+// (ciphertoken.Options.Now) stages its expiry from that fake instead, as liveNamedTokenAt lets it.
 func liveNamedToken(jkt string) ciphertoken.Introspection {
 	return liveNamedTokenAt(jkt, time.Now())
 }
 
-// liveNamedTokenAt is liveNamedToken as the broker dates it at now: it expires an hour after now. A
-// test whose verifier reads a fake clock (ciphertoken.Options.Now) passes that fake's moment, so
-// the expiry the verifier's cache weighs (answerCache.remember) stands on the clock it weighs it
-// by, never on the wall clock.
+// liveNamedTokenAt is liveNamedToken as the broker dates it at now: it expires an hour after now,
+// and holds for the broker's whole eight seconds. A test whose verifier reads a fake clock
+// (ciphertoken.Options.Now) passes that fake's moment, so the expiry it describes stands on the
+// clock the verifier reads, never on the wall clock.
 func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -83,6 +85,7 @@ func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Projects:     []string{brokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -123,6 +126,7 @@ func serviceOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -143,6 +147,7 @@ func liveJobNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{brokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -185,6 +190,7 @@ func readOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -211,6 +217,7 @@ func machineLoginToken(jkt string) ciphertoken.Introspection {
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -880,7 +887,10 @@ func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 
 // TestBrokerTokenRefusalsEachHaveTheirOwnCode: a token the broker does not hold as live, a proof
 // already spent, and a broker that answers nothing are three different things to a caller, and
-// only the last is a 503 — a caller told its token was refused would discard a live one.
+// only the last is a 503 — a caller told its token was refused would discard a live one. A live
+// answer that names no validity is that 503 too, as is one whose person's not-held deadline has
+// passed, which holds for no time: neither refuses the token. A live answer that holds for no time
+// because its token expires within the broker's margin is the token not live.
 func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	t.Run("not live", func(t *testing.T) {
@@ -929,6 +939,35 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 			t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
 		}
 	})
+	for _, row := range []struct {
+		name   string
+		change func(*ciphertoken.Introspection)
+		status int
+		code   string
+	}{
+		{"an answer naming no validity", func(answer *ciphertoken.Introspection) { answer.ValidFor = nil },
+			http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
+		{"an answer whose not-held deadline passed", func(answer *ciphertoken.Introspection) {
+			answer.NotHeldUntil, answer.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
+		}, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE"},
+		{"an answer holding for no time before its token's expiry", func(answer *ciphertoken.Introspection) { answer.ValidFor = new(int64(0)) },
+			http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newBrokerTokenRig(t)
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-answer-says-how-long-it-holds"
+			answer := liveNamedToken(caller.jkt)
+			row.change(&answer)
+			rig.broker.Says(token, answer)
+
+			response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != row.status || refusal.Code != row.code {
+				t.Fatalf("status=%d refusal=%+v, want %d %s", response.Code, refusal, row.status, row.code)
+			}
+		})
+	}
 }
 
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
@@ -1093,22 +1132,24 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 // second request carrying that proof is refused as the replay it is, while the re-resolution of
 // the connection it authenticated asks only whether the token is still live — which is what
 // whileCallerResolves calls on every heartbeat (callerStillResolves), driven here directly. A
-// revocation reaches the open connection once the affirmative answer the verifier remembered has
-// lapsed, AffirmativeCacheTTL after it was remembered and not before: the cache reads the
-// verifier's clock (ciphertoken.Options.Now), a fake here that stands still until the row moves
-// it, first to a nanosecond short of that moment and then to it.
+// revocation reaches the open connection once the live answer the verifier remembered has reached
+// its deadline, the send of its introspection plus the validity it names, and not before: the
+// verifier measures that deadline on its clock (ciphertoken.Options.Now), a fake here that stands
+// still until the row moves it, first to a nanosecond short of that moment and then to it.
 func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	t.Parallel()
 	cacheClock := clocktest.New(time.Now())
 	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-a-socket-open"
-	// The broker dates its answer on the verifier's clock, an hour past the moment the cache
-	// remembers it, so the cache keeps it for AffirmativeCacheTTL and its expiry never lapses it.
-	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	// The broker dates its answer on the verifier's clock, an hour past the moment it is sent, and
+	// the answer holds for its validity from that moment, which the expiry never shortens.
+	answer := liveNamedTokenAt(caller.jkt, cacheClock.Now())
+	validity := time.Duration(*answer.ValidFor) * time.Second
+	rig.broker.Says(token, answer)
 	served := directServer(rig.deps)
 
-	remembered := cacheClock.Now()
+	sent := cacheClock.Now()
 
 	admitted := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	actor, human, err := served.optionalActor(admitted)
@@ -1130,18 +1171,18 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 
 	// Once the broker stops holding the token live, the re-resolution refuses and the connection
-	// closes. The affirmative answer is remembered for AffirmativeCacheTTL, so the remembered
-	// answer still serves a nanosecond before that has passed on the cache's clock, and the
-	// refusal comes once it has.
+	// closes. The live answer is remembered until its deadline, so the remembered answer still
+	// serves a nanosecond before that has passed on the verifier's clock, and the refusal comes
+	// once it has.
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL - time.Nanosecond))
+	cacheClock.Set(sent.Add(validity - time.Nanosecond))
 	if err := served.callerStillResolves(admitted); err != nil {
-		t.Fatalf("the re-resolution refused (%v) before AffirmativeCacheTTL had passed since the answer was remembered; want the remembered answer", err)
+		t.Fatalf("the re-resolution refused (%v) before the answer's deadline; want the remembered answer", err)
 	}
-	cacheClock.Set(remembered.Add(ciphertoken.AffirmativeCacheTTL))
+	cacheClock.Set(sent.Add(validity))
 	if err := served.callerStillResolves(admitted); err == nil {
-		t.Fatalf("a revoked token kept resolving on an open connection %s after its answer was remembered; want the refusal once AffirmativeCacheTTL has passed",
-			ciphertoken.AffirmativeCacheTTL)
+		t.Fatalf("a revoked token kept resolving on an open connection %s after its introspection was sent; want the refusal once the answer's deadline has come",
+			validity)
 	}
 }
 

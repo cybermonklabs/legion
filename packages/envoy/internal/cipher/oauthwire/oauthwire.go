@@ -767,7 +767,8 @@ type Introspection struct {
 	// its hold gate (internal/cipher/hold), for an active token naming a person, as `person` or,
 	// for a machine login's own token, as its operator. The Envoy listener reads it
 	// (ciphertoken.Caller.Held) after its own checks and refuses the token 401 MEMBERSHIP_HELD;
-	// Dispatch will refuse it the same way once it reads it, and does not yet.
+	// Dispatch does not read it yet. A held answer still says how long it holds (ValidFor), and
+	// every reader keeps it no longer than that, as it keeps every live answer.
 	// A held token is still active: a hold revokes nothing, and the token works again once the
 	// hold ends. It is false for a token naming no person.
 	Held bool `json:"held,omitempty"`
@@ -775,12 +776,14 @@ type Introspection struct {
 	// being good, in seconds since the epoch, rounded down: the deadline an IAP deployment's
 	// Dispatch put on that answer (its not_held_until), which the broker's hold gate serves until
 	// and not at (hold.Gate.Decide). The broker's introspection writes it beside a not-held
-	// answer that has one. The Envoy listener keeps the answer no later than it
-	// (ciphertoken.Caller.NotHeldUntil), and refuses the token as unavailable once it has passed;
-	// Dispatch will do the same once it reads it, and does not yet. A
+	// answer that has one, and counts the answer's validity (ValidFor) no later than it. A reader
+	// in this tree times nothing by it: the verifier (internal/ciphertoken) and the NATS auth
+	// service keep the answer for its validity from their own send of the introspection, and the
+	// NATS auth service expires a session's user at it where it comes before the token's expiry. A
 	// not-held answer the gate judged past its deadline is written NotHeldUntilPassed, 1, a moment
-	// every reader's clock is past. It is 0, and absent, for a held answer, a token naming no
-	// person, and every answer outside IAP.
+	// every reader's clock is past, with a validity of 0, which every reader refuses as
+	// unavailable (ciphertoken.ErrStandingLapsed). It is 0, and absent, for a held answer, a token
+	// naming no person, and every answer outside IAP.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the
@@ -849,8 +852,11 @@ type Introspection struct {
 	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
 	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
 	// active and on every answer of a broker built before it; it is a pointer so that a reader
-	// tells that absence from 0. No reader in this tree reads it yet, and a reader built before it
-	// reads exp and not_held_until as it always has.
+	// tells that absence from 0. The readers in this tree, the verifier Dispatch and the Envoy
+	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
+	// count it from their own send of the introspection on their monotonic clocks, admit nobody
+	// once it has passed, and admit nobody on an active answer that names none or names a count
+	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`

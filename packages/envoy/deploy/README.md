@@ -332,6 +332,25 @@ A process is given a NATS nkey seed only after its NATS server has nkey users (t
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
 
+## Broker-token validity
+
+Deploy the broker's `valid_for` producer before strict Dispatch and listener readers.
+For each introspection flight, a reader uses one deadline: its own monotonic send time plus
+`valid_for`, at most eight seconds. The opener, every waiter and every cached use share it.
+Proof validation and replay-storage waits consume that duration too.
+A missing or invalid duration, or an answer exhausted in flight or during proof work, admits
+nobody and produces `503 BROKER_UNAVAILABLE`. Zero is expired, without a one-request grace.
+A passed not-held deadline produces the same 503 with `Retry-After: 60`.
+A live held token still produces `401 MEMBERSHIP_HELD`.
+Wire `exp` and `not_held_until` remain descriptive fields, not the listener's local admission clocks.
+This does not change the relay socket's separate recheck interval.
+
+The answer cache retains 44,000 answers. The listener's `/metrics` exports
+`envoy_listener_broker_token_live_peak` and `envoy_listener_broker_token_cache_capacity`.
+The peak counts distinct live-token digests even when the cache has no room for their answers.
+Neither gauge has a sample before the spent-proof bucket opens.
+Keep capacity at least twice the measured peak. Neither gauge exposes token labels.
+
 ## Recreating a listener's durable
 
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,

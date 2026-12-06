@@ -46,6 +46,23 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+**Introspection and strict readers**
+
+Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.
+The NATS auth service also requires validity for session admission.
+Each active introspection answer gives a whole number of seconds from 0 to 8.
+Each reader counts that duration from its own monotonic send time, not from receipt.
+Every waiter shares that flight's deadline, and proof or replay-storage work consumes the same duration.
+An otherwise admissible answer with missing or invalid validity admits nobody and reports the broker unavailable.
+A zero duration is expired. A passed not-held deadline keeps its separate deadline-passed outcome.
+Neither wire `exp` nor `not_held_until` sets a reader's local admission timer.
+Those absolute fields remain readable, and NATS still uses them for its user's protocol expiry.
+
+The shared verifier retains up to 44,000 answers through an expiry index.
+Dispatch and the listener export distinct-live-token peak gauges independently of retained cache occupancy.
+Keep capacity at least twice the measured peak.
+The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

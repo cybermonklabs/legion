@@ -822,6 +822,14 @@ A request admitted on the shared token, with no credential or on an unverified b
 logs a warning, at most once a minute each, naming the route and the caller's address, so callers
 that still use one of them can be found and moved to a credential the listener verifies.
 
+A listener that takes broker tokens also exports `envoy_listener_broker_token_live_peak`, the
+most distinct tokens whose introspection answers were live at once since it started, counted
+whether or not its answer cache had room for them, and `envoy_listener_broker_token_cache_capacity`,
+the answers that cache holds at most (44,000). The capacity must stay at least twice the peak.
+Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
+listener answer is kept until the moment the listener sent its introspection, on its own clock,
+plus the answer's `valid_for`, at most eight seconds.
+
 Raising a bucket to `ENVOY_NATS_REPLICAS` copies is an update of the bucket's stream, so the
 listener's NATS user needs `$JS.API.STREAM.UPDATE.KV_<bucket>` for each of its buckets beside the
 info and create it already holds; the `envoy-infra` grant for a listener includes it. Under a grant

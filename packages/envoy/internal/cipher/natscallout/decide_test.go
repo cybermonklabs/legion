@@ -28,12 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -47,7 +49,9 @@ func encodeAnswer(issuer nkeys.KeyPair, req Request, decision Decision, refusal 
 }
 
 // session is one session's key, the access token the broker bound to it and the broker's answer
-// about that token, as the auth service's Introspect would read it.
+// about that token, as the auth service's Introspect would read it: live for life, and holding
+// for the broker's whole eight seconds (Introspection.ValidFor), which a row that is about
+// validity changes.
 type session struct {
 	id     string
 	key    *ecdsa.PrivateKey
@@ -68,6 +72,7 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 			Thumbprint: base64.RawURLEncoding.EncodeToString(sum),
 			ExpiresAt:  time.Now().Add(life).Unix(),
+			ValidFor:   new(int64(8)),
 		},
 	}
 }
@@ -568,12 +573,41 @@ func TestRefusals(t *testing.T) {
 	readOnly.answer.Person, readOnly.answer.Service = "", "example-reader"
 	readOnly.answer.ProjectScope, readOnly.answer.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	// The broker's introspection answers a live token whose person Dispatch holds Held, with no
-	// error (oauth.Provider.Introspect); one whose not-held answer has a deadline names it in
-	// NotHeldUntil; and a gate that cannot tell is *oauth.HoldUncheckableError, with no answer.
+	// error (oauth.Provider.Introspect); one whose not-held answer the gate judged past its
+	// deadline with that deadline in NotHeldUntil and no validity at all (ValidFor 0); and a gate
+	// that cannot tell is *oauth.HoldUncheckableError, with no answer.
 	held := newSession(t, "ses_held", 15*time.Minute)
 	held.answer.Held = true
 	lapsed := newSession(t, "ses_lapsed", 15*time.Minute)
-	lapsed.answer.NotHeldUntil = now.Add(-time.Second).Unix()
+	lapsed.answer.NotHeldUntil, lapsed.answer.ValidFor = now.Add(-time.Second).Unix(), new(int64(0))
+	// Every answer says how long it holds (valid_for), counted from the service's own ask of the
+	// introspection on its decision's clock: an answer that names no validity, or a count outside
+	// 0 to 8 seconds, holds for nothing the service can stand behind, and is answered as a broker
+	// that gave no answer; one whose token expires within the broker's margin holds for no time,
+	// and is answered as a token that is not live; and one whose introspection took as long as its
+	// validity ran out before the decision. The checks before it keep their place: a held person
+	// is refused as held, and a token naming no expiry as that, whatever validity they name.
+	noValidity := newSession(t, "ses_no_validity", 15*time.Minute)
+	noValidity.answer.ValidFor = nil
+	negative := newSession(t, "ses_negative_validity", 15*time.Minute)
+	negative.answer.ValidFor = new(int64(-1))
+	excessive := newSession(t, "ses_excessive_validity", 15*time.Minute)
+	excessive.answer.ValidFor = new(int64(9))
+	expiring := newSession(t, "ses_expiring", time.Second)
+	expiring.answer.ValidFor = new(int64(0))
+	unboundedZero := newSession(t, "ses_unbounded_zero", 15*time.Minute)
+	unboundedZero.answer.ExpiresAt, unboundedZero.answer.ValidFor = 0, new(int64(0))
+	heldNoValidity := newSession(t, "ses_held_no_validity", 15*time.Minute)
+	heldNoValidity.answer.Held, heldNoValidity.answer.ValidFor = true, nil
+	slow := newSession(t, "ses_slow", 15*time.Minute)
+	slow.answer.ValidFor = new(int64(1))
+	slowClock := clocktest.New(now)
+	answerSlow := introspector(slow)
+	slowDeps := Deps{Clock: slowClock, Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		// The answer arrives a whole second, its whole validity, after the service asked for it.
+		slowClock.Advance(time.Second)
+		return answerSlow(ctx, token)
+	}}
 	// A public token is a job's, which names a service and no person: one beside a person, which
 	// no entry that names a person mints, is no session's credential (ciphertoken.SessionCaller).
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
@@ -594,7 +628,8 @@ func TestRefusals(t *testing.T) {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed}, narrowed...)
+	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed,
+		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
 		return oauthwire.Introspection{}, errors.New("dial tcp: connection refused")
@@ -641,6 +676,13 @@ func TestRefusals(t *testing.T) {
 		{"a token whose person's hold cannot be read", uncheckable, nil, a.request(t, "nonce"), labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read"},
 		{"a token whose person Dispatch holds", deps, nil, held.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
 		{"a token whose person's not-held answer has passed its deadline", deps, nil, lapsed.request(t, "nonce"), labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline"},
+		{"a token whose answer names no validity", deps, nil, noValidity.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer names a validity below zero", deps, nil, negative.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer names a validity past eight seconds", deps, nil, excessive.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer holds for no time before its expiry", deps, nil, expiring.request(t, "nonce"), labelTokenNotLive, "token not live"},
+		{"a token whose answer ran out in its introspection", slowDeps, nil, slow.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended"},
+		{"a token naming no expiry whose answer holds for no time", deps, nil, unboundedZero.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
+		{"a token whose person Dispatch holds and whose answer names no validity", deps, nil, heldNoValidity.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
 		{"a budget spent in the token's introspection", cancelled, spent, a.request(t, "nonce"), labelBudget, "decision exceeded its budget at the token's introspection"},
 		{"a service token that does not verify", deps, nil, serviceRequest("forged"), labelServiceToken, "service token not verified"},
 		{"a budget spent in the service token's verification", cancelled, spent, serviceRequest("held-token"), labelBudget, "decision exceeded its budget at the service token's verification"},
@@ -671,6 +713,95 @@ func TestRefusals(t *testing.T) {
 		})
 	}
 	require.Equal(t, machine.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
+}
+
+// TestASessionsAnswerIsHeldToItsDeadlineAfterTheProof checks the same one-second answer on either
+// side of proof verification's end. Now supplies the proof's wall time and advances the independent
+// decision clock to model time spent checking the proof. The final admission must still use the
+// original introspection send, not restart validity once the proof is checked.
+func TestASessionsAnswerIsHeldToItsDeadlineAfterTheProof(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		spent    time.Duration
+		admitted bool
+	}{
+		{"a proof ending a nanosecond before the deadline", time.Second - time.Nanosecond, true},
+		{"a proof ending at the deadline", time.Second, false},
+		{"a proof ending after the deadline", 1500 * time.Millisecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_proof", 15*time.Minute)
+			s.answer.ValidFor = new(int64(1))
+			now := time.Now()
+			clk := clocktest.New(now)
+			decision, err := Decide(t.Context(), Deps{
+				Introspect: introspector(s),
+				Clock:      clk,
+				Now: func() time.Time {
+					clk.Advance(row.spent)
+					return now
+				},
+			}, nil, s.request(t, "nonce"))
+			if row.admitted {
+				require.NoError(t, err)
+				require.Equal(t, "session/ses_proof", decision.Name)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, labelBrokerUnreachable, refused.Label)
+			require.Contains(t, refused.Reason, "introspection answer ran out")
+		})
+	}
+}
+
+// TestASessionsAnswerIsHeldToItsDeadlineAfterTheHoldRead: a session's answer is held to its
+// deadline, the service's ask of the introspection plus the answer's validity, again after the
+// decision's last step that can wait, the read of the writer hold's row (outsideTheHold), and not
+// only once the introspection answered. An answer of one second, admitted when the introspection
+// answered at once, is refused broker_unreachable when the row's read ends at its deadline, and the
+// same answer is admitted when the read ends a nanosecond before it: the decision's 1.5 s budget
+// does not bound an answer of one second, so only this check does. Each row runs on a fake
+// decision clock (Deps.Clock), which the row's read moves as a slow Postgres would.
+//
+// Control: Decide holding the answer to nothing after outsideTheHold (its last answerDeadline
+// check removed) admits the row whose read ends at the deadline, and the test fails naming it.
+func TestASessionsAnswerIsHeldToItsDeadlineAfterTheHoldRead(t *testing.T) {
+	t.Parallel()
+	signer := newHoldSigner(t)
+	released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
+	for _, row := range []struct {
+		name  string
+		read  time.Duration
+		label string
+	}{
+		{name: "a read ending a nanosecond before the deadline", read: time.Second - time.Nanosecond},
+		{name: "a read ending at the deadline", read: time.Second, label: labelBrokerUnreachable},
+		{name: "a read ending after the deadline", read: 1500 * time.Millisecond, label: labelBrokerUnreachable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_read", 15*time.Minute)
+			s.answer.ValidFor = new(int64(1))
+			clk := clocktest.New(time.Now())
+			view := NewHoldView(func(context.Context) (natshold.Reading, bool, error) {
+				clk.Advance(row.read)
+				return released, true, nil
+			}, signer.HoldKeys, nil, nil)
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, Hold: view}, nil, s.request(t, "nonce"))
+			if row.label == "" {
+				require.NoError(t, err)
+				require.Equal(t, "session/ses_read", decision.Name)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, row.label, refused.Label)
+			require.True(t, strings.HasPrefix(refused.Reason, "broker unreachable: the token's introspection answer ran out"), "%q", refused.Reason)
+		})
+	}
 }
 
 // A session whose person Dispatch does not hold is admitted, and its user expires no later than

@@ -175,6 +175,7 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 			ClientID:     ciphertoken.ExchangeClientID,
 			Thumbprint:   rig.caller.JKT(),
 			ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+			ValidFor:     new(int64(8)),
 		})
 	}
 	return rig

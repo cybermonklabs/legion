@@ -75,7 +75,11 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	answer.ValidFor = new(validFor(answer, time.Now()))
+	now := p.introspectionNow
+	if now == nil {
+		now = time.Now
+	}
+	answer.ValidFor = new(validFor(answer, now()))
 	return answer, nil
 }
 
@@ -207,12 +211,12 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 // the broker's introspection answers: Held set for hold.Held; for hold.Served, NotHeldUntil set to
 // the deadline the gate serves the person until, in Unix seconds rounded down so no reader keeps
 // the answer later than the gate serves it; and for hold.DeadlinePassed, active and not held with
-// NotHeldUntil oauthwire.NotHeldUntilPassed, so every reader refuses the token as a deadline
-// passed, as it refuses one whose kept answer lapsed: the Envoy listener 503 BROKER_UNAVAILABLE
-// with Retry-After: 60, and the NATS auth service under deadline_passed (Dispatch reads neither
-// field yet). Every other kind decides nothing, a held answer the gate could not keep among them,
-// and is *HoldUncheckableError, with no answer. It is exported for the NATS auth service's tests,
-// which introspect sessions no broker store holds.
+// NotHeldUntil oauthwire.NotHeldUntilPassed, whose validity Introspect then counts as 0, so every
+// reader refuses the token as a deadline passed: the Envoy listener 503 BROKER_UNAVAILABLE with
+// Retry-After: 60, Dispatch 503 BROKER_UNAVAILABLE, and the NATS auth service under
+// deadline_passed (ciphertoken.ErrStandingLapsed). Every other kind decides nothing, a held
+// answer the gate could not keep among them, and is *HoldUncheckableError, with no answer. It is
+// exported for the NATS auth service's tests, which introspect sessions no broker store holds.
 func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {
 	switch v.Kind {
 	case hold.Served:

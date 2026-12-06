@@ -93,6 +93,22 @@ documents, comments and asks. That includes a project's architecture at
 `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path.
 No setting holds a read entry to some projects.
 
+Dispatch, the Envoy listener and NATS session admission read a token through introspection.
+Every live answer gives `valid_for`, a whole number of seconds from 0 to 8.
+The holder starts that duration when it sends the introspection, on its own monotonic clock.
+The opener, every single-flight waiter and every cached use share one deadline.
+A proof check or replay-storage wait does not restart it.
+An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
+Missing or invalid validity reports the broker unavailable. Zero is expired, without grace.
+A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
+The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
+NATS still uses those fields to bound its user's protocol expiry.
+
+The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
+Its distinct-live-token peak counts tokens even when the retained cache is full.
+Dispatch and the listener export that peak and capacity without token labels.
+Capacity must stay at least twice the measured peak.
+
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a

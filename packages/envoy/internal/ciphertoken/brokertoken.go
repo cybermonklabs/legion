@@ -59,9 +59,23 @@ var (
 	// and the caller comes back, after the wait the broker's 503 named where it named one
 	// (RetryAfter).
 	ErrBrokerUnreachable = errors.New("brokertoken: the broker could not be reached")
+	// ErrStandingLapsed is a live token whose answer holds for no time (Introspection.ValidFor 0)
+	// because the broker's answer that its person is not held has passed its deadline
+	// (Introspection.NotHeldUntil, oauthwire.NotHeldUntilPassed once the broker's hold gate judged
+	// it passed): whether the person may still act cannot be read. It is ErrBrokerUnreachable and
+	// never a refusal of the token, which works again once the broker answers a later deadline;
+	// the Envoy listener answers it 503 BROKER_UNAVAILABLE with Retry-After 60, and its relay
+	// socket closes 1013 deadline_passed (Exhausted).
+	ErrStandingLapsed error = &narrowerError{"brokertoken: the broker's answer that the token's person is not held has passed its deadline", ErrBrokerUnreachable}
 	// ErrRateLimited is a source address with no introspection left in its bucket
 	// (DefaultAddressLimit). Nothing was asked of the broker.
 	ErrRateLimited = errors.New("brokertoken: too many introspections from this source address")
+	// ErrExpiring is a live token whose answer holds for no time (Introspection.ValidFor 0)
+	// because the token expires within the broker's one-second margin under its exp. It is
+	// ErrNotActive, which every reader answers as an expired token; the Envoy listener's relay
+	// socket reads it as its token's expiry and closes 4401, on which its client trades for a
+	// fresh token at once (Exhausted).
+	ErrExpiring error = &narrowerError{"brokertoken: the token expires within the broker's margin, so its answer holds for no time", ErrNotActive}
 	// ErrNotASession is a live token that is not a session's credential: the broker's answer
 	// names no session, or names neither a person nor a service, or the token was issued to a
 	// client other than the exchange every Dispatch access token comes from (ExchangeClientID);
@@ -105,34 +119,35 @@ var (
 	ErrNotASession = errors.New("brokertoken: the access token is not a session's credential")
 )
 
-// AffirmativeCacheTTL is how long one live token's introspection answer is reused, so a caller
-// sending many requests asks the broker about its token a few times a minute rather than once a
-// request.
-//
-// Five seconds limits repeated broker reads for a live token. The broker spends its independent
-// introspection bucket before verifying the caller: 2,800 requests a second, burst 22,400, per
-// source address and process (internal/cipher/api/limits.go, DefaultIntrospectionLimit).
-// Approval relays and sign-in traffic spend a separate bucket, so an introspection flood
-// cannot drain theirs. With single-flight, the sustained introspection rate is the number
-// of distinct live tokens divided by this window. Verifier.known says when the cache keeps
-// no answer. The address bucket (DefaultAddressLimit) does not bound that rate: a live
-// token's introspection gives back the request it took (Verifier.known).
-//
-// Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
-// accepted for longer, which is the other half of the trade and why the window is seconds.
-//
-// The window runs from the broker's answer, not from the revocation: an answer is remembered
-// when the introspection that produced it completes, and an introspection already in flight
-// when the token is revoked may take up to introspectTimeout to complete. So a revoked token
-// stops resolving within this window of the last introspection that called it live, which is up
-// to introspectTimeout later than the revocation itself.
-const AffirmativeCacheTTL = 5 * time.Second
+// narrowerError is a sentinel that is also a broader one (errors.Is reads both), so a reader that
+// knows only the broader outcome answers it as that one.
+type narrowerError struct {
+	text  string
+	broad error
+}
 
-// AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
-// live tokens cannot grow the cache without bound. It is far above the live tokens one pod sees —
-// one per running agent session — and an answer that does not fit is simply not remembered, which
-// costs that token an introspection and nothing else.
-const AffirmativeCacheSize = 4096
+func (e *narrowerError) Error() string { return e.text }
+
+func (e *narrowerError) Unwrap() error { return e.broad }
+
+// CacheCapacity is how many answers a verifier retains at once (answerCache): 44,000, twice the
+// 21,700 distinct live tokens one process meets at ten times the projected load, so a flood of
+// distinct live tokens cannot grow the cache without bound. An answer that does not fit is not
+// retained, which costs that token an introspection at its next request and nothing else, and
+// the token still counts among the verifier's live tokens (Verifier.LivePeak), which a deployment
+// reads to keep this at least twice the peak it measures.
+//
+// An answer is retained until its deadline: the moment the introspection that produced it was
+// sent plus its validity (Introspection.ValidFor, at most oauthwire.MaxValidFor), on the
+// verifier's elapsed clock (Verifier.known). A token the broker revokes is so admitted at most
+// that validity after the last introspection sent before the revocation, however long that
+// introspection took to answer. With single-flight, the sustained introspection rate is the
+// number of distinct live tokens divided by their validity. The address bucket
+// (DefaultAddressLimit) does not bound that rate: a live token's introspection gives back the
+// request it took (Verifier.known). The broker spends its independent introspection bucket
+// before verifying the caller: 2,800 requests a second, burst 22,400, per source address and
+// process (internal/cipher/api/limits.go, DefaultIntrospectionLimit).
+const CacheCapacity = 44_000
 
 // DefaultAddressLimit is the introspection bucket each source address (Options.Address) has of
 // its own: a burst of 20 and five a second, per process. Each introspection takes one request from
@@ -241,16 +256,16 @@ type Caller struct {
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
 	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
-	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
+	// the answer and keeps it for as long as it keeps any live answer: until the answer's deadline
+	// (Introspection.ValidFor). The Envoy listener reads it after its own checks and refuses a held
 	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
 	Held bool
 	// NotHeldUntil is the broker's introspection answer's `not_held_until`
 	// (Introspection.NotHeldUntil): when its answer that Person is not held stops being good, the
 	// deadline an IAP deployment's Dispatch put on it. The zero time for an answer naming none, a
-	// held one and every answer outside IAP. The Verifier keeps a not-held answer no later than
-	// it, and the Envoy listener refuses a not-held caller as unavailable once it is not after the
-	// Verifier's clock (Verifier.Lapsed); Dispatch does not read it yet.
+	// held one and every answer outside IAP. It describes the answer and times nothing here: the
+	// broker counts the answer's validity no later than it, and an answer whose deadline has
+	// passed holds for no time, which every check answers ErrStandingLapsed (Exhausted).
 	NotHeldUntil time.Time
 	// ApproveOnly is true exactly when the verifier accepted an approve-only token
 	// (shapeApproveOnly, Options.ServesApproveOnly). The service holds the caller to the routes
@@ -306,10 +321,13 @@ type Options struct {
 	// AddressLimit is each source address's introspection bucket; the zero value is
 	// DefaultAddressLimit.
 	AddressLimit ratelimit.Limit
-	// Now is the clock the cache and the address buckets read; nil is time.Now. A proof's own
-	// acceptance window is the library's and stays on the real clock whatever this says, and so
-	// does an answer's 'exp', which the broker dated — so a test's clock starts from the real one
-	// and moves forward from there rather than naming an arbitrary instant.
+	// Now is the clock the address buckets read, and the one each answer's deadline is measured
+	// on as the time elapsed since New read it (Verifier.elapsed); nil is time.Now, whose readings
+	// Go subtracts by their monotonic part, so a step of the machine's wall clock moves no
+	// deadline. No deadline is ever an instant the broker wrote: an answer's 'exp' and
+	// not_held_until describe it and time nothing. A proof's own acceptance window is the
+	// library's and stays on the real clock whatever this says — so a test's clock starts from the
+	// real one and moves forward from there rather than naming an arbitrary instant.
 	Now func() time.Time
 	// The three switches below each admit one limited token by one rule: a verifier built with the
 	// switch accepts that token and marks its Caller (ReadOnly, ResultsOnly or ApproveOnly), and
@@ -347,6 +365,10 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
+	// elapsed is the clock each answer's deadline is measured on: the time since New read
+	// Options.Now, a monotonic reading where that clock is time.Now. An answer's deadline is the
+	// reading taken as its introspection is sent plus its validity (introspect, known).
+	elapsed func() time.Duration
 
 	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
 	// servesResults is Options.ServesResults, whether it lets a results answer through; and
@@ -417,6 +439,7 @@ func New(options Options) (*Verifier, error) {
 	if now == nil {
 		now = time.Now
 	}
+	began := now()
 	return &Verifier{
 		// The trailing slash goes so BrokerURL + IntrospectPath is one path, as cipher.New
 		// trims it for the same reason.
@@ -427,8 +450,9 @@ func New(options Options) (*Verifier, error) {
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
-		cache:     newAnswerCache(),
+		cache:     newAnswerCache(CacheCapacity),
 		now:       now,
+		elapsed:   func() time.Duration { return now().Sub(began) },
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
@@ -439,6 +463,12 @@ func New(options Options) (*Verifier, error) {
 // RetryAfter is how long a source address waits for its next introspection, for the Retry-After
 // an ErrRateLimited answer carries.
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
+
+// LivePeak is the most distinct tokens whose broker answers were live at once since the verifier
+// was built: every token admitted within its answer's validity counts, whether or not the cache
+// had room to retain its answer (CacheCapacity), so the peak is never capped at the cache's
+// occupancy. Tokens are counted by digest, and nothing of a token is kept for it.
+func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
 
 // Presented reports the access token r carries under the DPoP scheme, and whether it carries one
 // at all. A bearer token is not one: RFC 9449 Section 7.2 refuses a DPoP-bound token presented
@@ -460,25 +490,34 @@ func Presented(r *http.Request) (string, bool) {
 	return token, true
 }
 
-// Verify decides the caller of r. It asks the broker what the presented token is — answering an
-// affirmative answer from its cache while that answer is good — and then holds the caller to the
-// key that token is bound to, through the library's own RFC 9449 resource check.
+// Verify decides the caller of r. It asks the broker what the presented token is — answering a
+// live answer from its cache while that answer's deadline has not come — and then holds the caller
+// to the key that token is bound to, through the library's own RFC 9449 resource check.
+//
+// The answer's deadline is checked before the proof and again after it (timedAnswer.check): the
+// proof's check records the proof in the replay store, which can wait (a Postgres insert for
+// Dispatch, a NATS KV create that waits out a reconnect for a listener), and an answer that ran
+// out meanwhile admits nobody. Such a request is ErrBrokerUnreachable, with its proof spent.
 //
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
-// called live and whose proof verified.
+// called live, whose proof verified and whose answer's deadline had not come once it did.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
-	token, answer, caller, err := v.live(ctx, r, true)
+	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {
 		return Caller{}, err
 	}
 	signed := v.atOrigin(r, v.originFor(r))
-	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, kept.answer.Thumbprint, false); err != nil {
+		return Caller{}, v.refused(err, signed, kept.answer.Thumbprint)
+	}
+	if err := kept.check(v.elapsed()); err != nil {
+		return Caller{}, err
 	}
 	return caller, nil
 }
 
-// Live is Verify without the proof check: the broker's answer alone, cached or fresh.
+// Live is Verify without the proof check: the broker's answer alone, cached or fresh, held to its
+// deadline as Verify holds it.
 //
 // It is for a connection that outlives the request that opened it and whose caller has to keep
 // resolving while it is open — a websocket Dispatch re-resolves on every heartbeat
@@ -491,21 +530,12 @@ func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
 	return caller, err
 }
 
-// Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
-// is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
-// answer that the person is not held has passed, so whether they may still act cannot be read,
-// and each reader refuses the caller as unavailable rather than serving it. A held caller is never
-// lapsed: it is refused as held. The verifier's clock is the one its cache keeps the answer by, so
-// a kept answer and a fresh one are judged alike.
-func (v *Verifier) Lapsed(caller Caller) bool {
-	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
-}
-
 // LiveUntil is Live and the instant the broker's answer says the token stops being live: its
 // 'exp', or the zero time when the broker named none. A connection that outlives its request reads
 // it to tell a token whose life ended from one the broker ended early, since both answer
 // ErrNotActive once they are over and only the first was due: the listener's relay socket closes
 // the one for a fresh trade at once and the other as a refusal (cmd/listener, relay_socket.go).
+// The instant describes the answer; the answer is held to its own deadline as Live holds it.
 //
 // Unlike Live it spends nothing of the source address's bucket: its caller is a connection whose
 // opening request Verify admitted with its proof, which spent the bucket then, and which asks
@@ -514,32 +544,64 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 // an address, which every client behind one load balancer shares, close every connection opened
 // from it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, answer, caller, err := v.live(ctx, r, false)
+	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, expiryOf(answer), nil
+	return caller, expiryOf(kept.answer), nil
 }
 
-// live is the broker's half of both checks: the token r presents, the broker's answer about it,
-// and the caller sessionCaller reads that answer as, held to this verifier's read-only and results
-// switches. Verify and Live both read the answer through here, so an open connection's heartbeat
-// is held to the same rule as the request that opened it, both switches included. spend says
-// whether an introspection spends the source address's bucket (known).
-func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, Introspection, Caller, error) {
+// live is the broker's half of every check: the token r presents, the broker's answer about it
+// with its deadline, and the caller sessionCaller reads that answer as, held to this verifier's
+// read-only and results switches. Verify, Live and LiveUntil all read the answer through here, so
+// an open connection's heartbeat is held to the same rule as the request that opened it, both
+// switches included. spend says whether an introspection spends the source address's bucket
+// (known).
+//
+// The deadline is checked here, once the answer is in hand: whether this request opened the
+// flight that introspected, waited on that flight and resumed when it ended, or found the answer
+// in the cache, it is held to the one deadline the flight's send set, which neither the answer's
+// arrival nor the request's own arrival moves. It is checked at the reading known took after the
+// answer reached this request (read): after the cache lookup, which may wait on the cache's lock,
+// or after this request resumed from the flight. Only this package's own reading of the answer
+// runs between that reading and the check, and it waits on nothing. An
+// answer that ran out is never asked for again within the request (Exhausted).
+func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
-		return "", Introspection{}, Caller{}, ErrNotPresented
+		return "", timedAnswer{}, Caller{}, ErrNotPresented
 	}
-	answer, err := v.known(ctx, r, token, spend)
+	kept, read, err := v.known(ctx, r, token, spend)
 	if err != nil {
-		return "", Introspection{}, Caller{}, err
+		return "", timedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
 	if err != nil {
-		return "", Introspection{}, Caller{}, err
+		return "", timedAnswer{}, Caller{}, err
 	}
-	return token, answer, caller, nil
+	if err := kept.check(read); err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
+	return token, kept, caller, nil
+}
+
+// timedAnswer is a live answer of the broker and its deadline on the verifier's elapsed clock
+// (Verifier.elapsed): the reading taken as the introspection that produced it was sent, plus the
+// answer's validity (ValidFor). The cache keeps one until its deadline, and every request that
+// reads it is held to that deadline. An answer that is not live carries no deadline, and
+// sessionCaller refuses it before any deadline is read.
+type timedAnswer struct {
+	answer   Introspection
+	deadline time.Duration
+}
+
+// check is nil while now is before the answer's deadline, and otherwise the error of an answer
+// that ran out (Exhausted).
+func (a timedAnswer) check(now time.Duration) error {
+	if now < a.deadline {
+		return nil
+	}
+	return Exhausted(a.answer)
 }
 
 // SessionCaller is the NATS auth service's reading of the broker's answer about a token as a
@@ -547,7 +609,9 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 // serves no read-only, no results and no approve-only token, as a verifier built without
 // Options.ServesReadOnly, Options.ServesResults and Options.ServesApproveOnly serves none. It
 // holds no proof to the key; whoever calls it checks the proof its credential carries against
-// answer.Thumbprint.
+// answer.Thumbprint. It reads no validity either: whoever calls it holds the answer to the send
+// of its own introspection plus ValidFor, and answers Exhausted once that has passed, as Verify
+// does.
 func SessionCaller(answer Introspection) (Caller, error) {
 	return sessionCaller(answer, false, false, false)
 }
@@ -621,8 +685,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	return callerOf(answer, shape, run, cut), nil
 }
 
-// known is the broker's answer about token: the one remembered for it while that answer is still
-// good, or a fresh introspection.
+// known is the broker's answer about token with its deadline: the one remembered for it while that
+// deadline has not come, or a fresh introspection's, and the elapsed reading the answer reached
+// this request at, which live checks the deadline against: after the cache lookup, or
+// after the flight ended for this request.
 //
 // The cache is read first, because an answer served from it reaches no broker and so spends
 // nothing of the budget the bucket guards. A miss joins the single flight for that token, and the
@@ -632,14 +698,22 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // cost one introspection and take one request of the bucket, where charging each of them would
 // refuse an honest caller that made a burst of calls on a token it had just been given.
 //
+// A live answer's deadline is the elapsed reading introspect took as it sent the introspection,
+// plus the answer's validity (ValidFor): every request of the flight, the one that opened it and
+// each that waited on it, shares that one deadline, and neither the answer's arrival nor a
+// request's own arrival starts another. A live answer that names no validity this reader can
+// stand behind is ErrBrokerUnreachable for every request of the flight and is never remembered.
+// An answer is remembered only while its deadline is ahead (answerCache.remember), so an answer
+// that ran out in flight, or that holds for no time, admits nobody even once (live).
+//
 // The request is taken before the introspection is sent, as INFRA-228 requires
 // (DefaultAddressLimit), and given back only when the broker answers that the token is live,
 // stamped with Options.Now, the clock the take read. The give-back follows the broker's answer
 // alone, whatever Verify decides about the token after it (a token that is no session's
-// credential, a proof that does not verify), since a token the broker calls live is one it
-// issued. A not-live answer keeps its request, and so does an introspection that ends in an
-// error, an answer that never came or one this reader does not read: nothing has shown the token
-// live, and the call still cost the broker's budget.
+// credential, a proof that does not verify, an answer whose validity is missing or ran out),
+// since a token the broker calls live is one it issued. A not-live answer keeps its request, and
+// so does an introspection that ends in an error, an answer that never came or one this reader
+// does not read: nothing has shown the token live, and the call still cost the broker's budget.
 //
 // So the bucket bounds only the introspections of tokens the broker does not answer live. A
 // stranger pays one request per distinct token it presents, which is the flood the bucket exists
@@ -647,55 +721,62 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // share one address, as every caller behind a gateway does, are not refused however many live
 // tokens they hold between them. What holds the introspections of a live token down is the cache
 // and the single flight, not the bucket: its answer is remembered (answerCache.remember), so the
-// requests after it are served from the cache until that answer lapses. Where the cache keeps
+// requests after it are served from the cache until that answer's deadline. Where the cache keeps
 // nothing, because it is full of answers still good and keeps those rather than evict one, or
-// because the answer's own 'exp' has already passed, every request on that token is a new
-// introspection and each gives its request back, so the bucket bounds none of them. What bounds
-// them then is the single flight, which holds the token to one introspection in flight at a time,
-// and past it the broker's own bucket, whose 429 is ErrBrokerUnreachable.
+// because the answer holds for no time, every request on that token is a new introspection and
+// each gives its request back, so the bucket bounds none of them. What bounds them then is the
+// single flight, which holds the token to one introspection in flight at a time, and past it the
+// broker's own bucket, whose 429 is ErrBrokerUnreachable.
 //
 // With spend false the bucket is neither taken from nor given back to (LiveUntil).
 //
 // The introspection runs under the context of whichever request opened the flight, so one that
 // goes away takes the others' answer with it; they are answered ErrBrokerUnreachable and come
 // back, which is what every other lost answer does.
-func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (Introspection, error) {
+func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
 	key := sha256.Sum256([]byte(token))
-	if answer, ok := v.cache.lookup(key, v.now()); ok {
-		return answer, nil
+	read := v.elapsed()
+	if kept, ok := v.cache.lookup(key, read); ok {
+		return kept, v.elapsed(), nil
 	}
 	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
 		// The flight's own look at the cache: a request that waited for this flight's
 		// predecessor to finish would otherwise introspect again for an answer just remembered.
-		if answer, ok := v.cache.lookup(key, v.now()); ok {
-			return answer, nil
+		if kept, ok := v.cache.lookup(key, v.elapsed()); ok {
+			return kept, nil
 		}
 		giveBack := func(time.Time) {}
 		if spend {
 			back, ok := v.addresses.TakeAt(v.address(r), v.now())
 			if !ok {
-				return Introspection{}, ErrRateLimited
+				return timedAnswer{}, ErrRateLimited
 			}
 			giveBack = back
 		}
-		answer, err := v.introspect(ctx, token)
+		answer, sent, err := v.introspect(ctx, token)
 		if err != nil {
-			return Introspection{}, err
+			return timedAnswer{}, err
 		}
-		// Only an affirmative answer is remembered. A refusal held even briefly would keep
-		// refusing a token the broker has just issued or reinstated, and it saves nothing worth
-		// having: a caller presenting a token the broker does not know is the caller the address
-		// bucket above is there to slow.
-		if answer.Active {
-			giveBack(v.now())
-			v.cache.remember(key, answer, v.now())
+		// Only a live answer is remembered. A refusal held even briefly would keep refusing a
+		// token the broker has just issued or reinstated, and it saves nothing worth having: a
+		// caller presenting a token the broker does not know is the caller the address bucket
+		// above is there to slow.
+		if !answer.Active {
+			return timedAnswer{answer: answer}, nil
 		}
-		return answer, nil
+		giveBack(v.now())
+		validFor, err := ValidFor(answer)
+		if err != nil {
+			return timedAnswer{}, err
+		}
+		kept := timedAnswer{answer: answer, deadline: sent + validFor}
+		v.cache.remember(key, kept, v.elapsed())
+		return kept, nil
 	})
 	if err != nil {
-		return Introspection{}, err
+		return timedAnswer{}, 0, err
 	}
-	return shared.(Introspection), nil
+	return shared.(timedAnswer), v.elapsed(), nil
 }
 
 // originFor is the origin of Options.Origins that r's proof names in its 'htu', which Verify

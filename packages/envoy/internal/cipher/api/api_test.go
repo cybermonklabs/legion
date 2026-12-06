@@ -104,6 +104,9 @@ type testServer struct {
 	// handler is what the server serves, behind the answer recorder: a row that must end a
 	// request's context at a moment of its own serves the request through it directly.
 	handler http.Handler
+	// deps is what the server registered its routes with, which a second broker on the same
+	// database (replica, revocation_bound_test.go) registers its own with.
+	deps api.Deps
 }
 
 // podAudience is the audience the test server's pod verifier checks and podToken mints for.
@@ -252,7 +255,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	adjust(&deps)
 	api.Register(mux, deps)
 
-	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, keys: keys, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler}
+	ts := &testServer{URL: srv.URL, Store: st, Secrets: local, podIssuer: issuer, podKey: podKey, keys: keys, machine: reqMachine, ServiceLogins: serviceLogins, registry: registry, sessions: sessions, handler: handler, deps: deps}
 	ts.uiToken = ts.accountToken(t, dispatchAccount, "", time.Hour)
 	return ts
 }

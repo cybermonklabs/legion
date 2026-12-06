@@ -90,8 +90,8 @@ const (
 	relaySubprotocol = "envoy-relay.v1"
 	// relaySocketCheckDefault is how often an open socket pings its client and asks the broker
 	// about its token: inside the 120 s backend timeout of the edge's load balancer, and the 20 s
-	// of a revoke's 25 s bound (the broker's answer is reused for at most
-	// ciphertoken.AffirmativeCacheTTL more).
+	// of a revoke's 25 s bound (the broker's answer is kept for at most its validity more,
+	// oauthwire.MaxValidFor from the send of the introspection that produced it).
 	relaySocketCheckDefault = 20 * time.Second
 	// relaySocketReadLimit is the largest frame a client may send; a larger one closes the socket
 	// 1009, which gorilla/websocket writes.
@@ -1006,24 +1006,28 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-// verdict asks the broker about the socket's token again, the answer it gave reused for at most
-// ciphertoken.AffirmativeCacheTTL and no proof checked a second time, and answers the close code
-// and reason the socket ends with, 0 while it stays open:
+// verdict asks the broker about the socket's token again, the answer it gave kept for at most its
+// validity from the send of its introspection (ciphertoken.Verifier.LiveUntil) and no proof checked
+// a second time, and answers the close code and reason the socket ends with, 0 while it stays
+// open:
 //
 //   - the token's expiry has passed: 4401, on which the client trades for a fresh token and
 //     opens again at once. That is so whether the broker no longer holds it live or still
 //     answers it live with an exp that has passed: the broker writes exp as the whole second at
 //     or before the true expiry, and holds the token live until that true expiry, up to a second
-//     later, which the expiry's timer (watch) would otherwise miss until the next tick;
+//     later, which the expiry's timer (watch) would otherwise miss until the next tick. So is an
+//     answer that holds for no time because the token expires within the broker's margin
+//     (ciphertoken.ErrExpiring), which a check in a token's last seconds reads;
 //   - the broker answers the token's person held (ciphertoken.Caller.Held): 4403 membership_held,
 //     the class apiAuth refuses such a token's upgrade 401 MEMBERSHIP_HELD under
 //     (refuseHeldBrokerToken), so a socket closes at its next check after the broker answers the
 //     hold (Dispatch's own socket reads no hold yet: its heartbeat asks only whether the token is
 //     live, callerStillResolves);
-//   - the broker answers the person not held only until a deadline that has passed
-//     (ciphertoken.Verifier.Lapsed): 1013 deadline_passed, the class apiAuth answers such a
-//     token's upgrade 503 under (refuseLapsedBrokerToken), so the client comes back rather than
-//     discards a token that works again once the broker answers a later deadline;
+//   - the broker answers the person not held only until a deadline that has passed, an answer
+//     that holds for no time (ciphertoken.ErrStandingLapsed): 1013 deadline_passed, the class
+//     apiAuth answers such a token's upgrade 503 under (refuseLapsedBrokerToken), so the client
+//     comes back rather than discards a token that works again once the broker answers a later
+//     deadline;
 //   - the broker no longer holds it live before its expiry (a revoke, a login ended early), or
 //     holds it as something no session's token is: 4403;
 //   - the answer names another caller than the one the socket was admitted as (its session, its
@@ -1031,7 +1035,8 @@ func (socket *relaySocket) subscribed() bool {
 //     edge's admission (EdgeAdmits) in apiAuth, which reads no field but these, so an answer equal
 //     to it passes that admission too, and one that also passes the two checks above passes every
 //     check apiAuth makes of the broker's answer;
-//   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
+//   - the broker could not be asked, or its answer named no validity or ran out before this check
+//     read it: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
 func (socket *relaySocket) verdict() (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
 	defer cancel()
@@ -1043,19 +1048,17 @@ func (socket *relaySocket) verdict() (int, string) {
 		if !until.IsZero() && !socket.sockets.now().Before(until) {
 			return relaySocketCloseExpired, relaySocketReasonExpired
 		}
-		switch {
-		case caller.Held:
+		if caller.Held {
 			socket.sockets.logger.Warn("listener: the broker answers the relay socket's person held; it is closed",
 				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonMembershipHeld))
 			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
-		case verifier.Lapsed(caller):
-			socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
-				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
-			return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
-		case sameRelayCaller(caller, socket.admitted):
+		}
+		if sameRelayCaller(caller, socket.admitted) {
 			return 0, ""
 		}
 		why = "the broker's answer names another caller than the socket was opened as"
+	case errors.Is(err, ciphertoken.ErrExpiring):
+		return relaySocketCloseExpired, relaySocketReasonExpired
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		if !socket.expires.IsZero() && !socket.sockets.now().Before(socket.expires) {
 			return relaySocketCloseExpired, relaySocketReasonExpired
@@ -1063,6 +1066,10 @@ func (socket *relaySocket) verdict() (int, string) {
 		why = err.Error()
 	case errors.Is(err, ciphertoken.ErrNotASession), errors.Is(err, ciphertoken.ErrKeyMismatch):
 		why = err.Error()
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
+			slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
+		return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
 	default:
 		socket.sockets.logger.Warn("listener: the relay socket could not ask the broker about its token; it is closed",
 			slog.String("session_id", socket.session), slog.String("reason", brokerTokenReason(err)))

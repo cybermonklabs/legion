@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -214,12 +215,31 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-// lapsed reports whether caller, one verify answered, is a not-held answer whose deadline has
-// passed by the verifier's own clock (ciphertoken.Verifier.Lapsed), which apiAuth refuses as
-// unavailable.
-func (b *brokerTokens) lapsed(caller ciphertoken.Caller) bool {
-	verifier := b.verifier.Load()
-	return verifier != nil && verifier.Lapsed(caller)
+// registerGauges registers the broker-token verifier's two gauges on met:
+// envoy_listener_broker_token_live_peak, the most distinct tokens whose broker answers were live
+// at once (ciphertoken.Verifier.LivePeak), which no capacity caps, and
+// envoy_listener_broker_token_cache_capacity, the answers the verifier retains at most
+// (ciphertoken.CacheCapacity), so a reader holds the one to at most half the other. Each writes no
+// sample before the spent-proof bucket opens and the verifier is built (open), and a listener that
+// takes no broker token (b nil) registers neither.
+func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+	if b == nil {
+		return
+	}
+	met.NewOptionalGaugeFunc("envoy_listener_broker_token_live_peak",
+		"Most distinct broker tokens with a live introspection answer at one time since this listener started, counted whether or not the answer cache had room for them",
+		func() (int64, bool) {
+			verifier := b.verifier.Load()
+			if verifier == nil {
+				return 0, false
+			}
+			return int64(verifier.LivePeak()), true
+		})
+	met.NewOptionalGaugeFunc("envoy_listener_broker_token_cache_capacity",
+		"Introspection answers the broker-token verifier retains at most",
+		func() (int64, bool) {
+			return ciphertoken.CacheCapacity, b.verifier.Load() != nil
+		})
 }
 
 // retryAfter is the wait a rate-limited caller is given, in seconds.

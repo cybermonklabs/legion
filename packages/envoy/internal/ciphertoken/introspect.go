@@ -151,13 +151,13 @@ func cutOf(answer Introspection) (time.Time, error) {
 // (cutOf). callerOf runs only on an answer sessionCaller accepted, and sessionCaller lets a
 // read-only, a results or an approve-only answer through only with its switch set, which only a
 // verifier that serves one sets, so a Caller marked any of those ways is one such a verifier
-// accepted. A held answer is still live and is kept in the cache for AffirmativeCacheTTL; the
-// Envoy listener refuses a held Caller after its own checks, while Dispatch does not read Held yet.
-// A not-held answer's not_held_until is kept no later than its deadline (answerCache.remember);
-// the Envoy listener refuses a Caller past it (Verifier.Lapsed), while Dispatch does not read it
-// yet. Consented is non-nil only for a consented token, carrying its consentable scopes, including
-// the empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for
-// a confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
+// accepted. A held answer is still live and is kept in the cache until its deadline as every live
+// answer is; the Envoy listener refuses a held Caller after its own checks, while Dispatch does
+// not read Held yet. A not-held answer's not_held_until is carried as the answer wrote it and
+// times nothing here: the broker counts the answer's validity no later than it (Exhausted).
+// Consented is non-nil only for a consented token, carrying its consentable scopes, including the
+// empty list a person approved, and SignIn the sign-in it was traded from. Approve is true for a
+// confirmed box sign-in's token alone, the ordinary shape that holds the word ScopeApprove.
 // LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
 // as shapeOf reads it and with no slice built, since this too runs on every request a verifier
 // decides.
@@ -199,33 +199,91 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
-// notHeldUntilOf is when a live answer that its person is not held stops being good, or the zero
-// time for an answer naming no deadline and for a held one, which is kept as every held answer is.
-func notHeldUntilOf(answer Introspection) time.Time {
-	if answer.Held || answer.NotHeldUntil <= 0 {
-		return time.Time{}
+// ValidFor is how long answer, a live answer of the broker, holds from the moment its
+// introspection was sent (Introspection.ValidFor): whole seconds from 0 to oauthwire.MaxValidFor.
+// An answer that names none, as every answer of a broker built before the member does, or that
+// names a count outside that range, holds for nothing a reader can stand behind: it is
+// ErrBrokerUnreachable, so its token is neither admitted nor refused and its caller comes back.
+// A count that is not a whole number never reaches here, since the answer that carries it does
+// not decode. A holder counts the validity from its own send of the introspection, on its own
+// monotonic clock, so the time the answer took to arrive is spent from it and no difference
+// between the broker's clock and the holder's moves the deadline.
+func ValidFor(answer Introspection) (time.Duration, error) {
+	if answer.ValidFor == nil {
+		return 0, errNoValidity
 	}
-	return time.Unix(answer.NotHeldUntil, 0)
+	seconds := *answer.ValidFor
+	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
+		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxValidFor)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+// errNoValidity is ValidFor's error for a live answer that names no validity.
+var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
+
+// errRanOut is Exhausted's error for an answer that held for a while and ran out.
+var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
+
+// Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
+// introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
+// even once, and is never asked for again within the request. An answer that holds for no time
+// at all (ValidFor 0) is one the broker counted none for: ErrStandingLapsed where the person's
+// not-held deadline bounded it (standingBound), ErrExpiring where the token's expiry did, and
+// ErrNotActive for an answer that names no expiry, which no validity can be counted against. An
+// answer that held for a while and ran out before its caller was admitted — an introspection
+// that took longer than its validity, a wait on another request's introspection, a proof check
+// whose replay store waited — is ErrBrokerUnreachable: the token may well be live, and its
+// caller comes back.
+func Exhausted(answer Introspection) error {
+	if answer.ValidFor == nil || *answer.ValidFor != 0 {
+		return errRanOut
+	}
+	switch {
+	case standingBound(answer):
+		return ErrStandingLapsed
+	case answer.ExpiresAt > 0:
+		return ErrExpiring
+	}
+	return ErrNotActive
+}
+
+// standingBound reports whether answer's not-held deadline bounded its validity: a not-held
+// answer the broker's hold gate judged past its deadline (oauthwire.NotHeldUntilPassed), or one
+// whose deadline comes before the token's expiry, which in whole seconds is a deadline no later
+// than the expiry less the broker's one-second margin, the bound the validity would otherwise
+// have. It compares two members of one answer and reads no clock. A held answer names no
+// deadline the broker counts by.
+func standingBound(answer Introspection) bool {
+	if answer.Held || answer.NotHeldUntil <= 0 {
+		return false
+	}
+	return answer.NotHeldUntil == oauthwire.NotHeldUntilPassed || (answer.ExpiresAt > 0 && answer.NotHeldUntil < answer.ExpiresAt)
 }
 
 // introspect asks the broker what token is, presenting Dispatch's own projected ServiceAccount
-// token as the bearer the broker resolves its caller from. Every failure to obtain an answer —
+// token as the bearer the broker resolves its caller from, and answers the elapsed reading taken
+// as the introspection was sent beside the answer: the moment the answer's validity counts from
+// (known). The reading is taken as the last thing before the request goes out, so the whole
+// round trip, a connection's dial and the broker's own work included, is spent from the
+// validity. Every failure to obtain an answer —
 // the account token Dispatch could not read, a transport failure, a status the broker does not
 // answer a sound request with, a body that does not decode — is ErrBrokerUnreachable, never a
 // refusal: a caller told its token was refused would discard a token that may be perfectly live,
 // while 503 asks it to come back. A 503 that names a wait carries it (RetryAfter).
-func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, error) {
+func (v *Verifier) introspect(ctx context.Context, token string) (Introspection, time.Duration, error) {
 	account, err := v.account.Read()
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
 	form := url.Values{"token": []string{token}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
+		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {
 		// The error carries the request's URL, which is the broker's and never the token: the
@@ -233,12 +291,12 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		// redact.Error, which prints the failure's class alone when the URL carries a credential
 		// (net/http masks a password, not a user name or a query), though boot refuses such a
 		// DISPATCH_AGENT_SECRETS_URL.
-		return Introspection{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
+		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes))
 	if err != nil {
-		return Introspection{}, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if response.StatusCode != http.StatusOK {
 		// A 429 is the broker's introspection bucket, a 401 or 403 Dispatch's own account
@@ -251,10 +309,10 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
 		if response.StatusCode == http.StatusServiceUnavailable {
 			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
-				return Introspection{}, &serverwait.Waited{Err: unreachable, Wait: wait}
+				return Introspection{}, 0, &serverwait.Waited{Err: unreachable, Wait: wait}
 			}
 		}
-		return Introspection{}, unreachable
+		return Introspection{}, 0, unreachable
 	}
 	var answer struct {
 		Introspection
@@ -265,10 +323,10 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		LegacyProject json.RawMessage `json:"project"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return Introspection{}, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
+		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if answer.LegacyProject != nil {
-		return Introspection{}, ErrNotASession
+		return Introspection{}, 0, ErrNotASession
 	}
 	// The person is read in its canonical form (fold.Login, which Dispatch's model.CanonicalLogin
 	// reads) here, where it is first read, so sessionCaller's checks, the cache and every Caller
@@ -280,7 +338,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	// spells it would be a login no other row or read names. A person that is empty once trimmed
 	// names nobody, and sessionCaller reads it as it reads an absent one.
 	answer.Person = fold.Login(answer.Person)
-	return answer.Introspection, nil
+	return answer.Introspection, sent, nil
 }
 
 // RetryAfter is the wait err carries anywhere in its chain (serverwait.WaitIn): the Retry-After of

@@ -1,0 +1,18 @@
+package ciphertoken
+
+import "time"
+
+// SetElapsed has v measure each answer's deadline on elapsed in place of the time since New read
+// Options.Now (Verifier.elapsed), for a test that moves the clock the deadlines run on apart from
+// the one the address buckets read: a step of the wall clock with the monotonic one standing
+// still, as Go's time.Now readings subtract by their monotonic part, which one Options.Now cannot
+// model (clocktest.Fake.StepWall says why). Call it before v serves anything.
+func SetElapsed(v *Verifier, elapsed func() time.Duration) { v.elapsed = elapsed }
+
+// SetCacheCapacity gives v an empty cache retaining at most capacity answers in place of
+// CacheCapacity, for a test that fills a cache it can count past. Call it before v serves
+// anything.
+func SetCacheCapacity(v *Verifier, capacity int) { v.cache = newAnswerCache(capacity) }
+
+// RetainedAnswers is how many answers v's cache retains now.
+func RetainedAnswers(v *Verifier) int { return v.cache.retainedAnswers() }

@@ -920,6 +920,21 @@ func main() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	// The broker-token verifier's two gauges, on a Dispatch that takes broker tokens: the most
+	// distinct tokens whose broker answers were live at once (ciphertoken.Verifier.LivePeak), which
+	// no capacity caps, and the answers it retains at most (ciphertoken.CacheCapacity), so a reader
+	// holds the one to at most half the other. A Dispatch with no broker writes no sample of either.
+	met.NewOptionalGaugeFunc("envoy_dispatch_broker_token_live_peak",
+		"Most distinct broker tokens with a live introspection answer at one time since this process started, counted whether or not the answer cache had room for them",
+		func() (int64, bool) {
+			if brokerTokens == nil {
+				return 0, false
+			}
+			return int64(brokerTokens.LivePeak()), true
+		})
+	met.NewOptionalGaugeFunc("envoy_dispatch_broker_token_cache_capacity",
+		"Introspection answers the broker-token verifier retains at most",
+		func() (int64, bool) { return ciphertoken.CacheCapacity, brokerTokens != nil })
 	built.Metrics = met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))

@@ -175,7 +175,21 @@ Zero means no validity remains, including an unknown expiry or a deadline the ho
 A held token stays active and held, with validity calculated by the same rule.
 An inactive answer remains `{"active":false}`, and an unavailable hold check remains `503 HOLD_UNCHECKABLE`.
 The old response members and token lifetimes do not change, so deployed readers can still read the answer.
-This producer addition does not itself change any reader's admission or cache policy.
+Deploy this producer before strict Dispatch and listener readers.
+Strict readers, including NATS session admission, reject missing or invalid validity as broker unavailable.
+Each holder uses its own monotonic send time plus `valid_for`, not receipt time or a difference between hosts' clocks.
+The opener, every resumed waiter and every cached use share that flight's deadline.
+The holder checks it again after proof or replay-storage work, and NATS after its final hold-row read.
+An exhausted answer admits nobody, without a same-request retry. Zero is expired.
+A passed not-held deadline keeps its separate unavailable outcome, and a live held token stays held.
+The absolute `exp` and `not_held_until` fields remain readable.
+They set no local admission timer, but still bound a NATS user's protocol expiry.
+
+The verifier retains 44,000 answers through an expiry index.
+Its distinct-live-token peak is independent of retained occupancy, counting digests even when the cache is full.
+Dispatch exports `envoy_dispatch_broker_token_live_peak` and `envoy_dispatch_broker_token_cache_capacity`.
+The listener exports `envoy_listener_broker_token_live_peak` and `envoy_listener_broker_token_cache_capacity`.
+These gauges have no token labels. Keep capacity at least twice the measured peak.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the

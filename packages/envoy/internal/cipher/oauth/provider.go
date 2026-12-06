@@ -52,6 +52,10 @@ type Config struct {
 	// run, so the setting is what lets a deployment trade how often a caller renews against how
 	// long a revoked credential's last token stays spendable.
 	AccessLifetime time.Duration
+	// IntrospectionNow is the clock used only to calculate an answer's valid_for after its
+	// checks. Nil uses time.Now. A test sets it to model a broker clock ahead of the holder.
+	// The OAuth library's token-expiry checks still use the real clock.
+	IntrospectionNow func() time.Time
 	// VerificationURL is the page a person types the user code into. Empty is a broker that
 	// serves no device grant at all (BROKER_MACHINE_LOGIN_URL unset, which is allowed): New then
 	// composes none of the RFC 8628 factories, DeviceGrant answers false, the token endpoint
@@ -94,6 +98,8 @@ type Provider struct {
 	airlock        *AirlockSettings
 	approve        *ApproveSettings
 	accessLifetime time.Duration
+	// introspectionNow is Config.IntrospectionNow, nil for the real clock.
+	introspectionNow func() time.Time
 	// verificationURL is Config.VerificationURL, and "" when it named no page, so the RFC 8628
 	// factories are not composed: what the broker mounts its device authorization route on, what
 	// its metadata document says, and the page a device authorization on the broker's own address
@@ -355,7 +361,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
-		verificationURL: c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
+		introspectionNow: c.IntrospectionNow,
+		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
 		// Read from the configuration the provider was composed with rather than written down
 		// again here, so the document names what the proof check will take. The library's own

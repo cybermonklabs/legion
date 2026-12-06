@@ -49,9 +49,11 @@ type Deps struct {
 	// Now is time.Now unless a test replaces it.
 	Now func() time.Time
 	// Clock is the clock each request's decision budget runs on (decideBudget): its start, its
-	// deadline and the slot check that reads what is left of it (deliver, decideWithin). Nil,
-	// which every deployment leaves it, is clock.Real(); a test sets the clocktest.Fake its other
-	// moments read, so no budget ends unless the test moves that fake.
+	// deadline and the slot check that reads what is left of it (deliver, decideWithin); and the
+	// clock a session's answer is held to the send of its introspection plus its validity on
+	// (decideSession), whose real readings Go compares by their monotonic part. Nil, which every
+	// deployment leaves it, is clock.Real(); a test sets the clocktest.Fake its other moments read,
+	// so no budget and no answer ends unless the test moves that fake.
 	Clock clock.Clock
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
 	// counted: a line for each kind at most once a minute and one more as the replica closes, each
@@ -281,16 +283,25 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // entry's grant is the writer hold's phase's (decideOperator), and every other client it would
 // admit is refused while the hold row cannot be read (outsideTheHold); either reads the row once,
 // after the credential verified, so a client refused for its credential costs the broker's
-// Postgres nothing. The grant it answers is not yet checked: every answer passes the guard in
-// admit (callout.go), whatever decided it.
+// Postgres nothing. A session's answer is held to its deadline once more after that read, the
+// last step of its decision that can wait (answerDeadline): an answer that ran out while the row
+// was read admits nobody, since the decision's 1.5 s budget is longer than an answer of one
+// second holds. The grant it answers is not yet checked: every answer passes the guard in admit
+// (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
-		decision, err := decideSession(ctx, deps, req)
+		decision, valid, err := decideSession(ctx, deps, req)
 		if err != nil {
 			return Decision{}, err
 		}
-		return outsideTheHold(ctx, deps, decision)
+		if decision, err = outsideTheHold(ctx, deps, decision); err != nil {
+			return Decision{}, err
+		}
+		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+			return Decision{}, refused
+		}
+		return decision, nil
 	case credentialService:
 		return decideService(ctx, deps, services, req)
 	}
@@ -326,70 +337,109 @@ const sessionNamePrefix = "session/"
 
 // decideSession decides a session's connection from the broker's introspection of its token, the
 // provider's own in this process, which asks the hold gate (hold.Gate.Decide) about the
-// person the token names. After the credential's own checks (live, bound to the key the proof is
-// signed with, a session's shape, an expiry, a session id that is one subject token), a person
-// Dispatch holds is refused, as every broker route refuses them; a not-held answer whose deadline
-// (not_held_until) has passed by this broker's clock is refused, and the user of one admitted
-// before it expires at it if that comes before the token's expiry, so the connection does not
-// outlive it, as the airlock cuts a call it carries then. A not-held answer the gate judged past
-// its deadline, by its own clock or as Dispatch's unavailable answer, whose deadline is its own
-// as_of, reaches here with a not_held_until every clock is past (oauth.Provider's withHold), so it
-// is refused as a deadline passed too. Every other case the gate cannot tell is introspection's
-// *oauth.HoldUncheckableError, refused under its own label, apart from a broker that did not
-// answer.
-func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
+// person the token names, and answers it with the answer's deadline (answerDeadline). After the
+// credential's own checks (live, bound to the key the proof is signed with, a session's shape, an
+// expiry, a session id that is one subject token), a person Dispatch holds is refused, as every
+// broker route refuses them. The answer is then held to the send of its introspection plus its
+// validity (ciphertoken.ValidFor), read on the decision's own clock (Deps.Clock), so the
+// introspection's whole time is spent from it: an answer naming no validity this service reads is
+// refused as a broker that gave no answer, and one that ran out, or holds for no time, is refused
+// by what that means (answerDeadline.refusal). A not-held answer the gate judged past its
+// deadline, by its own clock or as Dispatch's unavailable answer, whose deadline is its own as_of,
+// reaches here with a not_held_until every clock is past and valid_for=0 (oauth.Provider's
+// withHold), so it is refused as a deadline passed. Every other case the gate cannot tell is
+// introspection's *oauth.HoldUncheckableError, refused under its own label, apart from a broker
+// that did not answer.
+//
+// The user of a connection admitted expires at the token's expiry, or at the answer's
+// not_held_until where that comes first, so the connection does not outlive the answer that its
+// person is not held, as the airlock cuts a call it carries then: both are the user's protocol
+// expiry, which the server enforces, and neither is a moment this decision is judged by.
+func decideSession(ctx context.Context, deps Deps, req Request) (Decision, answerDeadline, error) {
+	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
 		if ctx.Err() != nil {
-			return Decision{}, budgetRefusal("the token's introspection")
+			return Decision{}, answerDeadline{}, budgetRefusal("the token's introspection")
 		}
 		var uncheckable *oauth.HoldUncheckableError
 		if errors.As(err, &uncheckable) {
-			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
+			return Decision{}, answerDeadline{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
 		}
-		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
+		return Decision{}, answerDeadline{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
 	}
 	caller, err := ciphertoken.SessionCaller(answer)
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		return Decision{}, refuse(labelTokenNotLive, "token not live")
+		return Decision{}, answerDeadline{}, refuse(labelTokenNotLive, "token not live")
 	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return Decision{}, refuse(labelKeyMismatch, "key mismatch")
+		return Decision{}, answerDeadline{}, refuse(labelKeyMismatch, "key mismatch")
 	case err != nil:
-		return Decision{}, refuse(labelNotASession, "token is no session's credential")
+		return Decision{}, answerDeadline{}, refuse(labelNotASession, "token is no session's credential")
 	}
 	proof, err := base64.RawURLEncoding.DecodeString(req.Sig)
 	if err != nil {
-		return Decision{}, refuse(labelProofInvalid, "proof invalid: jws")
+		return Decision{}, answerDeadline{}, refuse(labelProofInvalid, "proof invalid: jws")
 	}
 	if err := ciphertoken.VerifyConnectionProof(string(proof), req.Token, req.Nonce, answer.Thumbprint, deps.now()); err != nil {
 		var claim *ciphertoken.ProofClaimError
 		if errors.As(err, &claim) {
-			return Decision{}, refuse(labelProofInvalid, "proof invalid: "+claim.Claim)
+			return Decision{}, answerDeadline{}, refuse(labelProofInvalid, "proof invalid: "+claim.Claim)
 		}
-		return Decision{}, refuse(labelKeyMismatch, "key mismatch")
+		return Decision{}, answerDeadline{}, refuse(labelKeyMismatch, "key mismatch")
 	}
 	if answer.ExpiresAt <= 0 {
-		return Decision{}, refuse(labelNoExpiry, "token names no expiry")
+		return Decision{}, answerDeadline{}, refuse(labelNoExpiry, "token names no expiry")
 	}
 	grant, err := natsgrant.Session(caller.Session)
 	if err != nil {
-		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+		return Decision{}, answerDeadline{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
 	if caller.Held {
-		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
+		return Decision{}, answerDeadline{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
+	}
+	validFor, err := ciphertoken.ValidFor(answer)
+	if err != nil {
+		return Decision{}, answerDeadline{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
+	}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
+	if refused := valid.refusal(deps.clock().Now()); refused != nil {
+		return Decision{}, answerDeadline{}, refused
 	}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
-		deadline := time.Unix(answer.NotHeldUntil, 0)
-		if !deadline.After(deps.now()) {
-			return Decision{}, refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
-		}
-		if deadline.Before(expires) {
+		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
 			expires = deadline
 		}
 	}
-	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
+	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, valid, nil
+}
+
+// answerDeadline is a session's live answer and the moment, on the decision's own clock
+// (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
+// plus the answer's validity. Neither the answer's arrival nor anything later moves it.
+type answerDeadline struct {
+	answer oauthwire.Introspection
+	at     time.Time
+}
+
+// refusal is nil while now is before the deadline, and otherwise the refusal of an answer that
+// admits nobody (ciphertoken.Exhausted): an answer whose not-held deadline bounded it to no time
+// is refused deadline_passed; one whose token expires within the broker's margin, or that names no
+// expiry, token_not_live; and one that held for a while and ran out before the decision ended,
+// broker_unreachable, since its token may well be live and its client connects again.
+func (d answerDeadline) refusal(now time.Time) *Refusal {
+	if now.Before(d.at) {
+		return nil
+	}
+	err := ciphertoken.Exhausted(d.answer)
+	switch {
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return refuse(labelTokenNotLive, "token not live")
+	}
+	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
 }
 
 // longestServiceToken is the longest life a service's platform token may have from its issue: a

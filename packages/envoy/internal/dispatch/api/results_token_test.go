@@ -40,6 +40,7 @@ func resultsOnlyToken(jkt, project string) ciphertoken.Introspection {
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   ciphertoken.ExchangeClientID,
 		Thumbprint: jkt,
 	}

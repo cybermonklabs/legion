@@ -167,7 +167,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with an answer that holds for no time because it
+//     names no expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof already spent.
@@ -188,8 +189,12 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
 //     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
 //     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
-//     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
+//   - 503 BROKER_UNAVAILABLE — the broker produced no answer this check can act on, so the token
+//     was never judged: no answer at all, a live answer that names no validity (a broker built
+//     before valid_for) or one that ran out before the request was admitted, which Dispatch
+//     counts from its own introspection's send (ciphertoken.ValidFor, ciphertoken.Exhausted), or
+//     a live answer whose person's not-held deadline has passed (ciphertoken.ErrStandingLapsed).
+//     It is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
 //     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
 //     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
 //     check Dispatch's own account token because the key set of that token's issuer could not be

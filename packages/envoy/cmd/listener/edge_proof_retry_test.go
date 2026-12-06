@@ -16,8 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"authelia.com/provider/oauth2/handler/rfc9449"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -366,5 +369,101 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	}
 	if got := rig.send(a, "130.211.1.2:40004").Code; got != http.StatusNoContent {
 		t.Errorf("the balancer's retry of A: %d, want 204", got)
+	}
+}
+
+// slowSpentProofs is a spent-proof store whose next record, once armed, takes longer than the
+// broker's answer holds on the verifier's clock before the store it wraps answers: a NATS create
+// that waits out a reconnect while the answer's validity runs out.
+type slowSpentProofs struct {
+	store rfc9449.DPoPReplayStorage
+	clock *relaySocketClock
+	armed atomic.Bool
+}
+
+func (s *slowSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, exp time.Time) (bool, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		s.clock.advance(oauthwire.MaxValidFor + time.Second)
+	}
+	return s.store.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, exp)
+}
+
+// A broker answer that runs out while the spent-proof store records the request's proof is the
+// one 503 the broker-token check answers after the proof is spent (ciphertoken.Verifier.Verify,
+// refuseBrokerToken). An edge gives a body-less request's proof back on it, as on a route's 503
+// (proofReleasingWriter), so the balancer's retry with that proof is judged afresh, its answer
+// introspected again, and served; a request that carries a body keeps its proof spent, and so does
+// every request of a listener of no edge, whose retry with the same proof is refused as a replay.
+// The store is the spent-proof bucket of a real bus, as each listener opens it. Control: apiAuth
+// writing its refusal of a token through no proofReleasingWriter; the edge's body-less retry is
+// refused as a replay, and the first row fails naming it.
+func TestAnAnswerThatRunsOutWhileItsProofIsRecordedGivesAnEdgesProofBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		edge               bool
+		method, path, body string
+		retried            int
+	}{
+		{name: "an edge's body-less request", edge: true, method: http.MethodGet, path: "/v1/sessions", retried: http.StatusNoContent},
+		{name: "an edge's request with a body", edge: true, method: http.MethodPost, path: "/v1/messages/send", body: `{"target_session":"ses_other","message":"hello"}`, retried: http.StatusUnauthorized},
+		{name: "a body-less request of a listener of no edge", method: http.MethodGet, path: "/v1/sessions", retried: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var options []bus.ConnectOption
+			if tc.edge {
+				options = append(options, bus.WithStreamMessageReads())
+			}
+			client := setupPublishTestClient(t, options...)
+			js, err := client.Conn.JetStream(nats.MaxWait(10 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
+			if err != nil {
+				t.Fatalf("open the spent-proof bucket: %v", err)
+			}
+			caller := ciphertokentest.NewCaller(t)
+			broker := edgeLBBroker(t, caller)
+			clock := &relaySocketClock{}
+			slow := &slowSpentProofs{store: spentProofs{kv: kv}, clock: clock}
+			tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
+			verifier, err := ciphertoken.New(ciphertoken.Options{
+				BrokerURL: broker.Server.URL,
+				Account:   listenerBrokerAccount("listener-account-token"),
+				Origins:   []string{listenerBrokerOrigin},
+				Replay:    slow,
+				Address:   listenerSourceAddress,
+				Now:       clock.now,
+			})
+			if err != nil {
+				t.Fatalf("build the broker-token verifier: %v", err)
+			}
+			tokens.verifier.Store(verifier)
+			logger := logging.NewWithWriter("test-machine", io.Discard)
+			auth := listenerAPIAuth{brokers: tokens, logger: logger}
+			if tc.edge {
+				auth = edgeLBAuth(tokens, logger)
+			}
+			routes := http.NewServeMux()
+			routes.Handle("/v1/", noContent)
+			gate := newStartingGate("v1", logger)
+			gate.open(routes)
+			rig := &edgeLBRig{handler: v1API(auth, gate), caller: caller}
+
+			p := presentEdgeLB(t, caller, tc.method, tc.path, edgeLBToken, tc.body)
+			slow.armed.Store(true)
+			if got := rig.send(p, "35.191.7.7:40001"); got.Code != http.StatusServiceUnavailable || got.Header().Get("Retry-After") != "1" {
+				t.Fatalf("the presentation whose answer ran out while its proof was recorded: status %d Retry-After %q body %s, want 503 with Retry-After 1",
+					got.Code, got.Header().Get("Retry-After"), got.Body.String())
+			}
+			if got := rig.send(p, "130.211.1.2:40002"); got.Code != tc.retried {
+				t.Fatalf("the retry of the same proof: status %d body %s, want %d", got.Code, got.Body.String(), tc.retried)
+			}
+			if broker.Count() != 2 {
+				t.Fatalf("the two presentations cost %d introspections, want 2: the answer that ran out is introspected again for the retry", broker.Count())
+			}
+		})
 	}
 }
