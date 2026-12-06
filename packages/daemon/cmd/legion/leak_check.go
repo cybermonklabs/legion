@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
@@ -87,7 +89,7 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // PATH, the guard reads the destination's visibility with the real gh itself, as `legion gh`
 // routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
 // PATH.
-func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
+func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
 	updates, err := leakguard.ParseUpdates(leakCheckStdin)
@@ -99,14 +101,35 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err})
 	}
 	var guardTLS guardTLSTimeout
+	environ := ghRoutedEnviron(os.Environ())
+	env := environmentOf(environ)
+	call, err := newGhCall(env, stderr)
+	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
+	call.repository = leakguard.RepoFromURL(url)
+	if ghroute.CallerToken(env) == "" {
+		dir := env["GH_CONFIG_DIR"]
+		owner, name, _ := strings.Cut(call.repository, "/")
+		if call.repository != "" {
+			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
+				dir = routed
+			}
+		}
+		call.owner = ghCallOwner(env, dir, owner)
+	}
+	defer func() { call.end(status) }()
+	if err != nil {
+		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
+		return 2
+	}
 	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
-		OnTLSTimeout: guardTLS.told, Stderr: stderr,
+		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
+		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean
 	}
-	status := leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
+	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
 		Dir:     dir,
 		Remote:  remote,
 		URL:     url,
