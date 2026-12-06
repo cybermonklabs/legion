@@ -16,13 +16,17 @@ import (
 )
 
 // The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
-// their own type's supertag, and an ask, whose block's shaped
-// hangs on the ask's node and whose answer is the decision a reading in it reads.
+// their own type's supertag, and an ask, a type that waits on a person (pmdoc.TypeWaitsOnPerson),
+// whose block's shaped hangs on the ask's node and whose answer is the decision a reading in it
+// reads.
 const (
 	decisionType = "decision"
 	readingType  = "reading"
-	askType      = "ask"
 )
+
+// askRefKind is the kind of a `dispatch://KEY/ask/<id>` reference (text.Ref.Kind), which names an
+// ask and is no block type.
+const askRefKind = "ask"
 
 // DecisionSupertag and ReadingSupertag are the supertags of a decision's and a reading's block
 // node, their types' own, where every other block's node carries BlockSupertag
@@ -229,7 +233,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 	var readingAsks []string
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != decisionType && node.Type != askType {
+		if node.Type != decisionType && !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := TypedBlockID(node)
@@ -254,13 +258,13 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 			readings = append(readings, heldReading{id: reading, holder: id, holderType: node.Type})
 			holds = true
 		}
-		if holds && node.Type == askType {
+		if holds && pmdoc.TypeWaitsOnPerson(node.Type) {
 			readingAsks = append(readingAsks, id)
 		}
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && pointer.BlockType != askType) {
+		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -280,7 +284,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 		facts.supertags[decision.id] = decisionType
 	}
 	for _, reading := range readings {
-		if reading.holderType == askType {
+		if pmdoc.TypeWaitsOnPerson(reading.holderType) {
 			ask, shows := shown[reading.holder]
 			if !shows || !ask.Answered {
 				continue
@@ -311,8 +315,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 // reading or an ask.
 func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 	for _, block := range blocks {
-		switch block.Type {
-		case decisionType, readingType, askType:
+		if block.Type == decisionType || block.Type == readingType || pmdoc.TypeWaitsOnPerson(block.Type) {
 			return true
 		}
 	}
@@ -371,7 +374,7 @@ func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) 
 		}
 		switch attribute.Kind {
 		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askType {
+			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askRefKind {
 				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
 			}
 		case pmdoc.BlockAttributeActor:

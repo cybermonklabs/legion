@@ -505,7 +505,8 @@ func servedText(markdown string) string {
 	})
 }
 
-// rewriteAskDirectives rewrites an ask opener's attributes only when rewrite changes them.
+// rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
+// person (pmdoc.TypeWaitsOnPerson), an ask, only when rewrite changes them.
 func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
@@ -516,13 +517,13 @@ func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.Bloc
 		start := len(line) - len(opener)
 		opener = strings.TrimRight(opener, " \t\r")
 		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
-		if !ok || kind != "ask" {
+		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
 		if rewrite(id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
-			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes("ask", attrs) + "}" + line[start+len(opener):]
+			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")
