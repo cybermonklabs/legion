@@ -112,11 +112,19 @@
 #                      otherwise needs no list: `changes` sets its output false there, as it does
 #                      for the slow suites on every pull-request push, whose skip this verdict
 #                      accepts and whose line says the pull request held it back.)
+#   REQUEST_ONLY       a JSON object mapping each job that starts only on a request naming it
+#                      (its `if:` holds the request term with its own id) to the `changes` output
+#                      its `if:` tests, or null: on a request it is judged as any job is, through
+#                      requested_jobs; on any other run it never starts, so it is never selected,
+#                      whatever its output, and must be skipped (`.github/scripts/ci-ok.jq#request_only`), and one a
+#                      pull request's paths selected gets the not-run line below, naming the request
+#                      that runs it and no merge queue. ci-ok-classes.sh reads it off ci.yaml's jobs
+#                      too; a job ci-ok does not need, one CI_OK_EXEMPT names, gets no row.
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
 #                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
-#                      those CI_OK_EXEMPT names to exactly one of the three classes.
+#                      those CI_OK_EXEMPT names to exactly one of the four classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -128,9 +136,9 @@
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
 # Where `changes` published no `requested_jobs`, the classes judge the run: a job of NEEDS that
-# neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to make of its
-# result), and so does a job either of them names that is absent from NEEDS, as the defect of
-# whatever built NEEDS. Where it published `requested_jobs`, the request's list judges the run
+# neither ALWAYS_RUN, SELECTED_BY nor REQUEST_ONLY names fails (ci-ok does not know what to make of
+# its result), and so does a job ALWAYS_RUN or SELECTED_BY names that is absent from NEEDS, as the
+# defect of whatever built NEEDS. Where it published `requested_jobs`, the request's list judges the run
 # and the classes judge nothing: each job NEEDS holds but `changes` is judged as requested or
 # not, whatever its class, and only the jobs NEEDS holds get a row, so a job either class names
 # that NEEDS lacks gets none and fails nothing. On a dispatch whose `changes` did not succeed,
@@ -147,7 +155,10 @@
 # <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
 # generator selects against its own base, which may be fewer than this head's selection, and
 # `gh workflow run ci.yaml --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha>
-# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`, naming the job's
+# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`, or, for a
+# REQUEST_ONLY job, which no merge queue runs, `... held back on a pull request; only a request
+# naming it starts it, never the merge queue, and `gh workflow run ...` runs it here only for a
+# check that names it)`, naming the job's
 # own id in the request that runs it, the job summary lists those lines apart from the jobs that
 # ran and passed, and one notice annotation carries them all, which GitHub shows on the pull
 # request's checks, so the pull request's page says what a green ci-ok did not run. No job runs in
@@ -157,7 +168,7 @@
 # never write one.
 #
 # Run from anywhere:
-#   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
+#   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... REQUEST_ONLY=... ALWAYS_RUN=... GH_TOKEN=... \
 #     HEAD_SHA=... .github/scripts/ci-ok.sh
 # ci.yaml's ci-ok job runs it over every job's result, and ci-ok-report.sh over the results it
 # reads for the failing ci-ok it posts at once on a decided merge-group run; its tests are in
@@ -168,7 +179,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/runner-shutdown.sh
 source "$script_dir/runner-shutdown.sh"
-for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY ALWAYS_RUN GH_TOKEN HEAD_SHA \
+for input in NEEDS EVENT SELECTED_BY PULL_REQUEST_ONLY REQUEST_ONLY ALWAYS_RUN GH_TOKEN HEAD_SHA \
   GITHUB_REPOSITORY GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
     echo "::error::ci-ok.sh needs $input in its environment"
@@ -186,6 +197,10 @@ fi
 if ! jq -e --argjson map "$SELECTED_BY" 'type == "array" and all(.[]; type == "string" and (. as $job | $map | has($job)))' \
   <<<"$PULL_REQUEST_ONLY" >/dev/null 2>&1; then
   echo "::error::PULL_REQUEST_ONLY is not a JSON array of jobs SELECTED_BY names: $PULL_REQUEST_ONLY"
+  exit 1
+fi
+if ! jq -e 'type == "object" and all(.[]; type == "string" or . == null)' <<<"$REQUEST_ONLY" >/dev/null 2>&1; then
+  echo "::error::REQUEST_ONLY is not a JSON object of job to output name or null: $REQUEST_ONLY"
   exit 1
 fi
 if ! jq -e 'type == "array" and all(.[]; type == "string") and any(. == "changes")' \
@@ -254,6 +269,7 @@ include "ci-ok";
 | ($parsed | type == "array" and all(.[]; type == "string") and (length > 0 or $refusal != "")) as $requested_valid
 | (if $requested_valid then $parsed else [] end) as $requested
 | def selection($job): selection($job; $map; $out; $pr; $event);
+  def request_only($job): request_only($job; $ro; $out; $event);
   def killed($job): $shutdown | any(. == $job);
   def result($job; $result):
     if $result == "failure" and killed($job) then "cancelled" else $result end;
@@ -296,6 +312,13 @@ include "ci-ok";
         (select($result != "skipped")
          | ["error", "\($job) started on a request that does not name it: it ended \($result), and a request starts only the jobs needs.changes.outputs.requested_jobs names"])
       end
+    elif ($ro | has($job)) then
+      request_only($job) as $s
+      | ["info", "\($job): \($result) (not selected: \($s.why))"],
+        (select($s.gated and $result == "skipped")
+         | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; only a request naming it starts it, never the merge queue, and `gh workflow run ci.yaml --ref <branch> -f job=\($job) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)"]),
+        (select($result != "skipped")
+         | ["error", "\($job) ended \($result), but it starts only on a request naming it (its if: holds the request term with its own id) and this \($event) run is no request, so it started where its if: must not admit it"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
@@ -313,7 +336,7 @@ include "ci-ok";
           ["error", "\($job) ended \($result); a job changes did not select must succeed or be skipped"]
         else empty end
     else
-      ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
+      ["info", "\($job): \($result) (in none of ci-ok's classes)"],
       ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
   . as $needs
@@ -336,7 +359,7 @@ include "ci-ok";
 | @tsv
 JQ
 rows=$(jq -L "$script_dir" -r --arg event "$EVENT" --argjson map "$SELECTED_BY" --argjson pr "$PULL_REQUEST_ONLY" \
-  --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson ro "$REQUEST_ONLY" --argjson always "$ALWAYS_RUN" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
 
 errors=()
 passed=()

@@ -12,11 +12,13 @@ first sections below.
 ## The suite, its two lanes and the budget rule every job follows
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
+with a literal lane: dispatch-browser-pr with the pull-request lane on a `workflow_dispatch`
+request naming it,
 dispatch-browser with the full lane in the merge queue, on a trusted approval of a large pull
 request, on the daily run, and on a `workflow_dispatch` request naming `dispatch-browser`, and
-dispatch-references with the references lane on a pull request that changes what the reference rows
-test; the nightly workflow calls it with
+dispatch-references with the references lane on a `workflow_dispatch` request naming it
+([the check names each request supplies](#the-leg-check-names-each-request-supplies)); the
+nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
@@ -32,12 +34,13 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. No pull-request push selects `full`, so every
-pull request whose paths match runs its ordinary `pull-request` lane. The merge queue, a trusted
+review and that same embedder job, over every row. No pull-request push starts either lane: a
+check that needs the `pull-request` lane's rows requests dispatch-browser-pr at the head it reads
+(.github/ci-notes/ci-job-dispatch-browser-pr.md#when-it-starts). The merge queue, a trusted
 approval of a large pull request, a `workflow_dispatch` request naming `dispatch-browser`, the
 daily run and the nightly run pay for the rest,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
-reference rows on a pull request that gates nothing
+reference rows that gates nothing
 ([its section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -103,16 +106,40 @@ passes `ci-ok-changes`, so each job's report step skips there and no check is po
 reference framework's Verification document names and the nine of the reading list's walk,
 with main's parse-count walk beside them, on the binaries, dashboard and shard jobs alone,
 so a pull request that changes the reference framework gets those rows from CI at its head
-rather than from a run by hand. It runs only where its run does not run the full lane, whose
-`chromium` project already holds every one of those rows, and it gates nothing:
-.github/ci-notes/ci.md#the-reference-rows-preview-job
+rather than from a run by hand. It runs only on a `workflow_dispatch` request naming
+dispatch-references (.github/ci-notes/ci-job-dispatch-references.md#when-it-starts), and it gates
+nothing: .github/ci-notes/ci.md#the-reference-rows-preview-job
 says why. The lane's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
 
-Its caller, ci.yaml's dispatch-references job, can share a workflow run with
-dispatch-browser-pr, on a pull request that selects both, and passes its own id as `job`, as
-every caller does: so its artifacts are `dispatch-references-…` beside `dispatch-browser-pr-…`,
-and each leg's comparison, and each caller's report job, reads only its own caller's legs.
+Its caller, ci.yaml's dispatch-references job, passes its own id as `job`, as every caller does: so
+its artifacts are `dispatch-references-…`, never `dispatch-browser-pr-…`, and each leg's comparison,
+and each caller's report job, reads only its own caller's legs, whichever callers share a run.
+
+## The leg check names each request supplies
+
+A check that needs browser rows names the leg check runs of the caller it requests, never a
+`<caller> / merge`: no job of this file merges the legs' reports, and each leg proves its own rows
+([its check](#each-legs-own-check-and-its-budget),
+[the comparison](#the-comparison-of-the-shard-legs-row-ids-and-its-budget)). GitHub names each job
+of this file `<caller> / <job>`, so the names a request of each caller supplies at its head are:
+
+- `dispatch-browser-pr` (the pull-request lane): `dispatch-browser-pr / shard (1)` to
+  `dispatch-browser-pr / shard (6)`, and `dispatch-browser-pr / embedder`;
+- `dispatch-references` (the references lane): `dispatch-references / shard (1)` to
+  `dispatch-references / shard (6)`;
+- `dispatch-browser` (the full lane): `dispatch-browser / shard (1)` to
+  `dispatch-browser / shard (6)`, `dispatch-browser / alone (chromium-alone)`,
+  `dispatch-browser / alone (firefox-alone)`, `dispatch-browser / alone (webkit-alone)`,
+  `dispatch-browser / alone (chromium-bus)`, `dispatch-browser / multiprocess`,
+  `dispatch-browser / embedder` and `dispatch-browser / visual`.
+
+The full lane runs every project of both subsets over every row, so a request of
+`dispatch-browser` at a head supplies both subsets' rows there without starting either. Each
+shard and alone leg's proof is its step "Check this leg's own blob report and row lists", and the
+shard legs' also the step "Compare the shard legs' row ids" in the leg whose row list uploaded
+last; an embedder, multiprocess or visual leg's proof is its browser step's list-reporter log, one
+line for each row it ran.
 
 ## Why GOPROXY falls through to direct
 

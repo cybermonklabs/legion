@@ -152,9 +152,9 @@ jobs:
       # why: ci.md#the-browser-suites-two-outputs-one-per-lane
       dispatch_browser: ${{ steps.scope.outputs.dispatch_browser && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser || 'false' }}
       # why: ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.dispatch_browser_pr && 'true' || steps.filter.outputs.dispatch_browser_pr }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.dispatch_browser_pr && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser_pr || 'false' }}
       # why: ci.md#the-reference-rows-preview-job
-      dispatch_references: ${{ steps.scope.outputs.dispatch_references && 'true' || steps.filter.outputs.dispatch_references }}
+      dispatch_references: ${{ steps.scope.outputs.dispatch_references && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_references || 'false' }}
       claude_envoy: ${{ steps.scope.outputs.claude_envoy && 'true' || steps.filter.outputs.claude_envoy }}
       envoy_go: ${{ steps.scope.outputs.envoy_go && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go || 'false' }}
       # why: ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
@@ -655,7 +655,8 @@ jobs:
   # why: ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
   dispatch-browser-pr:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    # why: ci-job-dispatch-browser-pr.md#when-it-starts
+    if: needs.changes.outputs.dispatch_browser_pr == 'true' && contains(needs.changes.outputs.requested_jobs, '"dispatch-browser-pr"') && (github.event_name != 'merge_group' || github.run_attempt == '1')
     # why: ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions:
       contents: read
@@ -671,7 +672,8 @@ jobs:
   # why: ci.md#the-reference-rows-preview-job
   dispatch-references:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_references == 'true' && needs.changes.outputs.dispatch_browser != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    # why: ci-job-dispatch-references.md#when-it-starts
+    if: needs.changes.outputs.dispatch_references == 'true' && contains(needs.changes.outputs.requested_jobs, '"dispatch-references"') && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
@@ -1312,6 +1314,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
+          REQUEST_ONLY: ${{ steps.classes.outputs.request_only }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

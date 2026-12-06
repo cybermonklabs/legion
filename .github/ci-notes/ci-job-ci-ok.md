@@ -23,3 +23,20 @@ first run's: the reconcile step, "Set every other ci-ok on this head to this job
 carries `!needs.changes.outputs.same_head_run` and does not run on a skip run, so a failure of the
 skip run's own read never turns the first run's ci-ok red. The verdict's read needs the
 `actions: read` this job holds.
+
+## A request-only job's verdict
+
+A job whose `if:` holds the request term with its own id,
+`contains(needs.changes.outputs.requested_jobs, '"<id>"')`, starts only on a request that names it
+(dispatch-browser-pr and dispatch-references:
+.github/ci-notes/ci-job-dispatch-browser-pr.md#when-it-starts). `.github/scripts/ci-ok-classes.jq`
+reads such a job into a class of its own, `request_only`, which the step "Read ci-ok's classes off
+each job's condition" hands the verdict step as `REQUEST_ONLY`, and into no other class. So the
+verdict (`.github/scripts/ci-ok.sh`, `.github/scripts/ci-ok.jq#request_only`) judges it on a
+request alone, through `requested_jobs`, as every job is judged there, and never through
+`SELECTED_BY`: on a merge group, a scheduled run or a dispatch of `main` its output can be true (its
+filter, or every job), and the job is skipped all the same, which the verdict accepts; a result
+other than skipped there fails it, since the job started where its `if:` must not admit it. On a
+pull request whose paths select it, its output is false by the hold term, and the verdict names it
+as not run at this head, with the request that runs it and no merge queue, which never runs it.
+A request-only job ci-ok does not need (dispatch-references, which CI_OK_EXEMPT names) gets no row.

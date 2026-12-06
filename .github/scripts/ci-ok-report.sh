@@ -113,7 +113,10 @@
 #   CI_OK_WORKFLOW     optional: the router's file, .github/workflows/ci.yaml beside this script
 #                      by default (the copy of the commit the run checked out). ci-ok-classes.sh
 #                      reads each job's class off its `if:` there, and the classes are handed to
-#                      ci-ok.sh, which judges a job by the class its name is in.
+#                      ci-ok.sh, which judges a job by the class its name is in. A job of the
+#                      request-only class starts on no merge group, so NEEDS holds none of them
+#                      and ci-ok.sh gives each no row: the ci-ok job's own verdict, at the end of
+#                      the run, judges the one ci-ok needs.
 #
 # Run from anywhere: JOB=... JOB_STATUS=... CHANGES=... EVENT=... HEAD_SHA=... \
 #   BASE_SHA=... BASE_REF=... .github/scripts/ci-ok-report.sh
@@ -233,6 +236,7 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
 fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+request_only=$(jq -c .request_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
 read -r -d '' program <<'JQ' || true
@@ -270,7 +274,7 @@ summary=$(mktemp)
 trap 'rm -f "$summary"' EXIT
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only REQUEST_ONLY=$request_only "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success

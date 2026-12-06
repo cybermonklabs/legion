@@ -217,7 +217,8 @@ as well, read with each needed job's result and outputs as --jobs gives them rat
 reads, and no step of a job whose `if:` is false in every row. --jobs evaluates every top-level
 job of <workflow> in `needs:` order (with `failure()` read over the job's whole `needs:` closure)
 and prints the id of each job that starts, one per line. --held-back prints, one per line, the
-outputs a pull request holds back, the slow suites'. It finds each by the bare
+outputs a pull request holds back, the slow suites' and the two browser subsets', which start only
+on a request naming them (eighteen). It finds each by the bare
 `github.event_name != 'pull_request'` hold term in its expression's text, rather than by evaluating
 it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
@@ -1484,12 +1485,13 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
 
 
 def held_back(document, read):
-    """The outputs of the changes job that a pull request holds back: the slow suites'. Each carries
-    the bare `github.event_name != 'pull_request'` hold term, found in its text rather than by
-    evaluating it, so a broken term elsewhere in the expression cannot drop it from the list. The
-    output of a job ci-ok reads as pull request only (`read`, the caller's reading of ci-ok's
-    classes through ci_ok_classes.py, off each job's own `if:`) is left out. --held-back prints
-    them, and lane-verdicts.py reads them."""
+    """The outputs of the changes job that a pull request holds back: the slow suites', and those of
+    the jobs that start only on a request naming them (ci-ok's request-only class, the two browser
+    subsets), eighteen in all. Each carries the bare `github.event_name != 'pull_request'` hold
+    term, found in its text rather than by evaluating it, so a broken term elsewhere in the
+    expression cannot drop it from the list. The output of a job ci-ok reads as pull request only
+    (`read`, the caller's reading of ci-ok's classes through ci_ok_classes.py, off each job's own
+    `if:`) is left out. --held-back prints them, and lane-verdicts.py reads them."""
     outputs = document["jobs"]["changes"]["outputs"]
     pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
     return [name for name, expression in outputs.items()

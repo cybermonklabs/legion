@@ -44,3 +44,17 @@ def selection($job; $map; $out; $pr; $event):
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only then " on a \($event)" else "" end)"}
     end;
+
+# `request_only` is ci-ok's one reading of a job that starts only on a request naming it
+# (ci-ok-classes.jq's request_only class: its `if:` holds the request term with its own id) on a
+# run that is no request. ci-ok.sh judges a request by requested_jobs, whatever a job's class, so
+# this reading is for every other run, where such a job never starts: it is never selected, its
+# output notwithstanding (a merge group's filter, or a scheduled run's every job, turns it on). $ro
+# is REQUEST_ONLY (job to the output its `if:` tests, or null), $out `changes`' outputs and $event
+# `github.event_name`. `gated` marks one a pull request's paths selected, as `selection`'s does,
+# so ci-ok.sh names it as not run at this head with the request that runs it.
+def request_only($job; $ro; $out; $event):
+  ($ro[$job] // "") as $output
+  | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
+  | {selected: false, gated: ($event == "pull_request" and $output != "" and $verdicts[$output] == "true"),
+     why: "it starts only on a request naming it, and this \($event) run is no request"};

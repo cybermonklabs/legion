@@ -12,7 +12,11 @@ suite, that the filter dorny read was widened to every path, or that the suite's
 line that would contradict the output (paths matched on a merge group and the output false, or the
 output true on a pull-request push) is written as an `::error::` naming both, as is an output the
 evaluator cannot read. Apart from those it writes no annotation: ci-ok's notice names the suites a
-run held back (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite).
+run held back (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). An output
+whose job starts only on a request naming it (ci-ok's request-only class: dispatch-browser-pr and
+dispatch-references) is held back too, but its job never runs on a run this step speaks for, since
+the step skips on a request: its line says so wherever the output is true, and on a pull request
+names the request that runs it and no merge queue.
 
 Whether a filter was widened is read from the first line of the file the paths-filter step read,
 which must be, as a whole line, one of the four ci-filters-generate.sh writes (FAIL_OPEN,
@@ -36,8 +40,8 @@ wrote, and holds each line to the output it is about.
 
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; SCOPE,
 `toJSON(steps.scope.outputs)`; FILTERS_FILE, the filters file the paths-filter step read; FILTER,
-`toJSON(steps.filter.outputs)`. The job each output selects is read off ci.yaml's own jobs
-(ci_ok_classes.py, the reading ci-ok makes).
+`toJSON(steps.filter.outputs)`. The job each output selects, and whether it starts only on a
+request, is read off ci.yaml's own jobs (ci_ok_classes.py, the reading ci-ok makes).
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
 import json
@@ -113,18 +117,24 @@ MATCHED = {
 }
 
 
-def line(job, name, runs, event, every_job, scoped, wide, paths):
+def line(job, name, runs, event, every_job, scoped, wide, paths, request_only=False):
     """The line for one suite, and whether it is an error: what the output decided, with the fact
-    that decided it."""
+    that decided it. A request-only job's line never says it runs where its output is true: only
+    a request naming it starts it, and this step is skipped on a request."""
     matched = MATCHED[wide]
+    request_text = ", but only a request naming it starts it"
     if runs:
         if every_job and scoped:
+            if request_only:
+                return f"{job}: does not run, though this run selects every job: only a request naming it starts it", False
             return f"{job}: runs, since this run selects every job", False
         if scoped:
             return f"{job}: runs, since the scope step selected {name}", False
         if not paths:
             return f"::error::{job}: output {name} is true and its filter did not match", True
         if event != "pull_request":
+            if request_only:
+                return f"{job}: does not run on this {event} run: {matched}{request_text}", False
             return f"{job}: runs on this {event} run: {matched}", False
         return f"::error::{job}: output {name} is true on this pull request, where changes holds slow suites back", True
     if every_job:
@@ -135,11 +145,13 @@ def line(job, name, runs, event, every_job, scoped, wide, paths):
         return f"{job}: not selected: its paths did not match", False
     if event != "pull_request":
         return f"::error::{job}: {matched}, and output {name} is false on this {event} run", True
+    where = ("only a request naming it starts it, never a merge group, a scheduled run or a dispatch of main"
+             if request_only else
+             "the merge queue runs the suites its own generator selects against its own base, which may be "
+             "fewer than this head's selection")
     return (f"{job}: does not run on this head: {matched}, so changes holds it back on pull-request pushes "
             f"(request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={job} "
-            f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`); the merge queue runs the "
-            f"suites its own generator selects against its own base, which may be fewer than this head's "
-            f"selection"), False
+            f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`); {where}"), False
 
 
 def main():
@@ -151,8 +163,9 @@ def main():
     if unknown:
         print(f"::error::lane-verdicts.py: {unknown}")
     document = yaml.safe_load(WORKFLOW.read_text())
-    # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
-    # output holds nothing back) and the job each line names. Without it neither is known.
+    # One reading of ci-ok's classes, for the suites held back (a pull-request-only job's output
+    # holds nothing back), the job each line names and whether that job starts only on a request
+    # naming it. Without it none is known.
     try:
         read = classes(document)
     except Unreadable as refusal:
@@ -162,6 +175,13 @@ def main():
     jobs_of = {}
     for job, output in read["selected_by"].items():
         jobs_of.setdefault(output, []).append(job)
+    # The outputs whose jobs start only on a request naming them: a job CI_OK_EXEMPT names among
+    # them, whose output no other class names.
+    request_outputs = set()
+    for job, output in (read.get("request_only") or {}).items():
+        if output:
+            jobs_of.setdefault(output, []).append(job)
+            request_outputs.add(output)
     outputs = document["jobs"]["changes"]["outputs"]
     context = {
         "github": {"event_name": event},
@@ -182,7 +202,7 @@ def main():
         text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
                            bool(scope_outputs.get(name)),
                            None if widened_names is None else ("*" in widened_names or name in widened_names),
-                           filter_outputs.get(name) == "true")
+                           filter_outputs.get(name) == "true", name in request_outputs)
         print(text)
         errors += error
     return 1 if errors else 0

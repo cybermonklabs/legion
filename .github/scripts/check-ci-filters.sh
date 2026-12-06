@@ -626,9 +626,12 @@
 #      job leaves this one's dispatch term false; the skip guard `needs.<id>.result !=
 #      'skipped'` of a job <id> of the job's own `needs:` (dispatch-browser-report's on
 #      dispatch-browser), which holds on a successful request of the job, since <id> is in its
-#      closure; and the skip term `!needs.changes.outputs.same_head_run` (lint's and
+#      closure; the skip term `!needs.changes.outputs.same_head_run` (lint's and
 #      priority-conflicts'), which holds on every dispatch, whose same_head_run is empty, and keeps
-#      the job off a pull-request run whose scope step found its work done at its head. It refuses,
+#      the job off a pull-request run whose scope step found its work done at its head; and the
+#      request term `contains(needs.changes.outputs.requested_jobs, '"<id>"')` with the job's own
+#      id, beside its own flag (dispatch-browser-pr's and dispatch-references'), which holds on a
+#      request whose closure names the job and on no other run, so no other run starts it. It refuses,
 #      naming the job, the conjunct and the list: a top-level `||`; any other conjunct (a negated
 #      output test, a term no dispatch passes, an event test of another shape); a test of an output
 #      that is no flag (ref_is_main, and the other outputs rule 19 holds to one value), or of a step
@@ -637,15 +640,17 @@
 #      naming the job that reads it; a shared flag's test without the dispatch term with the job's
 #      own id; no start gate, or two; `!cancelled()` or `always()` without a dispatch term, which
 #      would start the job on a dispatch whose scope step published its flag and whose changes then
-#      failed; the fail-open term without the bare dispatch term; the dispatch term with an id, or
-#      the skip term, on a job that does not need changes; a skip guard whose <id> is no job of the
+#      failed; the fail-open term without the bare dispatch term; the dispatch term with an id, the
+#      skip term or the request term, on a job that does not need changes; the request term with
+#      another job's id, which a request of the job leaves false; a skip guard whose <id> is no job of the
 #      job's own `needs:`, which reads the result of no job it waits for; and a job whose one gate
 #      is that term, whose `if:` holds a status function and that needs a job but changes that no
 #      skip guard names, which would start beside that need skipped on the release comparison. Read
 #      on a passing release comparison (two-builds-previous and no job) as GitHub decides - a flag
 #      test holds there only for dispatch_two_builds and dispatch_two_builds_go, which the scope
-#      step writes there, every other conjunct of the list holds, an `if:` with no status function
-#      needs each of its needs but changes to start there, and one with a status function each need
+#      step writes there, the request term nowhere, every other conjunct of the list holds, an
+#      `if:` with no status function needs each of its needs but changes to start there, and one
+#      with a status function each need
 #      a skip guard names - a job that starts there but lint, priority-conflicts and
 #      dispatch-two-builds, the work jobs of run 47314027746, is refused, naming it and the release
 #      comparison. A job that dispatch_reason does not refuse and whose closure holds a job it

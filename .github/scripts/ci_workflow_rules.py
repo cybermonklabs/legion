@@ -1695,6 +1695,12 @@ FAIL_OPEN_TEST = re.compile(r"needs\.changes\.result != 'success' \|\| needs\.ch
 # job's own `needs:` that ran, whatever it concluded. Beside a status function, which turns off
 # GitHub's implicit success(), it keeps the job off every run whose need was skipped.
 SKIP_GUARD = re.compile(r"needs\.([A-Za-z0-9_-]+)\.result != 'skipped'")
+# The request term (plan of INFRA-7844, D1): the job starts only on a request whose closure names
+# it, beside its own flag, which the request writes. It holds on no run but such a request, whose
+# requested_jobs alone holds the id in its quotes, so it is no start gate of its own: the flag is.
+# With another job's id it reads that job's request, so a request of the job, the one run that
+# should start it, leaves it skipped. It reads an output of changes, so the job must need changes.
+REQUEST_TERM = re.compile(r"contains\(needs\.changes\.outputs\.requested_jobs, '\"([A-Za-z0-9_-]+)\"'\)")
 # Every status function but a bare success(), each of which turns off GitHub's implicit success()
 # over a job's needs.
 STATUS_FUNCTION = re.compile(r"!?\s*\b(?:always|cancelled|failure)\s*\(\s*\)", re.I)
@@ -1723,8 +1729,10 @@ LIST_SHOWN = (f"rule 29's list holds, at the top level of the `if:` of a job a r
               f"own id `{id_term('<id>')}`; and beside it only `!cancelled()` or `always()` with a dispatch term, "
               f"`!github.event.pull_request.draft`, `{RERUN_GUARD[0]}`, the bare dispatch term `{DISPATCH_TERM}`, "
               f"`needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too, beside the dispatch "
-              f"term with its own id, `needs.<id>.result != 'skipped'` of a job <id> of its own `needs:`, and the "
-              f"skip term `{SKIP_TERM}` on a job that needs changes")
+              f"term with its own id, `needs.<id>.result != 'skipped'` of a job <id> of its own `needs:`, the "
+              f"skip term `{SKIP_TERM}` on a job that needs changes, and the request term "
+              f"`contains(needs.changes.outputs.requested_jobs, '\"<id>\"')` with its own id, beside its own flag, on "
+              f"a job that needs changes")
 
 
 def needs_of(job) -> list:
@@ -1742,13 +1750,15 @@ def check_request_conditions(document: dict, problems: list) -> None:
     naming it; a test of an output that is no flag (ci-job-graph.jq's flags), or of a step gate (its
     step_gates), own or shared, naming the job that reads the gate; a shared flag's test without the
     dispatch term with the job's own id; no start gate, or a second; a status function without a dispatch
-    term; the fail-open term without the bare one; the dispatch term with an id, or the skip term
-    (SKIP_TERM), on a job that does not need changes; a skip guard `needs.<id>.result != 'skipped'`
+    term; the fail-open term without the bare one; the dispatch term with an id, the skip term
+    (SKIP_TERM), or the request term (REQUEST_TERM), on a job that does not need changes; the request
+    term with another job's id; a skip guard `needs.<id>.result != 'skipped'`
     whose <id> is no job of the job's own `needs:`; and a job whose one gate is that term and whose
     `if:` holds a status function beside a need but changes that no skip guard names, which would
     start on the release comparison beside that skipped need.
     Read on a passing release comparison, as GitHub decides (a flag test holds there only for
-    RELEASE_FLAGS, every other conjunct of the list holds, and each need but changes has to start
+    RELEASE_FLAGS, the request term holds nowhere, since requested_jobs is empty there, every other
+    conjunct of the list holds, and each need but changes has to start
     there, or, beside a status function, each need a skip guard names), a job that starts there but
     RELEASE_JOBS is refused.
 
@@ -1817,8 +1827,15 @@ def check_request_conditions(document: dict, problems: list) -> None:
             identified = ID_TERM.fullmatch(conjunct)
             tested = FAIL_OPEN_TEST.fullmatch(conjunct) or FLAG_TEST.fullmatch(conjunct)
             guarded = SKIP_GUARD.fullmatch(conjunct)
+            requested = REQUEST_TERM.fullmatch(conjunct)
             if fixed:
                 kinds.append((fixed, conjunct, None))
+            elif requested and requested.group(1) == j:
+                kinds.append(("request", conjunct, None))
+            elif requested:
+                refuse(j, f"holds `{conjunct}`, the request term with the id of {requested.group(1)}, not its own, so "
+                          f"a request of {j}, the one run that should start it, leaves it skipped, and a request of "
+                          f"{requested.group(1)} that writes {j}'s flag starts it beside {requested.group(1)}")
             elif identified and identified.group(1) == j:
                 kinds.append(("id", conjunct, None))
             elif guarded and guarded.group(1) in needs:
@@ -1874,6 +1891,9 @@ def check_request_conditions(document: dict, problems: list) -> None:
         if "same_head" in have and "changes" not in needs:
             refuse(j, f"holds the skip term `{SKIP_TERM}`, and {j} does not need changes, whose same_head_run that "
                       f"term reads, so it never holds the job off a skip run")
+        if "request" in have and "changes" not in needs:
+            refuse(j, f"holds the request term with its own id, and {j} does not need changes, whose requested_jobs "
+                      f"that term reads, so no request of it starts it")
         guarded_needs = {name for kind, _, name in kinds if kind == "skip"}
         unguarded = [n for n in needs if n != "changes" and n not in guarded_needs]
         if "id" in have and not have & {"own", "failopen", "shared"} and status and unguarded:
@@ -1894,7 +1914,8 @@ def check_request_conditions(document: dict, problems: list) -> None:
         if j not in release:
             release[j] = True
             kinds = kinds_of.get(j, [])
-            holds = all(kind not in ("own", "failopen", "shared") or name in RELEASE_FLAGS for kind, _, name in kinds)
+            holds = all((kind not in ("own", "failopen", "shared") or name in RELEASE_FLAGS) and kind != "request"
+                        for kind, _, name in kinds)
             if j in clean and holds:
                 # Without a status function GitHub's implicit success() waits for every need but
                 # changes; beside one, only a need a skip guard names has to have run.
