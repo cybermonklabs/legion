@@ -225,9 +225,7 @@ func (w sourceReadWork) read(t *testing.T, label string, handler http.Handler, a
 // sourceDocumentServer is a server whose document service settles nothing during a test: its
 // settle delay, xidFixtureSettlesNothing, is past every -timeout this package runs under, so no
 // settlement a write arms is work settledSourceWork waits for (docs.Service.IdleForTest counts a
-// settlement armed to fire before the test binary's deadline). An hour was not past them: under
-// the race legs' -timeout 70m, a row that ran in the binary's first minutes, as a row that is not
-// parallel does, waited out the hour of the settlement its named version armed before it read.
+// settlement armed to fire before the test binary's deadline).
 func sourceDocumentServer(t *testing.T, logger *slog.Logger) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documents *docs.Service

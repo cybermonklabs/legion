@@ -10,9 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +35,7 @@ func newSourceWriter(t *testing.T, withDocument, withComment bool) sourceWriterF
 	t.Helper()
 	var f sourceWriterFixture
 	handler, database, deps := newTestServer(t, testServerOptions{
-		settle: time.Hour, documentSocket: true,
+		settle: xidFixtureSettlesNothing, documentSocket: true,
 		persistence: func(database *store.Store) docs.VersionedStore {
 			f.broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 			return f.broken
@@ -165,6 +165,11 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 	watch := watchSourceReadWork(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			// Keep docs/replica.go's weak load rendering alive until the counted reads: a read
+			// that starts the room's replica after a collection took that rendering renders the
+			// document once more (renderedReplica.startAt), a render no version writer makes.
+			old := debug.SetGCPercent(-1)
+			t.Cleanup(func() { debug.SetGCPercent(old) })
 			f := newSourceWriter(t, row.document, row.comment)
 			if row.write != nil {
 				row.write(t, f)

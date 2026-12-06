@@ -262,11 +262,12 @@ func TestEditorPresenceRewritesARowItsDatabaseLost(t *testing.T) {
 // editorWriteRefusal is the error the trigger a test puts on document_room_editors raises.
 const editorWriteRefusal = "the test refuses this write of document editors"
 
-// A room whose write fails stays dirty, and the writer tries it again, backing off, until the
-// write lands: here the database refuses every insert and delete of document_room_editors, the
-// writer logs the refusal of alice's room twice, a first try and a retry, and once the database
-// takes writes again her row lands with no change on the room to mark it dirty again.
-func TestEditorPresenceKeepsARoomDirtyUntilItsWriteLands(t *testing.T) {
+// A room whose write fails is tried again at its retry, backing off, until the write lands, with
+// no change of the room: here the database refuses every insert and delete of
+// document_room_editors, the writer logs the refusal of alice's room twice, a first try and a
+// retry, and once the database takes writes again her row lands at a later retry, though nothing
+// changed on the room to mark it dirty again.
+func TestEditorPresenceRetriesARoomUntilItsWriteLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	logs, logger := testLogger(slog.LevelWarn)
@@ -298,7 +299,7 @@ func TestEditorPresenceKeepsARoomDirtyUntilItsWriteLands(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_editor_writes on document_room_editors`); err != nil {
 		t.Fatalf("let the database take the editors' writes again: %v", err)
 	}
-	awaitEditorRows(t, service, artifactID, "the writer's retry of the room it kept dirty", "user:alice")
+	awaitEditorRows(t, service, artifactID, "the writer's retry of the room whose writes failed", "user:alice")
 	requireEditorCount(t, service, artifactID, new(1), "alice's row landed")
 }
 

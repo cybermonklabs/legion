@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -255,7 +254,7 @@ func TestAQuotedCommentOnAClosedIssuesDocumentLandsWithNoRoom(t *testing.T) {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	// Another process has no resident room for the document. Its text read must fold the stored state.
-	r.handler, r.documents = newerBuildDocuments(t, r.database, time.Hour)
+	r.handler, r.documents = newerBuildDocuments(t, r.database, xidFixtureSettlesNothing)
 	read := r.read(t)
 	if version := read.pinnedVersion(t); version != 2 {
 		t.Fatalf("closed document's version = %d, want 2", version)
