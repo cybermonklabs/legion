@@ -193,7 +193,7 @@ func waitingView(t *testing.T, pool *pgxpool.Pool, key string) map[string]any {
 }
 
 // loggedAs is every line of logged, a JSON log, whose message is msg.
-func loggedAs(t *testing.T, logged *bytes.Buffer, msg string) []map[string]any {
+func loggedAs(t *testing.T, logged fmt.Stringer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for line := range strings.Lines(logged.String()) {

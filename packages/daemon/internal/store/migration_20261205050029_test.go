@@ -17,9 +17,10 @@ const planDocumentRelease = "the release that keeps the reference of a plan vers
 
 // runThePlanDocumentAndHeldWordsWaysBack runs, on conn, the ways back of two migrations, newest
 // first, as a rollback past them runs them after the way back of every migration above them
-// (runTheReleaseHoldsWayBack) and before every other: the plan document's, which drops
-// issue_plans.document, and the held start words', which drops plan_tasks.children_wait_words. A
-// way back below them that drops or recreates either table then finds none of their columns.
+// (runTheReleaseHoldsWayBack, then 20261205154717_claim_starting_since's) and before every other:
+// the plan document's, which drops issue_plans.document, and the held start words', which drops
+// plan_tasks.children_wait_words. A way back below them that drops or recreates either table then
+// finds none of their columns.
 func runThePlanDocumentAndHeldWordsWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	for _, wayBack := range []struct {

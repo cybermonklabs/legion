@@ -164,6 +164,25 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
+// onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
+// the time itself where it is the instant of a step, since every time the rig hands a write is its
+// clock's instant (now), and otherwise the fixed instant of a time the database stamped (stamped),
+// such as the moment a claim's start began (claims.starting_since, which the claim store's write
+// stamps with Postgres's now()).
+func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
+	t.Helper()
+	if at == nil {
+		return nil
+	}
+	for _, window := range r.windows {
+		if at.Equal(window.fixed) {
+			return at
+		}
+	}
+	fixed := r.stamped(t, *at)
+	return &fixed
+}
+
 // pass commits write in one transaction that ends as an admission pass that judges the block ends
 // a fact (admit's block rule, Admission.Apply, and queueAdmissionBlock): the project's admission
 // block judged afresh at the clock's instant, through the one judgement the state route serves it
@@ -218,11 +237,14 @@ func stateGoldenID(of string, firstSeq int64) string {
 // of the step commits (the message's at, OutboxRow.StateAt) one millisecond after the one before
 // it, the first one millisecond after the step's instant, which is when the transaction began; the
 // envelope is issued at its commit's millisecond; a time the database stamped at a transaction's
-// start (an issue's first recording, its tree's treeMovedAt) is the instant of the step that ran
-// it (stamped); and the state is read one millisecond after the step's last commit, which is the
-// instant its quietHours is measured at (record.QuietTrees). So within each step every write's own
-// time comes before its commit, the commit before the state that holds it, and nothing after the
-// next step's instant.
+// start (an issue's first recording, its tree's treeMovedAt, the moment a claim's start began,
+// which dates its slot's `working` and the slots reading's oldest working) is the instant of the
+// step that ran it (stamped), wherever the state serves it among the times the rig handed the
+// writes (onFixedClock); the slots reading's line is its sentence again (record.SlotsLine), once
+// record has held the line the state served to the reading it served; and the state is read one
+// millisecond after the step's last commit, which is the instant its quietHours is measured at
+// (record.QuietTrees). So within each step every write's own time comes before its commit, the
+// commit before the state that holds it, and nothing after the next step's instant.
 func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	t.Helper()
 	r.drain(t)
@@ -296,13 +318,25 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	// Left out: each contract bump would stale it, at a path check-daemon-api-contract.sh cannot name.
 	state.Contract = nil
 	for key, issue := range state.Issues {
-		if issue.TreeMovedAt == nil {
-			continue
+		if issue.Slot != nil {
+			issue.Slot.Since = r.onFixedClock(t, issue.Slot.Since)
 		}
-		moved := r.stamped(t, *issue.TreeMovedAt)
-		quiet := max(0, read.Sub(moved)).Hours()
-		issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		if issue.TreeMovedAt != nil {
+			moved := r.stamped(t, *issue.TreeMovedAt)
+			quiet := max(0, read.Sub(moved)).Hours()
+			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		}
 		state.Issues[key] = issue
+	}
+	if slots := state.Admission.Slots; slots != nil {
+		if line := record.SlotsLine(*slots); slots.Line != line {
+			t.Fatalf("after step %q the state serves the slots line %q, want %q, the sentence of the reading it serves", name, slots.Line, line)
+		}
+		for _, count := range []*record.StateCount{&slots.Working, &slots.Stopped, &slots.Person, &slots.Issue, &slots.Idle,
+			&slots.WaitOnlyForSlot, &slots.StartedWithoutSlot} {
+			count.Oldest = r.onFixedClock(t, count.Oldest)
+		}
+		slots.Line = record.SlotsLine(*slots)
 	}
 	var err error
 	if step.State, err = json.Marshal(state); err != nil {

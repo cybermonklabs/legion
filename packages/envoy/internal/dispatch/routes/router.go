@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -189,6 +190,9 @@ type AppContextOptions struct {
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
+	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -306,6 +310,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,
+		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,

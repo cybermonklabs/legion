@@ -444,14 +444,15 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
+tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
+step runs in no job the tooling_checks filter did not select. No other step of the job reads a
+guide, a testing page or a rollback file, so the step's own gate is what keeps it off every other
+change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -513,11 +514,11 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 ## tooling_checks: The tooling-checks job: the Claude Code plugin build, the changelog
 
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
-list check, the changelog fragments' render check, the guides' layout step, and the lints and
-typechecks of scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval
-and scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. They were steps of
-the test job, beside its harnesses; this filter names what they read and none of the harness
-groups, which stay on the `test` filter.
+list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
+guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
+scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
+scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
+these steps read and none of the test job's harness groups, which stay on the `test` filter.
 
 ## tooling_checks: The guides' layout step's own gate, named here so the job runs
 
@@ -3236,14 +3237,15 @@ and its report, never to pick a job
 
 ## What the tooling-checks job runs
 
-The steps of the old test job that a pull request runs: the Claude Code plugin's build, check
-and pack as the release runs them, the check that the plugin's build-input list covers what the
-build reads, the render check of every changelog fragment with the changie it installs, the
-guides' layout step behind its own guide_layout filter, read out of the same list of matched
-filters (#one-list-for-the-test-jobs-step-gates), and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions and scripts/approval-eval, with the
-typecheck of scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in
-scripts/e2e beside it. They are builds, lints and typechecks, which a pull request runs
+The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
+runs them, the check that the plugin's build-input list covers what the build reads, the render
+check of every changelog fragment with the changie it installs, the guides' layout step behind
+its own guide_layout filter, read out of the same list of matched filters
+(#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
+(scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
+scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
+scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
+beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares ci-job-test.yaml with the test job
@@ -3314,7 +3316,7 @@ Go commands they build that the go-envoy entry does not hold
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need
 comes before it. That job uploads no harness-times record: each command's go test events file
-already holds the start and the end of each test it ran (docs/testing.md#which-tests-a-ci-job-ran).
+already holds the start and the end of each test it ran (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
 also keeps a record of when each line of each harness's log was written.
@@ -3337,7 +3339,7 @@ times" (.github/actions/harness-times-upload, `if: always()`) keeps those files,
 entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
 artifact `harness-times-<the job's check
 run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
+them (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
 stamper reads the log and never the harness, every file the record needs is written so that a
 failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
@@ -3974,7 +3976,7 @@ Two steps around each job's tests print what the rows add up to:
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with

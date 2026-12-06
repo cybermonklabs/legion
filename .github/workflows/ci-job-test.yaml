@@ -674,7 +674,8 @@ jobs:
 
       # When each of those harnesses ran each of its cases: the pool stamps every line of every
       # harness's log with the time it was written, and this keeps that record for 90 days, the
-      # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub
+      # repository's default (.github/actions/harness-times-upload,
+      # docs/testing/when-each-shell-harness-ran-its-cases.md). GitHub
       # stamps a job's log by the line and the wait above prints each harness's log at the end,
       # so the job's own log says only when the wait printed it. `always()`, so a cancelled or
       # timed-out job keeps what was stamped before it ended. `continue-on-error`, since nothing the
@@ -746,13 +747,19 @@ jobs:
 
       # The guides' own layout, in this job because it installs Bun's dependencies, which the
       # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout, naming the six guides and every
-      # docs/rollbacks/*.md file, the README among them, that the test reads, and the checker
-      # it spawns: no other step of this job reads one of them, so a run that changed none of
-      # them skips this step.
+      # step has a filter of its own, guide_layout, naming the repository guides, every
+      # docs/testing/*.md rule and every docs/rollbacks/*.md file, the README among them, that the
+      # test reads, and the checker it spawns, so a run that changed none of them skips this step.
+      # No other step of this job reads one of those Markdown files; the typecheck below compiles
+      # the checker and its tests.
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts
+
+      # scripts/tsconfig.guide-layout.json, the project the quality report reads too, includes the
+      # checker and its tests.
+      - name: Typecheck the semantic line-break scripts
+        run: bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json
 
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint the Dispatch census script

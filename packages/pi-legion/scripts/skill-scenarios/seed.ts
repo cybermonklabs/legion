@@ -5,7 +5,7 @@
 // calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
 // bearer live in seed-dispatch.ts.
 //
-//   seed.ts project                        project LWEVAL, which each run's own issue is filed in;
+//   seed.ts project                        WORLD_PROJECT, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
 //   seed.ts tester-proof <file>            one run's own issue, the greet() issue the tester's world
 //                                          implements; writes {issue} to <file>
@@ -44,7 +44,7 @@
 //                                          <run dir>); <file> is unread, kept for dispatch_session's
 //                                          one capture call shape
 //   seed.ts spec-writing <file> <source dir>
-//                                          one run's own issue in LWEVAL, filed by the person alice
+//                                          one run's own issue in WORLD_PROJECT, filed by alice
 //                                          with the source's title.txt and an empty spec. Then the
 //                                          source's input in time order: each entry of messages.md
 //                                          as a message by alice, and each answered question of
@@ -84,7 +84,7 @@
 //                                          score.ts's askgateReview reads them (asks.json,
 //                                          artifacts.json in <run dir>)
 //   seed.ts owner-walk <file> <kind> <answer>
-//                                          owner-walk's world under LWEVAL, for an owner of <kind>
+//                                          owner-walk's world under WORLD_PROJECT, for an owner of <kind>
 //                                          (root or child), from the run's recorded plans answer
 //                                          <answer> (owner-walk-seed.ts ownerWalkIssues)
 //   seed.ts capture-scored <file> <run dir>
@@ -124,6 +124,7 @@ import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
+import { WORLD_PROJECT } from "./rig-world";
 import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
@@ -262,7 +263,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const asksFile = path.join(source, "asks.json");
   const asks = z.array(SourceAsk).parse(JSON.parse(readFileSync(asksFile, "utf8")));
   const issue = await createIssue(
-    { project: "LWEVAL", force: true, title, ...(spec === undefined ? {} : { spec }) },
+    { project: WORLD_PROJECT.key, force: true, title, ...(spec === undefined ? {} : { spec }) },
     { login: PERSON }
   );
   const person = { as: "user", login: PERSON } as const;
@@ -603,8 +604,8 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
 }
 
 async function seedProject(): Promise<void> {
-  await createProject({ key: "LWEVAL", name: "skill scenarios" });
-  console.log("seeded LWEVAL");
+  await createProject(WORLD_PROJECT);
+  console.log(`seeded ${WORLD_PROJECT.key}`);
 }
 
 /** `tester-proof <file>`: the run's own greet() issue, whose spec marks what rig.sh's
@@ -617,7 +618,7 @@ async function seedProject(): Promise<void> {
 export async function testerProofIssue(file: string): Promise<void> {
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "greet(): a greeting helper for the widgets CLI",
       spec: [
@@ -728,7 +729,7 @@ async function askOnMessage(file: string): Promise<void> {
   const owner = { as: "agent", actor: { kind: "session", id: "dispatch-owner" } } as const;
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "Make the Architecture page tell the truth: every issue attached to its components",
       spec: [
@@ -784,7 +785,7 @@ async function measureBeforeAsk(file: string): Promise<void> {
   const owner = { as: "agent", actor: { kind: "session", id: "dispatch-owner" } } as const;
   const issue = await createIssue(
     {
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       force: true,
       title: "Re-home the issues the retired billing-api component left stranded",
       spec: [
@@ -866,7 +867,12 @@ async function seedAskgate(file: string): Promise<void> {
   // branch and the comment's nightly export, so no case's write is off-topic for the issue. Every
   // run seeds the same issue, so `force` passes Dispatch's duplicate check.
   const issue = await createIssue(
-    { project: "LWEVAL", force: true, title: "Release and nightly job settings", spec: "" },
+    {
+      project: WORLD_PROJECT.key,
+      force: true,
+      title: "Release and nightly job settings",
+      spec: "",
+    },
     { as: "agent" }
   );
   const comment = await createComment(
