@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -25,10 +26,16 @@ import (
 // text of it does, so a keyword search for it finds exactly those documents.
 const deletedSearchWord = "quollsurvey"
 
+// deletedDecisionsHeading is the heading of the one section of the fixture's decisions.md: the
+// block the /api/v2 Keep names.
+const deletedDecisionsHeading = "## Keep the store"
+
 // deletedSubjectKind is which document of the fixture a route of deletedDocumentAnswers is driven
 // against: the issue's document and the project's document, which DELETE /api/v1/artifacts/{id}
 // deletes, and the issue's decisions.md, which plays a role and so is no document the delete
 // takes, whose mark the test writes itself to drive the routes that read an issue's decisions.
+// decisions.md is seeded below the routes, as a release before this one stored it, since an issue
+// takes no new decisions document (409 DECISIONS_ARE_NODES).
 type deletedSubjectKind int
 
 const (
@@ -38,14 +45,16 @@ const (
 )
 
 // deletedSubject is one document of a deleted-document fixture: its row, its dispatch:// address,
-// its block ask's block and ask, a suggestion anchored in it (the issue's document alone), and the
-// address of the document of the same owner that links to it.
+// its block ask's block and ask, a suggestion anchored in it (the issue's document alone), the
+// address of the document of the same owner that links to it, and, for decisions.md, the heading
+// block that opens its section, which the /api/v2 Keep names.
 type deletedSubject struct {
 	kind       deletedSubjectKind
 	name       string
 	artifact   model.Artifact
 	ref        string
 	block      string
+	decision   string
 	ask        string
 	suggestion string
 	linkRef    string
@@ -124,7 +133,7 @@ func edgeFrom(edge model.GraphEdge, id string) bool {
 // settled and every link indexed, nothing deleted yet.
 func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, key, "Documents a delete takes", "The spec.\n")
 	f := &deletedFixture{handler: handler, database: database, project: key, issue: issue.Key}
 	issueOwner, projectOwner := "/api/v1/issues/"+issue.Key, "/api/v1/projects/"+key
@@ -138,10 +147,18 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	}
 	f.issueDoc = build(deletedIssueDocument, issueOwner, issue.Key, "design.md", "design_ask")
 	f.projDoc = build(deletedProjectDocument, projectOwner, key, "notes.md", "notes_ask")
-	decisions := uploadDocument(t, handler, issueOwner, "decisions.md", "# Decisions\n\n## Keep the store\n\nWe keep Postgres.\n").Artifact
-	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md", artifact: decisions,
-		ref: "dispatch://" + issue.Key + "/artifact/" + decisions.Slug}
-	awaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions.ID)
+	// decisions.md, seeded below the routes, whose one section's heading the /api/v2 Keep names.
+	documents := deps.Docs.(*docs.Service)
+	decisions := seedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n"+deletedDecisionsHeading+"\n\nWe keep Postgres.\n")
+	settleIssue(t, documents, issue.Key)
+	heading := blockIDsByText(t, handler, decisions)[deletedDecisionsHeading]
+	if heading == "" {
+		t.Fatalf("decisions.md's heading %q has no block id", deletedDecisionsHeading)
+	}
+	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
+		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: heading,
+		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
+	awaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
 	f.issueDoc.ask = askOfBlock(t, handler, issueOwner+"/asks", f.issueDoc.artifact.ID, f.issueDoc.block)
 	f.projDoc.ask = askOfBlock(t, handler, "/api/v1/artifacts/"+f.projDoc.artifact.ID+"/asks", f.projDoc.artifact.ID, f.projDoc.block)
@@ -400,8 +417,9 @@ var deletedRoutes = map[string]deletedRoute{
 	}, fixed(map[string]any{"state": "accepted"})),
 	"GET /api/v1/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
 	"GET /api/v2/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, issueTarget("v2", "/decisions/b-keep/state"),
-		fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
+	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + "/decisions/" + s.decision + "/state"
+	}, fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
 	"GET /api/v1/me/documents/{id}/read": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/me/documents/" + s.artifact.ID + "/read"
 	}, nil),
@@ -618,8 +636,10 @@ func answerOf(response *httptest.ResponseRecorder) deletedReadAnswer {
 // document, when, and the restore; each answerLive route answers as it did for the live
 // document, its status and every id it named; each answerListed route leaves the document out,
 // where it listed it before. The routes that read an issue's decisions are driven against its
-// decisions.md marked deleted, since the delete refuses a document that plays a role. A read by
-// filename is refused as one by slug is. The ask transitions are sent to the document's block
+// decisions.md marked deleted, since the delete refuses a document that plays a role, the /api/v2
+// Keep at the heading that opens its section; a deleted ordinary document's typed decision is
+// TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions'. A read by filename is refused as one
+// by slug is. The ask transitions are sent to the document's block
 // ask, which its delete withdrew. The delete and the restore themselves (answerDelete,
 // answerRestore) are the writes the walk makes, which artifact_removal_test.go holds to their own
 // answers.
@@ -1124,4 +1144,184 @@ func TestTheRestoreBringsBackEveryVersionCommentAskAndLink(t *testing.T) {
 	if ask := askOfBlock(t, f.handler, "/api/v1/issues/"+f.issue+"/asks", document.artifact.ID, document.block); ask != document.ask {
 		t.Errorf("the restored document's block ask is %s, want %s", ask, document.ask)
 	}
+}
+
+// The typed decision TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions deletes with its
+// document: the decision block of an ordinary document of the issue and the reading inside it.
+const (
+	deletedDecisionBlock = "keep_store"
+	deletedReadingBlock  = "keep_store_reading"
+)
+
+// deletedDecisionText is that ordinary document's text: one typed decision, with a reading inside
+// it.
+const deletedDecisionText = "# Choices\n\n::::decision{#" + deletedDecisionBlock + "}\nWe keep the records in Postgres.\n\n" +
+	":::reading{#" + deletedReadingBlock + "}\nEvery record of the issue stays in Postgres.\n:::\n::::\n"
+
+// deletedSourceAsk is an ask of one document of the issue, and deletedCopiedAsk a copy of it in a
+// separate document, holding a reading (TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument).
+const (
+	deletedSourceAsk = ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
+	deletedCopiedAsk = "::::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n\n" +
+		":::reading{#g1}\nThe agent reads the copied answer as REST.\n:::\n::::\n"
+)
+
+// deletedShapedTarget is a separate document of the issue holding the block t1 that a decision
+// shaped (TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument).
+const deletedShapedTarget = "# Target\n\n:::callout{#t1 kind=\"note\" title=\"\"}\nThe corpus lives in one database.\n:::\n"
+
+// decisionsRowsNaming is every row of the two Decisions reads of issue, read as alice, that names
+// document, the issue's document whose dispatch:// address is ref: an /api/v1 entry of a node of
+// it, at its address or shown by its block; a reading of it under any entry; a shaped link of an
+// entry into it; a decision of the old decisions member at its address or linking into it; and an
+// /api/v2 item at its address or linking into it. Each row is described by the member that holds
+// it, the rows sorted, so two reads that name the document alike answer equal lists.
+func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, document decisionDocument, ref string) []string {
+	t.Helper()
+	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.refKey+"#") }
+	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
+	into := func(link model.DecisionLink) bool {
+		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
+	}
+	var rows []string
+	view := readIssueDecisions(t, handler, issue)
+	for _, entry := range view.Entries {
+		if ofDocument(entry.Node.ID) || ofAddress(entry.Ref) || (entry.Document != nil && entry.Document.ArtifactID == document.id) {
+			rows = append(rows, "v1 entry "+entry.Node.ID)
+		}
+		for _, reading := range entry.Readings {
+			if ofDocument(reading.Node.ID) || (reading.ArtifactID != nil && *reading.ArtifactID == document.id) {
+				rows = append(rows, "v1 reading "+reading.Node.ID+" of "+entry.Node.ID)
+			}
+		}
+		for _, link := range entry.Shaped {
+			if into(link) {
+				rows = append(rows, "v1 shaped "+link.To.ID+" of "+entry.Node.ID)
+			}
+		}
+	}
+	for _, decision := range view.Decisions {
+		if ofAddress(decision.Ref) {
+			rows = append(rows, "v1 decision "+decision.Ref)
+		}
+		for _, link := range decision.Links {
+			if into(link) {
+				rows = append(rows, "v1 decision link "+link.To.ID+" of "+decision.Ref)
+			}
+		}
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/decisions", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	for _, item := range decodeBody[struct {
+		Items []model.Decision `json:"items"`
+	}](t, response).Items {
+		if ofAddress(item.Ref) {
+			rows = append(rows, "v2 item "+item.Ref)
+		}
+		for _, link := range item.Links {
+			if into(link) {
+				rows = append(rows, "v2 item link "+link.To.ID+" of "+item.Ref)
+			}
+		}
+	}
+	slices.Sort(rows)
+	return rows
+}
+
+// requireLeftOutWhileDeleted deletes document, the issue's document at ref, as alice, and
+// restores it, holding the rows of the Decisions reads that name it (decisionsRowsNaming) to each
+// step: before the delete they hold each of want; while it is deleted they hold none, and
+// whileDeleted runs its own checks; once it is restored they are the rows they held before the
+// delete.
+func requireLeftOutWhileDeleted(t *testing.T, handler http.Handler, issue string, document decisionDocument, ref string, whileDeleted func(), want ...string) {
+	t.Helper()
+	before := decisionsRowsNaming(t, handler, issue, document, ref)
+	for _, row := range want {
+		if !slices.Contains(before, row) {
+			t.Fatalf("before the delete of %s the Decisions reads hold %q, want %s among them", ref, before, row)
+		}
+	}
+	removedDocument(t, handler, document.id)
+	if held := decisionsRowsNaming(t, handler, issue, document, ref); len(held) != 0 {
+		t.Errorf("while %s is deleted the Decisions reads still hold %q, want no row of it", ref, held)
+	}
+	whileDeleted()
+	restoredDocument(t, handler, document.id)
+	if after := decisionsRowsNaming(t, handler, issue, document, ref); !slices.Equal(after, before) {
+		t.Errorf("after the restore of %s the Decisions reads hold %q, want %q, the rows they held before the delete", ref, after, before)
+	}
+}
+
+// TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions: an ordinary document of an issue holds
+// a typed decision with a reading inside it. Before its delete both Decisions reads hold them:
+// /api/v1's entries hold the decision's node and the reading among its readings, and /api/v1's old
+// decisions member and /api/v2's items hold the decision's address. While the document is
+// deleted no row of either read names it, and the /api/v2 Keep of the decision answers 410
+// ARTIFACT_DELETED: the issue's path names no document, so the Keep finds the decision in the
+// deleted document before it reads the mark (issueDecisionOf). The restore brings each row back.
+func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "DELD", "A decision a delete takes", "The spec.\n")
+	choices := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md", deletedDecisionText).Artifact
+	awaitSettled(t, database, choices.ID)
+	document := readDecisionDocument(t, database, issue.Key, choices.Slug)
+	ref := "dispatch://" + issue.Key + "/artifact/" + choices.Slug
+	decision, reading := refs.BlockAddress(document.refKey, deletedDecisionBlock), refs.BlockAddress(document.refKey, deletedReadingBlock)
+	address := refs.BlockRef(ref, deletedDecisionBlock)
+	keep := "/api/v2/issues/" + issue.Key + "/decisions/" + deletedDecisionBlock + "/state"
+	requireLeftOutWhileDeleted(t, handler, issue.Key, document, ref, func() {
+		requireDeletedAnswer(t, "PUT "+keep+" for the deleted "+choices.Name,
+			dispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": walkDigest}, "alice"))
+	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v1 decision "+address, "v2 item "+address)
+}
+
+// TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument: a separate document of the issue,
+// copy.md, holds a copy of an answered ask with a reading inside it, whose part_of is the source
+// ask's node, so the source ask's entry lists the reading. While copy.md is deleted the read still
+// answers the ask's entry, whose own document stands, and leaves the reading out; the restore
+// lists it again, from the node and the tuples the delete kept.
+func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	documents := deps.Docs.(*docs.Service)
+	issue := createInteractionIssue(t, handler, "DELR", "A reading a delete takes", "The spec.\n")
+	uploadAs(t, handler, issue.Key, "asks.md", deletedSourceAsk, "alice")
+	settleIssue(t, documents, issue.Key)
+	ask := blockAskID(t, handler, issue.Key, "a1")
+	answerDecisionBlock(t, handler, ask, "alice", []string{"REST"}, "", nil)
+	uploadAs(t, handler, issue.Key, "copy.md", deletedCopiedAsk, "alice")
+	copied := readDecisionDocument(t, database, issue.Key, "copy-md")
+	requireLeftOutWhileDeleted(t, handler, issue.Key, copied, "dispatch://"+issue.Key+"/artifact/copy-md", func() {
+		if view := readIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry decisionEntry) bool { return entry.Node.ID == ask }) {
+			t.Errorf("while copy.md is deleted the Decisions read holds no entry of the ask %s, whose own document stands: %#v", ask, view.Entries)
+		}
+	}, "v1 reading "+refs.BlockAddress(copied.refKey, "g1")+" of "+ask)
+}
+
+// TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument: a decision of choices.md shaped a
+// block of a separate document of the issue, target.md. While target.md is deleted both Decisions
+// reads still answer the decision, whose own document stands, and leave the link out: /api/v1's
+// entry's shaped, its old decisions member's links and /api/v2's item's links. The restore answers
+// the link again, from the shaped tuple the delete kept.
+func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "DELL", "A link a delete takes", "The spec.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	target := uploadDocument(t, handler, owner, "target.md", deletedShapedTarget).Artifact
+	targetRef := "dispatch://" + issue.Key + "/artifact/" + target.Slug
+	choices := uploadDocument(t, handler, owner, "choices.md",
+		":::decision{#d1 shaped=\""+refs.BlockRef(targetRef, "t1")+"\"}\nWe keep one database.\n:::\n").Artifact
+	awaitSettled(t, database, target.ID, choices.ID)
+	targeted, deciding := readDecisionDocument(t, database, issue.Key, target.Slug), readDecisionDocument(t, database, issue.Key, choices.Slug)
+	decision, shaped := refs.BlockAddress(deciding.refKey, "d1"), refs.BlockAddress(targeted.refKey, "t1")
+	address := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+choices.Slug, "d1")
+	requireLeftOutWhileDeleted(t, handler, issue.Key, targeted, targetRef, func() {
+		if view := readIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry decisionEntry) bool { return entry.Node.ID == decision }) {
+			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
+		}
+	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
 }

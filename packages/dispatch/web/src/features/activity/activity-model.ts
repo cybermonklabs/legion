@@ -149,6 +149,8 @@ function describe(
       return `removed ${event.payload.artifact.name}`;
     case "artifact.restored":
       return `restored ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `retired ${event.payload.name}`;
     case "artifact.version":
       return `saved ${event.payload.name} v${event.payload.version.number}`;
     case "artifact.human_edited":

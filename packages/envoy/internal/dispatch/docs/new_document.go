@@ -25,8 +25,9 @@ import (
 // coalesce because model.Artifact carries it as "" when the document plays no role. deleted_at and
 // deleted_by are a deleted document's mark (migration 20261130142332_artifacts_deleted), so every
 // read of an artifact row carries it, and a write that reads the row first sees whether its
-// document is deleted.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, deleted_at, deleted_by`
+// document is deleted. model.Artifact.Retired independently records whether artifact_retirements
+// holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, deleted_at, deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".
@@ -34,11 +35,11 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
 	var createdBy, deletedBy []byte
-	targets := make([]any, 0, 14+len(extra))
+	targets := make([]any, 0, 15+len(extra))
 	targets = append(targets,
 		&artifact.ID, &artifact.IssueKey, &project, &artifact.SessionID, &artifact.RefKey, &artifact.Slug,
 		&artifact.Name, &artifact.Kind, &artifact.Primary, &artifact.Role, &createdBy, &artifact.CreatedAt,
-		&artifact.DeletedAt, &deletedBy,
+		&artifact.DeletedAt, &deletedBy, &artifact.Retired,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {

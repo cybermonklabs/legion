@@ -182,8 +182,9 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 // close or a reopen notified while the hub had no connection reached nobody. The removal lane is
 // its own, because closing a room of a row that has gone (Service.documentRemoved) must not wait
 // behind a catch-up reading another document's stored history; it reads the rows of this
-// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal notified
-// while the hub had no connection reached nobody and nothing announces it again.
+// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal or a
+// retirement notified while the hub had no connection reached nobody and nothing announces it
+// again.
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	return []roomSyncHandler{
@@ -504,9 +505,10 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx marks deleted. The delete's transaction is package api's
-// (deleteArtifactAs), so this is the seam it sends through: a package function taking that
-// transaction, as the other document work a delete or an upload runs inside its own transaction
+// document whose row tx marks deleted, or just retired (RetireDocument): both marks keep its row
+// and refuse its socket. The delete's transaction is package api's (deleteArtifactAs), so this is
+// the seam it sends through: a package function taking that transaction, as the other document
+// work a delete or an upload runs inside its own transaction
 // is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
 // this process, which is what the API interface's methods are for. The notification is a write
 // (write): queued on ctx's ledger when the caller joined one, so it goes in the transaction's write
@@ -521,8 +523,8 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // tolerated: it needs no process id in the payload and no filter, and the delete closes its own
 // room after the commit anyway (deleteArtifactAs), which is the ordering the person at that
 // process is owed. Whichever close runs second finds the name holding no room and closes nothing,
-// and either one that runs after the document's restore has committed reads it live and leaves
-// its room open (Service.CloseDeletedRoom, which both go through).
+// and either one that runs after the document's restore has committed leaves its room open unless
+// it is still retired (Service.CloseDeletedRoom, which both go through).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

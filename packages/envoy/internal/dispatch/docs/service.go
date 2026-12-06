@@ -737,13 +737,17 @@ func logTo(logger *slog.Logger) *slog.Logger {
 
 // artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
 // document), its project, and, where lockArtifactOwner loaded it, its slug, name, whether it is
-// its issue's spec (Primary) and whether it is deleted or gone (Removed); another reader may set
-// the owner fields alone.
+// its issue's spec (Primary), whether it is deleted or gone (Removed), and whether it is retired
+// (Retired); another reader may set the owner fields alone. Deleted and retired are independent
+// marks, read in the statement after the owner's lock, which both writers take: a writer holding
+// the lock sees either mark committed before it, and neither mark changes until its transaction
+// ends.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Retired  bool
 	Primary  bool
 	Removed  bool
 }
@@ -753,9 +757,9 @@ type artifactOwner struct {
 // lock, so it serialises this writer against every other writer of the owner without taking a row
 // lock, and so without giving the transaction a transaction id or blocking the `for key share` a
 // child insert takes - see lockDocumentRoom for why that is the rule. Whether the issue is open,
-// and whether the document is marked deleted (deleted_at) or its row has gone (Removed), is read
-// in the statement after the lock, sent with it (store.LockOwnerAndRead), so a close or a delete
-// committed while this waited is seen.
+// whether the document is marked deleted (deleted_at) or its row has gone (Removed), and whether
+// it is retired (Retired) are read in the statement after the lock, sent with it
+// (store.LockOwnerAndRead), so a close, delete or retirement committed while this waited is seen.
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
@@ -766,17 +770,19 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
-			select deleted_at is not null from artifacts where id = $1 and issue_key is null
-		`, []any{artifactID}, &owner.Removed); err != nil {
+			select a.deleted_at is not null, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+			from artifacts a where a.id = $1 and a.issue_key is null
+		`, []any{artifactID}, &owner.Removed, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
 		return owner, true, nil
 	}
 	var open bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
-		select closed_at is null, not exists (select 1 from artifacts where id = $2 and deleted_at is null)
+		select closed_at is null, not exists (select 1 from artifacts where id = $2 and deleted_at is null),
+			exists (select 1 from artifact_retirements r where r.artifact_id = $2)
 		from issues where key = $1
-	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed); err != nil {
+	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
 	return owner, open, nil
@@ -2928,18 +2934,17 @@ func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
 }
 
 // documentRemoved is documentRemovedChannel's handler, on its room-sync lane (roomSync.handlers):
-// the document artifactID was deleted - its row marked (api.deleteArtifactAs) - or, by a release
-// before this one, removed with its row, in a transaction of any process - this one's or
-// another's - whose commit announced it (AnnounceDocumentRemoved). It is what the same lane's pass
-// after a LISTEN calls too, for each room whose row it reads deleted or gone
-// (recheckRemovedRooms), and what an append the gate refused for the delete calls when the
-// refused update carries no room instance (refuseDeletedDocumentAppend). A room of a deleted
-// document takes typing the append gate refuses (gateAppend), and a settlement of it ends without
-// a word (settlement.documentRemoved); a room of a row that has gone is a room over nothing: its
-// next append would meet a foreign key that no longer resolves. The room is closed through the
-// close the deleting process makes of its own room after the commit (CloseDeletedRoom), which
-// closes it only while the document is still deleted or gone: the notification can reach this
-// process after the document's restore has committed and a browser has opened it again.
+// the document artifactID was marked deleted (api.deleteArtifactAs), retired (RetireDocument), or
+// removed with its row by a release before this one, in a transaction of any process whose commit
+// announced it (AnnounceDocumentRemoved). It is what the same lane's pass after a LISTEN calls
+// too, for each room whose row it reads deleted, retired or gone (recheckRemovedRooms), and what
+// an append the gate refused for the delete calls when the refused update carries no room
+// instance (refuseDeletedDocumentAppend). A deleted document takes typing the append gate refuses
+// (gateAppend), and a settlement of it ends without a word (settlement.documentRemoved). A retired
+// document takes typing no version holds. A room whose row has gone is a room over nothing: its
+// next append would meet a foreign key that no longer resolves. CloseDeletedRoom closes the room
+// under the owner's lock while either mark still stands or the row is gone, so a delayed delete
+// notification leaves a restored, non-retired document's room open.
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	if err := s.CloseDeletedRoom(ctx, artifactID); err != nil && ctx.Err() == nil {
 		// The room stays open until this process's next close of it. The delete is announced
@@ -2951,16 +2956,15 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	}
 }
 
-// CloseDeletedRoom closes this process's room of artifactID, a document whose delete has committed
-// (api.deleteArtifactAs), while the document is still deleted or its row has gone, and closes
-// nothing once its restore has committed (api.restoreArtifact). Every close of a room for a delete
-// is this one but the close of a room instance whose own append the gate refused for the delete,
-// which takes that instance whatever the mark reads (refuseDeletedDocumentAppend): the deleting
-// process's own, which the delete makes once it has committed, and the removal lane's on every
-// process (documentRemoved), which a refused update that carries no instance goes through too. A
-// process holding no room of the document, resident or loading (roomHeld), has nothing to close,
-// which is read first: every process hears the delete, and on all but the few holding a room
-// nothing more is done.
+// CloseDeletedRoom closes this process's room of artifactID while the document is deleted
+// (api.deleteArtifactAs), retired (RetireDocument), or its row has gone. A restored document
+// (api.restoreArtifact) keeps its room unless it is still retired. Every close of a room for a
+// delete is this one but the close of a room instance whose own append the gate refused for the
+// delete, which takes that instance whatever the mark reads (refuseDeletedDocumentAppend): the
+// deleting process's own, which the delete makes once it has committed, and the removal lane's
+// on every process (documentRemoved), which a refused update that carries no instance goes
+// through too. Retirements use that same lane. A process holding no room of the document,
+// resident or loading (roomHeld), has nothing to close, which is read first.
 //
 // Each of those closes comes after the delete's commit, and by then the document may have been
 // restored and opened again: a browser loaded a room of the live document, or joined the room
@@ -2969,12 +2973,12 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // settlement makes), and closes the room while that transaction still holds the lock. The restore
 // takes the same lock before it clears the mark and holds it until it commits, so the read and the
 // close are one step against it: a restore that committed first is what the read sees, and the
-// room is left open; one that has not cannot commit until the close has returned. Until then the
-// mark stands for every reader, and a socket's admission and a room's load each refuse a deleted
-// document (issueOpen), so while the close runs no socket is admitted to the document and no room
-// of it loads on a read of it made since the delete: the close by name (Evict) takes only rooms
-// whose close the delete owes. A row that has gone has no owner to lock, and nothing brings it
-// back: its room is closed with no lock held.
+// room is left open unless it is still retired; one that has not cannot commit until the close
+// has returned. Until then the deleted mark stands for every reader, and a socket's admission and
+// a room's load each refuse a deleted document (issueOpen). A retired document's socket is
+// refused too (ServeHTTP). The close by name (Evict) takes rooms either mark owes a close. A row
+// that has gone has no owner to lock, and nothing brings it back: its room is closed with no lock
+// held.
 //
 // The lock held across the close is the owner's, not the room's (lockDocumentRoom), which the
 // restore takes too: the close flushes the room's persistence, whose appends take the room's
@@ -3010,7 +3014,7 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		// The row has gone, removed by a release before this one.
 	case err != nil:
 		return err
-	case !owner.Removed:
+	case !owner.Removed && !owner.Retired:
 		return nil
 	}
 	return s.Evict(ctx, artifactID)
@@ -3053,33 +3057,35 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 	}
 }
 
-// residentArtifactsStatement reads which of the documents in $1 still have a live artifacts row:
-// one that has gone, removed by a release before this one, and one its delete marked
-// (deleted_at) are each a removal. It reads no kind: a row whose kind changed is no removal
+// residentArtifactsStatement reads which of the documents in $1 still have an artifacts row that
+// is neither deleted nor retired. A row that has gone, one marked deleted (deleted_at), and one
+// marked retired (artifact_retirements, RetireDocument) each owe their room a close. It reads no
+// kind: a row whose kind changed is no removal
 // (recheckRemovedRooms). $1 holds the resident rooms' own names, which are canonical uuids
 // because the admission refuses a socket whose room is spelled any other way (ServeHTTP): every
 // element is cast to uuid here, and one Postgres could not read as a uuid would error the whole
 // statement, taking the answer for every other room with it.
-const residentArtifactsStatement = `select id::text from artifacts where id = any($1::uuid[]) and deleted_at is null`
+const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a delete notified
-// while the hub had no connection reached nobody, and nothing says it again - the announcement
-// is sent once, and no later read of the document opens its room again (issueOpen). This reads the
-// rows of the rooms this process holds, in one statement, and every room the answer leaves out is
-// a document deleted or gone: it is closed through the lane's own handler (documentRemoved),
-// which reads residence again, and the mark again under the owner's lock, so a document restored
-// since this read keeps its room (CloseDeletedRoom), and logs only a close that failed. A close
-// that succeeds writes no line at all (Evict, evictRoom, forgetEvicted write none), so a room
-// this pass took is a room that left nothing in the log to find. A room left open over a deleted
-// document takes a person's typing that the append gate refuses (gateAppend), and one over a row
-// that has gone takes typing the doc_updates foreign key refuses.
+// recheckRemovedRooms is the removal lane's work after each LISTEN stands: a delete or retirement
+// notified while the hub had no connection reached nobody, and nothing says it again - the
+// announcement is sent once (AnnounceDocumentRemoved). This reads the rows of the rooms this
+// process holds, in one statement, and every room the answer leaves out is a document deleted,
+// retired or gone: it is closed through the lane's own handler (documentRemoved), which reads
+// residence again, and the marks again under the owner's lock, so a document restored since this
+// read keeps its room unless it is still retired (CloseDeletedRoom). It logs only a close that
+// failed. A close that succeeds writes no line at all (Evict, evictRoom, forgetEvicted write none),
+// so a room this pass took is a room that left nothing in the log to find. A room left open over
+// a deleted document takes typing the append gate refuses (gateAppend); one whose row has gone
+// takes typing the doc_updates foreign key refuses; and one left open over a retired document
+// takes typing that settlement stores and writes no version of, and nothing tells the person.
 //
 // The catch-up's sweep after the same LISTEN closes a room of a row that has gone too, where the
 // room holds stored updates: that removal took them with the document, so the room stands above
 // the head of an empty history, which reads as a history replaced under it (roomCatchUps.sweep,
 // storedHistoryReplaced). Whichever pass reads the room first closes it. This one closes it for
 // what it is, and it is the only one that closes a room holding nothing stored, and a room of a
-// deleted document, whose delete keeps its stored history.
+// deleted or retired document, whose stored history stays.
 func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	rooms := s.residentLoadedRooms()
 	if len(rooms) == 0 {
@@ -3100,7 +3106,7 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 	}
 	// The usual answer holds every room asked for and builds nothing to read itself by: id is
 	// the artifacts primary key and each room is asked about once, so a row count that matches
-	// is every document still there.
+	// is every document still there, neither deleted nor retired.
 	if len(held) == len(rooms) {
 		return
 	}

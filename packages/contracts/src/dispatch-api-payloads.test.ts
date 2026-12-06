@@ -59,6 +59,7 @@ const PAYLOAD_TYPES = [
   "DecisionKeptEventPayload",
   "DeployRecordedEventPayload",
   "DispatchServerStartedPayload",
+  "DocumentRetiredEventPayload",
   "HandoffRecordedPayload",
   "IssueClaimEventPayload",
   "IssueDeployedEventPayload",
