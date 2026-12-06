@@ -110,7 +110,8 @@ at most 30 seconds to see the end, at most 20 for a full read of four pages (ci-
 1 to 3 seconds of the verdict's own steps, and at most 5 for the reconcile step's one read.
 A run that selects every job lists about 122 (run 46179591750, a pull-request run), so its fifth page adds up to 5 seconds.
 
-Those bounds hold when GitHub answers each read at its first attempt.
+Those bounds hold when GitHub answers each read at its first attempt, and answers the replacement script's reads no later than the wait's:
+where it answers the script later, the verdict can come past them, as the caps on calls below say.
 Every read the verdict decides from (the run, its jobs pages, the `changes-outputs` artifact, the group's replacement runs)
 goes through `.github/scripts/gh-read.sh#gh_read`: three attempts, and a wait for a spent API budget, within the run's 170-minute bound.
 A read that took more than 5 seconds, or more than one attempt, is named in a warning with its time,
@@ -136,12 +137,22 @@ GitHub does not count a 304 answer to a conditional request against the primary 
 (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate).
 
 No loop of calls of the replacement script, or of full reads, runs without a sleep.
-On one full read the wait calls the script once more, with no sleep, when its own read of the group's replacement runs shows a run dispatched with no run id completed
-and the script's line still says `replacing pending`;
-after that one call such a work waits for the next 30-second read, which starts a full read at once while nothing else is unfinished.
-For a replacement whose run the script names, which the wait's own reads show completed with every job of its work ended,
-the script's `replacing` is a stale read of GitHub, and the wait calls the script again on the same full read, at most twice beyond the first call;
-past that, the work waits for the next 30-second read too.
+The script answers from reads of its own, which GitHub can answer behind the wait's,
+so the wait may call it again on the same full read, with no sleep, by the rule of `.github/scripts/ci-ok-merge-group.sh#calls_more`, which that script's header states in full.
+The rule's caps, with the cases of .github/scripts/ci-ok-merge-group.test.sh that hold each and the seconds of their calls:
+
+| State the last call left on one full read | Calls after the first, on that read | Cases |
+| --- | --- | --- |
+| The script answers `replacing <run id>` for a run the wait's own reads show completed, every job of its work in this run has ended, and no work's answer is `replacing pending`: that answer is a stale read of GitHub | Again while that holds, at most two | R35i, whose dispatch returned its run id (30, 31 and 32); R35l (60, 61 and 62); R35h, whose script's list shows the run running (60 and 61) |
+| The script answers `replacing pending` for a work, and the wait's own list of the group's runs shows a run of that work completed that no answer names | One | R35h, whose script's list omits the run (60 and 61); R35i, whose dispatch returned no run id (60 and 61); R35k with no daemon-go replacement (60 and 61) |
+| One work's answer is `replacing pending` while another's is a stale `replacing <run id>`, as in the first row | One, by either rule above, although the stale run alone would allow two | R35k, whose daemon-go dispatch returned its run id or whose run the script found at 30 (60 and 61); R35m (two calls 5 seconds apart on each full read to 600) |
+| An answer is still `replacing` once the calls reach their cap | None: the work waits for the next 30-second read, which starts a full read at once where the poll counts no judged job unfinished, and that read's calls have the same caps | R35i, whose dispatch returned no run id, and each R35k case (decided at 90); R35m (every 30 seconds until the answers change, decided at 630) |
+
+The calls key on the script's answer, not on the dispatch:
+a work whose dispatch returned no run id counts as named once an answer names its run, as in R35l and in R35k with daemon-go's run found at 30.
+While the script's reads still trail the wait's once the calls reach their cap, the wait sleeps to each next 30-second read and calls again under the same caps,
+so the verdict can come more than 30 seconds after a replacement run completed:
+R35m's two replacement runs completed before its first full read, and its wait ends at 635 seconds.
 
 The wait's own requests, counted from its code, for P jobs pages a full read
 (a run lists about 83 to 122 jobs, so 3 to 5 pages of 30):
@@ -163,8 +174,11 @@ of the run and of `changes`' outputs, come on top.
 With the queue's 5 groups building at once, the three figures are 3,600, 4,800 and 5,400 requests an hour,
 before GitHub's 304 answers, which cost nothing.
 The installation's core limit is 15,000 requests an hour, as the description of .github/actions/install-omp/action.yml records it (`github rate limit: 0/15000 (core)`).
-Row R35m of .github/scripts/ci-ok-merge-group.test.sh checks the cadence of the second case on a listing of one jobs page,
-where a minute holds 8 requests.
+Row R35m of .github/scripts/ci-ok-merge-group.test.sh runs the third state of the table above on a listing cut to one jobs page.
+There each full read makes two calls and each poll counts no judged job unfinished, so the second bullet above gives its count: 2 + 2 × (1 + 2), 8 requests a minute.
+The row checks that each 30-second read starts a full read with two calls, that the script is called at most twice in each 30-second read,
+and that the wait makes at most 90 requests of its own in its first ten minutes, its polls included and the script's requests left out.
+It counts no single minute, so it does not show 8 in each.
 
 The replacement script asks, at most once in a group, for one upload of `merge-group-work`, a directory it names.
 The wait step then writes `upload_dir` to its outputs and ends with no `needs`,
@@ -180,9 +194,14 @@ That is the hold's own age bound (`CI_OK_HOLD_AGE_SECONDS`), ten minutes under t
 past it, the queue has already removed the group.
 The wait hands gh-read.sh that instant as `GH_READ_DEADLINE` for every later read, the replacement script's among them:
 no retry, no wait for a spent budget and no request crosses it, a read in flight is cut there, and no read starts after it.
+gh_read fails a read that deadline refuses or cuts with a status of its own, `GH_READ_DEADLINE_STATUS=79` (`.github/scripts/gh-read.sh#GH_READ_DEADLINE_STATUS`),
+and the wait stops without another attempt when a read returns that status.
 A wait cut there has not seen the run through, so it leaves `refused`, the verdict step fails before ci-ok.sh runs,
 and the hold step runs and ends at once on its own age bound, the same instant.
 The hold counts its age from the `created_at` the wait kept, which ci-ok-merge-group.sh hands it (`CI_OK_HOLD_CREATED_AT`), so it reads no creation of its own.
+It takes that value only in the REST API's shape, a UTC time to the second (`YYYY-MM-DDTHH:MM:SSZ`), and fails before any read on any other nonempty value, even one GNU date reads.
+Where the wait kept none, ci-ok-merge-group.sh hands the hold `CI_OK_HOLD_RUN_SECONDS` of 10,200 instead,
+and the hold reads the run's creation itself, or counts from its own start should GitHub refuse that read, as the header of .github/scripts/ci-ok-hold.sh says.
 The verdict step's ci-ok.sh and the reconcile step read under the same deadline:
 ci-ok.sh reads GitHub only for a job that failed (runner-shutdown.sh), so a group whose jobs all passed passes whenever the step runs,
 and a refused read of the reconcile step only warns.
@@ -307,13 +326,12 @@ so every step reads GitHub, and the replacement script dispatches, with the job'
 ## Its requests to GitHub
 
 The design gives about 2,700 requests an hour for the queue's five groups building at once,
-and that holds only when no work waits for a replacement dispatched with no run id.
-While one does, and no other judged job is unfinished, every 30-second read starts a full read:
-two full reads a minute and the poll's 2 requests,
-each full read with up to two calls of the replacement script and a read of the group's run list after each call.
-That is 2 + 2 × (P + 2) requests a minute for P jobs pages, 16 at five pages,
-and 4,800 an hour for five groups at once, before the reads of a replacement run not yet seen completed,
-under the installation's core limit of 15,000.
-The figure is accepted: GitHub answers a dispatch with no run id rarely, since the replacement script asks for the run's details.
-Row R35m of .github/scripts/ci-ok-merge-group.test.sh checks that cadence on a listing of one jobs page.
-The first section (#the-merge-group-verdict-starts-with-the-run-and-waits-in-place) gives the figures of the other states.
+and that holds only while no work waits for a replacement dispatched with no run id and no answer of the replacement script is a stale `replacing <run id>`.
+The first section (#the-merge-group-verdict-starts-with-the-run-and-waits-in-place) derives the figures of those two states from the wait's code, for P jobs pages a full read,
+and says what row R35m checks of them: they are modeled counts, not measurements.
+While a work waits for a replacement dispatched with no run id, and no other judged job is unfinished,
+the wait makes 2 + 2 × (P + 2) requests a minute, 16 at five pages, and 4,800 an hour for five groups at once.
+While the script answers `replacing` for a run the wait's own reads show completed, and no other judged job is unfinished,
+it makes 2 + 2 × (P + 3) requests a minute, 18 at five pages, and 5,400 an hour for five groups at once.
+Both figures come before the reads of a replacement run not yet seen completed, and both are under the installation's core limit of 15,000.
+The first figure is accepted: GitHub answers a dispatch with no run id rarely, since the replacement script asks for the run's details.
