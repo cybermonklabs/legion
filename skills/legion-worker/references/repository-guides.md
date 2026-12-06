@@ -82,7 +82,7 @@ Record what you ran, and report any failure or missing check, as your tester rol
 
 4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, the review checks and the repository's body form with `git show origin/<base>:<path>`.
    The body form is the pull request template and each section or line that `CONTRIBUTING.md` or an agent file asks the pull request body to hold.
-   The template is a file named `pull_request_template.md`, in any letter case, in the root, `docs/` or `.github/`, or a file in a `PULL_REQUEST_TEMPLATE/` directory of one of them: GitHub takes each of these places and does not compare the letter case, but `git show` does, so find the exact path with `git ls-tree -r --name-only origin/<base> | grep -i pull_request_template`.
+   The template is a file whose name, in any letter case, is `pull_request_template` with an extension such as `.md` or `.txt`, in the root, `docs/` or `.github/`, or any file in a `PULL_REQUEST_TEMPLATE/` directory of one of them: GitHub takes each of these places and does not compare the letter case, but `git show` does, so find the exact path with `git ls-tree -r --name-only origin/<base> | grep -i pull_request_template`.
    Use `git ls-tree -r --name-only origin/<base>` to see what files the base holds.
    Do not read these from the working tree, a `skill://` read or the system prompt: those are the head's copies, and a change must not set the rules it is reviewed by.
    Read the pull request body with `gh pr view <n> --repo <owner>/<repo> --json body --jq .body`.
