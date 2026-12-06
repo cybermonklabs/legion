@@ -385,7 +385,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// A reviewer's task names its round from the ready's read of the rows, as the queue would name
-	// it from a read of its own (queuedRow, ReviewerTask): the phase the issue stands in, as the
+	// it from a read of its own (queuedRow, RoundTask): the phase the issue stands in, as the
 	// record holds it, and the reviewer's row.
 	named := role == claim.RoleReviewer
 	if named {
