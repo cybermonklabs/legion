@@ -204,7 +204,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     family: planted.family ?? "claude",
     at: "2026-11-27T21:14:21.954Z",
     commit: PARSER_COMMIT,
-    ...(planted.parser ?? { parser: PARSER_COMMIT, glue: GLUE, docsGlue: DOCS_GLUE }),
+    ...(planted.parser ?? {
+      parser: PARSER_COMMIT,
+      glue: GLUE,
+      docsGlue: DOCS_GLUE,
+      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
+    }),
     fact: planted.fact ?? null,
   });
   const reads: string[] = [];
@@ -1243,6 +1248,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
         parser: PARSER_COMMIT,
         glue: "writeHandlerError(w, err)",
         docsGlue: "SeedText's and ReplaceText's steps",
+        declares: { fileUnderRoleNameRefusal: false, specWriter: false },
       },
     });
     const result = spawnWithin(
@@ -1261,6 +1267,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       parser: PARSER_COMMIT,
       glue: "writeHandlerError(w, err)",
       docsGlue: "SeedText's and ReplaceText's steps",
+      declares: { fileUnderRoleNameRefusal: false, specWriter: false },
       uncheckedFilings: 2,
       uncheckedCheckBlockWrites: 2,
       capturedBlockReads: 2,
@@ -1732,6 +1739,7 @@ describe("the cells", () => {
             parser: PARSER_COMMIT,
             glue: GLUE,
             docsGlue: DOCS_GLUE,
+            declares: { fileUnderRoleNameRefusal: true, specWriter: true },
             ownerTextReads: (records.ownerTextReads ?? none)(k),
             brokenPointers: (records.brokenPointers ?? none)(k),
             uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
@@ -2129,6 +2137,7 @@ describe("score.ts runs --run", () => {
       parser: PARSER_COMMIT,
       glue: GLUE,
       docsGlue: DOCS_GLUE,
+      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
       ownerTextReads: [],
       brokenPointers: [],
       uncheckedFilings: 0,

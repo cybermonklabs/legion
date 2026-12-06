@@ -5,14 +5,12 @@
  * documents it names (issue-entries.ts `approvalDocuments`), its question and the summary that
  * question carries in Dispatch's words (`approvalQuestion`, `approvalAskSummary`), and that
  * question as Go's `%q` prints it in a refusal (replay-values.ts `goQuote`).
- * A request that meets a path on which the stand-in answers otherwise than Dispatch is marked
- * `second-request` or `renewal` (approval-paths.ts).
  */
 import { randomUUID } from "node:crypto";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { MetPaths } from "./approval-paths";
 import { modelString, rolePlayed } from "./dispatch-model";
-import { approvalDocuments, openedApprovalAsk } from "./issue-entries";
+import { approvalDocuments, openApprovalNames, openedApprovalAsk } from "./issue-entries";
 import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
@@ -63,9 +61,7 @@ function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
  *  make, each standing on what it cannot decide: an actor the request's credential does not
  *  prove (requireActor: no capture holds a credential); a summary longer than the bound the
  *  ask's question shares leaves room for (approvalQuestion), and The Spec's form (refuseSpecForm,
- *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. `met`
- *  takes the paths the request meets on which the stand-in answers otherwise than Dispatch
- *  (approval-paths.ts): `second-request` and `renewal`. */
+ *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. */
 export function requestApproval(memory: RunMemory, id: string, input: Json, met: MetPaths): Answer {
   const summary = typeof input.summary === "string" ? goTrimSpace(input.summary) : "";
   if (typeof input.summary === "string" && summary === "")
@@ -125,29 +121,19 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   // none, keeps each document at the version docs.MoveApprovalAsk moved it to, and rewords the
   // question only for a new summary or another document; the stand-in names each document at
   // its newest version and, where that changes the request or it waits on the agent, rewords it
-  // with this request's summary, none where it names none, and hands it back. The stand-in marks
-  // each (approval-paths.ts): a request past the settled answer on a document an open approval
-  // request names already, the run's or a captured one, meets `second-request`, and one whose open
-  // request is the run's own, which it renews, leaves standing or refuses below by its own rules,
-  // meets `renewal`.
+  // with this request's summary, none where it names none, and hands it back.
   let open: Json | undefined;
   let openDocuments: readonly Json[] = [];
   for (const ask of memory.asks(doc.issueKey)) {
-    if (ask.kind !== "approval" || ask.state !== "open") continue;
-    const listed = approvalDocuments(ask);
-    if (
-      !listed.some((each) =>
-        documents.some((document) => document.artifact_id === each.artifact_id)
-      )
-    )
-      continue;
+    if (!openApprovalNames(ask, documents)) continue;
     open = ask;
-    openDocuments = listed;
+    openDocuments = approvalDocuments(ask);
     break;
   }
   if (
     !settled &&
-    (open !== undefined || memory.hasOpenApprovalRequest(named.map(({ doc: each }) => each)))
+    open === undefined &&
+    memory.hasOpenApprovalRequest(named.map(({ doc: each }) => each))
   )
     met.add("second-request");
   if (!settled && open !== undefined) {
@@ -222,7 +208,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     // naming more than one document, each of them (scanOpenApprovalRequests).
     for (const document of renewed) {
       const each = memory.document(String(document.artifact_id));
-      if (each !== undefined) memory.awaitApproval(each, actor, ask, renewed);
+      if (each !== undefined) awaitApproval(memory, each, actor, ask, renewed);
     }
     memory.countWrite(doc.issueKey);
   }
@@ -243,6 +229,27 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     coverage_unread: true,
     version: latest,
   });
+}
+
+/** Marks a document awaiting a stored approval ask, unless it stands approved. */
+function awaitApproval(
+  memory: RunMemory,
+  doc: HeldDocument,
+  actor: Json,
+  ask: Json,
+  documents: readonly Json[]
+): void {
+  if (doc.approval?.state === "approved") return;
+  const { documents: _documents, ...rest } = doc.approval ?? {};
+  doc.approval = {
+    ...rest,
+    state: "awaiting",
+    requested_by: actor,
+    ask_id: ask.id,
+    waiting_on: "human",
+    ...(documents.length > 1 ? { documents } : {}),
+  };
+  memory.store(doc);
 }
 
 /** The named documents, with the Verification document's refusals in the route's order. */

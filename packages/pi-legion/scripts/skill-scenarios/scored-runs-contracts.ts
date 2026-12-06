@@ -264,6 +264,12 @@ const PARSER_DOCS_GLUE_FORMS = [
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
 export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
+/** Checks declared by the served checkout, read when its parser is built. */
+export const ParserDeclarations = z.strictObject({
+  fileUnderRoleNameRefusal: z.boolean(),
+  specWriter: z.boolean(),
+});
+export type ParserDeclarations = z.infer<typeof ParserDeclarations>;
 /** What a run's record names of its case's Dispatch parser: the commit it was built from
  * (dispatch-blocks.ts), the one production Dispatch served at the case's time where the case's
  * world names it (`world.served`), else the case's own, the form of its glue (parserGlue) and the
@@ -272,6 +278,7 @@ export const ParserBuilt = z.strictObject({
   parser: commitId,
   glue: parserGlue,
   docsGlue: parserDocsGlue,
+  declares: ParserDeclarations,
 });
 export type ParserBuilt = z.infer<typeof ParserBuilt>;
 

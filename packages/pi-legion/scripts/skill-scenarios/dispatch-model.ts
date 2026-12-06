@@ -81,7 +81,8 @@ export const ROLE_SLUGS: Readonly<Record<string, string>> = {
  *  it (api/artifacts.go): its role, else, for one that carries none, the role its slug names
  *  (ROLE_SLUGS); "" for a document that plays none. */
 export function rolePlayed(artifact: Json): string {
-  return text(artifact.role) || ROLE_SLUGS[text(artifact.slug) ?? ""] || "";
+  const slug = text(artifact.slug) ?? "";
+  return text(artifact.role) || (Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : "") || "";
 }
 
 /** The issue member naming each role's document. */

@@ -834,6 +834,7 @@ describe("owner-cases-run.ts", () => {
       parser: origin.commit,
       glue: repositoryParser().glue,
       docsGlue: repositoryParser().docsGlue,
+      declares: repositoryParser().declares,
       fact: null,
     });
     expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);

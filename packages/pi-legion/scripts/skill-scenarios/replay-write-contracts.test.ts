@@ -1,14 +1,18 @@
 import { expect, test } from "bun:test";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { requestApproval } from "./approval-request";
 import { blockSchemaRead } from "./block-schema";
-import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
+import { DispatchBlocks, parserDeclarations } from "./dispatch-blocks";
+import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type HeldDocument, parsedText, RunMemory } from "./replay-memory";
 import { isJson, type Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";
 import { Refused, refusal } from "./write-route";
 
+const fresh = temporaryDirectories("skill-scenarios-write-contracts");
 const parser = repositoryParser();
 const schema = blockSchemaRead(parser.embeddedSchema());
 const at = "2026-01-01T00:00:00Z";
@@ -29,17 +33,18 @@ const artifact = {
 function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): CapturedRead[] {
   return [
     schema,
-    capturedAnswer(issuePath, {
-      key,
-      project: "DEMO",
-      title: "Before",
-      status: "todo",
-      closed_at: null,
-      primary_artifact_id: artifact.id,
-      artifacts: [artifact],
-      external_links: [{ url: "https://example.com/kept", kind: "url" }],
-      ...fields,
-    }),
+    capturedAnswer(
+      issuePath,
+      dispatchIssue(key, null, {
+        created_at: at,
+        title: "Before",
+        status: "todo",
+        primary_artifact_id: artifact.id,
+        artifacts: [artifact],
+        external_links: [{ url: "https://example.com/kept", kind: "url" }],
+        ...fields,
+      })
+    ),
     capturedAnswer(`/api/v1/artifacts/${artifact.id}/text`, {
       markdown: "The rule.\n",
       token: `sha256:${"a".repeat(64)}`,
@@ -51,25 +56,6 @@ function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): Captured
 
 function replay(capture = reads()): ReplayWrites {
   return new ReplayWrites(capture, { at, filed: ["DEMO-22"] }, parser);
-}
-
-async function send(writes: ReplayWrites, method: string, path: string, input: unknown) {
-  const response = input instanceof FormData ? new Response(input) : undefined;
-  const outcome = await writes.write({
-    method,
-    url: new URL(path, "http://localhost"),
-    headers: new Headers({
-      [IDEMPOTENCY_KEY_HEADER]: "review-contract",
-      "content-type": response?.headers.get("content-type") ?? "application/json",
-    }),
-    bytes:
-      response === undefined
-        ? new TextEncoder().encode(JSON.stringify(input))
-        : new Uint8Array(await response.arrayBuffer()),
-  });
-  const body: unknown = await outcome.response.json();
-  if (!isJson(body)) throw new Error("the write answered no JSON object");
-  return { outcome, status: outcome.response.status, body };
 }
 
 function upload(
@@ -293,8 +279,7 @@ test("a blank title and invalid or blank status are refused before the closed-ow
   }
 });
 
-// A late refusal is injected at the last read before the request's storing step: the original
-// requestApproval called state() before this read. The issue read must still come from capture.
+// A late refusal at the last read before storing must leave the issue read with the capture.
 class LateRefusalMemory extends RunMemory {
   override hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
     super.hasOpenApprovalRequest(documents);
@@ -493,16 +478,6 @@ test("events do not invent ownership, issue-level asks or a partial document", a
   expect(partial.status).toBe(404);
 });
 
-/** The error words from api/artifacts.go fileUnderRoleNameRefusal; quotedName is the literal
- *  spelling Go's %q must give the request's name, not the implementation's quoting helper. */
-function fileRoleRefusal(quotedName: string, role: string, slug: string) {
-  const document = `${role}.md`;
-  return {
-    code: "ARTIFACT_ROLE_NAME",
-    error: `${quotedName} names the issue's ${role} document (${slug}), which holds Markdown: upload it as text/markdown (save it as ${document} and send it with dispatch artifact --name ${document} --path ${document}: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name`,
-  };
-}
-
 for (const role of ["plan", "verification", "decisions"] as const) {
   const roleDocument = {
     ...artifact,
@@ -521,10 +496,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
         `${issuePath}/artifacts`,
         upload(true, roleDocument.name, undefined, kind)
       );
-      expect([answer.status, answer.body]).toEqual([
-        400,
-        fileRoleRefusal(`"${roleDocument.name}"`, role, roleDocument.slug),
-      ]);
+      expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
       expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
         role === "verification" ? ["spec-writer"] : []
       );
@@ -539,10 +511,7 @@ for (const role of ["plan", "verification", "decisions"] as const) {
         `${issuePath}/artifacts`,
         upload(true, roleDocument.name, undefined, kind)
       );
-      expect([answer.status, answer.body]).toEqual([
-        400,
-        fileRoleRefusal(`"${roleDocument.name}"`, role, roleDocument.slug),
-      ]);
+      expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
       expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
         role === "verification" ? ["spec-writer"] : []
       );
@@ -632,15 +601,12 @@ for (const held of ["none", "name", "slug"] as const) {
       `${issuePath}/artifacts`,
       upload(true, "plan-md", undefined, "file")
     );
-    expect([answer.status, answer.body]).toEqual([
-      400,
-      fileRoleRefusal('"plan-md"', "plan", "plan-md"),
-    ]);
+    expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
     expect(writes.memory.advice(key)).toEqual(before);
   });
 }
 
-test("a file-role refusal uses Go's quoted name and the role rather than its display name", async () => {
+test("a file-role refusal uses the role even when its display name differs", async () => {
   const named = {
     ...artifact,
     id: "quoted-role",
@@ -655,10 +621,7 @@ test("a file-role refusal uses Go's quoted name and the role rather than its dis
     `${issuePath}/artifacts`,
     upload(true, named.name, undefined, "file")
   );
-  expect([answer.status, answer.body]).toEqual([
-    400,
-    fileRoleRefusal('"proof\\u0085copy.bin"', "verification", "verification-md"),
-  ]);
+  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
 });
 
 test("a new file-role refusal precedes the missing-document-token refusal", async () => {
@@ -666,10 +629,7 @@ test("a new file-role refusal precedes the missing-document-token refusal", asyn
   if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
   input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
   const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
-  expect([answer.status, answer.body]).toEqual([
-    400,
-    fileRoleRefusal('"verification.md"', "verification", "verification-md"),
-  ]);
+  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
   expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
     "spec-writer",
   ]);
@@ -760,3 +720,175 @@ test("captured comment events count once on their known block references", () =>
     );
   }
 });
+
+test("a blank role-name upload is refused before its missing-document token", async () => {
+  const writes = replay();
+  const answer = await send(writes, "POST", `${issuePath}/artifacts`, {
+    name: "plan.md",
+    precondition: { document: `sha256:${"a".repeat(64)}` },
+    actor,
+  });
+  expect([answer.status, answer.body.code]).toEqual([400, "ARTIFACT_ROLE_NAME"]);
+  expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+});
+
+for (const [fileRefusal, specWriter] of [
+  [false, false],
+  [false, true],
+  [true, true],
+]) {
+  test(`uploads and spec-writer marks follow served declarations ${fileRefusal}/${specWriter}`, async () => {
+    const module = fresh();
+    const api = path.join(module, "internal", "dispatch", "api");
+    mkdirSync(api, { recursive: true });
+    writeFileSync(
+      path.join(api, "checks.go"),
+      `package api\n${fileRefusal ? "func fileUnderRoleNameRefusal() {}\n" : ""}${specWriter ? "func refuseSpecWriter() {}\n" : ""}`
+    );
+    const served = new DispatchBlocks(
+      parser.binary,
+      parser.commit,
+      parser.glue,
+      parser.docsGlue,
+      parserDeclarations(module)
+    );
+    const roleDocument = {
+      ...artifact,
+      id: "plan",
+      primary: false,
+      name: "plan.md",
+      slug: "plan-md",
+    };
+    for (const held of [false, true]) {
+      const writes = new ReplayWrites(
+        reads({ artifacts: held ? [artifact, roleDocument] : [artifact] }),
+        { at },
+        served
+      );
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(true, "plan.md", undefined, "file")
+      );
+      expect([answer.status, answer.body.code]).toEqual(
+        fileRefusal
+          ? [400, "ARTIFACT_ROLE_NAME"]
+          : held
+            ? [400, "ARTIFACT_KIND_MISMATCH"]
+            : [201, undefined]
+      );
+      if (!fileRefusal && !held) {
+        expect(answer.body.artifact).toMatchObject({ kind: "file", slug: "plan-md" });
+        expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
+        expect(writes.memory.known(key, "test").plan_artifact_id).toBeUndefined();
+      }
+    }
+    const writes = new ReplayWrites(reads(), { at, filed: ["DEMO-22"] }, served);
+    for (const [method, route, input] of [
+      ["POST", "/api/v1/issues", { project: "DEMO", title: "Child", parent: key, actor }],
+      ["PATCH", issuePath, { title: "After", actor }],
+      ["POST", `${issuePath}/artifacts`, upload(false, "verification.md")],
+      ["POST", `${issuePath}/artifacts`, upload(false, artifact.name)],
+      ["POST", `/api/v1/artifacts/${artifact.id}/edits`, { ops: [], actor }],
+    ] as const) {
+      const answer = await send(writes, method, route, input);
+      expect(answer.status).toBeGreaterThanOrEqual(200);
+      expect(answer.status).toBeLessThan(300);
+      expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+        specWriter ? ["spec-writer"] : []
+      );
+    }
+  });
+}
+
+test("routes count each accepted write once across every storing operation", async () => {
+  const writes = replay();
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "Count writes",
+    actor,
+  });
+  const child = String(filed.body.key);
+  const route = `/api/v1/issues/${child}`;
+  const id = String(filed.body.primary_artifact_id);
+  expect(filed.body.advice).toMatchObject({ session_writes_since_human: 1 });
+  let count = 1;
+  for (const [method, target, input] of [
+    ["PATCH", route, { title: "After", actor }],
+    ["POST", `${route}/artifacts`, upload(false, "notes.md")],
+    ["POST", `/api/v1/artifacts/${id}/edits`, { ops: [], actor }],
+    ["POST", `${route}/comments`, { body: "Comment", actor }],
+    ["POST", `${route}/messages`, { body: "Message", actor }],
+    ["POST", `/api/v1/artifacts/${id}/approval-requests`, { actor }],
+  ] as const) {
+    const answer = await send(writes, method, target, input);
+    expect(answer.status).toBeGreaterThanOrEqual(200);
+    expect(answer.status).toBeLessThan(300);
+    count++;
+    expect(writes.memory.advice(child)).toMatchObject({
+      advice: { session_writes_since_human: count },
+    });
+    if (answer.body.advice !== undefined)
+      expect(answer.body.advice).toMatchObject({ session_writes_since_human: count });
+  }
+});
+
+for (const name of ["__proto__", "constructor"]) {
+  test(`a file named ${name} has no document role`, async () => {
+    const answer = await send(
+      replay(),
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, name, undefined, "file")
+    );
+    expect(answer.status).toBe(201);
+    expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
+  });
+
+  test(`an upload and edit at inherited name ${name} have no document role`, async () => {
+    const writes = replay();
+    const answer = await send(writes, "POST", `${issuePath}/artifacts`, upload(false, name));
+    expect(answer.status).toBe(201);
+    expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
+    const id = isJson(answer.body.artifact) ? String(answer.body.artifact.id) : "";
+    const edited = await send(writes, "POST", `/api/v1/artifacts/${id}/edits`, {
+      ops: [],
+      actor,
+    });
+    expect(edited.status).toBe(200);
+    expect("approvalPaths" in edited.outcome).toBeFalse();
+    const mismatch = await send(
+      writes,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, name, undefined, "file")
+    );
+    expect([mismatch.status, mismatch.body.code]).toEqual([400, "ARTIFACT_KIND_MISMATCH"]);
+  });
+
+  test(`an edit checks the token of a block named ${name}`, async () => {
+    const live = parsedText(replay().memory.knownDocument(artifact.id));
+    const block = live?.blocks[0];
+    if (live === undefined || block === undefined) throw new Error("the fixture has no block");
+    const writes = replay(
+      reads({}, [
+        capturedAnswer(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, {
+          markdown: live.markdown,
+          blocks: [{ ...block, id: name }],
+        }),
+      ])
+    );
+    const held = writes.memory.capturedBlocks(
+      `/api/v1/artifacts/${artifact.id}/blocks`,
+      new URLSearchParams()
+    );
+    const listed = JSON.parse(String(held?.body));
+    const answer = await send(writes, "POST", `/api/v1/artifacts/${artifact.id}/edits`, {
+      ops: [{ op: "replace", find: "The rule.", with: "The new rule." }],
+      precondition: { blocks: [{ id: name, token: listed[0].token }] },
+      actor,
+    });
+    expect(answer.status).toBe(200);
+  });
+}

@@ -8,10 +8,15 @@
  */
 import { randomUUID } from "node:crypto";
 import { issueProject } from "@legion/contracts";
-import { capturedApprovalAsks, type MetPaths, underOpenRequest } from "./approval-paths";
+import type { MetPaths } from "./approval-paths";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
-import { capturedArtifact, capturedAskKnown, capturedCommentKnown } from "./captured-lookups";
+import {
+  capturedApprovalAsks,
+  capturedArtifact,
+  capturedAskKnown,
+  capturedCommentKnown,
+} from "./captured-lookups";
 import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
 import {
   type AnchorPosition,
@@ -30,6 +35,7 @@ import {
   ROLE_SLUGS,
 } from "./dispatch-model";
 import { goPathSegments } from "./go-request-path";
+import { openApprovalNames } from "./issue-entries";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
@@ -128,7 +134,9 @@ export class RunMemory {
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
-    this.#capturedApprovalAsks = capturedApprovalAsks(reads);
+    this.#capturedApprovalAsks = capturedApprovalAsks(this.#byPath.keys(), (path) =>
+      this.#captured(path)
+    );
     this.#schema = stagedBlockSchema(reads);
     this.#parser = build.under(this.#schema.staged);
     this.#at = Date.parse(world.at);
@@ -160,9 +168,13 @@ export class RunMemory {
 
   /** Whether the run or a captured read holds an open approval request naming a document. */
   hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
-    return underOpenRequest(
-      [...this.#capturedApprovalAsks, ...[...this.#issues.values()].flatMap((state) => state.asks)],
-      documents
+    const named = documents.map((doc) => ({ artifact_id: doc.artifact.id }));
+    return (
+      documents.some((doc) => doc.approval?.state === "awaiting") ||
+      [
+        ...this.#capturedApprovalAsks,
+        ...[...this.#issues.values()].flatMap((state) => state.asks),
+      ].some((ask) => openApprovalNames(ask, named))
     );
   }
 
@@ -188,7 +200,7 @@ export class RunMemory {
     return this.#issues.get(key)?.asks ?? [];
   }
 
-  /** Storing steps of the issue routes; no reader creates an issue state. */
+  /** Storing steps never count writes; each route counts its accepted write once. */
   fileIssue(key: string, filed: Json): void {
     this.#state(key).filed = filed;
   }
@@ -203,12 +215,10 @@ export class RunMemory {
 
   addComment(key: string, comment: Json): void {
     this.#state(key).comments.push(comment);
-    this.countWrite(key);
   }
 
   addMessage(key: string, message: Json): void {
     this.#state(key).messages.push(message);
-    this.countWrite(key);
   }
 
   storeAsk(key: string, ask: Json): void {
@@ -216,21 +226,6 @@ export class RunMemory {
     const index = asks.findIndex((held) => held.id === ask.id);
     if (index === -1) asks.push(ask);
     else asks[index] = ask;
-  }
-
-  /** Marks a document awaiting a stored approval ask, unless it stands approved. */
-  awaitApproval(doc: HeldDocument, actor: Json, ask: Json, documents: readonly Json[]): void {
-    if (doc.approval?.state === "approved") return;
-    const { documents: _documents, ...rest } = doc.approval ?? {};
-    doc.approval = {
-      ...rest,
-      state: "awaiting",
-      requested_by: actor,
-      ask_id: ask.id,
-      waiting_on: "human",
-      ...(documents.length > 1 ? { documents } : {}),
-    };
-    this.store(doc);
   }
 
   /** The issue as the capture and the run's writes leave it (IssueDetails), or undefined where
@@ -569,7 +564,8 @@ export class RunMemory {
     actor: Json,
     primary = false
   ): HeldDocument {
-    const role = primary ? undefined : ROLE_SLUGS[slug];
+    const role =
+      !primary && kind === "doc" && Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : undefined;
     const created = this.now();
     return {
       artifact: {
@@ -600,7 +596,8 @@ export class RunMemory {
   hold(doc: HeldDocument): void {
     this.store(doc);
     const role = text(doc.artifact.role);
-    const member = role === undefined ? undefined : ROLE_MEMBERS[role];
+    const member =
+      role !== undefined && Object.hasOwn(ROLE_MEMBERS, role) ? ROLE_MEMBERS[role] : undefined;
     if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 
@@ -611,8 +608,7 @@ export class RunMemory {
    *  it stores (a text's markdown, a file's bytes), and a file's type, sha256 and token
    *  (model.FileVersionToken). A document's version carries no token, as Dispatch gives none
    *  (model.StateFileTokens): a document's token is its live text's, which `doc.token` holds.
-   *  `met` takes the path the write meets on which the stand-in answers otherwise than Dispatch
-   *  (approval-paths.ts): `version-under-request`. */
+   */
   writeVersion(
     doc: HeldDocument,
     actor: Json,
@@ -659,8 +655,6 @@ export class RunMemory {
     // document to this version (docs.MoveApprovalAsk: that document's `version` in the ask's
     // documents, and its question reworded, edited_at stamped); the stand-in leaves the ask it
     // wrote naming the version it asked about, and a later request renames it (`requestApproval`).
-    // A write of a document an open approval request names, the run's or a captured one, is
-    // marked `version-under-request` (approval-paths.ts).
     if (this.hasOpenApprovalRequest([doc])) met.add("version-under-request");
     if (doc.approval?.state === "approved") doc.approval = { ...doc.approval, state: "stale" };
     else if (doc.approval?.state === "awaiting")

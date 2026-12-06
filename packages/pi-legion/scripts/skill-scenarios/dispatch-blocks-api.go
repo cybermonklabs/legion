@@ -32,6 +32,11 @@ func SkillScenariosRefusal(err error) (int, []byte) {
 	return answer.Code, answer.Body.Bytes()
 }
 
+// SkillScenariosKindMismatch is the upload route's own refusal of a different artifact kind.
+func SkillScenariosKindMismatch(name string, artifact model.Artifact, kind string) error {
+	return artifactKindMismatch(name, artifact, kind)
+}
+
 // skillScenariosMarkdownRoundTrip and skillScenariosFileRoundTrip are the server's handlers of
 // Dispatch's two round trips (markdown_round_trip.go), each the method of its route: a server
 // holds the method where the api package of its commit declares it, and not where that package

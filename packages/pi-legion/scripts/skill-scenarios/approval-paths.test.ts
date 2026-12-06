@@ -171,10 +171,8 @@ test("version-under-request marks only a stored version under an open request", 
   }
 });
 
-// Catches a second request left unmarked because the open ask was captured under another route,
-// or because the run opened it. Controls: a first request and a blank summary refused before the
-// open-ask lookup, even when an open ask exists.
-test("second-request marks an answered request on a run-opened or captured open approval", async () => {
+// A renewal of the run's own ask is not a second request beside a captured ask.
+test("second-request marks only an answered request beside a captured open approval", async () => {
   const sources = [
     capture({ open_asks: [capturedAsk] }),
     [...capture(), capturedAnswer(`${issueRoute}/asks?order=activity`, { threads: [capturedAsk] })],
@@ -202,7 +200,8 @@ test("second-request marks an answered request on a run-opened or captured open 
     expect((await run.send(requestRoute)).status).toBe(201);
     expect(marks(run.writes().at(-1))).not.toContain("second-request");
     expect((await run.send(requestRoute)).status).toBe(200);
-    expect(marks(run.writes().at(-1))).toContain("second-request");
+    expect(marks(run.writes().at(-1))).not.toContain("second-request");
+    expect(marks(run.writes().at(-1))).toContain("renewal");
   } finally {
     await run.stop();
   }

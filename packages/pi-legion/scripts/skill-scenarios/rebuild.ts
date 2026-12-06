@@ -648,7 +648,12 @@ export async function runStagedCase(
     const built: ParserBuilt | undefined =
       parser === undefined
         ? undefined
-        : { parser: parser.commit, glue: parser.glue, docsGlue: parser.docsGlue };
+        : {
+            parser: parser.commit,
+            glue: parser.glue,
+            docsGlue: parser.docsGlue,
+            declares: parser.declares,
+          };
     const head =
       staged.patch === undefined
         ? staged.commit

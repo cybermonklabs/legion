@@ -49,6 +49,7 @@ import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
 import {
   commitId,
+  ParserDeclarations,
   type ParserDocsGlue,
   type ParserGlue,
   parserDocsGlue,
@@ -151,7 +152,7 @@ const KEPT_BUILD_POLL_MS = 250;
 /** Explicit build configuration: tool paths, homes, caches, modules, toolchain, workspace,
  *  compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots.
  *  No launcher credential variable or GOAUTH authentication command is forwarded. */
-const BUILD_ENVIRONMENT = [
+export const BUILD_ENVIRONMENT = [
   "PATH",
   "HOME",
   "GOCACHE",
@@ -467,6 +468,20 @@ export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
   return form;
 }
 
+/** The served api package's checks, excluding declarations that exist only in tests. */
+export function parserDeclarations(module: string): ParserDeclarations {
+  const api = path.join(module, "internal", "dispatch", "api");
+  const sources = entriesOf(api)
+    .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
+    .map((file) => readFileSync(path.join(api, file), "utf8"));
+  const declares = (name: string) =>
+    sources.some((source) => new RegExp(`^func ${name}\\(`, "m").test(source));
+  return {
+    fileUnderRoleNameRefusal: declares("fileUnderRoleNameRefusal"),
+    specWriter: declares("refuseSpecWriter"),
+  };
+}
+
 /**
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
  * stamped with that commit, with the form of its glue that calls `writeHandlerError` as the module
@@ -486,6 +501,7 @@ export function buildDispatchBlocks(
 ): DispatchBlocks {
   const glue = glueForm(module, commit);
   const docsGlue = docsGlueForm(module, commit);
+  const declares = parserDeclarations(module);
   const replace = Object.fromEntries([
     ...SOURCES.map(([placed, source]) => [
       path.join(module, placed),
@@ -506,7 +522,7 @@ export function buildDispatchBlocks(
         "-trimpath",
         "-buildvcs=false",
         "-ldflags",
-        `-X main.builtFrom=${commit}`,
+        `-X main.builtFrom=${commit} -X main.fileUnderRoleNameRefusal=${declares.fileUnderRoleNameRefusal} -X main.specWriter=${declares.specWriter}`,
       ];
       return Bun.spawnSync(
         ["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],
@@ -525,12 +541,17 @@ export function buildDispatchBlocks(
       `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${glue} and the docs glue's form ${docsGlue}: ${result.stderr.toString().trim()}`
     );
   }
-  return new DispatchBlocks(binary, commit, glue, docsGlue);
+  return new DispatchBlocks(binary, commit, glue, docsGlue, declares);
 }
 
 /** What `dispatch-blocks built` prints: the commit the program was built from, the form of its
  *  glue and the form of its docs glue. */
-const Built = z.strictObject({ commit: commitId, glue: parserGlue, docsGlue: parserDocsGlue });
+const Built = z.strictObject({
+  commit: commitId,
+  glue: parserGlue,
+  docsGlue: parserDocsGlue,
+  declares: ParserDeclarations,
+});
 
 /** The build `binary` is, a dispatch-blocks.go built before, with the commit it was built from,
  *  the form of its glue and the form of its docs glue, as it names them. */
@@ -548,7 +569,13 @@ export function openDispatchBlocks(binary: string): DispatchBlocks {
       `${binary} names no commit it was built from and no form of its glue and its docs glue: ${result.stderr.toString().trim() || printed}`
     );
   }
-  return new DispatchBlocks(binary, built.data.commit, built.data.glue, built.data.docsGlue);
+  return new DispatchBlocks(
+    binary,
+    built.data.commit,
+    built.data.glue,
+    built.data.docsGlue,
+    built.data.declares
+  );
 }
 
 let sourcesDigest: string | undefined;
@@ -736,7 +763,9 @@ export class DispatchBlocks {
     /** The form of the glue the program was built with (GLUE_SOURCES). */
     readonly glue: ParserGlue,
     /** The form of the docs glue the program was built with (DOCS_GLUE_SOURCES). */
-    readonly docsGlue: ParserDocsGlue
+    readonly docsGlue: ParserDocsGlue,
+    /** Checks the served api package declares (parserDeclarations). */
+    readonly declares: ParserDeclarations
   ) {}
 
   /** This build's parser under `schema`. */
@@ -816,6 +845,17 @@ export class DispatchParser {
     const answer = this.#call("edit", { document: held(document), body, tokens });
     const refused = Refused.safeParse(answer);
     return refused.success ? refused.data.refusal : Edited.parse(answer);
+  }
+
+  /** The upload's kind-mismatch refusal, through Dispatch's own artifactKindMismatch. */
+  kindMismatch(name: string, artifact: Record<string, unknown>, kind: string): ParserRefusal {
+    return Refused.parse(
+      this.#call("kind-mismatch", {
+        name,
+        artifact: { slug: artifact.slug, name: artifact.name, kind: artifact.kind },
+        kind,
+      })
+    ).refusal;
   }
 
   /** A comment's quote marked on a fork of the held document, as Dispatch's MarkQuote does:

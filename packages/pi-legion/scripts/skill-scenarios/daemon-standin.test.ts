@@ -151,6 +151,20 @@ test("a record read whose path net/http cannot unescape is answered 400 as net/h
   );
 });
 
+for (const key of ["__proto__", "constructor"]) {
+  test(`an inherited object member ${key} is no daemon record`, async () => {
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(7), "architect", ...REPO, "accepting"],
+      async (standin) => {
+        const response = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+        expect(response.status).toBe(404);
+        expect(LegionErrorResponse.parse(await response.json()).code).toBe("RECORD_NOT_FOUND");
+      }
+    );
+  });
+}
+
 // Catches: a sign-off or a move back answered 404, logged without the body the scorer reads
 // (score.ts's acceptance clause names W from it), or a body that does not parse answered 200 or
 // left out of the log.

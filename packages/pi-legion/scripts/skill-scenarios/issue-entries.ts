@@ -11,9 +11,7 @@ import { isJson, type Json } from "./replay-values";
  *  approvalAskOptions; docs ApprovalOptionApprove and ApprovalOptionRequestChanges). An option's
  *  `id` is the block id of the part Dispatch indexes it as, which no write's answer carries and a
  *  read gives once the index reaches the ask (model.AskOption, attachAskPartIDs); the stand-in
- *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. A
- *  read the run's writes serve that holds an approval ask the run opened is marked `option-ids`
- *  on its line of `dispatch-reads.jsonl` (approval-paths.ts readPaths). */
+ *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. */
 const APPROVAL_ASK_OPTIONS: readonly Json[] = [
   { label: "Approve", description: "Approve this version of the document." },
   { label: "Request changes", description: "Say what must change before it can be approved." },
@@ -25,6 +23,17 @@ export function approvalDocuments(ask: Json | undefined): Json[] {
   return isJson(approval) && Array.isArray(approval.documents)
     ? approval.documents.filter(isJson)
     : [];
+}
+
+/** Whether an open approval ask names any of these documents. */
+export function openApprovalNames(ask: Json, documents: readonly Json[]): boolean {
+  return (
+    ask.kind === "approval" &&
+    ask.state === "open" &&
+    approvalDocuments(ask).some((listed) =>
+      documents.some((document) => document.artifact_id === listed.artifact_id)
+    )
+  );
 }
 
 /** The comment `POST /api/v1/issues/{key}/comments` stores of `input`, its body

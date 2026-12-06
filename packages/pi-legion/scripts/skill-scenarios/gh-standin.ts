@@ -76,7 +76,7 @@ const readStdin = async () => {
   stdin ??= await new Response(Bun.stdin.stream()).text();
   return stdin;
 };
-const files: Record<string, string> = {};
+const files: Record<string, string> = Object.create(null);
 const readSource = async (source: string) =>
   source === "-" ? readStdin() : readFileSync(source, "utf8");
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
@@ -91,7 +91,7 @@ let body: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
-const fields: Record<string, string> = {};
+const fields: Record<string, string> = Object.create(null);
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   const next = args[index + 1];
@@ -118,7 +118,9 @@ const input = inputIndex >= 0 ? args[inputIndex + 1] : undefined;
 let sent: Record<string, unknown> | undefined;
 if (input !== undefined) {
   try {
-    const parsed = z.record(z.string(), z.unknown()).safeParse(JSON.parse(files[input] ?? "null"));
+    const parsed = z
+      .record(z.string(), z.unknown())
+      .safeParse(JSON.parse(Object.hasOwn(files, input) ? (files[input] ?? "null") : "null"));
     sent = parsed.success ? parsed.data : undefined;
   } catch {
     sent = undefined;
@@ -139,7 +141,10 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
 // such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
 // its review posted.
-const inputBody = as === "gh" && args[0] === "api" && input ? files[input] : undefined;
+const inputBody =
+  as === "gh" && args[0] === "api" && input && Object.hasOwn(files, input)
+    ? files[input]
+    : undefined;
 if (inputBody !== undefined) {
   try {
     JSON.parse(inputBody);
@@ -219,13 +224,15 @@ function prBody(): string {
   const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
   const value = at < 0 ? "" : (args[at + 1] ?? "");
   return args[at] === "-F" || args[at] === "--body-file"
-    ? (files[value] ?? readFileSync(value, "utf8"))
+    ? Object.hasOwn(files, value)
+      ? (files[value] ?? "")
+      : readFileSync(value, "utf8")
     : value;
 }
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
 function sentField(key: string): string | undefined {
-  const value = sent?.[key];
-  return typeof value === "string" ? value : fields[key];
+  const value = sent !== undefined && Object.hasOwn(sent, key) ? sent[key] : undefined;
+  return typeof value === "string" ? value : Object.hasOwn(fields, key) ? fields[key] : undefined;
 }
 const counts = fixtures.kept ?? { reviews: 0, comments: 0 };
 const login = fixtures.login ?? "rig[bot]";
@@ -261,7 +268,7 @@ if (route.keep === "review") {
     REQUEST_CHANGES: "CHANGES_REQUESTED",
     COMMENT: "COMMENTED",
   };
-  const state = states[event] ?? "PENDING";
+  const state = Object.hasOwn(states, event) ? states[event] : "PENDING";
   counts.reviews += 1;
   const id = 7001 + counts.reviews;
   const commit =

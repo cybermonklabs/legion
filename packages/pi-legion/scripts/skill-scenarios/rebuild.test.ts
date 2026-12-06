@@ -2594,6 +2594,7 @@ test("a run builds its Dispatch parser at the case's commit, fails on one it can
     parser: repositoryParser().commit,
     glue: repositoryParser().glue,
     docsGlue: repositoryParser().docsGlue,
+    declares: repositoryParser().declares,
   });
 });
 
@@ -2817,6 +2818,7 @@ for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
           parser: served,
           glue: "writeHandlerError(w, err)",
           docsGlue: "SeedText's and ReplaceText's steps",
+          declares: { fileUnderRoleNameRefusal: false, specWriter: false },
         }
       );
     },

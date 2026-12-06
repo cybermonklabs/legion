@@ -15,6 +15,7 @@ import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import {
+  BUILD_ENVIRONMENT,
   buildDispatchBlocks,
   DispatchBlocks,
   docsGlueForm,
@@ -22,6 +23,7 @@ import {
   glueForm,
   keptDispatchBlocks,
   openDispatchBlocks,
+  parserDeclarations,
 } from "./dispatch-blocks";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -164,7 +166,7 @@ test("two calls of one commit at once give one kept build, which both open", asy
     `const parser = keptDispatchBlocks(${JSON.stringify(directory)}, ${JSON.stringify(commit)}, (binary) => {`,
     `  appendFileSync(${JSON.stringify(builds)}, "built\\n");`,
     "  Bun.sleepSync(1000);",
-    `  writeFileSync(binary, ${JSON.stringify(`#!/bin/sh\necho '${JSON.stringify({ commit, glue: "writeHandlerError(w, r, err)", docsGlue: "SeedRendering and ReplacementRendering" })}'\n`)}, { mode: 0o755 });`,
+    `  writeFileSync(binary, ${JSON.stringify(`#!/bin/sh\necho '${JSON.stringify({ commit, glue: "writeHandlerError(w, r, err)", docsGlue: "SeedRendering and ReplacementRendering", declares: built.declares })}'\n`)}, { mode: 0o755 });`,
     "});",
     `console.error(JSON.stringify([parser.binary, parser.commit]));`,
   ].join("\n");
@@ -191,6 +193,7 @@ function fakeBuild(builds: string[], commit: string) {
       commit,
       glue: "writeHandlerError(w, r, err)",
       docsGlue: "SeedRendering and ReplacementRendering",
+      declares: { fileUnderRoleNameRefusal: true, specWriter: true },
     };
     writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
   };
@@ -285,94 +288,11 @@ test("the kept builds' directory is made 0700, and a kept build that another use
   expect(builds.length).toBe(1);
 });
 
-/** The parser build's explicit configuration allowlist; credentials are not build inputs. */
-const GO_BUILD_NAMES = [
-  "PATH",
-  "HOME",
-  "GOCACHE",
-  "GOPATH",
-  "GOMODCACHE",
-  "GOFLAGS",
-  "GOTMPDIR",
-  "GOMAXPROCS",
-  "GOPROXY",
-  "GOSUMDB",
-  "GONOSUMDB",
-  "GOPRIVATE",
-  "GOTOOLCHAIN",
-  "CGO_ENABLED",
-  "TMPDIR",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "no_proxy",
-  "SSL_CERT_FILE",
-  "SSL_CERT_DIR",
-  "GONOPROXY",
-  "GOINSECURE",
-  "GOENV",
-  "GOWORK",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "GOMEMLIMIT",
-  "GOGC",
-  "CC",
-  "CXX",
-  "FC",
-  "AR",
-  "PKG_CONFIG",
-  "CGO_CFLAGS",
-  "CGO_CFLAGS_ALLOW",
-  "CGO_CFLAGS_DISALLOW",
-  "CGO_CPPFLAGS",
-  "CGO_CPPFLAGS_ALLOW",
-  "CGO_CPPFLAGS_DISALLOW",
-  "CGO_CXXFLAGS",
-  "CGO_CXXFLAGS_ALLOW",
-  "CGO_CXXFLAGS_DISALLOW",
-  "CGO_FFLAGS",
-  "CGO_FFLAGS_ALLOW",
-  "CGO_FFLAGS_DISALLOW",
-  "CGO_LDFLAGS",
-  "CGO_LDFLAGS_ALLOW",
-  "CGO_LDFLAGS_DISALLOW",
-  "GCCGO",
-  "GCCGOTOOLDIR",
-  "GO111MODULE",
-  "GOARCH",
-  "GOOS",
-  "GOROOT",
-  "GOCACHEPROG",
-  "GODEBUG",
-  "GOEXPERIMENT",
-  "GOFIPS140",
-  "GO_EXTLINK_ENABLED",
-  "GOVCS",
-  "GIT_ALLOW_PROTOCOL",
-  "GO386",
-  "GOAMD64",
-  "GOARM",
-  "GOARM64",
-  "GOMIPS",
-  "GOMIPS64",
-  "GOPPC64",
-  "GORISCV64",
-  "GOWASM",
-  "TMP",
-  "TEMP",
-  "APPDATA",
-  "LOCALAPPDATA",
-  "USERPROFILE",
-  "SystemRoot",
-];
-
 // Catches a launcher credential reaching either child, or a named build input being dropped.
 // Each stand-in notes its environment: the parser must see PATH alone, the build the allowlist.
 test("the parser runs with PATH alone, and its build keeps only the configuration allowlist", () => {
   const restore = captureEnvironment([
-    ...GO_BUILD_NAMES,
+    ...BUILD_ENVIRONMENT,
     "SKILL_SCENARIOS_PLANTED_TOKEN",
     "GOAUTH",
   ]);
@@ -380,7 +300,7 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
   try {
     process.env.SKILL_SCENARIOS_PLANTED_TOKEN = "planted";
     process.env.GOAUTH = "planted-authentication";
-    for (const name of GO_BUILD_NAMES) {
+    for (const name of BUILD_ENVIRONMENT) {
       if (name !== "PATH") process.env[name] = `planted-${name}`;
     }
     process.env.GOFLAGS = "-p=1";
@@ -393,7 +313,7 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
       [
         `#!${process.execPath}`,
         noting,
-        `console.log(process.argv[2] === "built" ? ${JSON.stringify(JSON.stringify({ commit, glue: built.glue, docsGlue: built.docsGlue }))} : "{}");`,
+        `console.log(process.argv[2] === "built" ? ${JSON.stringify(JSON.stringify({ commit, glue: built.glue, docsGlue: built.docsGlue, declares: built.declares }))} : "{}");`,
         "",
       ].join("\n"),
       { mode: 0o755 }
@@ -406,9 +326,15 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
       { mode: 0o755 }
     );
     expect(openDispatchBlocks(program).commit).toBe(commit);
-    expect(new DispatchBlocks(program, commit, built.glue, built.docsGlue).embeddedSchema()).toBe(
-      "{}\n"
-    );
+    expect(
+      new DispatchBlocks(
+        program,
+        commit,
+        built.glue,
+        built.docsGlue,
+        built.declares
+      ).embeddedSchema()
+    ).toBe("{}\n");
     process.env.PATH = `${bin}:${process.env.PATH}`;
     expect(() => buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "built"))).toThrow(
       /^dispatch-blocks\.go does not build against /
@@ -420,10 +346,27 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
     expect(seen.slice(0, 2)).toEqual([["PATH"], ["PATH"]]);
     expect({
       count: seen.length,
-      read: seen[2]?.filter((name) => !GO_BUILD_NAMES.includes(name)),
-      kept: GO_BUILD_NAMES.filter((name) => seen[2]?.includes(name)),
-    }).toEqual({ count: 3, read: [], kept: GO_BUILD_NAMES });
+      read: seen[2]?.filter((name) => !BUILD_ENVIRONMENT.includes(name)),
+      kept: BUILD_ENVIRONMENT.filter((name) => seen[2]?.includes(name)),
+    }).toEqual({ count: 3, read: [], kept: BUILD_ENVIRONMENT });
   } finally {
     restore();
   }
+});
+
+test("the served checkout's production declarations choose its refusals and checks", () => {
+  const names = ["fileUnderRoleNameRefusal", "refuseSpecWriter"];
+  for (const declares of [false, true]) {
+    const module = apiModule(...(declares ? names.map((name) => `func ${name}() {}`) : []));
+    writeFileSync(
+      path.join(module, "internal", "dispatch", "api", "checks_test.go"),
+      `package api\n${names.map((name) => `func ${name}() {}`).join("\n")}\n`
+    );
+    expect(parserDeclarations(module)).toEqual({
+      fileUnderRoleNameRefusal: declares,
+      specWriter: declares,
+    });
+  }
+  expect(built.declares).toEqual({ fileUnderRoleNameRefusal: true, specWriter: true });
+  expect(openDispatchBlocks(built.binary).declares).toEqual(built.declares);
 });

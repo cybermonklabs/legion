@@ -57,11 +57,11 @@
 //	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
+//	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
 //	schema   prints the block schema the build embeds, as GET /api/v1/schema/blocks answers it
 //	         (pmdoc.SchemaJSON)
-//	built    prints {commit, glue, docsGlue}: the commit the program was built from (builtFrom),
-//	         the form of the glue it was built with (api.SkillScenariosGlue) and the form of the
-//	         docs glue (docs.SkillScenariosDocsGlue)
+//	built    prints {commit, glue, docsGlue, declares}: the served commit, the glue forms and
+//	         the checks declared by that checkout (stamped by dispatch-blocks.ts)
 package main
 
 import (
@@ -79,11 +79,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
 var builtFrom string
+
+// Checks declared by the served api package, stamped by dispatch-blocks.ts with -ldflags -X.
+var fileUnderRoleNameRefusal, specWriter string
+
+type declarations struct {
+	FileUnderRoleNameRefusal bool `json:"fileUnderRoleNameRefusal"`
+	SpecWriter               bool `json:"specWriter"`
+}
 
 // request is every command's input; each command reads the members its line in the header names.
 type request struct {
@@ -100,6 +108,9 @@ type request struct {
 	ID         string                    `json:"id"`
 	Actor      model.Actor               `json:"actor"`
 	Anchor     *model.Anchor             `json:"anchor"`
+	Name       string                    `json:"name"`
+	Kind       string                    `json:"kind"`
+	Artifact   model.Artifact            `json:"artifact"`
 }
 
 // document is a document the stand-in holds: its stored text and the id of each of its blocks,
@@ -198,10 +209,14 @@ func main() {
 			os.Exit(1)
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(struct {
-			Commit   string `json:"commit"`
-			Glue     string `json:"glue"`
-			DocsGlue string `json:"docsGlue"`
-		}{builtFrom, api.SkillScenariosGlue, docs.SkillScenariosDocsGlue}); err != nil {
+			Commit   string       `json:"commit"`
+			Glue     string       `json:"glue"`
+			DocsGlue string       `json:"docsGlue"`
+			Declares declarations `json:"declares"`
+		}{
+			Commit: builtFrom, Glue: api.SkillScenariosGlue, DocsGlue: docs.SkillScenariosDocsGlue,
+			Declares: declarations{fileUnderRoleNameRefusal == "true", specWriter == "true"},
+		}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
 			os.Exit(1)
 		}
@@ -214,6 +229,7 @@ func main() {
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
+		"kind-mismatch": kindMismatch,
 	}
 	command, known := commands[firstOf(args)]
 	if len(args) != 1 || !known {
@@ -433,6 +449,10 @@ func replace(req request) (answer, error) {
 		return refused(err), nil
 	}
 	return textAnswer(tree)
+}
+
+func kindMismatch(req request) (answer, error) {
+	return refused(api.SkillScenariosKindMismatch(req.Name, req.Artifact, req.Kind)), nil
 }
 
 func roundTrip(req request) (answer, error) {

@@ -555,6 +555,7 @@ export function ownerCases(
     parser: record.parser,
     glue: record.glue,
     docsGlue: record.docsGlue,
+    declares: record.declares,
     ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
     brokenPointers: brokenPointers(writes),
     uncheckedFilings: uncheckedFilings(writes),

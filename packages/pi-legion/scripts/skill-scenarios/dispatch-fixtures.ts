@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
@@ -16,6 +17,9 @@ import {
 } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { shellWord } from "./rebuild";
+import { isJson, type Json } from "./replay-values";
+import type { ReplayWrites, WriteOutcome } from "./replay-writes";
+import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 let repository: DispatchBlocks | undefined;
 
@@ -57,8 +61,8 @@ export function repositoryParser(): DispatchBlocks {
  * commit of its own, and a run refuses a parser built from another than the one it asks for
  * (rebuild.ts runStagedCase). */
 export function parserFor(commit: string): DispatchBlocks {
-  const { binary, glue, docsGlue } = repositoryParser();
-  return new DispatchBlocks(binary, commit, glue, docsGlue);
+  const { binary, glue, docsGlue, declares } = repositoryParser();
+  return new DispatchBlocks(binary, commit, glue, docsGlue, declares);
 }
 
 /** The program `parserFor(commit)` is, for a test to hand a process it starts as
@@ -67,13 +71,13 @@ export function parserFor(commit: string): DispatchBlocks {
  * with `killedOn`, a command it has a signal kill instead (SIGKILL, as an OOM kill does), a planted
  * failure of the parser's call. Its path. */
 export function parserProgramFor(directory: string, commit: string, killedOn?: string): string {
-  const { binary, glue, docsGlue } = repositoryParser();
+  const { binary, glue, docsGlue, declares } = repositoryParser();
   const program = path.join(directory, "dispatch-blocks");
   writeFileSync(
     program,
     [
       "#!/bin/sh",
-      `[ "$1" != built ] || { printf '%s\\n' ${shellWord(JSON.stringify({ commit, glue, docsGlue }))}; exit 0; }`,
+      `[ "$1" != built ] || { printf '%s\\n' ${shellWord(JSON.stringify({ commit, glue, docsGlue, declares }))}; exit 0; }`,
       ...(killedOn === undefined ? [] : [`[ "$1" != ${shellWord(killedOn)} ] || kill -KILL $$`]),
       `exec ${shellWord(binary)} "$@"`,
       "",
@@ -135,5 +139,64 @@ export function dispatchIssue(
     updated_at: created_at,
     closed_at: null,
     ...fields,
+  };
+}
+
+/** A test write's answer and the marks recorded beside it. */
+export type Sent = {
+  outcome: WriteOutcome;
+  status: number;
+  body: Json;
+  answered: boolean | undefined;
+  captured: boolean;
+  reason: string | undefined;
+  key: string | null;
+  sentKey: string;
+  brokenPointers: readonly string[] | undefined;
+  uncheckedCheckBlocks: readonly string[] | undefined;
+  dispatchRefusal: DispatchCodeRefusal | undefined;
+};
+
+/** Each test write carries its own Idempotency-Key. */
+let sentWrites = 0;
+
+/** Sends JSON, raw bytes or multipart through the replay's write entry point. */
+export async function send(
+  writes: ReplayWrites,
+  method: string,
+  path: string,
+  input: unknown
+): Promise<Sent> {
+  const encoded = input instanceof FormData ? new Response(input) : undefined;
+  const sentKey = `key-${++sentWrites}`;
+  const outcome = await writes.write({
+    method,
+    url: new URL(path, "http://127.0.0.1"),
+    headers: new Headers({
+      [IDEMPOTENCY_KEY_HEADER]: sentKey,
+      "content-type": encoded?.headers.get("content-type") ?? "application/json",
+    }),
+    bytes:
+      input instanceof Uint8Array
+        ? input
+        : encoded === undefined
+          ? new TextEncoder().encode(JSON.stringify(input))
+          : new Uint8Array(await encoded.arrayBuffer()),
+  });
+  const body: unknown = await outcome.response.json();
+  if (!isJson(body)) throw new Error("the write answered no JSON object");
+  const answered = "answered" in outcome && outcome.answered ? outcome : undefined;
+  return {
+    outcome,
+    status: outcome.response.status,
+    body,
+    answered: "answered" in outcome ? outcome.answered : undefined,
+    captured: !("captured" in outcome),
+    reason: "reason" in outcome ? outcome.reason : undefined,
+    key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
+    sentKey,
+    brokenPointers: answered?.brokenPointers,
+    uncheckedCheckBlocks: answered?.uncheckedCheckBlocks,
+    dispatchRefusal: answered?.dispatchRefusal,
   };
 }

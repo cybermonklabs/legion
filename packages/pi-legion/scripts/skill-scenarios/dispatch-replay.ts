@@ -243,9 +243,7 @@ function ownSessionRead(
 /** A read the run itself answers: from its answered writes, else, for a read of the blocks of a
  * document the case captured and the run has not written, from the case's parser's reading of the
  * captured text (replay-memory.ts capturedBlocks), else of its own session (`ownSessionRead`),
- * with what `dispatch-reads.jsonl` names of it (`marks`): where it came from, and, for a read the
- * run's writes answered that holds an approval ask the run opened, `option-ids`
- * (approval-paths.ts readPaths). */
+ * with what `dispatch-reads.jsonl` names of it (`marks`). */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
@@ -272,9 +270,7 @@ function servedByTheRun(
  * captured document's blocks the case's parser answers with `from: "parser"`, a read of the run's
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
- * capture holds no answer of, with `withheld: true`; a read the run's writes answer that holds an
- * approval ask the run opened carries `approvalPaths: ["option-ids"]` (approval-paths.ts). A read
- * at no cut is answered at the case's cut
+ * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
  * run on by the time the run has taken, as the answered writes' made-up times are. The case's
  * block schema, which the stage holds among the reads (block-schema.ts), answers a read of
  * `GET /api/v1/schema/blocks` as any captured read. It keeps each write in `dispatch-writes.jsonl`:

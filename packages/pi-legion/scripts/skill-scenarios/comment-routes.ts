@@ -75,6 +75,7 @@ export function postComment(
     turn,
   });
   memory.addComment(key, comment);
+  memory.countWrite(key);
   return new Answer(201, {
     ...comment,
     ...(askId === null ? {} : { ask_waiting_on: turn }),
@@ -95,6 +96,7 @@ export function postMessage(memory: RunMemory, key: string, input: Json): Answer
     key,
   });
   memory.addMessage(key, message);
+  memory.countWrite(key);
   return new Answer(201, { ...message, ...memory.advice(key) });
 }
 

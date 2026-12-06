@@ -30,7 +30,7 @@ import {
   ParserFailed,
   type ParserRefusal,
 } from "./dispatch-blocks";
-import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
+import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import {
   AnsweredWriteLine,
@@ -43,7 +43,6 @@ import {
 import { planTaskBlocks } from "./owner-walk";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
-import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 
@@ -138,70 +137,6 @@ const Edited = z.looseObject({
   token: z.string(),
   version: z.looseObject({ created_at: z.string() }),
 });
-
-/** What a write's answer was: its status and JSON body, whether the stand-in answered it as
- *  Dispatch does (undefined for a write it answered as not captured), whether its object is one
- *  the run or a captured read holds (false for a write answered as not captured) and why not where
- *  not, the Idempotency-Key it named back, the one the write sent, the block pointers it named
- *  that Dispatch would refuse, the check blocks it named as stored without the rule of a check
- *  block's own attributes, and the refusal Dispatch's own code made that it named. */
-type Sent = {
-  status: number;
-  body: unknown;
-  answered: boolean | undefined;
-  captured: boolean;
-  reason: string | undefined;
-  key: string | null;
-  sentKey: string;
-  brokenPointers: readonly string[] | undefined;
-  uncheckedCheckBlocks: readonly string[] | undefined;
-  dispatchRefusal: DispatchCodeRefusal | undefined;
-};
-
-/** The writes sent so far, which give each its own Idempotency-Key. */
-let sentWrites = 0;
-
-/** `writes` sent one write of `method` to `path`: `body` as JSON, bytes as they stand, or a form
- *  as multipart. */
-async function send(
-  writes: ReplayWrites,
-  method: string,
-  path: string,
-  body: unknown
-): Promise<Sent> {
-  const encoded = body instanceof FormData ? new Response(body) : undefined;
-  sentWrites += 1;
-  const sentKey = `key-${sentWrites}`;
-  const headers = new Headers({
-    [IDEMPOTENCY_KEY_HEADER]: sentKey,
-    "content-type": encoded?.headers.get("content-type") ?? "application/json",
-  });
-  const bytes =
-    body instanceof Uint8Array
-      ? body
-      : encoded === undefined
-        ? encoder.encode(JSON.stringify(body))
-        : new Uint8Array(await encoded.arrayBuffer());
-  const outcome = await writes.write({
-    method,
-    url: new URL(path, "http://127.0.0.1"),
-    headers,
-    bytes,
-  });
-  const answered = "answered" in outcome && outcome.answered ? outcome : undefined;
-  return {
-    status: outcome.response.status,
-    body: await outcome.response.json(),
-    answered: "answered" in outcome ? outcome.answered : undefined,
-    captured: !("captured" in outcome),
-    reason: "reason" in outcome ? outcome.reason : undefined,
-    key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
-    sentKey,
-    brokenPointers: answered?.brokenPointers,
-    uncheckedCheckBlocks: answered?.uncheckedCheckBlocks,
-    dispatchRefusal: answered?.dispatchRefusal,
-  };
-}
 
 /** The ways `answer` is not what the route of `method` `path` declares for its status. */
 function undeclared(
@@ -645,7 +580,13 @@ test("a write whose pointer check the parser fails is thrown as the parser's fai
   const writes = new ReplayWrites(
     pointerCapture,
     { at, filed: ["DEMO-30"] },
-    new FailingCapturedReadsBuild(parser.binary, parser.commit, parser.glue, parser.docsGlue)
+    new FailingCapturedReadsBuild(
+      parser.binary,
+      parser.commit,
+      parser.glue,
+      parser.docsGlue,
+      parser.declares
+    )
   );
   const pointing = planServing(present);
   const failure = new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
@@ -697,7 +638,8 @@ test("each stored write that adds or changes a check block names it under the do
     parser.binary,
     parser.commit,
     parser.glue,
-    "SeedText's and ReplaceText's steps"
+    "SeedText's and ReplaceText's steps",
+    parser.declares
   );
   const named = async (built: DispatchBlocks) => {
     const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] }, built);

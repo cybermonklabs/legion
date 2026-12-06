@@ -97,13 +97,7 @@
  * as far as the run's memory, the capture and the case's schema tell (replay-memory.ts
  * `brokenPointers`, block-pointers.ts brokenPointers); the answer is the same whatever it names.
  *
- * Each answered write that meets a path on which the stand-in answers otherwise than Dispatch and
- * keeps the difference names it beside its answer (`approvalPaths`, approval-paths.ts), which
- * changes nothing of the answer: `spec-writer`, for a write that reaches Dispatch's check of who
- * writes an issue's spec or Verification document, which the stand-in does not make (a filing
- * under a parent, an issue update, and an upload or an edit of such a document);
- * `version-under-request` (replay-memory.ts `writeVersion`); and `second-request` and `renewal`
- * (approval-request.ts).
+ * Answered requests name the paths they meet in `approvalPaths` (approval-paths.ts).
  */
 
 import { isIssueStatus } from "@legion/contracts";
@@ -195,14 +189,64 @@ function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): 
 
 /** Dispatch's file/image role-name refusal, behind its writer check and before kind comparison
  *  (api/artifacts.go refuseFileUnderRoleName). A minted suffixed slug plays no role. */
-function refuseFileUnderRoleName(kind: string, name: string, slug: string, role: string): void {
-  if (kind === "doc" || role === "") return;
+function refuseFileUnderRoleName(
+  parser: DispatchParser,
+  met: MetPaths,
+  kind: string,
+  name: string,
+  slug: string,
+  role: string
+): void {
+  if (!parser.build.declares.fileUnderRoleNameRefusal || kind === "doc" || role === "") return;
+  if (role === "verification") markSpecWriter(parser, met);
   const document = `${role}.md`;
   throw refusal(
     400,
     "ARTIFACT_ROLE_NAME",
     `${goQuote(name)} names the issue's ${role} document (${slug}), which holds Markdown: upload it as text/markdown (save it as ${document} and send it with dispatch artifact --name ${document} --path ${document}: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name`
   );
+}
+
+/** Records a check only when the served Dispatch declares it. */
+function markSpecWriter(parser: DispatchParser, met: MetPaths): void {
+  if (parser.build.declares.specWriter) met.add("spec-writer");
+}
+
+/** issue_patch.go's members: a pointer member ignores null, a raw tri-state member counts even as
+ *  null, and `links` counts only a link the issue does not hold (refuseClosedUpdate). A member not
+ *  `copied` is stored by its transform in #updateIssue. */
+const ISSUE_PATCH_MEMBERS = {
+  title: { form: "pointer", copied: true },
+  labels: { form: "pointer", copied: true },
+  labels_add: { form: "pointer", copied: false },
+  route: { form: "pointer", copied: true },
+  blocked_by: { form: "pointer", copied: true },
+  advances: { form: "pointer", copied: false },
+  priority: { form: "raw", copied: true },
+  assignee: { form: "raw", copied: true },
+  parent: { form: "raw", copied: true },
+  repo: { form: "raw", copied: true },
+  due_date: { form: "raw", copied: true },
+  external_links: { form: "links", copied: true },
+} as const satisfies Record<string, { form: "pointer" | "raw" | "links"; copied: boolean }>;
+
+/** A closed issue takes only a rank, components, existing links or a reopening status. */
+function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined): void {
+  const links = Array.isArray(input.external_links) ? input.external_links : undefined;
+  const heldLinks = Array.isArray(issue.external_links) ? issue.external_links.filter(isJson) : [];
+  const addsLink =
+    links?.some((link) => !isJson(link) || !heldLinks.some((held) => held.url === link.url)) ??
+    false;
+  const others = Object.entries(ISSUE_PATCH_MEMBERS).some(([member, { form }]) =>
+    form === "pointer" ? input[member] != null : form === "raw" && Object.hasOwn(input, member)
+  );
+  if (
+    others ||
+    addsLink ||
+    status === "done" ||
+    (status === undefined && input.rank == null && !("components" in input) && links === undefined)
+  )
+    refuseClosed(issue);
 }
 
 /** Dispatch's writes and, through the run's memory it holds (`memory`, replay-memory.ts), the reads
@@ -330,9 +374,7 @@ export class ReplayWrites {
    *  parent's chain (refuseSpecWriter, spec_writer.go), refusing on an issue Legion runs a session
    *  that is no person and no architect of it or of an issue above it 403
    *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves
-   *  (specWriterOf), which no capture holds, and the stand-in does not make it: it marks a filing
-   *  under a parent that reaches the check, before its spec is seeded, `spec-writer`
-   *  (approval-paths.ts). */
+   *  (specWriterOf), which no capture holds, and the stand-in does not make it. */
   #fileIssue(input: Json, met: MetPaths): Answer {
     const project = text(input.project);
     if (!project) throw refusal(400, "INVALID_ISSUE", "every create names its project");
@@ -342,7 +384,7 @@ export class ReplayWrites {
     if (title === "") throw refusal(400, "INVALID_ISSUE", "title is required");
     const parent = text(input.parent) ?? null;
     const above = parent === null ? undefined : this.memory.known(parent, "child's filing");
-    if (parent !== null) met.add("spec-writer");
+    if (parent !== null) markSpecWriter(this.#parser, met);
     // The spec is seeded as a new document, whose refusal leaves the issue unfiled and its number
     // untaken (issue_create.go SeedText, docs/mutation.go seedRendering).
     const spec = text(input.spec);
@@ -378,8 +420,7 @@ export class ReplayWrites {
    *  writeIssue and status_change.go; refuseSpecWriterOfMovedSubtree for a move under a parent),
    *  refusing on an issue Legion runs a session that is no person and no architect 403
    *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves,
-   *  which no capture holds, and the stand-in does not make it: it marks an answered update
-   *  `spec-writer` (approval-paths.ts) at that check's call, before the row is changed. */
+   *  which no capture holds, and the stand-in does not make it. */
   #updateIssue(key: string, input: Json, met: MetPaths): Answer {
     const title = typeof input.title === "string" ? goTrimSpace(input.title) : undefined;
     if (title === "") throw refusal(400, "INVALID_ISSUE", "title must not be blank");
@@ -388,45 +429,11 @@ export class ReplayWrites {
     if (status !== undefined && !isIssueStatus(status))
       throw refusal(400, "INVALID_STATUS", "status is not in the Legion lifecycle");
     const issue = this.memory.known(key, "update");
-    // issue_patch.go writeIssue: pointer fields count only when non-null; raw tri-state fields
-    // count when provided, even as null. A reopen takes no otherwise-forbidden field beside it.
-    const links = Array.isArray(input.external_links) ? input.external_links : undefined;
-    const heldLinks = Array.isArray(issue.external_links)
-      ? issue.external_links.filter(isJson)
-      : [];
-    const addsLink =
-      links?.some((link) => !isJson(link) || !heldLinks.some((held) => held.url === link.url)) ??
-      false;
-    const others =
-      ["title", "labels", "labels_add", "route", "blocked_by", "advances"].some(
-        (member) => input[member] !== undefined && input[member] !== null
-      ) ||
-      ["priority", "assignee", "parent", "repo", "due_date"].some((member) => member in input) ||
-      addsLink;
-    if (
-      others ||
-      status === "done" ||
-      (status === undefined &&
-        input.rank == null &&
-        !("components" in input) &&
-        links === undefined)
-    )
-      refuseClosed(issue);
+    refuseClosedUpdate(issue, input, status);
     const now = this.memory.now();
     const fields: Json = {};
-    for (const member of [
-      "title",
-      "priority",
-      "assignee",
-      "route",
-      "parent",
-      "blocked_by",
-      "repo",
-      "due_date",
-      "external_links",
-      "labels",
-    ] as const) {
-      if (member in input) fields[member] = input[member];
+    for (const [member, { copied }] of Object.entries(ISSUE_PATCH_MEMBERS)) {
+      if (copied && member in input) fields[member] = input[member];
     }
     if (title !== undefined) fields.title = title;
     if (Array.isArray(input.labels_add)) {
@@ -444,7 +451,7 @@ export class ReplayWrites {
     }
     if ("repo" in fields && fields.repo === null) fields.resolved_repo = null;
     if (typeof fields.repo === "string") fields.resolved_repo = fields.repo;
-    met.add("spec-writer");
+    markSpecWriter(this.#parser, met);
     this.memory.patchIssue(key, { ...fields, updated_at: now });
     this.memory.countWrite(key);
     return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
@@ -464,8 +471,7 @@ export class ReplayWrites {
    *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
    *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
    *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
-   *  proves, which no capture holds, and the stand-in does not make it: it marks an upload of such
-   *  a document that reaches the check `spec-writer` (approval-paths.ts specWriterHolds). */
+   *  proves, which no capture holds, and the stand-in does not make it. */
   async #upload(key: string, request: WriteRequest, met: MetPaths): Promise<Answer> {
     const issue = this.memory.known(key, "upload");
     // refuseUploadToAClosedIssue runs before the keyed layer reads the body.
@@ -498,24 +504,21 @@ export class ReplayWrites {
       const taken = this.memory.takenSlugs(key);
       let slug = base;
       for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
-      const role = ROLE_SLUGS[slug];
-      // Dispatch checks who writes a new Verification document once it has refused a blank upload
-      // under a role's slug and before it refuses a token named for a document it makes
-      // (storeArtifact).
-      if (!input.blank && specWriterHolds({ slug })) met.add("spec-writer");
-      refuseFileUnderRoleName(input.kind, name, slug, role ?? "");
-      if (precondition !== undefined) {
-        throw refusal(
-          409,
-          "PRECONDITION_FAILED",
-          `${JSON.stringify(name)} has no token for an upload to name: send it again naming no token`
-        );
-      }
+      const role = Object.hasOwn(ROLE_SLUGS, slug) ? ROLE_SLUGS[slug] : undefined;
+      refuseFileUnderRoleName(this.#parser, met, input.kind, name, slug, role ?? "");
       if (input.blank && role !== undefined) {
         throw refusal(
           400,
           "ARTIFACT_ROLE_NAME",
           `${JSON.stringify(name)} gives the slug ${slug}, the slug of the issue's ${role} document, which Dispatch makes itself; give this document another name`
+        );
+      }
+      if (role === "verification") markSpecWriter(this.#parser, met);
+      if (precondition !== undefined) {
+        throw refusal(
+          409,
+          "PRECONDITION_FAILED",
+          `${JSON.stringify(name)} has no token for an upload to name: send it again naming no token`
         );
       }
       // A new document is seeded from its text (docs/mutation.go SeedText, seedRendering).
@@ -542,15 +545,9 @@ export class ReplayWrites {
     const artifact = holder.artifact;
     // The file-role check reaches the writer check before kind comparison.
     const role = rolePlayed(artifact);
-    if (input.kind !== "doc" && role === "verification") met.add("spec-writer");
-    refuseFileUnderRoleName(input.kind, name, String(artifact.slug), role);
-    if (artifact.kind !== input.kind) {
-      throw refusal(
-        400,
-        "ARTIFACT_KIND_MISMATCH",
-        `${JSON.stringify(name)} names artifact ${artifact.slug} (${artifact.name}), whose kind is ${artifact.kind}; this upload's kind is ${input.kind}, so it cannot be its next version: give it another name`
-      );
-    }
+    refuseFileUnderRoleName(this.#parser, met, input.kind, name, String(artifact.slug), role);
+    if (artifact.kind !== input.kind)
+      throw parserRefused(this.#parser.kindMismatch(name, artifact, input.kind));
     if (input.blank) {
       throw refusal(
         400,
@@ -558,7 +555,7 @@ export class ReplayWrites {
         `${JSON.stringify(name)} names artifact ${artifact.slug} (${artifact.name}), which exists; a write with no content makes no document and writes no version: edit it with dispatch doc-edit, or give the new document another name`
       );
     }
-    if (specWriterHolds(artifact)) met.add("spec-writer");
+    if (specWriterHolds(artifact)) markSpecWriter(this.#parser, met);
     if (precondition !== undefined) {
       if (holder.token === undefined)
         throw new NotCaptured(
@@ -628,9 +625,7 @@ export class ReplayWrites {
    *  answered, since the stand-in holds none of the comment anchors on a table's rows and columns
    *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
    *  document (refuseSpecWriterOfDocument), between the two, stands on the writer the request's
-   *  credential proves, which no capture holds, and the stand-in does not make it: it marks an
-   *  edit of such a document that reaches the check `spec-writer` (approval-paths.ts
-   *  specWriterHolds). */
+   *  credential proves, which no capture holds, and the stand-in does not make it. */
   #edit(id: string, bytes: Uint8Array, met: MetPaths): Answer {
     const body = new TextDecoder().decode(bytes);
     const ops = this.#parser.editOps(body);
@@ -639,7 +634,7 @@ export class ReplayWrites {
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     refuseClosed(this.memory.known(doc.issueKey, "edit"));
-    if (specWriterHolds(doc.artifact)) met.add("spec-writer");
+    if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
       throw new NotCaptured(
@@ -657,8 +652,10 @@ export class ReplayWrites {
       throw new NotAnswered(
         `doc-edit's ${table} is a table edit, which the stand-in does not apply`
       );
-    const blocks: Record<string, string> = {};
-    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
+    const blocks: Record<string, string> = Object.create(null);
+    for (const block of live.blocks) {
+      if (!Object.hasOwn(blocks, block.id)) blocks[block.id] = tokenOf(block.markdown);
+    }
     const edited = this.#parser.edit(live, body, { document: doc.token, blocks });
     if (isRefusal(edited)) throw parserRefused(edited);
     // Dispatch's read took the body as one JSON value, which JSON.parse reads too, unless a closing

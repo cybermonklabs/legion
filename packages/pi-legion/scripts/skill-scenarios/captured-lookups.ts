@@ -115,20 +115,43 @@ export function capturedAskKnown(
   key: string,
   id: string
 ): boolean {
-  const held = (asks: unknown) =>
-    Array.isArray(asks) && asks.some((ask) => isJson(ask) && ask.id === id);
+  const held = (ask: Json) => ask.id === id;
   const ofIssue = (ask: unknown) =>
     isJson(ask) && ask.id === id && ask.issue_key === key && (ask.artifact_id ?? null) === null;
   const asks = `/api/v1/issues/${key}/asks`;
   const all = [...paths];
   for (const path of all) {
     if (path === asks || path.startsWith(`${asks}?`)) {
-      const listed = captured(path);
-      if (held(listed) || (isJson(listed) && held(listed.threads))) return true;
+      if (capturedAskRows(path, captured(path)).some(held)) return true;
     }
     if (!/^\/api\/v1\/asks\/[^/?]+$/.test(path)) continue;
-    const read = captured(path);
-    if (isJson(read) && ofIssue(read.ask)) return true;
+    if (capturedAskRows(path, captured(path)).some(ofIssue)) return true;
   }
   return capturedEventObjects(all, captured, "ask").some(ofIssue);
+}
+
+/** Asks listed by an issue, an asks list (including threads), or an ask's own read. */
+function capturedAskRows(path: string, body: unknown): Json[] {
+  const route = path.split("?")[0] ?? "";
+  if (!/^\/api\/v1\/(?:issues\/[^/]+(?:\/asks)?|asks\/[^/]+)$/.test(route)) return [];
+  const listed = Array.isArray(body)
+    ? body
+    : isJson(body)
+      ? (body.open_asks ?? body.threads ?? [body.ask])
+      : [];
+  return Array.isArray(listed) ? listed.filter(isJson) : [];
+}
+
+/** Captured open approval asks, including events pages. Explicit reads override event history. */
+export function capturedApprovalAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
+  const all = [...paths];
+  const asks = new Map(
+    capturedEventObjects(all, captured, "ask").map((ask) => [String(ask.id), ask])
+  );
+  for (const path of all) {
+    for (const ask of capturedAskRows(path, captured(path))) {
+      if (typeof ask.id === "string") asks.set(ask.id, ask);
+    }
+  }
+  return [...asks.values()].filter((ask) => ask.kind === "approval" && ask.state === "open");
 }
