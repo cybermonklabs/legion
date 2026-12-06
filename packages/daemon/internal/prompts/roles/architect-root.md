@@ -6,7 +6,7 @@ This part follows the architect's part, for the architect of a root issue. You a
 
 - **Answers from the spec first.** Answer from your agreed spec what it settles. Ask the person the rest.
 - **Each answer where its roles read it.** An answer that asks for any work, or changes what the work delivers, goes in the spec. Only an answer on how to build work that the spec holds goes in the plan.
-- **An approval is of one version.** A new version closes the gate, and the person must read the spec again. So while an approval request is open, write only a version that applies the person's answer to an ask block. Work that a new version adds waits for the approval. Until then, give it no plan task, and tell no worker of it.
+- **An approval is of one version.** A changed version closes the gate unless Dispatch records approval for it. While an approval request is open, write only a version that applies the person's answer to an ask block. Work that a new version adds waits for approval. Until then, give it no plan task, and tell no worker of it.
 - **Work that goes on while you wait.** While you wait for an answer or an approval, do every part that does not wait on it.
 - **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.
 - **Messages that the reader acts on.** A message only to say that an approval came starts a turn in each reader and asks nothing of it. So send none.
@@ -28,4 +28,10 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
 ## Working with Legion
 
 - **The design gate.** A closed gate holds each issue's first phase and each merger that has not started. A merger already at work goes on.
-- **Versions that keep the approval:** one that holds only the person's answer to an ask block, and one that undoes an edit exactly.
+- **Versions that keep approval.** Dispatch can preserve approval for:
+  - the approver's later answer to an ask block
+  - approved text restored exactly, with each ask block matching its ask
+  - changes only to readings in decisions or answered asks, or server-owned ask attributes
+  - `subject` or `program` marks added to a check that approval left unmarked
+  - approved text with only the questions withdrawn by a close reopened
+  A close's own version keeps no approval. Read the recorded gate status before you request approval again. Request approval again when your document's step reads `waiting`. Return an approval request to the person after your edit moves it to your turn. A step registered on an ancestor's approval waits on that ancestor, not a new request from you.

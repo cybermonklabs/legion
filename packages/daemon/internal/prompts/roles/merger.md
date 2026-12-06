@@ -25,6 +25,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Merged: go to step 8.
    - Queued: judge the queue as the skill says. While the entry stands, end the turn with a `WAITING` line.
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
+   - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
 2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** naming the pull request, the head and any review of step 5. The call moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer: go on.
 3. **REQUIRED: merge or enqueue the head that you read.**

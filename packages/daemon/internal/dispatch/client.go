@@ -164,6 +164,40 @@ func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses 
 	return issues, nil
 }
 
+// DeliveryRank asks Dispatch for one decision without writing a row or appending an event.
+func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
+	if returned == nil {
+		returned = []string{}
+	}
+	if starting == nil {
+		starting = []string{}
+	}
+	if holding == nil {
+		holding = []string{}
+	}
+	if waiting == nil {
+		waiting = []string{}
+	}
+	body := struct {
+		Returned []string `json:"returned"`
+		Starting []string `json:"starting"`
+		Holding  []string `json:"holding"`
+		Waiting  []string `json:"waiting"`
+	}{returned, starting, holding, waiting}
+	var response deliveryRankResponse
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/delivery-rank"
+	if err := c.request(ctx, http.MethodPost, path, body, &response); err != nil {
+		if NoRoute(err) {
+			err = fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
+		}
+		return DeliveryRankAnswer{}, err
+	}
+	if response.Unread != nil {
+		return DeliveryRankAnswer{Unread: response.Unread}, nil
+	}
+	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
+}
+
 // ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
 // ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
 // Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
@@ -862,8 +896,8 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, e
 
 // Approval reads GET /api/v1/artifacts/{id} and returns the document's derived approval state,
 // with Dispatch's hash-gate verdict on its latest version where it sends one, the issue carrying
-// it, and what the document is on that issue: its primary flag, its role and its slug, which is
-// how a design-gate step finds the document it binds to.
+// it, and what the document is on that issue: its primary flag and its role, which is how a
+// design-gate step finds the document it binds to, and its slug.
 func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval, error) {
 	var response artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &response); err != nil {

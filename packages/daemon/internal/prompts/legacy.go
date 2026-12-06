@@ -60,6 +60,9 @@ func legacyArchitect(isRoot bool) string {
 	return "architect.md"
 }
 
+// legacyWorkerCommon is the daemon part every phase worker ends with, and every step's prompt too.
+const legacyWorkerCommon = "worker-common.md"
+
 // legacyRoleParts preserves main's fragment order. The built-in role set is shared with Compose.
 func legacyRoleParts(role claim.Role, isRoot bool) (shared, daemon []string) {
 	switch role {
@@ -67,10 +70,10 @@ func legacyRoleParts(role claim.Role, isRoot bool) (shared, daemon []string) {
 		name := legacyArchitect(isRoot)
 		return []string{name}, []string{name, "architect-common.md"}
 	case claim.RoleMerger:
-		return []string{"mechanics/headless.md", "merger.md"}, []string{"merger.md", "worker-common.md"}
+		return []string{"mechanics/headless.md", "merger.md"}, []string{"merger.md", legacyWorkerCommon}
 	default:
 		name := string(role) + ".md"
-		return []string{"core/common.md", "core/" + name, "mechanics/headless.md", name}, []string{name, "worker-common.md"}
+		return []string{"core/common.md", "core/" + name, "mechanics/headless.md", name}, []string{name, legacyWorkerCommon}
 	}
 }
 
@@ -103,10 +106,12 @@ func (c *legacyComposer) controller(headless bool) []string {
 	return c.parts([]string{"controller-root.md"}, []string{launch}).RolePromptPaths
 }
 
-func (c *legacyComposer) step(promptFile string) Parts {
-	return Parts{RolePromptPaths: []string{
-		filepath.Join(c.sharedDir, "mechanics", "headless.md"),
-		promptFile,
-		filepath.Join(c.goDir, "worker-common.md"),
-	}}
+// step puts a step's own prompt file after the headless mechanics, then the daemon parts.
+func (c *legacyComposer) step(promptFile string, daemon []string) Parts {
+	paths := make([]string, 0, 2+len(daemon))
+	paths = append(paths, filepath.Join(c.sharedDir, "mechanics", "headless.md"), promptFile)
+	for _, part := range daemon {
+		paths = append(paths, filepath.Join(c.goDir, part))
+	}
+	return Parts{RolePromptPaths: paths}
 }

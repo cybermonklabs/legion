@@ -80,15 +80,15 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-short", intake.DispatchConsumerPosition{AckFloorStream: 4}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-short", intake.DispatchConsumerPosition{AckFloorStream: 4}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-short: %v", err)
 	}
-	if _, err := intake.ApplyFact(context.Background(), pool, "timer", "unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact unrelated: %v", err)
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
@@ -126,7 +126,7 @@ func TestReleaseLogsThePositionItReachedAndHowManyRootsItAdmitted(t *testing.T) 
 
 	var logs bytes.Buffer
 	admission.log = slog.New(slog.NewTextHandler(&logs, nil))
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 
@@ -149,7 +149,7 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 		{
 			name: "a non-Dispatch fact",
 			replay: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				if _, err := intake.ApplyFact(context.Background(), pool, "timer", "unrelated-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-linger", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact linger: %v", err)
 				}
 			},
@@ -179,10 +179,10 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-OTHER", Index: 0, AdmittedAt: fixedNow}})
 
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact position-reached: %v", err)
 			}
-			if _, err := intake.ApplyFact(context.Background(), pool, "timer", "another-unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "timer", "another-unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
 				t.Fatalf("ApplyFact another-unrelated: %v", err)
 			}
 			assertWaiting(t, pool, nil)
@@ -246,7 +246,7 @@ func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmi
 	}, 5, 2, false)
 	assertSlots(t, pool, nil)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-EDGE"); got.HandedOver {
@@ -281,7 +281,7 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := maybeIssue(t, pool, "LEGION-EDGE"); got != nil {
@@ -315,7 +315,7 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 	}
 	assertSlots(t, pool, nil)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-8"); !got.HandedOver || got.Status != "in_progress" {
@@ -344,7 +344,7 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	assertSlots(t, pool, nil)
 
 	failing.fail = true
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err == nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err == nil {
 		t.Fatal("ApplyFact with a failing store succeeded, want the injected error")
 	}
 	if !admission.Held() {
@@ -353,7 +353,7 @@ func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	assertSlots(t, pool, nil)
 
 	failing.fail = false
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-retried", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-retried", intake.DispatchConsumerPosition{AckFloorStream: 5}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact retry: %v", err)
 	}
 	if admission.Held() {
@@ -425,7 +425,7 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 		t.Fatalf("LEGION-G recorded while held after an unlabeling event = %#v, want none", got)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := maybeIssue(t, pool, "LEGION-G"); got != nil {
@@ -454,14 +454,14 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 		t.Fatal("Held() = false after a labelled todo summary behind the stream, want it held")
 	}
 	edit := intake.DispatchIssue{Key: "LEGION-EDIT", ResolvedRepo: "acme/unread", Seq: 3, Type: "issue.updated", Status: "todo", Title: "edit", Rank: "A", HandedOver: true}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "repository-edited", edit, mirror, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "repository-edited", edit, mirror, admission.engine, admission); err != nil {
 		t.Fatalf("ApplyFact repository-edited: %v", err)
 	}
 	if got := maybeIssue(t, pool, "LEGION-EDIT"); got != nil {
 		t.Fatalf("LEGION-EDIT recorded by an event on a repository GitHub has not been read for = %#v, want none", got)
 	}
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10},
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10},
 		mirror, admission.engine, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
@@ -476,9 +476,8 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 }
 
 // A root held back from a boot's admission pass keeps the place the line's own order gives it —
-// within its priority, among the issues whose work came back, oldest first, where its work came
-// back, and within its priority by its tree's root's Dispatch rank where it never ran, as this one
-// never did —
+// within its band of Dispatch's delivery rank, among the issues whose work came back, oldest
+// first, or among new starts in Dispatch's order if it never ran, as this one never did —
 // and nothing ranked behind it takes the slot it is waiting for: a hold says the daemon does not
 // yet know enough to decide that root, not that the root has lost its turn. Letting the next root
 // through would hand the cap's only slot to the lower-ranked one and leave the held root waiting
@@ -530,11 +529,11 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 			// where that is what holds the root, and an unrelated fact drives the next promote
 			// where the catch-up is the only hold.
 			if tc.heldLastSeq > 1 {
-				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact position-reached: %v", err)
 				}
 			} else {
-				if _, err := intake.ApplyFact(context.Background(), pool, "timer", "unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated", intake.LingerExpired{Issue: "LEGION-UNRELATED", Generation: 1}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact unrelated: %v", err)
 				}
 			}
@@ -546,7 +545,7 @@ func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 				assertWaiting(t, pool, []string{"LEGION-HELD", "LEGION-NEXT"})
 
 				admission.ReleaseCatchUp("LEGION-HELD")
-				if _, err := intake.ApplyFact(context.Background(), pool, "timer", "unrelated-after-catch-up", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
+				if _, err := applyRankedFact(t, context.Background(), pool, "timer", "unrelated-after-catch-up", intake.LingerExpired{Issue: "LEGION-UNRELATED-2", Generation: 1}, engineStub{}, admission); err != nil {
 					t.Fatalf("ApplyFact unrelated-after-catch-up: %v", err)
 				}
 			}

@@ -25,7 +25,7 @@ Stopping a turn from the live view does not change an issue's phase or retire a 
 Dispatch does not send withdrawal receipts to the daemon's intake.
 
 When `dispatch_token_broker` is on, a controller registration, replacement capability mint, or daemon boot queues a project controller publication.
-The board lane reads the current controller record and sends the session or `null` to `PUT /api/v1/projects/{key}/controller`.
+The board lane reads the current controller record and sends the session, or `null` where there is none or `controller_p0` is off, to `PUT /api/v1/projects/{key}/controller`.
 It sends the revision from the same controller record.
 Registration and revocation increment that revision in the transaction that queues the publication.
 At broker-enabled boot, `Store.AdvanceControllerPublication` increments an existing row's revision in the transaction that queues its publication.
@@ -44,11 +44,12 @@ With a topic, the daemon also sends each failed run of a watched workflow there,
 With no topic, the controller gets an alert's notice as it gets every other notice, and follows the watched workflows itself.
 
 The daemon embeds the rebuilt prompts under `internal/prompts/roles` and the legacy catalog under `internal/prompts/legacy`. `projects.<KEY>.role_profile` selects them at boot (`prompts.New`), with omission and `legacy` preserving the current roles and `rebuilt` selecting the rebuilt roles.
-So the role prompt of one of Legion's roles is the text of this repository, and no key of `legion.yaml` replaces it.
-A role the deployment defines in `roles` has its `prompt_file` instead, which the daemon's start refuses when it cannot read it (`config.ReadRolePrompt`) and copies below the state directory, to `role-prompts/<name>.md` (`config.RolePromptCopy`), as it copies the instructions.
-Each launch reads the file again into that copy first, and a file that no longer reads keeps the copy last read (`instructionsCopies.refresh`).
-The daemon joins that copy between the selected profile's shared worker parts (`Composer.ComposeStep`).
-Only the operator's `legion claims spawn --prompt-file` replaces its role-prompt files, for that one claim, whatever its role (`specs.rolePromptPaths`).
+In `legion.yaml`, `role_prompt_files` replaces only the job text of `planner`, `implementer`, `tester` and `reviewer`.
+`Composer.ComposeStepWithPrompt` keeps each profile's shared guidance and the role's daemon parts.
+A role the deployment defines in `roles` uses its `prompt_file` between the selected profile's shared worker parts (`Composer.ComposeStep`).
+For both settings, the daemon refuses to start if it cannot read the source and copies each valid prompt to `role-prompts/<name>.md` below the state directory (`config.RolePromptCopy`).
+Before each launch the daemon rereads both forms of source file, refreshes changed copies, and keeps the last valid copy if a read fails (`instructionsCopies.refresh`).
+For one claim of any role, `legion claims spawn --prompt-file` takes precedence over both settings and replaces all role-prompt files (`specs.rolePromptPaths`).
 A Claude Code launch of that claim still gets the backend's embedded part after that file: `legacy/go/claude-mechanics.md`, or `roles/claude-mechanics.md` under `rebuilt` (`launchBackend`).
 The text of the deployment comes after the role prompt in the same system prompt, which `runtime.ComposePrompt` builds: the deployment's `instructions`, and then the instructions of each arm that the launch runs in (above). One file holds the system prompt: `runtime.WriteSystemPrompt` writes it for a tmux launch and for `legion controller start`, and the launcher of a Sandbox pod writes it for a pod. Its path is the one `--append-system-prompt` value (Claude Code's `--append-system-prompt-file`).
 Under `rebuilt`, a repository's role file, `.legion/roles/<role>.md`, comes between the role prompt (the backend's part included) and the addressing, under one heading and sentence of the daemon's own (`runtime.PromptParts.RepositoryRole`, `runtime.RepositoryRolePreamble`).
@@ -82,6 +83,26 @@ Under `rebuilt` it is one assembled file: the role's own parts where the role is
 The role is architect, planner, implementer, tester or reviewer, and any other role is refused.
 `Compose` takes the roles of one list, which `prompts.ComposedRoles` answers.
 The claim role of a sub-owner is `sub-owner` (`claim.RoleSubOwner`, `daemon-identity`). No launch calls `ComposeSubOwner` or makes a claim on `claim.RoleSubOwner`, and no `register_plan` calls `OwnershipRefusals` or `WriterOf` yet, so the daemon starts no sub-owner.
+
+Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own.
+`record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order.
+`internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line, the project's current slot holders and the issues of the line that wait for a slot alone (`blockers.SlotWaiters`) once the fact commits.
+The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
+Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
+The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
+Without a current decision it starts nothing from the line.
+The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
+Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
+`admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
+`legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon.
+`scripts/e2e/delivery-rank.sh` is the live proof.
+
+The daemon records when it sends the request on its own clock. That time sets the 60-second expiry for decisions with hidden inputs. The `readAt` field in state still reports Dispatch's snapshot time.
+
+The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that used its setting.
+It reads the same line again after adding subjects. This covers changes made before the durable heard those subjects.
+If the subscription fails, the reader marks the rank unread and retries.
+After admission takes a decision, the reader keeps only the extra project subjects that decision uses.
 
 `internal/leakguard`'s `TokenChildKeeps(environ, source, token)` is which variables a program that carries a GitHub token keeps: gh run with `cmd/legion`'s `ghChildEnviron` (`legion gh`, and the guard's in-process read, `ghGuardRead`), the guard's curl read and the git credential's fork read. For a gh directory's token under an `HTTPS_PROXY` that names the secrets broker's airlock it drops the airlock and keeps no trust store, so no proxy and CA a caller names together get a real token. A token that starts with `agent-secrets-placeholder-` (`cipheraddr.PlaceholderPrefix`, which the broker's own `placeholder.Prefix` is) is the exception: only the airlock swaps it for a token, so the program keeps the airlock proxy and `SSL_CERT_FILE` and `GIT_SSL_CAINFO`, its CA bundle, which gh and curl, and the git gh starts, verify the airlock with.
 

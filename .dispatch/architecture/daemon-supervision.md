@@ -19,7 +19,14 @@ In an issue pod, the kill of a process of no role gets the line of the watch and
 After them come the deployment instructions and the instructions of each experiment arm of the launch that names them.
 The daemon reads a repository's role file only under `rebuilt`, and puts its own heading and sentence before it (`runtime.RepositoryRolePreamble`).
 
-Every launch's system prompt is composed by `runtime.ComposePrompt` from the role prompts that the `legion` binary embeds (`prompts.New`), except where the daemon keeps an operator's role prompt for the claim. The daemon keeps one when the operator's `legion claims spawn --prompt-file` creates the claim and names a file that is not empty (`supervisor.Create`). That kept prompt then takes the place of the claim's role-prompt files (`specs.rolePromptPaths`).
+By default, `runtime.ComposePrompt` builds each launch's system prompt from the role prompts that the `legion` binary embeds (`prompts.New`).
+For a built-in step named in `role_prompt_files`, `Composer.ComposeStepWithPrompt` replaces its job text and keeps its profile's daemon parts.
+Under `legacy`, these are the headless mechanics, the role's `legacy/go/<role>.md` and `legacy/go/worker-common.md`.
+Under `rebuilt`, these are `roles/pod.md`, the role's Legion-specific part and `roles/core/common.md`.
+The planner keeps only its `Workflow` and `Working with Legion` sections; the other step roles keep their entire own part, including workflow handoff fields.
+A deployment-defined role uses its configured `prompt_file` between its profile's shared parts (`Composer.ComposeStep`).
+An operator's `legion claims spawn --prompt-file` takes precedence over both settings.
+The daemon keeps that nonempty file for the claim (`supervisor.Create`), replacing all its role-prompt files (`specs.rolePromptPaths`).
 A Claude Code launch still adds the backend's embedded part after it: `legacy/go/claude-mechanics.md`, or `roles/claude-mechanics.md` under `rebuilt` (`launchBackend`).
 The daemon composes the system prompt for a tmux launch and for a pod launch, from its copy below its state directory. `legion controller start` composes it for the controller that the operator starts, from its own copy below the controller's `state_dir`. It reaches the agent as a file whose path is its one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`), so no argument grows with the prompt past Linux's 131,072-byte `MAX_ARG_STRLEN`. A tmux launch writes the file to `<state_dir>/secrets/<claim>-system-prompt.md` (`runtime.WriteSystemPrompt`). `legion controller start` writes it to `<state_dir>/secrets/<controller token>-<random text>-system-prompt.md` and removes it when the command ends. A pod's launcher writes it from the start command's files into the generation's directory of the role's own private volume. The daemon sets no bound on a model's context; the one bound left is the one frame a pod's launcher reads, and a prompt whose start command would pass it is `runtime.PromptTooLarge`, which the state machine charges no launch failure: it fails the claim at once with that sentence (`promptRefused`).
 

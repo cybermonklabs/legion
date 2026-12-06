@@ -2,12 +2,13 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
+import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -505,6 +506,45 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
     summary: "Done.",
     verdict: "pass",
     ...REPORT,
+  });
+});
+
+// GitHub deletes a merged pull request's branch, so an implementer standing on the merged head is
+// on no branch at origin. The pane lets that completion through only on the pull request the
+// daemon's record of the issue holds, read with the issue's phase (handoff-record's implementing
+// rule), so the completion reaches the daemon at that head.
+test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
+  const head = "d".repeat(40);
+  const { ops, posted } = runtime(
+    implementer,
+    stateAtPhase("implementing", {
+      pullRequest: { repo: "acme/widgets", number: 1247, head, state: "merged" },
+    })
+  );
+  // The pane's jj: the workspace stands on the merged head, and `legion/LEGION-208` is not on
+  // origin, so neither the read of whether it carries `@-` nor the read of the branch finds it.
+  const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
+  const { latestHandoff } = fakeLatestHandoff(async () => ({
+    id: REPORT.handoffId,
+    version: REPORT.handoffVersion,
+    body: JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head }),
+  }));
+  const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: "LEGION-208" };
+  await executePhaseOp(
+    {
+      ...ops,
+      handoffReport: (phase, role, pullRequest) =>
+        findHandoffReport({ phase, role, pullRequest, env, jj, latestHandoff }),
+    },
+    { op: "handoff_complete", summary: "Done." }
+  );
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    handoffId: REPORT.handoffId,
+    handoffVersion: REPORT.handoffVersion,
   });
 });
 

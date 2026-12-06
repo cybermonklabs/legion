@@ -32,3 +32,5 @@ The two Legion skill catalogs ship together.
 The rebuilt rows also name four skills of this directory that the legacy catalog does not name: `legion-fast-feedback`, `legion-plan-review`, `legion-pr-state` and `legion-stalled-work`.
 The implementer's row names `legion-retro` too, which both catalogs ship.
 Discovery selects one catalog from the launch's project-resolved role profile without hiding repository, deployment or Envoy skills.
+
+`legion-controller/references/admission.md` says that Dispatch orders the waiting line, returned work first in each band, and that `admission.rank.unread` says why the daemon starts nothing from the line when it has no current decision.

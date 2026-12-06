@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -41,10 +42,12 @@ const sessionSuccessorsPattern = "/v1/sessions/{session}/successors"
 // names a principal no broker token acts for, so Dispatch refuses every broker-token successor
 // reply it reads it for, as it refuses one against a listener that predates the route.
 //
-// The read runs within sendRequestBudget of the request's own context, as the registry route's
-// does, and one that did not answer is the bus-unavailable 503 with Retry-After: 1
-// (writeBusUnavailable). While the store is not open, keep the empty 200 answer that older
-// readers expect. Mark the read pending for authenticated Dispatch so a handover check can retry.
+// The read runs within the route's budget (listenerSendRequestBudget) of the request's own
+// context, as the registry route's does, on the listener's clock (listenerDeps.clk, the real one
+// in every deployment), as is each read of a principal inside it (recordedPrincipal), and one that
+// did not answer is the bus-unavailable 503 with Retry-After: 1 (writeBusUnavailable).
+// While the store is not open, keep the empty 200 answer that older readers expect.
+// Mark the read pending for authenticated Dispatch so a handover check can retry.
 // A broker token can read another session's records here, as it can on the registry route.
 //
 // An edge listener reads the records too: its grant (natsgrant.Edge) keeps the stream's
@@ -63,9 +66,9 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), listenerSendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		principal, successors, err := handoverSuccessors(ctx, d.client, d.known, sessionID)
+		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err != nil && !readPending {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
@@ -99,9 +102,9 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 // named, nor is any session only it leads to. Each session is read once, so a chain that comes
 // back round ends there. A session with no recorded principal has no confirmed successors.
 // An unavailable store returns ErrKnownSessionsUnavailable. An unfinished read never returns a
-// partial chain.
-func handoverSuccessors(ctx context.Context, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
-	principal, state, err := recordedPrincipal(ctx, known, sessionID)
+// partial chain. Each read of a principal is bounded on clk (recordedPrincipal).
+func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
+	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
 	if err == nil && state == principalUnavailable {
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
@@ -122,7 +125,7 @@ func handoverSuccessors(ctx context.Context, client *bus.Client, known *session.
 					continue
 				}
 				named[successor] = true
-				other, state, err := recordedPrincipal(ctx, known, successor)
+				other, state, err := recordedPrincipal(ctx, clk, known, successor)
 				if err != nil {
 					return "", nil, err
 				}

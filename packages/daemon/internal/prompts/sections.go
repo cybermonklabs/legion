@@ -17,6 +17,8 @@ const (
 	subOwnerRole
 	terminalController
 	headlessController
+	// configuredStep keeps the phase worker's Legion protocol after a configured job prompt.
+	configuredStep
 )
 
 type rolePromptKey struct {
@@ -27,14 +29,17 @@ type rolePromptKey struct {
 var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, len(compositions)+len(subOwnerRoles)+3)
-	put := func(role claim.Role, variant roleVariant, parts []string) error {
+	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+2)
+	write := func(role claim.Role, variant roleVariant, body []byte) error {
 		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
-		if err := syncPrompt(file, renderRoleSections(parts, source, variant == subOwnerRole)); err != nil {
+		if err := syncPrompt(file, body); err != nil {
 			return err
 		}
 		c.assembled[rolePromptKey{role, variant}] = file
 		return nil
+	}
+	put := func(role claim.Role, variant roleVariant, parts []string) error {
+		return write(role, variant, renderRoleSections(parts, source, variant == subOwnerRole))
 	}
 	for _, role := range ComposedRoles() {
 		parts := compositions[role]
@@ -45,6 +50,8 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			if err := put(role, rootArchitect, append(parts(true), issueParts...)); err != nil {
 				return err
 			}
+		} else if err := write(role, configuredStep, stepProtocol(role, source[string(role)+".md"])); err != nil {
+			return err
 		}
 	}
 	for _, role := range subOwnerRoles {
@@ -136,4 +143,18 @@ func headingSection(line []byte, shared bool) int {
 		return -1
 	}
 	return slices.Index(roleSections[:], string(heading))
+}
+
+// The planner keeps its job principles in its own file. The other phase workers keep their
+// craft in core/<role>.md and their whole own part is Legion context, including the workflow's
+// required handoff fields and completion order.
+func stepProtocol(role claim.Role, part []byte) []byte {
+	if role != claim.RolePlanner {
+		return part
+	}
+	start := bytes.Index(part, []byte("\n## Workflow\n"))
+	if start < 0 {
+		return nil
+	}
+	return part[start+1:]
 }

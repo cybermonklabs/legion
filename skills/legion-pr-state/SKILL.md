@@ -34,6 +34,7 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
 2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
+   While any head check still runs, wait before a required-check conflict merge, because its push would cancel that run.
 4. **A required check with no run:** take the first row that fits.
 
    | What you read | Why no run starts | Do |
