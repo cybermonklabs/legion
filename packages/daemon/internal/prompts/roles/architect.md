@@ -71,7 +71,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 5. **REQUIRED: review each version of a child's spec before the child's work goes on.** Read it against your agreed spec. Ask whether it serves each requirement that it carries. Ask which component owns each new responsibility, and through which interface. Ask whether it narrows, contradicts or adds a requirement. Give the same version to `task(agent="spec-reviewer")`. Post your verdict on the child: approved or changes requested, with the versions that you read. Tell the child's architect.
 6. **REQUIRED: accept the work against the goal.** At `accepting`, read the head once, with `skill://legion-pr-state`. Give `task(agent="goal-red-team")` the goal, each requirement, the plan, each body and the diff. For each requirement that it reports unmet, show the evidence that the head meets it, or send the work back. Accept only when each of these holds at that head:
    - A pass stands for each `before_merge` check (`dispatch results`).
-   - The tester's handoff and the reviewer's approval name that head.
+   - The tester's handoff and the reviewer's approval name that head, or one a base merge alone separates from it.
    - The head meets each requirement as written.
 
    Name each check and its result in a comment on the issue, then sign off.

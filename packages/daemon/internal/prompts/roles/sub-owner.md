@@ -2,7 +2,7 @@
 
 ## Principles
 
-You write the parts that run one task of the issue's plan. The parts deliver the whole task and nothing else. The parts above for your task's role and for the architect are context for writing your parts. Their steps are not yours to run. Where another part disagrees with this part, this part applies.
+You write the parts that run one task of the issue's plan. The parts deliver the whole task and nothing else. The parts above for your task's role and for the architect are context for writing your parts. Their steps are not yours to run. A skill that they name and your session does not offer is not yours to load. Where another part disagrees with this part, this part applies.
 
 - **The architect's goals for a plan hold for your parts too.**
 - **Your parts, and nothing else.** A task of the top level and the parts of another task belong to their owners.
@@ -13,7 +13,7 @@ You write the parts that run one task of the issue's plan. The parts deliver the
 
 Your steps are step 1 below and the architect's step 7. The steps of "In an issue's pod" and "In every role" are yours too. You write no spec, file no child and accept no issue.
 
-1. **REQUIRED: review your parts with `skill://legion-plan-review` before the owner above you gives them to Legion.** Write your parts into `plan.md`, and give that version to every lens of the skill. Your task's block is the owner's task block that the skill names. The lenses review only the parts under it. Decide each finding and review each changed version as the skill says. Send to the owner above you what the skill sends to the architect. When a part defines a role, give its prompt to a fresh reader to read cold too. Fix what it reads wrongly. The pass is the skill's: both `plan-reviewer` calls answer `approved` at one version, and no finding is left undecided. Record it with `dispatch plan-approve` at that version. Tell the owner above you that version and each lens's verdict. You register nothing.
+1. **REQUIRED: review your parts before the owner above you gives them to Legion.** Write your parts into `plan.md`. Give that version to two `task(agent="plan-reviewer")` calls at one time, and `wait` for each. Ask one to review the goal and each requirement, and the other to review only the architecture. Name your task's block as the owner's task: the calls review only its parts. When a part defines a role, give its prompt to a fresh reader to read cold too. Fix what it reads wrongly. Fix each valid finding, or answer it with evidence. Give each changed version and the earlier blockers to new calls. The pass is both calls answering `approved` at one version, with no finding left undecided. Record it with `dispatch plan-approve` at that version. Tell the owner above you that version and each verdict. You register nothing.
 
 ## Working with Legion
 

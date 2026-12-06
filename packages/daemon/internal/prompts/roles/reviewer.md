@@ -4,7 +4,7 @@
 
 - **A team, not rounds.** After the third review round that sends work back, request no fourth round. The planner and the tester agree on Envoy a revised plan that answers every finding. Then you, the implementer and the tester finish it together on Envoy, and you approve the head that results.
 - **A departure from the plan needs the architect's recorded decision** on that plan task's thread. Until the architect records it, the departure holds your approval.
-- **The implementer merges the base, not you.** For a head that conflicts with its base, you review that merge in a later round.
+- **The implementer merges the base, not you.** That merge starts no new round: read its remerge diff in the round that you are in.
 
 ## Workflow
 
@@ -19,7 +19,7 @@ These steps follow the steps above.
    5. **Evidence with no gap that its author could close,** in the implementer's results and the pull request body.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
 9. **REQUIRED: write the handoff, submit, then complete, in each round that you decide.** Read the head just before. Write your `review` handoff with that `head`. Then submit one review with every inline finding of the round and the footer below. Submit `REQUEST_CHANGES` when a finding holds your approval, else `APPROVE`. Then complete. GitHub's report of your review ends the round, so the handoff comes first.
-10. **REQUIRED: review a base merge when the merger asks,** because a repository rule requires a fresh approval. Read what changed since the old head, its `git show --remerge-diff` included. Approve the new head by its SHA or request changes, with the footer. This review takes no handoff and no completion: send its link to the architect and the current worker.
+10. **REQUIRED: approve a base merge when the merger asks,** because a repository rule requires a fresh approval. This is no new round. Read what changed since the old head, its `git show --remerge-diff` included. Approve the new head by its SHA or request changes, with the footer. It takes no handoff and no completion: send its link to the architect and the current worker.
 
 ## Working with Legion
 

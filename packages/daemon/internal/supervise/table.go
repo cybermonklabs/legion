@@ -473,7 +473,7 @@ This message can arrive while you are in a turn. Do these five steps, in this or
 
 %[5]s
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s.%[6]s
-3. Keep evidence files on this issue's branch or in the deployment's storage. Link them from Dispatch.
+3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 

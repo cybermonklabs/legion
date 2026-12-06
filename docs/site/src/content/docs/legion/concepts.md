@@ -786,8 +786,10 @@ A conflict with the base, and a check the base's newer code breaks, are the merg
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
-head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
+uses, posts the merge's comment and pushes. It records each `before_merge` result at the new head
+itself: it runs again what the merge can reach, carries each other pass with its reason, and asks
+no other role for a result. The daemon asks it when two reads find the head conflicting, and asks
+no new review of the head the merge leaves: the merger merges that head
 once the checks the repository requires pass. It may ask the implementer, the tester or the
 reviewer what they know over Envoy. For the merge itself, it sends the issue back with
 `request_backward_move` only for a conflict it cannot resolve, or for a check the repository
@@ -800,17 +802,18 @@ A merge queue that takes the pull request out for a conflict says which conflict
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head
 GitHub still merges conflicted with an entry queued ahead of it rather than with the base, so the
 merger enqueues that head once more, says so on the issue, and the issue stays in `merging`. A
-head GitHub reports dirty conflicts with the base itself, which the merger merges forward; a merge
-state GitHub answers unknown is asked again on the merger's own backoff for up to five minutes and
-then read the same way.
+head whose conflict with the base itself `git merge-tree` confirms is one the merger merges
+forward; a merge state GitHub answers unknown is asked again on the merger's own backoff for up
+to five minutes and then read the same way.
 
 GitHub can also keep an entry in the queue as `UNMERGEABLE` and not take it out: with no merge
 group, or with a merge group on which a required check failed. Then no removal comes, the merge
 state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. A head that conflicts with the tip of the base, which the merger fetches alone
-with an explicit refspec and tests with `git merge-tree`: the merger takes the entry out, merges
-the base forward as above, and queues the new head once the required checks pass. A required check
+with an explicit refspec and tests with `git merge-tree`: the merger keeps the entry in the queue,
+merges the base forward as above and pushes; where GitHub takes the changed entry out, the merger
+queues the new head once the required reviews and checks pass. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes the entry out and decides it as a check that failed. A
 failed `merge-window` there is the merge window's verdict, not a check that failed: it takes

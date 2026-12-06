@@ -24,7 +24,7 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
+  Read 4 holds for it too: a change of base sends it back only for checks that have not run against the default branch, as your prompt says.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
@@ -51,7 +51,8 @@ Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
 Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
-The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
+The last round runs those checks on the head merged with the base tip, on a scratch merge that it pushes nowhere.
+A pushed merge of the base needs a trigger of `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).

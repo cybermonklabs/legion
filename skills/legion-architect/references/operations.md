@@ -84,7 +84,10 @@ The controller holds no enqueue: it writes its own request, or a person's in the
 
 5. Read the pull request again (`headRefOid`, `mergeQueueEntry`, `autoMergeRequest`), and again on each later wake while it is open.
 
-6. When the head moved after step 4, no review approved it: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
+6. When the head moved after step 4, read what moved it.
+   A merge of the base keeps its entry or its auto-merge: read its remerge diff where it is not empty (`skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`).
+   Where GitHub took the entry out, enqueue the new head again (steps 3 to 5) once its required reviews and checks pass.
+   Any other push has no approval: post `dequeuePullRequest` or `disablePullRequestAutoMerge` at once, then begin again at step 1.
 
 ## A re-run of your tree's CI run
 
