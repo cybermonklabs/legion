@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -28,7 +29,11 @@ import (
 //     and remove.
 //   - A repository the window does not serve answers 404 NOT_FOUND on both versions, the code the
 //     /api/v2 route declares (mergeWindowRepositoryNotServedRefusal).
-//   - as_of on the /api/v2 route answers 400 AS_OF_NOT_SERVED: the route keeps no history.
+//   - as_of answers 400 AS_OF_NOT_SERVED on the /api/v1 route, which keeps no history, and 400
+//     QUERY_KEY_UNKNOWN on the /api/v2 route, which decodes its query and declares no as_of, as
+//     every /api/v2 route that answers the present only does (TestEveryRowThatDoesNotAnswerAsOfRefusesIt).
+//   - The /api/v2 answer carries no ETag, since its made_at is the time of each read (NoETag), so a
+//     second read naming any tag in If-None-Match answers 200, not 304.
 //   - The /api/v1 route's Link header names the /api/v2 route.
 func TestTheV2MergeWindowTailAnswersAsTheV1RouteAnswers(t *testing.T) {
 	t.Parallel()
@@ -109,10 +114,29 @@ func TestTheV2MergeWindowTailAnswersAsTheV1RouteAnswers(t *testing.T) {
 	})
 
 	t.Run("as_of", func(t *testing.T) {
-		target := v2("acme", "capped") + "?as_of=" + url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.AsOfNotServed.Name() {
-			t.Fatalf("GET %s answered %d %s, want 400 %s", target, response.Code, response.Body.String(), apicode.AsOfNotServed.Name())
+		cut := url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
+		for target, want := range map[string]apicode.Code{
+			v1("acme", "capped") + "?as_of=" + cut: apicode.AsOfNotServed,
+			v2("acme", "capped") + "?as_of=" + cut: apicode.QueryKeyUnknown,
+		} {
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != want.Name() {
+				t.Fatalf("GET %s answered %d %s, want 400 %s", target, response.Code, response.Body.String(), want.Name())
+			}
+		}
+	})
+
+	t.Run("no ETag", func(t *testing.T) {
+		first := dispatchRequest(t, handler, http.MethodGet, v2("acme", "capped"), nil, "alice")
+		if first.Code != http.StatusOK || first.Header().Get("ETag") != "" {
+			t.Fatalf("the first read answered %d with ETag %q, want 200 and no ETag", first.Code, first.Header().Get("ETag"))
+		}
+		request := newDispatchRequest(t, http.MethodGet, v2("acme", "capped"), nil, "alice")
+		request.Header.Set("If-None-Match", "*")
+		second := httptest.NewRecorder()
+		handler.ServeHTTP(second, request)
+		if second.Code != http.StatusOK || second.Body.Len() == 0 {
+			t.Fatalf("a second read naming If-None-Match * answered %d with %d bytes, want 200 with the plan", second.Code, second.Body.Len())
 		}
 	})
 

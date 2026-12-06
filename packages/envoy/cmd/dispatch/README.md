@@ -7493,8 +7493,8 @@ Each item below names a path with its method and identity, then its purpose.
   `queue_read_at` and `github_read_at` are `null` where no read is recorded, `queue_cap` is 0 where the repository has no cap, and `number` is 0 for an entry GitHub names no pull request for.
   A plan that lists nothing is `200`, with `refused` saying why and `[]` for both lists; a repository the window does not serve there is `404 NOT_FOUND`, naming it.
   It writes nothing, and any authenticated caller may read it, a read-only token included.
-  Its `/api/v2` successor, `GET /api/v2/repositories/{owner}/{repo}/merge-window-tail`, answers the same plan from the same code (`answerMergeWindowTail`), with no envelope and `{owner}/{repo}` read in lower case, and refuses as this route does, a repository the window does not serve `404 NOT_FOUND`, except an undeclared query key, which it answers `400 QUERY_KEY_UNKNOWN`.
-  It keeps no history, so `as_of` is `400 AS_OF_NOT_SERVED`.
+  Its `/api/v2` successor, `GET /api/v2/repositories/{owner}/{repo}/merge-window-tail`, answers the same plan from the same code (`answerMergeWindowTail`), with no envelope and `{owner}/{repo}` read in lower case, and refuses as this route does, a repository the window does not serve `404 NOT_FOUND`, except an undeclared query key, `as_of` among them, which it answers `400 QUERY_KEY_UNKNOWN`.
+  Its answer carries no `ETag`, since `made_at` moves on every read.
 
 - `/api/v1/settings/project-default-assignees` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 

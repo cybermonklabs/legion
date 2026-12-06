@@ -14,7 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: mergeWindowTailDescription("{owner}/{repo}"),
 		Handler:     s.getMergeWindowTailV2,
 		Resource:    "merge-window-tail", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: delivery.WindowTail{}},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: delivery.WindowTail{},
+			NoETag: "Its made_at is the clock (delivery.ReadWindowTail), so it moves on every read.",
+		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, mergeWindowRepositoryNotServedRefusal},
 	}
 })
