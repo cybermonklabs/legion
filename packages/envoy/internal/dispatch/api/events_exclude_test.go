@@ -412,8 +412,10 @@ func TestTheV2EventFeedsLeaveOutTheExcludedTypesAsV1Does(t *testing.T) {
 
 // On /api/v2 the issue event feed's ETag hashes the sorted exclude_types set as /api/v1's does:
 // another order or a repeat gives the same ETag (and 304 on If-None-Match), and another set gives
-// a different ETag. The document event feed answers no ETag on either version, with or without the
-// key.
+// a different ETag. The document event feed makes no validator of its own on either version, with
+// or without the key: /api/v1 answers no ETag, and on /api/v2 the conditional-read layer tags it
+// with the SHA-256 of the bytes it sends (conditional_reads.go), so a set that changes the answer
+// changes the tag.
 func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -470,20 +472,23 @@ func TestTheV2EventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 		}
 	}
 
-	t.Run("the document route answers no ETag with or without exclude_types", func(t *testing.T) {
+	t.Run("the document route makes no validator of its own with or without exclude_types", func(t *testing.T) {
 		createAdviceProject(t, handler, "EXEV2D")
 		document := uploadDocument(t, handler, "/api/v1/projects/EXEV2D", "notes.md", "# Notes\n\nOne.\n")
-		for _, base := range []string{
-			"/api/v1/artifacts/" + document.Artifact.ID + "/events",
-			"/api/v2/artifacts/" + document.Artifact.ID + "/events",
-		} {
+		for _, version := range []string{"v1", "v2"} {
+			base := "/api/" + version + "/artifacts/" + document.Artifact.ID + "/events"
 			for _, query := range []string{"", "?exclude_types=comment.created"} {
 				response := dispatchRequest(t, handler, http.MethodGet, base+query, nil, "alice")
 				if response.Code != http.StatusOK {
 					t.Fatalf("GET %s%s: status=%d body=%s, want 200", base, query, response.Code, response.Body.String())
 				}
-				if etag := response.Header().Get("ETag"); etag != "" {
-					t.Errorf("GET %s%s answered ETag %q, want none", base, query, etag)
+				want := ""
+				if version == "v2" {
+					want = bodyETag(response.Body.Bytes())
+				}
+				if etag := response.Header().Get("ETag"); etag != want {
+					t.Errorf("GET %s%s answered ETag %q, want %q (none on /api/v1, the layer's tag of the bytes on /api/v2)",
+						base, query, etag, want)
 				}
 			}
 		}
