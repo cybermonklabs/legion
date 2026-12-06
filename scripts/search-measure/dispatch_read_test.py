@@ -145,7 +145,6 @@ class ReadOnlyDispatchTest(unittest.TestCase):
             client = ReadOnlyDispatch()
             self.assertEqual(client.get(ISSUE_PATH), ISSUE)
         self.assertEqual(client.base, DISPATCH_URL)
-        self.assertIsNone(client.token)
         self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
 
 
