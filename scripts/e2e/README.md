@@ -1177,6 +1177,52 @@ Each workspace is git's own clone of that repository.
 `--control unread-setting` builds the driver from a scratch copy of the checkout whose loader (`internal/config/stage3.go`) reads `role_profile` and drops it, so the rebuilt project gets today's roles.
 Each must end the driver's run with that check's `FAIL` line, or the script fails.
 
+To compile the Go binaries in an off-pod build Job, set `LIVE_RIG_PREBUILT` to a bundle directory built from the same checkout, including any working-copy edits, for Linux amd64.
+The bundle uses the names of `lib/live-rig.sh` where they serve the same purpose, but this proof needs the checkout's listener, not the production-pinned listener, and no `grants.json`.
+
+| File | Used by |
+| --- | --- |
+| `envoy-listener` | Every run: this checkout's `packages/envoy/cmd/listener` |
+| `legion` | Every run: this checkout's `packages/daemon/cmd/legion`, passed to runtime launches through `LEGION_E2E_LEGION_BINARY` |
+| `driver` | The proof and `--control hidden-skill`: the normal daemon `-tags e2e` test binary |
+| `driver-unread-setting` | `--control unread-setting` only: the daemon `-tags e2e` test binary with the loader mutation below |
+
+Only the selected driver is required.
+A missing or empty required file refuses the run; there is no local-build fallback, and `unread-setting` never falls back to `driver`.
+The script copies the selected binaries into its own work directory, makes them executable and sets `LEGION_E2E_CHECKOUT_ROOT` to the local checkout for the remote-built driver.
+It still builds and installs the plugins, installs the pinned Claude Code and runs every launch, assertion and control as before.
+With `LIVE_RIG_PREBUILT` unset, the original local builds are unchanged.
+
+Run these commands from the repository root in the build Job, with an absolute `TMPDIR` on its scratch volume, then copy the bundle directory to the proof host:
+
+```sh
+root=$PWD
+bundle=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-bundle.XXXXXXXX")
+go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener || exit 1
+go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
+go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
+
+# The unread-setting control reads role_profile but drops its value in a scratch tree.
+unread=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-unread.XXXXXXXX")
+(set -o pipefail; tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy |
+  tar -C "$unread" -xf -) || exit 1
+read_file=$unread/packages/daemon/internal/config/stage3.go
+sed -i 's|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|' "$read_file"
+grep -qF '_ = word // the negative control' "$read_file" || exit 1
+go -C "$unread/packages/daemon" test -c -tags e2e -o "$bundle/driver-unread-setting" ./internal/daemon || exit 1
+rm -rf "$unread"
+printf 'Bundle: %s\n' "$bundle"
+```
+
+On the proof host, use that bundle with the same prerequisites and environment as the local-build run:
+
+```sh
+export LIVE_RIG_PREBUILT=/absolute/path/to/role-profile-tmux-bundle
+bash scripts/e2e/role-profile-tmux.sh
+bash scripts/e2e/role-profile-tmux.sh --control hidden-skill
+bash scripts/e2e/role-profile-tmux.sh --control unread-setting
+```
+
 It runs on an amd64 (x86_64) Linux host with `go`, `git`, `jj` 0.38 or later, `bun`, `npm`, `jq`, `awk`, `tar`, `python3` and `tmux`, which `lib/build-tmux.sh` builds under `TMPDIR` where none is on `PATH`, and a loopback PostgreSQL (`LEGION_TEST_PG_DSN`).
 `LEGION_OMP_PATH` (default `/opt/omp/bin/omp`) is the Oh My Pi every pane runs, and Claude Code is the pin `LEGION_E2E_CLAUDE_CODE_PIN` (default `/opt/legion/claude-code`) holds, installed under `TMPDIR` with `npm ci`.
 No model route and no secret: every model is the stand-in.

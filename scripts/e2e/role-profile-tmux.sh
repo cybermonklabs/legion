@@ -40,6 +40,9 @@
 #   this checkout's own store.
 # - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
 #   pinned one.
+# - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
+#   envoy-listener, legion and driver, or driver-unread-setting for --control unread-setting.
+#   Missing files refuse the run; the unread-setting control never takes the normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   the transcripts, every build's log, the driver's output, every captured request, each leg's
 #   daemon log and diffs against main, and report.json.
@@ -119,6 +122,14 @@ trap finish EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the Claude Code it installs is linux-x64; this host is $(uname -m)"
+prebuilt=${LIVE_RIG_PREBUILT:-}
+prebuilt_driver=driver
+[ "$control" != unread-setting ] || prebuilt_driver=driver-unread-setting
+if [ -n "$prebuilt" ]; then
+  for name in envoy-listener legion "$prebuilt_driver"; do
+    [ -s "$prebuilt/$name" ] || refuse "LIVE_RIG_PREBUILT names $prebuilt, which holds no $name"
+  done
+fi
 if ! command -v tmux >/dev/null; then
   note "no tmux on PATH; building one (scripts/e2e/lib/build-tmux.sh), which takes about nine minutes the first time"
   tmux_bin=$(bash "$root/scripts/e2e/lib/build-tmux.sh") ||
@@ -160,7 +171,16 @@ begin build
   fail "bun install failed; see $evidence/logs/bun-install.log"
 export LEGION_E2E_REPO_ROOT=$root
 mkdir -p "$prep/bin" "$prep/claude-code" "$prep/npm-cache"
-go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
+if [ -n "$prebuilt" ]; then
+  cp "$prebuilt/envoy-listener" "$prep/bin/envoy-listener" && chmod 0755 "$prep/bin/envoy-listener" ||
+    fail "could not take the prebuilt checkout listener from $prebuilt"
+  cp "$prebuilt/legion" "$prep/bin/legion" && chmod 0755 "$prep/bin/legion" ||
+    fail "could not take the prebuilt legion from $prebuilt"
+  export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root
+  note "took this checkout's listener and legion from $prebuilt"
+else
+  go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
+fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
 # The claude-envoy plugins a Claude Code pane loads, built from this checkout outside it: a pull
 # request's tree carries no fresh dist/ or legion/.
@@ -233,20 +253,24 @@ pass
 
 begin driver
 driver=$prep/role-profile.test
-if [ "$control" = unread-setting ]; then
+if [ -n "$prebuilt" ]; then
+  cp "$prebuilt/$prebuilt_driver" "$driver" && chmod 0755 "$driver" ||
+    fail "could not take the prebuilt $prebuilt_driver from $prebuilt"
+  note "took $prebuilt_driver from $prebuilt"
+elif [ "$control" = unread-setting ]; then
   # The negative control's driver: a scratch copy of the checkout whose loader reads role_profile
   # and drops it, so every project loads as one with no setting.
   mkdir "$prep/reverted"
   tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$prep/reverted" -xf -
   read_file=$prep/reverted/packages/daemon/internal/config/stage3.go
-  sed -i 's|^\t\t\tproject.RoleProfile = RoleProfile(word)$|\t\t\t_ = word // the negative control: the setting is read and dropped|' "$read_file"
+  sed -i 's|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|' "$read_file"
   grep -qF '_ = word // the negative control' "$read_file" || fail "the scratch copy's config/stage3.go has no role_profile assignment to drop"
   note "reverted: $(diff "$root/packages/daemon/internal/config/stage3.go" "$read_file" | tr '\n' ' ')"
   go -C "$prep/reverted/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon || fail "the negative control's driver did not build"
 else
   build_daemon_driver "$driver" || fail "the driver did not build"
 fi
-note "built $(basename "$driver") with -tags e2e"
+note "using $(basename "$driver") with -tags e2e"
 pass
 
 begin proof
