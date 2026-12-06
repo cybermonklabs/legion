@@ -74,9 +74,8 @@ test("a queued attempt is never offered a retry, and reads as stored for a stopp
   ]);
 });
 
-// A queued attempt that names no session was kept by the listener for a role's first holder: the
-// role it was addressed to, which no live session holds and the Legion agent registry holds no
-// entry for while its project answers (publishForRole). It waits on the role's kept lane for one
+// A queued attempt that names no session was kept by the listener for a role's first holder: its
+// 202 to Dispatch's publish for the role (publishForRole). It waits on the role's kept lane for one
 // hour, for the role's next session. A queued attempt that names a session was stored for that
 // session, a role's holder included, and keeps the session wording.
 test("a queued role attempt with no session reads as kept for the role's next session", () => {
