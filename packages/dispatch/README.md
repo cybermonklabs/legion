@@ -426,8 +426,9 @@ A first screen or named press that reaches the 15 s bound (`PRESS_LIMIT_MS`),
 counted from the step's own start, with the page still shown, sends one mark
 with the step's own action name and `over_bound_ms: 15000`.
 That mark carries no `duration_ms`, `render_source` or `render_bound_ms`.
-A named press's bound mark keeps `press_to_mark_ms`, `press_view`, `issue_key`
+A named press's bound mark keeps `press_to_mark_ms`, `issue_key`
 and the Event Timing fields of a measured one.
+It carries no `press_view`: both senders send a bound mark only while the press's own view is shown.
 Its request fields are those of a measured press when the request answered before the bound,
 `request_route` with `request_pending: true` when it had not,
 and none for an Inbox open that made no read.
@@ -436,11 +437,16 @@ A mark that names the bound beside a draw field, or names another bound, gives n
 The report counts each run over the bound as one event of its step, in the step's whole-step row.
 It counts toward the minimum of 20 events and toward the day widening,
 and it ranks above every measured run.
-A median, p90 or maximum that falls on such a run reads `over 15 s`,
-so no figure reads lower than what people waited.
-A median reads so when either of its two middle runs is one.
+A p90 or maximum that falls on such a run reads `over 15 s`.
+A median reads `over 15 s` when its middle run is over the bound,
+and for an even count when both middle runs are.
+When only the upper middle run of an even count is over the bound, the median is unknown,
+but it is at least the mean of the lower middle run and 15 s.
+It then reads `at least <n> ms`, where n is that mean,
+and the row's source counts the runs over the bound, as it does for a maximum over the bound.
+So no figure reads lower than what people waited.
 A p90 over the bound is above every target, so it needs a reviewed cause,
-with that run's RUM action as the ranked sample.
+with that run's RUM action, and its request log line when it joined one, as the ranked sample.
 A press over the bound whose request answered joins its request log line by the rules above,
 with the 15 s standing in for the draw.
 It then adds its server and browser request samples, and a failed join excludes it.
@@ -558,10 +564,14 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
 ```
 
 `--check-record` validates timing report format 4 for both historical and post-roll reports.
-It reads an `over 15 s` figure and the count of runs over the bound, and a row without that count
-counts none, so a record written before the bound marks still validates.
-It refuses a row that counts runs over the bound while its maximum is a number,
-and a figure over the bound on a row that counts none.
+It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,
+and a row without that count counts none, so a record written before the bound marks still validates.
+It refuses a figure whose kind disagrees with that count, with the runs over the bound ranked on top:
+the median reads `over 15 s` exactly when its lower middle run is over the bound,
+and `at least <n> ms` exactly when its upper middle run alone is, with n from 7500 to below 15000;
+the p90 and the maximum read `over 15 s` exactly when the run at their rank is over the bound.
+It also refuses a count that is not a whole number at the end of the source,
+and a count on a row that cannot hold runs over the bound.
 With a local file or stdin, it checks the table without reading any timing source or
 requiring a token. The `dispatch doc-read` example authenticates only to fetch the record.
 

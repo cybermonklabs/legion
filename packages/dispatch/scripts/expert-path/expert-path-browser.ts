@@ -37,23 +37,24 @@ export function collectFirstScreens(input: Inputs, marks: readonly Mark[], colle
     const step = firstScreenStep(mark, input.issues);
     if (step === undefined) continue;
     // A first screen that reached the bound is one run of its step, ranked above every draw.
-    if (mark.overBound) {
-      collect(step, PRIMARY, mark.build, `RUM ${mark.name}`, {
-        at: mark.at,
-        login: mark.login,
-        ms: PRESS_LIMIT_MS,
-        overBound: true,
-        evidence: [input.sources.rum(mark)],
-      });
-      continue;
-    }
-    if (mark.elapsed === undefined || mark.render === undefined) continue;
+    const ms = mark.overBound
+      ? PRESS_LIMIT_MS
+      : mark.render === undefined
+        ? undefined
+        : mark.elapsed;
+    if (ms === undefined) continue;
     collect(
       step,
       mark.render === RENDER_SOURCE.frameBound ? DRAW_BOUND_PART : PRIMARY,
       mark.build,
       `RUM ${mark.name}`,
-      { at: mark.at, login: mark.login, ms: mark.elapsed, evidence: [input.sources.rum(mark)] }
+      {
+        at: mark.at,
+        login: mark.login,
+        ms,
+        ...(mark.overBound ? { overBound: true as const } : {}),
+        evidence: [input.sources.rum(mark)],
+      }
     );
   }
 }

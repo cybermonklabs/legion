@@ -1,4 +1,4 @@
-import { TIMING_MARK } from "../../web/src/lib/timing-contract";
+import { PRESS_LIMIT_MS, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
 import {
   collectDeliveryLogs,
@@ -20,11 +20,10 @@ import {
   type Collect,
   figureRank,
   type HasPart,
+  holdsBoundRuns,
   type Inputs,
   MINIMUM,
   OVER_BOUND,
-  PRESS_REQUEST_PART,
-  PRESS_STEPS,
   PRIMARY,
   REQUEST_TIMING,
   type ReportRow,
@@ -62,13 +61,6 @@ function missingStep(step: Step, withRum: boolean): string {
   return withRum
     ? "No exact request join with an observed draw in the named RUM actions"
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
-}
-
-// In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
-// named press, and a named press's browser request.
-function holdsBoundRuns(step: Step, part: string): boolean {
-  const press = PRESS_STEPS.some((id) => id === step);
-  return part === PRIMARY ? press || step.endsWith("-first") : part === PRESS_REQUEST_PART && press;
 }
 
 function summaryRow(
@@ -133,7 +125,13 @@ function summaryRow(
   return {
     row: {
       ...row,
-      median: lo.overBound || hi.overBound ? OVER_BOUND : lo.ms + (hi.ms - lo.ms) / 2,
+      // The median is over the bound when its lower middle run is, and at least the mean of that
+      // run and the bound when only its upper middle run is.
+      median: lo.overBound
+        ? OVER_BOUND
+        : hi.overBound
+          ? { atLeast: (lo.ms + PRESS_LIMIT_MS) / 2 }
+          : lo.ms + (hi.ms - lo.ms) / 2,
       p90: ranked.overBound ? OVER_BOUND : ranked.ms,
       max: max.overBound ? OVER_BOUND : max.ms,
     },

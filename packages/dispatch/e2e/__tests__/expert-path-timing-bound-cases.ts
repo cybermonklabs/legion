@@ -64,6 +64,26 @@ function inboxOpen(id: string, context: Record<string, unknown>): Mark {
   );
 }
 
+// A reviewed cause for each cohort's Inbox first screen row, whose p90 falls on the run over the
+// bound numbered in `ranked`.
+function inboxFirstCauses(ranked: Record<Cohort, number>) {
+  return (["configured", "all"] as const).map((cohort) => ({
+    row: `inbox-first / Whole step / ${cohort} / ${build}`,
+    sample: `rum:inbox-first-${ranked[cohort]}`,
+    cause: "The trace shows the issue read waiting on a locked row.",
+    evidence: `https://rum.example.test/${ranked[cohort]}`,
+  }));
+}
+
+// Ten of the configured login's 20 Inbox first screens over the bound, all but its last measured
+// one: the upper middle run of 20 is over the bound and the lower middle run is not.
+function halfOverBound() {
+  return makeReport({
+    ...inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 20]),
+    reviewed: inboxFirstCauses({ configured: 8, all: 6 }),
+  });
+}
+
 test("a first screen over the bound is an event of its step and holds the maximum", () => {
   const summary = makeReport(inboxFirstOverBound([3, 7]));
   const { rows } = summary;
@@ -158,6 +178,64 @@ test("a run over the bound counts toward the 20 events a row needs for figures",
     max: OVER_BOUND,
   });
   expect(reportRow(rows, "inbox-first", "configured").overBound).toBe(1);
+});
+
+test("a median whose upper middle run alone is over the bound reads at least the mean of its lower middle run and the bound", () => {
+  const summary = halfOverBound();
+  const { rows } = summary;
+  // Measured 20 to 29, then the ten runs over the bound: the lower middle run is 29.
+  expect(figures(rows, "inbox-first", "configured")).toEqual({
+    count: 20,
+    median: { atLeast: 7514.5 },
+    p90: OVER_BOUND,
+    max: OVER_BOUND,
+  });
+  expect(reportRow(rows, "inbox-first", "configured").overBound).toBe(10);
+  // Measured 20 to 29 and 31 to 50, then the same ten runs: both middle runs are measured.
+  expect(figures(rows, "inbox-first", "all")).toEqual({
+    count: 40,
+    median: 40.5,
+    p90: OVER_BOUND,
+    max: OVER_BOUND,
+  });
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain(
+    'When only the upper middle run of an even count is over the bound, the median is unknown but at least the mean of the lower middle run and 15 s. It then reads "at least N ms", where N is that mean.'
+  );
+  expect(timingRow(markdown, "Inbox first screen", "Whole step", "Configured login")).toEndWith(
+    "| 20 | at least 7514.5 ms | over 15 s | over 15 s | RUM dispatch.first-screen · Ranked sample: rum:inbox-first-8 · Runs over the 15 s bound: 10. | The trace shows the issue read waiting on a locked row. [Reviewed evidence](<https://rum.example.test/8>) |"
+  );
+  checkRecord(markdown);
+});
+
+test("a median whose two middle runs are both over the bound reads over 15 s", () => {
+  // Eleven of the configured login's 20 over the bound: numbers 1 to 9, 19 and 20.
+  const summary = makeReport({
+    ...inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 19, 20]),
+    reviewed: inboxFirstCauses({ configured: 9, all: 7 }),
+  });
+  // Measured 20 to 28, then the eleven runs over the bound from rank 10.
+  expect(figures(summary.rows, "inbox-first", "configured")).toEqual({
+    count: 20,
+    median: OVER_BOUND,
+    p90: OVER_BOUND,
+    max: OVER_BOUND,
+  });
+  // Measured 20 to 28 and 31 to 50, then the same eleven runs: both middle runs are measured.
+  expect(figures(summary.rows, "inbox-first", "all")).toEqual({
+    count: 40,
+    median: 41.5,
+    p90: OVER_BOUND,
+    max: OVER_BOUND,
+  });
+  const markdown = renderReport(summary, [], []);
+  expect(markdown).toContain(
+    'The median reads "over 15 s" when its middle run is over the bound, and for an even count when both middle runs are.'
+  );
+  expect(timingRow(markdown, "Inbox first screen", "Whole step", "Configured login")).toEndWith(
+    "| 20 | over 15 s | over 15 s | over 15 s | RUM dispatch.first-screen · Ranked sample: rum:inbox-first-9 · Runs over the 15 s bound: 11. | The trace shows the issue read waiting on a locked row. [Reviewed evidence](<https://rum.example.test/9>) |"
+  );
+  checkRecord(markdown);
 });
 
 test("a named press over the bound joins its answered request, times a pending one as the bound and drops a mismatched join", () => {
@@ -414,6 +492,57 @@ test("the record check reads figures and counts over the bound, and a record wit
       quiet,
       quiet.replace("| 48 | 50 |", "| 48 | over 15 s |"),
       "Issue A first screen: the maximum disagrees with 0 runs over the 15 s bound.",
+    ],
+  ] as const) {
+    expect(to).not.toBe(from);
+    expect(() => checkRecord(markdown.replace(from, to))).toThrow(error);
+  }
+});
+
+test("the record check refuses a figure whose kind disagrees with the count over the bound, and a count that is malformed or on a row that holds no run over the bound", () => {
+  const markdown = renderReport(halfOverBound(), [], []);
+  const row = timingRow(markdown, "Inbox first screen", "Whole step", "Configured login");
+  const quiet = timingRow(markdown, "Issue A first screen", "Whole step", "Configured login");
+  const delivery = timingRow(markdown, "Message delivery", "Whole step", "Configured login");
+  expect(row).toContain("| 20 | at least 7514.5 ms | over 15 s | over 15 s |");
+  expect(quiet).toEndWith(" · Runs over the 15 s bound: 0. | — |");
+  for (const [from, to, error] of [
+    // With 9 runs over the bound neither middle run of 20 is one, and with 11 both are.
+    [
+      row,
+      row.replace("bound: 10.", "bound: 9."),
+      "Inbox first screen: the median disagrees with 9 runs over the 15 s bound.",
+    ],
+    [
+      row,
+      row.replace("bound: 10.", "bound: 11."),
+      "Inbox first screen: the median disagrees with 11 runs over the 15 s bound.",
+    ],
+    [
+      row,
+      row.replace("| at least 7514.5 ms |", "| at least 15000 ms |"),
+      "Inbox first screen: invalid timing figures.",
+    ],
+    // Rank 18 of 20 holds a run over the bound.
+    [
+      row,
+      row.replace("| over 15 s | over 15 s |", "| 7600 | over 15 s |"),
+      "Inbox first screen: the p90 disagrees with 10 runs over the 15 s bound.",
+    ],
+    [
+      quiet,
+      quiet.replace("bound: 0.", "bound: -1."),
+      "Issue A first screen: invalid count of runs over the 15 s bound.",
+    ],
+    [
+      quiet,
+      quiet.replace("bound: 0.", "bound: 2.5."),
+      "Issue A first screen: invalid count of runs over the 15 s bound.",
+    ],
+    [
+      delivery,
+      delivery.replace(/ \| — \|$/, " · Runs over the 15 s bound: 0. | — |"),
+      "Message delivery: the Whole step row cannot hold runs over the 15 s bound.",
     ],
   ] as const) {
     expect(to).not.toBe(from);

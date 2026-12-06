@@ -190,10 +190,25 @@ export interface Sample {
 export const BOUND = `${PRESS_LIMIT_MS / 1000} s`;
 /** The figure at a rank held by a run over the bound: above every measured number. */
 export const OVER_BOUND = "over the bound";
-export type Figure = number | typeof OVER_BOUND;
+/** A median whose upper middle run alone is over the bound: unknown, but at least the mean of the
+ *  lower middle run and the bound. */
+export interface AtLeast {
+  atLeast: number;
+}
+export type Figure = number | AtLeast | typeof OVER_BOUND;
 
+/** A median at least a value ranks with that value: above every number below it, and below a
+ *  figure over the bound. */
 export function figureRank(figure: Figure): number {
-  return figure === OVER_BOUND ? Number.POSITIVE_INFINITY : figure;
+  if (figure === OVER_BOUND) return Number.POSITIVE_INFINITY;
+  return typeof figure === "number" ? figure : figure.atLeast;
+}
+
+/** In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
+ *  named press, and a named press's browser request. */
+export function holdsBoundRuns(step: Step, part: string): boolean {
+  const press = PRESS_STEPS.some((id) => id === step);
+  return part === PRIMARY ? press || step.endsWith("-first") : part === PRESS_REQUEST_PART && press;
 }
 
 export type Collect = (
