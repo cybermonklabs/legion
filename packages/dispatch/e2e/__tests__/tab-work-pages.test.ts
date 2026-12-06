@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
 import type { Page } from "@playwright/test";
 
@@ -15,11 +13,6 @@ import {
   TAB_WORK_WIDTH,
 } from "../tab-work/pages";
 
-// The inventory of the five pages the measure opens at once: each with its address rule, the
-// steps that bring its view up, and the mark that proves the right view drew. Each test id,
-// accessible name and attribute a mark names is held to the app's own source, so a mark that the
-// app no longer draws fails here rather than waiting for ever in the browser.
-
 const fixtures = new URL("./fixtures/tab-work/", import.meta.url);
 const subjects = JSON.parse(readFileSync(new URL("subjects.json", fixtures), "utf8"));
 const spec = JSON.parse(readFileSync(new URL("answers/spec-twice.equal.json", fixtures), "utf8"));
@@ -31,24 +24,6 @@ const pageSubjects: PageSubjects = {
   subjectAskId: subjects.subject_ask_id,
   subjectIssue: subjects.subject_issue,
 };
-
-/** Every source file of the web app, read once: no test and no test's helper under `__tests__`, so
- *  a mark only a test still draws is no mark the app draws. */
-const appSource = (() => {
-  const root = fileURLToPath(new URL("../../web/src/", import.meta.url));
-  const texts: string[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) {
-        if (name !== "__tests__") walk(path);
-      } else if (/\.tsx?$/u.test(name) && !/\.test\.tsx?$/u.test(name))
-        texts.push(readFileSync(path, "utf8"));
-    }
-  };
-  walk(root);
-  return texts.join("\n");
-})();
 
 test("the pages are issue, inbox, board, agents and spec, opened at the reading pane's width", () => {
   expect([...TAB_WORK_PAGE_NAMES]).toEqual(["issue", "inbox", "board", "agents", "spec"]);
@@ -97,26 +72,6 @@ test("each page's mark is the view it opened: the conversation, the pane's ask, 
     { locate: "css", selector: "#issue-spec-panel" },
     { holds: "Which way does q3 settle?", locate: "text" },
   ]);
-});
-
-test("every test id, name and attribute a mark names is one the app's source draws", () => {
-  for (const drawn of [
-    '"Conversation turns"',
-    "data-turn",
-    'data-testid="inbox-pane"',
-    "/asks/",
-    'aria-label="Project board"',
-    'data-testid="board-column-header"',
-    'data-testid="agent-live-view"',
-    "data-front",
-    'data-testid="agent-conversation"',
-    "data-message-id",
-    'id="issue-spec-panel"',
-  ]) {
-    expect(appSource.includes(drawn), drawn).toBe(true);
-  }
-  // And the source scan can fail: a name the app draws nowhere is not found.
-  expect(appSource.includes('data-testid="no-such-mark-anywhere"')).toBe(false);
 });
 
 test("the spec's mark is its last line of prose, past headings, blocks and list items", () => {

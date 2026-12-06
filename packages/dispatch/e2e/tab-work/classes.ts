@@ -6,9 +6,7 @@
  * harness write makes exactly that one event; and otherwise from the test hook that publishes an
  * event of a given type (`publishTestEvent`), with a payload built from the shape's subjects and
  * read by the type's contract (`EVENT_PAYLOAD_CONTRACTS`). Each hook entry names the reason no
- * single-event harness write serves it. Which source a class takes was read from the writers of
- * each type (the plan's "Writers of each event type") and from the run: a window whose write made
- * a second event is UNKNOWN, naming it, and such a class moves to the hook with that event named.
+ * single-event harness write serves it.
  *
  * A product write that changes or ends a row works on a row of its own (`ClassTargets`), which
  * `prepareTargets` writes before the pages load: an ask of A that is not the Inbox's subject ask, a
@@ -30,7 +28,7 @@
  * project P, A's spec, a real comment and ask of A, a listed session. The contract then parses it,
  * so a payload the server would refuse fails here, in the process that builds it.
  *
- * The Inbox's `ask.opened` line is made with the hook, not by writing an ask (D1): its payload's ask
+ * The Inbox's `ask.opened` line is made with the hook, not by writing an ask: its payload's ask
  * is on issue B, waits on `bob`, and has an id no ask row holds, so the Inbox answer holds no row of
  * it before the window or after it. The class `ask.opened` of every page takes the same event.
  */
@@ -166,7 +164,7 @@ export interface WriteSource<T extends EventType> {
 }
 
 /** Whom a hook event names as its owner: issue A, issue B, project P, or nobody, for the types the
- *  server writes with no owner (D7). */
+ *  server writes with no owner. */
 export type HookOwner = "subject" | "second" | "project" | "none";
 
 /** A class made by the test hook. */
@@ -199,12 +197,6 @@ export function hookOwner(
   }
 }
 
-function idOf(value: unknown, what: string): string {
-  const id = plainObject(value)?.id ?? plainObject(plainObject(value)?.artifact)?.id;
-  if (typeof id !== "string" && typeof id !== "number") throw new Error(`${what} answered no id`);
-  return String(id);
-}
-
 const AS_BOB = (context: Pick<ClassContext, "otherLogin">) => ({ login: context.otherLogin });
 const AS_READER = (context: Pick<ClassContext, "readerLogin">) => ({
   login: context.readerLogin,
@@ -220,34 +212,27 @@ export async function prepareTargets(
   context: Omit<ClassContext, "round" | "targets">
 ): Promise<ClassTargets> {
   const bob = AS_BOB(context);
-  const ask = async (purpose: string) => {
-    const created = await api.createAsk(
+  const ask = (purpose: string) =>
+    api.createAsk(
       context.subjectIssue,
       { question: `Which way does the tab work measure's ${purpose} go?` },
       bob
     );
-    const editedAt = plainObject(created)?.edited_at;
-    return {
-      editedAt: typeof editedAt === "string" ? editedAt : null,
-      id: idOf(created, "createAsk"),
-    };
-  };
-  const comment = async (purpose: string) =>
-    idOf(
-      await api.createComment(
-        context.subjectIssue,
-        { body: `A note the tab work measure ${purpose}.` },
-        bob
-      ),
-      "createComment"
+  const comment = async (purpose: string) => {
+    const created = await api.createComment(
+      context.subjectIssue,
+      { body: `A note the tab work measure ${purpose}.` },
+      bob
     );
-  const issue = async (purpose: string) =>
-    plainObject(
-      await api.createIssue(
-        { force: true, project: context.projectKey, title: `Tab work issue to ${purpose}` },
-        bob
-      )
-    )?.key;
+    return created.id;
+  };
+  const issue = async (purpose: string) => {
+    const created = await api.createIssue(
+      { force: true, project: context.projectKey, title: `Tab work issue to ${purpose}` },
+      bob
+    );
+    return created.key;
+  };
   const answered = await ask("answer");
   const askToEdit = (await ask("edit")).id;
   const askToFollow = (await ask("follow")).id;
@@ -257,9 +242,14 @@ export async function prepareTargets(
   const commentToResolve = await comment("resolves");
   // Last, so it is A's newest comment, which the issue page's mark waits for.
   const commentToEdit = await comment("edits");
+  const notes = await api.createIssueArtifact(
+    context.subjectIssue,
+    { content: "Notes the tab work measure renames.\n", name: "Tab work notes" },
+    bob
+  );
   const targets = {
     askToAnswer: answered.id,
-    askToAnswerEditedAt: answered.editedAt,
+    askToAnswerEditedAt: answered.edited_at,
     askToEdit,
     askToFollow,
     askToHand,
@@ -267,17 +257,10 @@ export async function prepareTargets(
     commentToDelete,
     commentToEdit,
     commentToResolve,
-    documentToRename: idOf(
-      await api.createIssueArtifact(
-        context.subjectIssue,
-        { content: "Notes the tab work measure renames.\n", name: "Tab work notes" },
-        bob
-      ),
-      "createIssueArtifact"
-    ),
-    issueToClaim: String(await issue("claim")),
-    issueToClose: String(await issue("close")),
-    issueToRelease: String(await issue("release")),
+    documentToRename: notes.artifact.id,
+    issueToClaim: await issue("claim"),
+    issueToClose: await issue("close"),
+    issueToRelease: await issue("release"),
     scratchProject: "TWSCRATCH",
   };
   await api.claimIssue(targets.issueToRelease, AS_SESSION(context));
@@ -405,7 +388,7 @@ function ofPullRequest<T extends EventType>(type: T): (context: ClassContext) =>
 }
 
 /**
- * The payload of the Inbox's `ask.opened` line (D1): an ask on issue B, opened by a listed
+ * The payload of the Inbox's `ask.opened` line: an ask on issue B, opened by a listed
  * session, waiting on `bob`, whose id no ask row holds, so the Inbox answer holds no row of it
  * before the window or after it, and it is no ask of the reader's.
  */

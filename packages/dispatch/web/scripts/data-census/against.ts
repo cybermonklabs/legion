@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 import { armsStopListener } from "../../../scripts/signal-ignores";
+import { withoutGitVariables } from "../census/git";
 import { type CensusGroup, type CensusResult, kindsForGroup, runCensus } from "./kinds";
 import { buildCensusTree, DEFAULT_PACKAGE_DIR, readTextFile } from "./program";
 
@@ -164,7 +165,7 @@ export interface AgainstRunResult {
 export function verifyRef(ref: string, packageDir = DEFAULT_PACKAGE_DIR): void {
   const result = Bun.spawnSync(
     ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{tree}`],
-    { cwd: packageDir, stderr: "pipe", stdout: "ignore" }
+    { cwd: packageDir, env: withoutGitVariables(process.env), stderr: "pipe", stdout: "ignore" }
   );
   if (result.exitCode !== 0) {
     const detail = result.stderr.toString().trim();
@@ -191,6 +192,7 @@ export async function runAgainstRef(
   const repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
     cwd: packageDir,
     encoding: "utf8",
+    env: withoutGitVariables(process.env),
   }).trim();
 
   // A signal's default action ends this process short of the `finally` below, and leaves the
@@ -215,12 +217,17 @@ export async function runAgainstRef(
 
   // Each child leads a process group of its own, so the listener's kill also reaches what it
   // started: `tar` beside `git archive`, and `bun install`'s postinstall scripts.
-  const run = async (label: string, argv: string[], cwd: string, env = process.env) => {
+  const run = async (
+    label: string,
+    argv: string[],
+    cwd: string,
+    extraEnv: Readonly<Record<string, string>> = {}
+  ) => {
     if (stoppedBy !== undefined) throw new Error(`stopped by ${stoppedBy}`);
     const child = Bun.spawn(argv, {
       cwd,
       detached: true,
-      env,
+      env: { ...withoutGitVariables(process.env), ...extraEnv },
       stderr: "pipe",
       stdin: "ignore",
       stdout: "ignore",
@@ -242,10 +249,7 @@ export async function runAgainstRef(
       "bun install --frozen-lockfile",
       ["bun", "install", "--frozen-lockfile"],
       checkoutDir,
-      {
-        ...process.env,
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-      }
+      { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }
     );
 
     const refPackageDir = join(checkoutDir, "packages/dispatch");

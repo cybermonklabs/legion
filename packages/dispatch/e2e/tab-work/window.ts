@@ -42,7 +42,7 @@
  *    the shortest period has passed again may fall due, so every one of them fires there, at one
  *    point, outside any window, and re-arms there. Jumping past only the timers due inside the span
  *    re-arms each group at a point of its own, and five tabs' polls, each at a phase of its own,
- *    then keep a group due inside every span (measured on the `ci` shape: 60 jumps and no window).
+ *    then keep a group due inside every span.
  *    The jump's requests count under the steps between windows (`polls` lists every request of the
  *    quiet step, which holds each timer read). Then it asks again (`nextMove`).
  * 4. A timer read whose period is no longer than a window's span can never be kept out: the run is
@@ -64,9 +64,6 @@
  * sockets holds the events view and was sent its `events_start`. A view of a kind that
  * `packages/contracts/src/dispatch-api-live.ts` does not name is UNKNOWN for the page: the measure
  * cannot tell which events reach it.
- *
- * THE WINDOW. `stepWindow` is the state table of the plan's W5, one input for each of its lines,
- * which `e2e/__tests__/tab-work-window.test.ts` holds row by row.
  */
 
 import type { EventType, LiveView } from "@legion/contracts";
@@ -88,9 +85,7 @@ export const SETTLE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1;
  *  this is no refresh of one event. A page that writes its own read state answers the event with a
  *  write of its own, whose `user_state.updated` frame reaches it in real time and asks for a refetch
  *  at the next step: the issue page does it twice, so one round of that chain can take two flush
- *  steps of its own. `production` runs of 2026-12-05 left `comment.answered`, `comment.resolved`
- *  and `suggestion.accepted` unsettled at 3 steps on the issue page's two `PUT` of its state, so
- *  the bound is 6: room for both rounds, and still under every poll's period (the window test). */
+ *  steps of its own. The bound leaves room for both rounds and stays under every poll's period. */
 export const MAX_FLUSH_STEPS = 6;
 
 /** The grid steps a window's span may cover from the point it opens at: the opening step, the
@@ -662,7 +657,6 @@ export function accountSpan(
 // ---------------------------------------------------------------------------------------------
 // The window
 
-/** Where a window is in its protocol: the plan's state table. */
 export type WindowPhase =
   | "settled"
   | "opened"
@@ -758,8 +752,8 @@ function refused(state: WindowState, input: WindowInput): never {
   throw new Error(`a window in phase ${state.phase} takes no input ${input.input}`);
 }
 
-/** The window after `input`: the plan's state table, one case per line. An input its phase does
- *  not take throws, since it is the measure's own mistake, not the product's. */
+/** An input the window's phase does not take throws, since it is the measure's own mistake, not
+ *  the product's. */
 export function stepWindow(state: WindowState, input: WindowInput): WindowState {
   const unknown = (scope: WindowUnknown["scope"], page: TabWorkPage | null, why: string) => ({
     ...state,

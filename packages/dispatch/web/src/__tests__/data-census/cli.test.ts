@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { runCensus } from "../../../scripts/data-census/kinds";
 import { formatReport, parseCliArgs, runCli, USAGE } from "../../../scripts/data-census/main";
@@ -9,6 +11,8 @@ import { quietConsoleError } from "../act-warnings";
 import { createVirtualTree } from "./virtual-tree";
 
 const scratch = temporaryDirectories("data-census-cli");
+const GIT = hostTool("git");
+const AGAINST = join(import.meta.dir, "../../../scripts/data-census/against.ts");
 
 /** Runs the command and returns its exit code with what it printed to stdout. */
 async function runPrinting(
@@ -163,5 +167,43 @@ describe("data census CLI arguments and formatting", () => {
     );
     expect(read.code).toBe(0);
     expect(read.out).toContain("count hand-written-wire-type 0");
+  });
+
+  test("verifyRef refuses HEAD in a directory of no repository, though its process starts with a GIT_DIR naming one", () => {
+    if (GIT === null) throw new Error("this host has no git");
+    const repo = scratch();
+    const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(scratch()) };
+    for (const args of [
+      ["init", "-q"],
+      [
+        "-c",
+        "user.name=Legion Test",
+        "-c",
+        "user.email=legion-test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "base",
+      ],
+    ]) {
+      const ran = Bun.spawnSync([GIT, ...args], { cwd: repo, env, stderr: "pipe" });
+      if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
+    }
+    // Bun.spawnSync with no `env` hands its child the environment this process started with, and
+    // no later write to `process.env`, so verifyRef runs in a process started with the GIT_DIR.
+    const [accepted, refused] = [repo, scratch()].map((dir) =>
+      Bun.spawnSync(
+        [
+          process.execPath,
+          "-e",
+          `import { verifyRef } from ${JSON.stringify(AGAINST)}; verifyRef("HEAD", ${JSON.stringify(dir)});`,
+        ],
+        { env: { ...process.env, GIT_DIR: join(repo, ".git") }, stderr: "pipe", stdout: "pipe" }
+      )
+    );
+    expect(accepted?.stderr.toString()).toBe("");
+    expect(accepted?.exitCode).toBe(0);
+    expect(refused?.stderr.toString()).toContain('--against: git cannot resolve "HEAD"');
+    expect(refused?.exitCode).toBe(1);
   });
 });

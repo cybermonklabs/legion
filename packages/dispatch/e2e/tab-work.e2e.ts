@@ -81,11 +81,12 @@ import {
   judgeRequests,
   judgeSignIn,
   judgeSockets,
+  type ListAnswer,
   type ListRead,
   type LiveTab,
   type LostTab,
+  listAnswerOf,
   listFamilyOf,
-  listItems,
   type OwnerIssueRead,
   ownerIssueRead,
   ownerOfRead,
@@ -98,6 +99,7 @@ import {
   type SignInSteps,
   TAB_WORK_GROUPS,
   unansweredPages,
+  unreadAnswer,
   withCrashes,
   withinBound,
 } from "./tab-work/bounds";
@@ -590,12 +592,7 @@ async function signInStep(
         // (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of real time
         // (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader with
         // `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel keeps the
-        // reader signed in. At production-10x the second tab is busy drawing and does not answer in
-        // time. This comment used to say that a large shape's signed-in page can take minutes to let
-        // go of its reads before the signed-out page draws (production-10x on the base build): the
-        // run at 648aad39 shows that was this question, since after this wait its page still said
-        // "Signed in as alice" and the server logged no `POST /auth/logout`. The wait stays the
-        // load's, as every wait on a tab after the load is.
+        // reader signed in.
         await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
           timeout: LOAD_TIMEOUT_MS,
         });
@@ -759,15 +756,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     seededComments.filter((comment) => comment.body.includes("#")).length,
     counts.subject_issue.candidates
   );
-  const openAsks = list(field(await api.getIssue(subjects.subjectIssue, reader), "open_asks"));
+  const openAsks = (await api.getIssue(subjects.subjectIssue, reader)).open_asks ?? [];
   expectCount(
     "A's asks on no block",
-    openAsks.filter((ask) => field(ask, "block_id") === null).length,
+    openAsks.filter((ask) => ask.block_id === null).length,
     counts.subject_issue.asks
   );
   expectCount(
     "A's block asks",
-    openAsks.filter((ask) => field(ask, "block_id") !== null).length,
+    openAsks.filter((ask) => ask.block_id !== null).length,
     counts.subject_issue.block_asks
   );
   expectCount(
@@ -775,11 +772,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     (await api.listIssues(subjects.project, reader)).length,
     counts.project_issues
   );
-  const inboxRows = list(await api.getInbox(reader));
+  const inboxRows = await api.getInbox(reader);
   expectCount("the Inbox's rows", inboxRows.length, counts.inbox_open_asks);
   expectCount(
     "the Inbox's rows that wait on the reader",
-    inboxRows.filter((row) => field(row, "asked_of") === subjects.reader).length,
+    inboxRows.filter((row) => row.asked_of === subjects.reader).length,
     counts.reader_waiting_asks
   );
 
@@ -788,7 +785,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   if (viewed === undefined) throw new Error("the subjects file lists no roster session");
   const otherSession = subjects.roster[1] ?? viewed;
   await setLiveSessions(subjects.roster.map((id, at) => listedSession(id, `Roster ${at + 1}`)));
-  expectCount("the roster's rows", list(await api.listAgents(reader)).length, counts.roster_agents);
+  expectCount("the roster's rows", (await api.listAgents(reader)).length, counts.roster_agents);
   await api.putAgentState(viewed, { pinned: true }, reader);
   await api.publishAgentStreamFrame(
     viewed,
@@ -844,7 +841,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const log: TabLogEntry[] = [];
   /** Each request a settle waits on, and the tab that sent it. */
   const inFlight = new Map<Request, TabWorkPage>();
-  const listAnswers = new Map<number, number | null>();
+  /** What became of the answer to each request of a list read, by the request's id, taken as its
+   *  read ended or as its page's crash cut it off: a request with none was still unanswered when
+   *  the measure stopped reading its page, or at the run's end. */
+  const listAnswers = new Map<number, ListAnswer>();
   const pending: Promise<unknown>[] = [];
   const lastFrame = new Map<TabWorkPage, number>();
   const frameCount = new Map<TabWorkPage, number>();
@@ -944,6 +944,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const record = (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
     const ids = new WeakMap<Request, number>();
+    const isListRequest = (request: Request) =>
+      request.method() === "GET" &&
+      listFamilyOf(readKey("GET", new URL(request.url()))) !== undefined;
     // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
     // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
@@ -952,6 +955,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
       diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
+      // Each list read of the tab still in flight loses its answer to the crash, now; a count its
+      // answer still gives as its request ends replaces this.
+      const unread = unreadAnswer(lossOf(name));
+      for (const [request, owner] of inFlight) {
+        const requestId = ids.get(request);
+        if (owner === name && requestId !== undefined && isListRequest(request)) {
+          listAnswers.set(requestId, unread);
+        }
+      }
       closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
@@ -997,21 +1009,25 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           responseBytes: sizes?.responseBodySize ?? 0,
           seq: log.length,
         });
-        const url = new URL(request.url());
-        if (
-          !failed &&
-          request.method() === "GET" &&
-          listFamilyOf(readKey("GET", url)) !== undefined
-        ) {
-          // A tab the measure closed, crashed or stopped answering, may no longer answer for its
-          // request: its answer is then none.
-          const response = await request.response().catch((error: unknown) => {
-            if (wasClosed(name)) return null;
-            throw error;
-          });
-          const body: unknown = await response?.json().catch(() => undefined);
-          listAnswers.set(requestId, listItems(body));
+        if (!isListRequest(request)) return;
+        // The answer's count, or the want of one, is taken now, as its read ends: an answer that
+        // went unread takes the page's loss as it stands at this moment (`unreadAnswer`). A
+        // request that failed brought no answer to read; a tab the measure closed, crashed or
+        // stopped answering, may no longer answer for its request; and Chromium may no longer
+        // hold the answer's body.
+        if (failed) {
+          listAnswers.set(requestId, unreadAnswer(lossOf(name)));
+          return;
         }
+        const response = await request.response().catch((error: unknown) => {
+          if (wasClosed(name)) return null;
+          throw error;
+        });
+        const text = await response?.text().catch(() => undefined);
+        listAnswers.set(
+          requestId,
+          text === undefined ? unreadAnswer(lossOf(name)) : listAnswerOf(text)
+        );
       })();
       pending.push(done);
     };
@@ -1509,7 +1525,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       { issue: subjects.markerIssue },
       templatedPayload("handoff.recorded", { handoff_id: randomUUID() })
     );
-    const markerId = String(field(marker, "id"));
+    const markerId = String(marker.id);
     state = stepWindow(state, { eventId: markerId, input: "marker-written" });
     let between: readonly EventReading[] | undefined;
     await expect
@@ -1998,9 +2014,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const listReads: ListRead[] = log.flatMap((entry) => {
     if (entry.entry !== "request" || entry.method !== "GET") return [];
     const key = readKey(entry.method, new URL(entry.url));
-    return listFamilyOf(key) === undefined
-      ? []
-      : [{ itemsAnswered: listAnswers.get(entry.requestId) ?? null, key, page: entry.page }];
+    if (listFamilyOf(key) === undefined) return [];
+    // A request with no answer recorded was still unanswered when the measure stopped reading its
+    // page, or at the run's end: its items went uncounted, and no crash was seen to cut it off.
+    const answer: ListAnswer = listAnswers.get(entry.requestId) ?? { itemsAnswered: null };
+    return [{ ...answer, key, page: entry.page }];
   });
   const pollsTabs: PollsTab[] = [...quietReads]
     .filter(([page]) => !cutShort(page, "the quiet step"))

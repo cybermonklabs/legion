@@ -21,8 +21,10 @@ import {
   judgeSignIn,
   judgeSockets,
   LIST_FAMILIES,
+  type ListRead,
   type LiveTab,
   type LostTab,
+  listAnswerOf,
   listFamilyOf,
   listItems,
   type OwnerIssues,
@@ -35,16 +37,13 @@ import {
   TAB_WORK_GROUPS,
   type TabCrash,
   unansweredPages,
+  unreadAnswer,
   withCrashes,
   withinBound,
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
 import type { EventReading } from "../tab-work/window";
-
-// The bounds of each of the seven groups, each with a passing input, a breaking input and an
-// UNKNOWN input, and the rule a window the test hook makes is judged by: the owner its event
-// names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c).
 
 const onA = (type: string): EventReading => ({
   artifactId: null,
@@ -334,7 +333,6 @@ describe("requests", () => {
     ]);
   });
 
-  // The four rows of the hook-window rule, which the decision names.
   test("hook window: one request to a shown read of the event's own issue, its answer unchanged, is counted and no breach", () => {
     const hook = window({
       reads: [{ answer: "unchanged", key: COMMENTS_A, requests: 1 }],
@@ -653,6 +651,124 @@ describe("lists", () => {
     expect(listItems({ items: [1, 2], total: 2 })).toBe(2);
     expect(listItems({ login: "alice" })).toBeNull();
   });
+
+  /** A read of the roster under the bound's limit. */
+  const ROSTER_200 = "GET /api/v1/agents?limit=200";
+
+  test("breach: 201 items answered under a limit of 200, and a limit of 201; 200 items pass", () => {
+    const verdict = judgeLists([
+      { itemsAnswered: 201, key: ROSTER_200, page: "agents" },
+      { itemsAnswered: 10, key: "GET /api/v1/agents?limit=201", page: "agents" },
+    ]);
+    expect(verdict.breaches.map((item) => [item.read, item.why, item.count])).toEqual([
+      [ROSTER_200, "the roster answered more than 200 items", 201],
+      ["GET /api/v1/agents?limit=201", "a read of the roster with limit 201", 1],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(judgeLists([{ itemsAnswered: 200, key: ROSTER_200, page: "agents" }])).toEqual({
+      breaches: [],
+      group: "lists",
+      listedApart: [],
+      unknowns: [],
+    });
+  });
+
+  test("UNKNOWN: an answer whose items went uncounted names its page and read, with no cause", () => {
+    const verdict = judgeLists([{ itemsAnswered: null, key: ROSTER_200, page: "agents" }]);
+    expect(verdict.breaches).toEqual([]);
+    expect(verdict.unknowns).toStrictEqual([
+      {
+        classType: null,
+        group: "lists",
+        page: "agents",
+        why: `the roster: 1 of 1 answers to ${ROSTER_200} went uncounted`,
+      },
+    ]);
+  });
+
+  test("a counted answer to the same read hides no uncounted one, in either order, and 201 items still breach beside it", () => {
+    const uncounted: ListRead = { itemsAnswered: null, key: ROSTER_200, page: "agents" };
+    const counted: ListRead = { itemsAnswered: 50, key: ROSTER_200, page: "agents" };
+    const why = `the roster: 1 of 2 answers to ${ROSTER_200} went uncounted`;
+    for (const reads of [
+      [uncounted, counted],
+      [counted, uncounted],
+    ]) {
+      const verdict = judgeLists(reads);
+      expect(verdict.breaches).toEqual([]);
+      expect(verdict.unknowns.map((item) => [item.page, item.why])).toEqual([["agents", why]]);
+    }
+    const over: ListRead = { itemsAnswered: 201, key: ROSTER_200, page: "agents" };
+    const beside = judgeLists([uncounted, over]);
+    expect(beside.breaches.map((item) => [item.why, item.count])).toEqual([
+      ["the roster answered more than 200 items", 201],
+    ]);
+    expect(beside.unknowns.map((item) => item.why)).toEqual([why]);
+    // The same read of another page, its every answer counted, is judged on its own.
+    const ofIssue: ListRead = { itemsAnswered: 50, key: ROSTER_200, page: "issue" };
+    const otherPage = judgeLists([uncounted, ofIssue]);
+    expect(otherPage.unknowns.map((item) => [item.page, item.why])).toEqual([
+      ["agents", `the roster: 1 of 1 answers to ${ROSTER_200} went uncounted`],
+    ]);
+  });
+
+  test("an uncounted answer's cause is its page's crash only where that crash cut off every uncounted answer of the read", () => {
+    const BOARD_ISSUES = "GET /api/v1/issues?limit=200&project=P";
+    const family = "the project's issues, which the board reads";
+    const cutOff: ListRead = {
+      crashedAt: "comment.created",
+      itemsAnswered: null,
+      key: BOARD_ISSUES,
+      page: "board",
+    };
+    const counted: ListRead = { itemsAnswered: 40, key: BOARD_ISSUES, page: "board" };
+    // Every uncounted answer cut off by the crash, beside a counted one: the crash is the cause.
+    expect(judgeLists([cutOff, counted, cutOff]).unknowns).toStrictEqual([
+      {
+        classType: null,
+        crashOf: { page: "board", where: "comment.created" },
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 3 answers to ${BOARD_ISSUES} went uncounted: the renderer crashed at comment.created before they were read`,
+      },
+    ]);
+    // An answer lost while the page was still read, before its crash, beside one the crash cut
+    // off: the crash is no cause of the first, so the UNKNOWN has none.
+    const lostBefore: ListRead = { itemsAnswered: null, key: BOARD_ISSUES, page: "board" };
+    expect(judgeLists([lostBefore, cutOff]).unknowns).toStrictEqual([
+      {
+        classType: null,
+        group: "lists",
+        page: "board",
+        why: `${family}: 2 of 2 answers to ${BOARD_ISSUES} went uncounted`,
+      },
+    ]);
+  });
+
+  test("an answer that went unread takes its page's first loss at that moment as its cause where that loss is a crash; one that was read takes none", () => {
+    const crash: LostTab = {
+      cause: "crash",
+      page: "board",
+      where: "comment.created",
+      words: null,
+    };
+    expect(unreadAnswer(crash)).toStrictEqual({
+      crashedAt: "comment.created",
+      itemsAnswered: null,
+    });
+    // A page still read, one that went silent, and one whose renderer stopped answering.
+    const losses: readonly (LostTab | undefined)[] = [
+      undefined,
+      { cause: "silent", missed: "marker", page: "board", where: "comment.created" },
+      { cause: "hung", page: "board", where: "comment.created" },
+    ];
+    for (const loss of losses) expect(unreadAnswer(loss)).toStrictEqual({ itemsAnswered: null });
+    // An answer that was read is counted, or holds no count, whatever crash came after it.
+    expect(listAnswerOf("[1,2,3]")).toStrictEqual({ itemsAnswered: 3 });
+    expect(listAnswerOf('{"items":[1,2],"total":2}')).toStrictEqual({ itemsAnswered: 2 });
+    expect(listAnswerOf("<html>Bad gateway</html>")).toStrictEqual({ itemsAnswered: null });
+    expect(listAnswerOf('{"error":"internal"}')).toStrictEqual({ itemsAnswered: null });
+  });
 });
 
 describe("live", () => {
@@ -868,10 +984,6 @@ describe("sockets", () => {
   });
 });
 
-// A tab whose renderer crashes (spec v6, dispatch://INFRA-7690/comment/796ee984-9e0e-4216-98f8-2c78087dd877):
-// the crash is a breach that names the page, the class or step and Chromium's words; each class
-// window and group the tab could not then measure is UNKNOWN with the crash as its one cause; and
-// every other tab is measured as if no tab had crashed.
 describe("a renderer crash", () => {
   const OOM = "V8 javascript OOM (MarkCompactCollector: young object promotion failed).";
   /** The steps and class windows of a run, in the order the measure enters them. */
@@ -1063,11 +1175,6 @@ describe("a renderer crash", () => {
     expect(silent.filter((item) => "crashOf" in item)).toEqual([]);
   });
 
-  // A tab that went silent with no crash (Verification v10, `c-measure-production-shape`'s second
-  // negative control): it held the events view and received no frame of a window's marker, or
-  // held a /ws/live socket and received no heartbeat on it, in the measure's wait. The measure
-  // loses it as it loses a crashed tab, but the silence breaks no bound and is no UNKNOWN's
-  // `crashOf`, so its UNKNOWNs exit 2 (spec v6).
   const silentInComment: LostTab = {
     cause: "silent",
     missed: "marker",
@@ -1199,11 +1306,6 @@ describe("a renderer crash", () => {
     ]);
   });
 
-  // A tab whose renderer stopped answering with no crash
-  // (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985): a call of the measure
-  // that waits on it passed the load's bound, and it answered no probe of its own. The measure
-  // closes it, so that it holds the context's clock no more, and judges it as a silence: it breaks
-  // no bound and is no UNKNOWN's `crashOf`, so its UNKNOWNs exit 2 (spec v7 R1).
   const hungInComment: LostTab = { cause: "hung", page: "inbox", where: "comment.created" };
 
   test("a tab whose renderer stopped answering breaks no bound, and each class window and group it could not then measure is UNKNOWN, with no cause", () => {
@@ -1359,11 +1461,8 @@ describe("a renderer crash", () => {
   });
 });
 
-// The bound on a call after the load that waits on the measured pages, and the probe that finds
-// the page that stopped answering once the bound passes
-// (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A promise that has
-// settled wins its race against a bound of 1 ms however busy the machine is: its answer runs as
-// a microtask, and the bound's timer only after every microtask.
+// A promise that has settled wins its race against a bound of 1 ms however busy the machine is:
+// its answer runs as a microtask, and the bound's timer only after every microtask.
 describe("a call's bound, and the probe of each page once it passes", () => {
   /** A call that never answers, as one a renderer that stopped answering holds. */
   const never = () => new Promise<never>(() => undefined);

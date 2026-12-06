@@ -1,33 +1,31 @@
 /**
  * The named data shapes every measure of Dispatch's web app runs on, and the one table of shape
- * counts under `e2e/` (dispatch://INFRA-7740/spec R2; `__tests__/shapes.test.ts` holds that no
- * other file keeps one):
+ * counts under `e2e/`:
  *
  * - `production`: each count of the dated census of production, `shapes/census.json`, each entry
  *   of which carries its count, its date and its source, with the copies' floors (`COPY_FLOORS`).
  * - `production-10x`: ten times each count of `production`, the floors and the subject issues'
  *   parts included, with the census's number of projects, each project's issues ten times.
- * - `ci`: the counts the browser lane runs: the subject issue at the counts `SHAPES.ci` of
- *   `question-map-load.e2e.ts` held before this module, and one hundredth of each other count of
- *   `production`, the floors included, at least 1, with the census's number of projects. A
- *   copy's comments are then raised to its replies plus one, its documents to the fewest that hold
- *   its blocks with none above its largest document, the reader's waiting asks to the copies', and
- *   the INFRA-1196-shaped issue's paragraphs to its requirements and questions together, which
- *   each hold one.
+ * - `ci`: the counts the browser lane runs: the subject issue's browser-lane counts, and one
+ *   hundredth of each other count of `production`, the floors included, at least 1, with the
+ *   census's number of projects. A copy's comments are then raised to its replies plus one, its
+ *   documents to the fewest that hold its blocks with none above its largest document, the
+ *   reader's waiting asks to the copies', and the INFRA-1196-shaped issue's paragraphs to its
+ *   requirements and questions together, which each hold one.
  * - `empty`: the harness's people, `alice` and `bob`, and no issue, so a measure that reads nothing
  *   prints UNKNOWN rather than passing.
  *
  * The resolved counts of a shape are what `bun run shapes:counts` (`shapes/counts.ts`) writes as
- * JSON and what `dispatch-seed --counts` decodes in Go, by these field names. The subject issue
- * is the issue of the shape of dispatch://INFRA-3862: its comments, those of them that write a
- * `#` candidate, its asks that no question block opens, the asks the question blocks of its spec
- * open, and its spec's bytes. `project_issues` and `project_open_issues` are the largest
- * project's issues and open issues, and `other_projects` each other project's, largest first.
- * `roster_agents` is the agents of the roster, `day_events` the events of the census's day and
- * `event_rate` those over the day's 86,400 seconds (0 in `ci` and `empty`), `priorities` the
- * live priorities. `largest_issue` is the INFRA-1196-shaped issue, each kind of #4259's
- * `LARGEST_SHAPE` with its asks by state, and `copies` the copies of INFRA-663 (`most_comments`),
- * INFRA-3149 (`most_parts`) and INFRA-1098 (`p99_parts`) of `scale-seed.ts`.
+ * JSON and what `dispatch-seed --counts` decodes in Go, by these field names. The subject issue's
+ * counts are its comments, those of them that write a `#` candidate, its asks that no question
+ * block opens, the asks the question blocks of its spec open, and its spec's bytes.
+ * `project_issues` and `project_open_issues` are the largest project's issues and open issues, and
+ * `other_projects` each other project's, largest first. `roster_agents` is the agents of the
+ * roster, `day_events` the events of the census's day and `event_rate` those over the day's 86,400
+ * seconds (0 in `ci` and `empty`), `priorities` the live priorities. `largest_issue` is the
+ * INFRA-1196-shaped issue, each kind of #4259's `LARGEST_SHAPE` with its asks by state, and
+ * `copies` the copies of INFRA-663 (`most_comments`), INFRA-3149 (`most_parts`) and INFRA-1098
+ * (`p99_parts`) of `scale-seed.ts`.
  *
  * The Inbox: `reader_waiting_asks` is every open ask that waits on the reader, the census's
  * largest Inbox, the copies' `waiting_asks` among them. `other_open_asks` is the open asks on no

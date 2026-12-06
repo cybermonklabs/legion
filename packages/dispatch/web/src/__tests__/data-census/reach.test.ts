@@ -119,8 +119,6 @@ describe("data census reachability and file boundaries", () => {
   });
 
   test("a Playwright spec named .spec.ts under e2e/ is a test, read by fetch-to-dispatch only", () => {
-    // e2e/acceptance/send-row.spec.ts and command-report-once.spec.ts (main's #7080) are
-    // Playwright tests that a person runs by path; neither is a production file of e2e/.
     expect(isTestOrFixturePath("e2e/acceptance/send-row.spec.ts")).toBe(true);
     expect(isTestOrFixturePath("e2e/acceptance/command-report-once.spec.tsx")).toBe(true);
     const tree = createVirtualTree({

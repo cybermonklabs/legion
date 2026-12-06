@@ -1,29 +1,16 @@
 /**
- * The bounds of the tab-work measure: the judgment of each of its seven groups, from INFRA-7103's
- * checks (`c-event-reads`, `c-lists-live`, `c-hidden`, `c-sign-in`, `c-tab-work-measure`) and its
- * Decisions, and the list of broad rules the measure prints with their reasons.
- *
  * Each judge takes what the browser spec counted and answers its breaches and its UNKNOWNs. A
  * breach names the page, the class, the read and its count; an UNKNOWN names what the measure
  * could not count, where the window had to make it.
  *
- * A TAB WHOSE RENDERER CRASHED (spec v6). The browser spec sees the crash by Playwright's
+ * A TAB WHOSE RENDERER CRASHED. The browser spec sees the crash by Playwright's
  * `page.on("crash")` alone, never by a timeout, and then reads and waits on that tab no more.
  * `judgeCrash` makes the crash a breach that names the page, the class or step and Chromium's
  * words, and makes each class window and group the tab could not then measure UNKNOWN, with that
  * crash as its one cause (`crashOf`). What the tab measured before the crash, and every other tab,
  * are judged as in a run with no crash.
  *
- * A TAB THAT WENT SILENT. A tab that, with no crash, holds the events view and receives no frame of
- * a window's marker in 60 s, or holds a `/ws/live` socket and receives no heartbeat on it in 90 s
- * (`SILENCE_WAITS`), went silent. The browser spec then steps, reads and waits on it no more, as on
- * a crashed tab, but leaves it open. `judgeLost` makes each class window and group the tab could
- * not then measure UNKNOWN as a crash does, naming where the tab went silent and what it did not
- * receive. A silence breaks no bound and is no `crashOf`, so its UNKNOWNs exit 2: spec v6 lets only
- * a named crash of the UNKNOWN's own page exit 1.
- *
- * A TAB WHOSE RENDERER STOPPED ANSWERING
- * (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A tab whose renderer,
+ * A TAB WHOSE RENDERER STOPPED ANSWERING. A tab whose renderer,
  * with no crash, answers no call of the browser spec's after the load in the load's time, and then
  * no probe of its own in `HANG_PROBE_MS`, stopped answering. Each call of the context's clock
  * waits on every page the context holds open, so the browser spec bounds each call after the load
@@ -31,13 +18,12 @@
  * (`unansweredPages`), closes each that does not answer, and then steps, reads and waits on it no
  * more. `judgeLost` judges it as a silence: it breaks no bound and is no `crashOf`, and each class
  * window and group the tab could not then measure is UNKNOWN, naming where it stopped answering,
- * so its UNKNOWNs exit 2 (spec v7 R1).
+ * so its UNKNOWNs exit 2.
  *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
- * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c): the owner
+ * its event names: the owner
  * that Dispatch's broker gives the event (`EventOwnerKey`,
- * `packages/envoy/internal/dispatch/events/broker.go`;
- * dispatch://INFRA-7690/comment/c8081488-6909-46f6-ac44-0aab5c7f22c9), which `eventOwnerOf` reads
+ * `packages/envoy/internal/dispatch/events/broker.go`), which `eventOwnerOf` reads
  * off the frame. It is the event's issue (`issue_key`) where it names one, else its document
  * (`artifact_id`), else its project. An event of none of them is owned by its priority (the
  * payload's `id` of `priority.updated`), by its access group (the payload's `name` of
@@ -133,7 +119,7 @@ export interface Breach {
   readonly read: string | null;
   readonly count: number;
   readonly why: string;
-  /** Whether the window was made with the test hook (D6), which the breach says. */
+  /** Whether the window was made with the test hook, which the breach says. */
   readonly hookWindow: boolean;
   /** The crash of the page's renderer this breach names (`judgeCrash`); absent on every other. */
   readonly crash?: RendererCrash;
@@ -145,8 +131,9 @@ export interface GroupUnknown {
   readonly page: TabWorkPage | null;
   readonly classType: EventType | null;
   readonly why: string;
-  /** The crash of a tab's renderer that is this UNKNOWN's one cause (`judgeCrash`); absent where
-   *  the cause is any other, a zero count with no crash among them. */
+  /** The crash of a tab's renderer that is this UNKNOWN's one cause (`judgeCrash`), or that kept
+   *  every uncounted answer of a list read unread (`judgeLists`); absent where the cause is any
+   *  other, a zero count with no crash among them. */
   readonly crashOf?: RendererCrash;
 }
 
@@ -386,7 +373,6 @@ function projectOfIssue(issueKey: string): string {
   return issueKey.slice(0, Math.max(0, issueKey.lastIndexOf("-")));
 }
 
-/** The two broad rules INFRA-7103's Decisions name. */
 export const BROAD_RULES: readonly BroadRule[] = [
   {
     names: (event, key) => {
@@ -729,28 +715,83 @@ export function listItems(body: unknown): number | null {
   return lengths.length === 0 ? null : Math.max(...lengths);
 }
 
-/** One request of a list read a page made, and the items its answer held. */
-export interface ListRead {
-  readonly page: TabWorkPage;
-  readonly key: string;
-  readonly itemsAnswered: number | null;
+/** What became of the answer to one request of a list read: the items it held, or no count. An
+ *  answer goes uncounted where its request failed, its body could not be read, or the body holds
+ *  no list; `crashedAt` names where the requesting page's renderer crashed, where that crash is
+ *  what kept the answer from being read (`unreadAnswer`). */
+export type ListAnswer =
+  | { readonly itemsAnswered: number }
+  | { readonly itemsAnswered: null; readonly crashedAt?: CrashWhere };
+
+/** One request of a list read a page made, and what became of its answer. */
+export type ListRead = { readonly page: TabWorkPage; readonly key: string } & ListAnswer;
+
+/** The answer of a list request whose body was read (`text`): the items it holds, or no count
+ *  where the body is no JSON or holds no list. An answer that was read has no crash as a cause. */
+export function listAnswerOf(text: string): ListAnswer {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { itemsAnswered: null };
+  }
+  const items = listItems(body);
+  return items === null ? { itemsAnswered: null } : { itemsAnswered: items };
+}
+
+/** The answer of a list request that went unread, taken at the moment its read failed or was cut
+ *  off, with `loss` the requesting page's first loss at that moment: a crash then is its cause,
+ *  and a page still read, gone silent or stopped answering gives it none. So a crash that comes
+ *  after an answer was lost is no cause of it. */
+export function unreadAnswer(loss: LostTab | undefined): ListAnswer {
+  return loss?.cause === "crash"
+    ? { crashedAt: loss.where, itemsAnswered: null }
+    : { itemsAnswered: null };
+}
+
+/** What `judgeLists` holds of one page's read of a list family. */
+interface ListTally {
+  /** The first request of the read, which names its page and key. */
+  readonly read: ListRead;
+  requests: number;
+  /** The most items one answer held; null where no answer was counted. */
+  most: number | null;
+  uncounted: number;
+  /** Where the page's renderer crashed, or undefined for no crash, for each uncounted answer. */
+  readonly causes: Set<CrashWhere | undefined>;
 }
 
 /** The `lists` group: each read of a list family carries a `limit` of at most 200 and answers at
  *  most 200 items. A read is judged once for each page, its breach counting every request of it
- *  and the most items one answer held. UNKNOWN where no page read any of the families. */
+ *  and the most items one answer held. A read with any answer left uncounted is UNKNOWN for its
+ *  page, naming the read, however many of its other answers were counted, since an uncounted
+ *  answer may have held more than 200 items: its cause is the page's renderer crash only where
+ *  that crash kept every uncounted answer of the read unread. UNKNOWN where no page read any of
+ *  the families. */
 export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
   const breaches: Breach[] = [];
-  const byRead = new Map<string, { read: ListRead; requests: number; most: number | null }>();
+  const unknowns: GroupUnknown[] = [];
+  const byRead = new Map<string, ListTally>();
   for (const read of reads) {
     if (listFamilyOf(read.key) === undefined) continue;
     const id = `${read.page} ${read.key}`;
-    const seen = byRead.get(id) ?? { most: null, read, requests: 0 };
-    const most =
-      read.itemsAnswered === null ? seen.most : Math.max(seen.most ?? 0, read.itemsAnswered);
-    byRead.set(id, { most, read, requests: seen.requests + 1 });
+    const seen: ListTally = byRead.get(id) ?? {
+      causes: new Set<CrashWhere | undefined>(),
+      most: null,
+      read,
+      requests: 0,
+      uncounted: 0,
+    };
+    seen.requests += 1;
+    if (read.itemsAnswered === null) {
+      seen.uncounted += 1;
+      seen.causes.add(read.crashedAt);
+    } else {
+      seen.most = Math.max(seen.most ?? 0, read.itemsAnswered);
+    }
+    byRead.set(id, seen);
   }
-  for (const { most, read, requests } of byRead.values()) {
+  for (const { causes, most, read, requests, uncounted } of byRead.values()) {
     const family = listFamilyOf(read.key);
     const limit = parseReadKey(read.key).url.searchParams.get("limit");
     const asked = limit === null ? Number.NaN : Number(limit);
@@ -774,19 +815,31 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
         })
       );
     }
+    if (uncounted > 0) {
+      const [cause] = causes;
+      const crashedAt = causes.size === 1 ? cause : undefined;
+      const why = `${family}: ${uncounted} of ${requests} answers to ${read.key} went uncounted`;
+      unknowns.push(
+        crashedAt === undefined
+          ? { classType: null, group: "lists", page: read.page, why }
+          : {
+              classType: null,
+              crashOf: { page: read.page, where: crashedAt },
+              group: "lists",
+              page: read.page,
+              why: `${why}: the renderer crashed at ${crashedAt} before they were read`,
+            }
+      );
+    }
   }
-  const listed = byRead.size;
-  const unknowns: GroupUnknown[] =
-    listed === 0
-      ? [
-          {
-            classType: null,
-            group: "lists",
-            page: null,
-            why: "no page read any of the bounded lists",
-          },
-        ]
-      : [];
+  if (byRead.size === 0) {
+    unknowns.push({
+      classType: null,
+      group: "lists",
+      page: null,
+      why: "no page read any of the bounded lists",
+    });
+  }
   return verdict("lists", breaches, unknowns);
 }
 
@@ -973,8 +1026,8 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
 // ---------------------------------------------------------------------------------------------
 // sockets
 
-/** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
- *  editor child's bound, INFRA-7133). Never UNKNOWN of its own: 0 sockets is a pass, and a tab
+/** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document.
+ *  Never UNKNOWN of its own: 0 sockets is a pass, and a tab
  *  whose renderer crashed or stopped answering, or that went silent, is UNKNOWN by `judgeLost`. */
 export function judgeSockets(
   pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
@@ -998,9 +1051,8 @@ export interface TabCrash extends RendererCrash {
  *  `/ws/live` socket. */
 export const SILENCE_WAITS = {
   heartbeat: { ms: 90_000, what: "heartbeat on its /ws/live socket" },
-  // A tab's marker can wait behind its own work: at `production-10x` on 2026-12-05 the issue page,
-  // drawing a conversation of 4,630 comments, took more than 60 s to receive one. A tab that has
-  // stopped answering is caught before any window, by the heartbeat wait of the quiet step or by
+  // A tab's marker can wait behind its own work. A tab that has stopped answering is caught
+  // before any window, by the heartbeat wait of the quiet step or by
   // the bound on a call of the clock (`HANG_PROBE_MS`), so the marker wait is the load's and costs
   // time only on a tab that is busy.
   marker: { ms: 600_000, what: "frame of the marker" },

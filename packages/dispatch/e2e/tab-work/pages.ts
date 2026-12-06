@@ -11,16 +11,15 @@
  * - `inbox`: `/?assignee=everyone&item=<ask>`, the reading pane open on one of A's asks. Bare `/`
  *   lists only the asks that wait on the reader, and every ask of A waits on `bob`, so the pane
  *   would hold none of A's. Mark: the pane shows an ask of A. At `production` the Inbox lists 150
- *   rows and opens its newest row where `item` names one it has not loaded (measured on
- *   2026-12-04: the pane drew a newer ask of A), so the mark asks for an ask of A, not that one.
+ *   rows and opens its newest row where `item` names one it has not loaded, so the mark asks for
+ *   an ask of A, not that one.
  * - `board`: `/projects/<P>`, then its "Board" button: the project opens on its list. Mark: the
  *   region "Project board" with its columns.
  * - `agents`: `/agents`, then the agent view of a listed session opened from the rail, which lists
  *   pinned sessions only, so the measure pins it before the load (`putAgentState`). Mark: the front
  *   live view's conversation, with a message of its replay drawn.
  * - `spec`: `/issues/<A>/spec`, opened to read. Mark: the spec panel with the spec's last line
- *   drawn. No mark needs the document editor, its connection dot or a text box: the spec opened to
- *   read may draw none of them once the editor's display mode (INFRA-7133) merges.
+ *   drawn.
  */
 
 import type { Locator, Page } from "@playwright/test";
