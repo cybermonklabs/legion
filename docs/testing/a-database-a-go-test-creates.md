@@ -1,0 +1,181 @@
+# A database a Go test creates
+
+A Go test that creates a Postgres database writes `create database … strategy file_copy`, as `packages/envoy/internal/dispatch/store/storetest` and each module's `internal/testpg/testdb` do.
+Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
+4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
+A file copy writes a few hundred bytes.
+`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+
+The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
+jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
+Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https://cloud.google.com/sql/docs/postgres/features, "Unsupported features"), and CI's Postgres image runs with `jit = on`.
+Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
+in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
+The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
+Each module's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
+
+In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
+`testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
+`testpg.URL`, which may start a container, keeps that cost for the tests that need it.
+The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime` fails when its dependencies reach testcontainers.
+
+A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
+`packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
+`packages/envoy/internal/dispatch/store/storetest`'s `Open` is the same fixture for Dispatch's schema.
+The broker's `packages/envoy/internal/cipher/store/storetest` (`URL`, `Open`) copies a template too, in three ways unlike these two.
+The template is one per login and migration set on the server, `broker_template_<digest of the embedded migrations>_<login key>` (the login key is 12 hex digits of the SHA-256 of the login's name), owned by that login and made once under an advisory lock taken in the server's `postgres` database, and nothing drops it:
+every broker test binary of a run, and of every later run of the same migrations on that server as that login, copies it, so no binary owns it.
+It is the login's because Postgres copies a database only for its owner, a superuser, or where the database is marked a template, and a copy keeps its template's owner of schema and tables:
+another login's template would refuse the copy, or hand it a schema and tables that login owns.
+A test drops its own copy in its own cleanup (`testdb.AdminPool.DatabaseOn`) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would wait for drops left running.
+The broker harness owns one admin pool of up to four connections per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
+Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a temporary login or admin database open after its test.
+CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login and set of migrations leaves one template, and a change to how `Migrate` applies the files that leaves them as they are reuses the template the earlier code built.
+`drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
+`testdb.Database` is still there for a test that wants an empty database:
+`internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
+`internal/store` cannot import `internal/testpg`, which imports it.
+Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy clones and waits for every drop:
+`testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
+The store's `migratedStore` takes a clone of that migrated schema for a test that only needs a migrated database.
+`TestEveryStoreTestThatOnlyNeedsAMigratedDatabaseClonesOne` rejects a test or helper that creates an empty store and runs `Migrate` only for setup.
+Tests of `Migrate` itself remain named as subjects in that inventory.
+`emptyStore` makes an empty database and runs no migration, for tests whose subject needs an empty or earlier schema.
+Most of those tests then call `migrateThrough(t, store, N)` to bring the database to migration N.
+At the first call on a store `emptyStore` made, while its database holds no relation outside the server's schemas, `migrateThrough` applies no migration.
+It drops the empty database and creates one under the same name as a file copy of a template migrated through N, with JIT off.
+The store's pool, reset before the drop, opens its next connections on the copy.
+Every other call, on a database that holds a relation, or at a second call on one store, applies the migrations as before.
+A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from the nearest template below it by the migrations between.
+The package's `TestMain` drops them when the run ends.
+Each template's create span records its size (`bytes`).
+On the pod's PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through migration 1 and 12.0 MB through the newest of 235.
+The tests named at most 136 versions in their first `migrateThrough` call, so a run's templates held at most 1.64 GB (1.52 GiB).
+`TestMigrateThroughAnEmptyStoreGivesTheSchemaItsMigrationsGive` checks that a copy has the schema, the rows and the versions that migrations 1 to N give when applied one by one.
+A copy keeps its template's `applied_at` for each version, so each is earlier than the test's start.
+`testdb` imports no package of the module except `internal/testwait`.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>`, `legion_store_template_<hex>` and pending clones behind.
+After the test binary stops, remove each leftover with `drop database <name> with (force)`.
+Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
+A pool writes its refusals, and `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test reads its own lines there (`captureLog`) and never swaps the default logger.
+`Transact`'s lines about a commit over any other `TxPool`, a test's wrapper of a `*Pool` included, go to the default logger.
+`internal/daemon`'s tests boot daemons, which migrate the database they are given:
+each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
+So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
+
+Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
+Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a clone of a template migrated through that version.
+A run keeps one template for each version its tests ask for, each built from the nearest template below it, and the package's `TestMain` drops them all when the run ends.
+A test that moves its clone further forward applies only the migrations past its version (`migrateAbove`), not the whole history again.
+
+`storetest` makes each template once per test binary, and under `storetest.Main` the first test
+that asks for one pays for it: Open's took 3.8 to 8.5 s of that one test's time in CI's envoy-go job.
+A package whose `TestMain` is `storetest.MainEager(m)` (or `storetest.RunEager` around another
+harness's Main) has Open's template made before its first test runs, and writes one line to stderr
+for it (`storetest: template "<key>" made in <d>`).
+The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so
+a run of one test by name in such a package pays for the template even where that test opens no
+database.
+`go test -list` makes no template, and a template that cannot be made fails each test that asks
+for it, with the error, as under `Main`.
+A package whose tests each need the same rows names a `storetest.Filled`, a key and a `Fill`: its
+template is a file copy of Open's, as the store package's per-version templates are copies of the
+nearest one below them, into which `Fill` writes the rows once before the template is closed to
+connections, and each test that calls `OpenFilled` gets a clone of it, statistics included.
+`MainEager(m, filled...)` makes each filled template its `TestMain` names before the tests too;
+any other is made by the first test that asks for it.
+
+`buildListCorpus` (`packages/envoy/internal/dispatch/api/priority_list_corpus_test.go`) pauses six row triggers that write side tables no list test reads.
+The build names each trigger it pauses and never runs `disable trigger user`, so the BEFORE triggers that compute columns the tests read (`issues_search` and `artifacts_ref_key`) stay on.
+The six write tables other than `issues` and `artifacts`.
+The corpus keeps the rows and computed columns the list tests read.
+The build turns the six on again before `settleSpeedCorpus`, so every clone holds each trigger the migrations made, on.
+`listCorpus.hold` fails each test that reads the corpus when the corpus holds a row that one of the six writes, a computed column that is empty or stale, or a trigger of `issues`, `artifacts` or `priority_tuples` that is off.
+`.github/scripts/list_corpus_census.py --before <path> --after <path>` compares the counts of the census line (`listCorpus.String`) that the runs of two heads logged, and fails on each count that differs or that the after side does not log.
+It prints the heap and TOAST page counts without comparing them: those counts differed between two runs of the same build.
+
+A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of its own (`pool_max_conns`), which it keeps.
+pgx sizes a pool with no size of its own at the greater of 4 and the machine's CPU count, so on a large machine one test could ask for more connections than PostgreSQL's default 100 allow, and pass only on a small one.
+`testdb.PoolBounded` gives a URL the pool keys `LEGION_TEST_PG_DSN` sets, or `pool_max_conns=4` (`testpool.PoolConns`) where it sets no size;
+`testdb.Database`, `testpg`'s `Clone`, and the `testDSN` of `internal/daemon` and `internal/store` answer such URLs.
+A URL that libpq, `pgx.Connect`, `psql`, a scratch Dispatch or another child process reads takes `testdb.PlainDatabase` or `testdb.DatabaseURL` instead, which hold none of pgxpool's keys even when `LEGION_TEST_PG_DSN` sets one:
+`pgx.Connect` sends such a key to the server, which refuses it, `psql` refuses the URL, and Dispatch refuses a URL that sets `pool_max_conns`.
+
+A pool a test builds itself takes its size from Envoy's public `testpool` package, which holds the same rule:
+a `pool_max_conns` the DSN names wins, and `testpool.PoolConns` is the size where it names none.
+Envoy's `storetest.URL` and a test's own temporary database name none.
+`testdb.Outage` keeps the query of the DSN it is given, so its DSN names a size where the caller's does:
+an Outage of `testDSN(t)` (`store/bound_outage_test.go`) or of `testdb.Database` carries the bounded size, which its pool keeps, and `testdb.Outage`'s on an unsized URL names none.
+`testpool.ParseConfig` and `testpool.NewPool` apply the rule to a DSN, and `testpool.Size` to a configuration another factory parsed:
+`owedwrite_test.go`'s pool, on an Outage of a literal unsized URL, takes the daemon store's `PoolConfig` for its dial hook, then `testpool.Size`.
+A test that needs another size names it in the DSN or sets MaxConns itself.
+`testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library:
+Envoy's `internal/testpg` imports testcontainers.
+
+Every test helper that creates, drops, renames, migrates or seeds a Postgres database records that work as one span of `packages/envoy/testdbcost`.
+It is a public package of the Envoy module that imports the standard library and `packages/envoy/migrationtime` alone, so the daemon module's tests import it as they import `testpool`.
+The record is opt-in: a span records only where `DATABASE_COST_DIR` names a directory, or else where `RUNNER_TEMP` is set, under `$RUNNER_TEMP/go-test-events/database-cost`.
+With neither set, `testdbcost.Start` returns a nil span, its `End` does nothing, and no file is written.
+A span sends no statement to any server.
+Use constant helper labels and generated database names in spans, never a URL, DSN, host, password or error text.
+A key, an attribute's name or a text value that holds `://` or `@` is written as `refused`.
+Each test binary appends to a file of its own, `<GO_CPU_PARENT or none>-<pid>.jsonl`.
+A binary that starts with the directory set writes an `open` line there before any test runs, and sets the `migrationtime` observer.
+
+This diagnostic-only write census is on a branch that never merges.
+When a drop span records a test database, the helper first reads its write counters and attaches them to the span.
+These observer-only counter reads deliberately send statements that a run without the recorder does not send.
+They decide no test result, and a failed read records `writes = "not read: <why>"` before the normal drop continues.
+The span recorder itself still sends no statement.
+This exception does not permit a test to change a shared server's settings.
+
+Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
+A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false.
+No production process sets an observer.
+There a migration costs one atomic load and a nil check, allocates nothing and sends no statement, which `TestReportingAMigrationWithNoObserverAllocatesNothing` holds in `pgmigrate` and in the daemon's store.
+A test binary that records spans writes each migration it applies as a `migrate` span of key `store`, whoever applies it.
+A migration that a test applies by its own code, which no store reports, goes through `testdbcost.Migration`.
+A test that starts a Postgres server of its own reads that server's checkpoint counters right after the server starts and again right before the test stops it (each module's `testdb.ServerReading`), so the databases the test makes there are put on that server.
+
+A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`, never a `t.Setenv` of `DATABASE_COST_DIR` alone.
+Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
+Like `t.Setenv`, Divert is not for a parallel test.
+Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
+
+A scratch Dispatch that a daemon test starts runs `cmd/dispatch`, a program that links no `testdbcost`, so the migrations of its boot write no span.
+Its first start (`scratchDispatch.start` in `packages/daemon/internal/daemon`) records one span of the test process instead: kind `migrate`, key `daemon scratch dispatch` and `process=child`, from just before the launch until `GET /api/v1` answers 200.
+The span holds the child's boot, its migration of the empty database included.
+A restart records no span, and `TestAScratchDispatchsFirstStartIsOneSpanAndARestartIsNone` holds both.
+`.github/scripts/database_cost.py` counts that span as a scratch boot, apart from the migrations.
+
+In CI, every job that runs a database-using Go package runs each test binary through `.github/scripts/go-cpu-exec.py` ([The CPU time of each test binary](the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)).
+For a test binary whose environment names a Postgres server, the wrapper runs `pg-counters` (`packages/envoy/testdbcost/pgcounters`) before the binary starts and after it ends, and keeps each server's checkpoint counters and WAL insertion position (`wal_insert_lsn`, from `pg_current_wal_insert_lsn()`) from both readings in the binary's row.
+Those counters and that log belong to the server, not to the binary: every binary that runs on that server at the same time moves them.
+So a row's two readings give what the server did during the binary's window, and `database_cost.py` shows them, the server's bytes of log among them, beside the number of other binaries of the job whose windows on that server overlap it, and never adds them up across binaries.
+Each CI job with a Postgres service also reads that service right before its first test and right after its last (`.github/scripts/pg-service-readings.py`), and `database_cost.py` shows the bytes of log between the two as the job's own service log, which it adds to no binary's window.
+A reading with no WAL position, as every reading from before the readers took it, a reading of another run of the server and a position that went back are `not read`, never 0.
+The checkpoints it does add up are the ones the spans request: two for each create that copies a database by file copy, none for one whose span's `strategy` attribute is `wal_log`, and one for each drop that succeeds and ends a database's lifetime.
+A create span with no `strategy` attribute is a file copy, since every helper's create names `strategy file_copy` (the rule above).
+
+`database_cost.py` has four commands.
+`collect` downloads one attempt of a CI run through `gh`: its jobs, each job's `go-test-events-<job id>` artifact and the job logs it reads.
+`report` writes `database-cost.md` from what `collect` wrote, and `check` builds the document again from the same inputs and fails on each figure or row that differs.
+A cut (`report --cut`) compares, on each side, the slower of that side's runs, and refuses runs that did not merge their heads into one `main` commit.
+`check` takes a side as evidence only when it holds two distinct CI attempts of one commit, and, for a cut `--wal-trial` names, only when each of its runs holds the job's own service log and each binary window of the cut's package.
+`kept` compares one package's tests in one job between the two sides of a cut: each occurrence of each test and subtest, and its result, in every run.
+It fails on a lost occurrence, a new skip or failure, or a changed result.
+The headers of `database_cost.py` and `list_corpus_census.py` give their inputs, and `.github/scripts/database_cost.test.sh` tests both.
+
+A test that needs one of envoy's binaries takes it from
+`packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
+process and removes the directory when `testbuild.Main` ends the run.
+
+A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
+the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
+`PinnedBinary` refuses a binary whose Go build information names another commit or a modified tree, and skips the test where the script named none.
+The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.
+`packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the rig that starts it.
+
+A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
+`DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
+`packages/envoy/scripts/dev-postgres.sh`'s container.
