@@ -1860,7 +1860,8 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 }
 
 // A backward move gives the workspace to the earlier phase's worker. A queued message must not
-// wake the merger to write or merge there, but the same ask still reaches a hold from merging.
+// wake the merger to write or merge there, but the same ask still reaches a hold from merging,
+// except a parent's hold for its children, which stands at its retro (record.StandsAt).
 func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	t.Parallel()
 	for _, target := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro} {
@@ -1875,6 +1876,10 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Merging}
 			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 				t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
+			}
+			issue.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}
+			if why := leftMergeForwardAt(issue, false, &pr, readsAfter(0).cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+				t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
 			}
 
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger,

@@ -63,15 +63,16 @@ import (
 //
 // The roles are addressed as every role message of the daemon is (addressRoles), each once, and
 // a pull request that is not open, an issue where no merge forward stands at the place its task
-// stands at on w's line (mergeForwardStands, classify.MergeForwardStands: the task's
-// implementation step or a place after it, and any place once the task's run has reached that
-// step, read by the place, since every step of a role the deployment or the plan defines runs as
-// step), and a tree that lingers (record.TreeLingers, where every role is suspended) are asked
-// nothing. The worker held is judged by the deployment as the issue's walk reads it
-// (Walk.deployment), so the worker of a step of a role the plan in force defines is held.
+// stands at on w's line (mergeForwardStands, classify.MergeForwardStands of the place
+// record.PlacedAt names there, Walk.placeIn: the task's implementation step or a place after it,
+// and any place once the task's run has reached that step, read by the place, since every step of a
+// role the deployment or the plan defines runs as step), and a tree that lingers
+// (record.TreeLingers, where every role is suspended) are asked nothing. The worker held is judged
+// by the deployment as the issue's walk reads it (Walk.deployment), so the worker of a step of a
+// role the plan in force defines is held.
 func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy) error {
 	at := record.StandsAt(issue)
-	place, _ := w.placeIn(at)
+	place, _ := w.placeIn(record.PlacedAt(issue))
 	if pr.State != record.PullRequestOpen {
 		return nil
 	}
@@ -149,10 +150,10 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (Walk.atImplementation: implementing on today's steps, or a step of the type implementation
 // under another role's name) owns changes to the branch and clears the old ask. Testing and
 // reviewing withdraw an earlier ask of the implementation step's agent before it can hold the new
-// round. Other phases keep an ask their role still owes. Without an owed ask, merging asks the
-// merger about a recorded conflict, and an ask made at the implementation step, which covers that
-// step alone, is asked again where the task now stands. An outstanding ask carried to another
-// phase is reconsidered with no fresh rules.
+// round. Other phases keep an ask their role still owes. Without an owed ask, a move into merging
+// (record.StandsIn) asks the merger about a recorded conflict, and an ask made at the
+// implementation step, which covers that step alone, is asked again where the task now stands. An
+// outstanding ask carried to another phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, w := s.issue, s.walk
 	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
@@ -1172,15 +1173,15 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 // still owed (askAtReopen). The ask and the hold end at the landing (record.MergeForward.Landed):
 // role-message rows run in no order of the issue's, so a hold still queued would reach the worker
 // after its landed and tell it to wait for a head that already came, and an ask would ask for a
-// merge already pushed. A message to the merger ends when the issue no longer stands in merging: a
-// backward move gives the workspace to an earlier phase, and the merger must not be woken to write
-// or merge there. An ask and a hold end once the merge of their head is owed to nobody where the
-// issue stands (record.MergeForwardOwedAt), the one rule the hold at a start, the fence and the
-// landed message read too, and an ask ends once the record's ask of its head names another role
-// (record.MergeForward.Asked): one merge of one head has one asked role at a time, and the merger
-// asked in merging ends the ask of the same head made at the task's implementation step, which the
-// withdrawal tells its agent (record.MergeForwardWithdrawn). An ask to a claim that ended is the
-// daemon's to end (its deliverHeld), and the ready of the role's next launch asks again
+// merge already pushed. A message to the merger ends when the issue no longer stands in merging
+// (record.StandsIn): a backward move gives the workspace to an earlier phase, where the merger must
+// not be woken to write or merge. An ask and a hold end once the merge of their head is owed to
+// nobody where the issue stands (record.MergeForwardOwedAt), the one rule the hold at a start, the
+// fence and the landed message read too, and an ask ends once the record's ask of its head names
+// another role (record.MergeForward.Asked): one merge of one head has one asked role at a time, and
+// the merger asked in merging ends the ask of the same head made at the task's implementation step,
+// which the withdrawal tells its agent (record.MergeForwardWithdrawn). An ask to a claim that ended
+// is the daemon's to end (its deliverHeld), and the ready of the role's next launch asks again
 // (askAgainAtLaunch). The record keeps the ask and its earlier landings, so their completion fences
 // still stand. The landed is the landing's own message, and it still goes after it while its role
 // applies; so does a queued review (record.MergeForwardReview), which nothing writes, since a
@@ -1271,14 +1272,16 @@ type withdrawnAt struct {
 
 // withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
 // the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
-// (pullRequestScopeIn), as every fact of the pull request is.
+// (pullRequestScopeIn), as every fact of the pull request is. The place is the one
+// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
+// its task does on the line of the retro beside the merge.
 func withdrawnAtOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {
 		return withdrawnAt{}, err
 	}
 	at := record.StandsAt(s.issue)
-	place, _ := s.walk.placeIn(at)
+	place, _ := s.walk.placeIn(record.PlacedAt(s.issue))
 	stands, err := mergeForwardStands(ctx, store, tx, s.issue, s.walk, place)
 	if err != nil || !stands {
 		return withdrawnAt{}, err

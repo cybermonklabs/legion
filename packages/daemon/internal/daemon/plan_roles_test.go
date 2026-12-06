@@ -458,8 +458,9 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 // implementing, the implementer works its step, the prober launches with the plan's model and a
 // prompt that holds the plan's prompt and Legion's worker part, its task names the issue, the
 // task's text and the implementer's report, and its completion, the verdict pass with its commit,
-// as every role outside Legion's six reports its step, runs the retro and the merge to done. The
-// error names the first thing that does not hold.
+// as every role outside Legion's six reports its step, moves the issue to merging with the retro
+// beside the merge (lastStepInto), and the retro and the merge then run to done. The error names
+// the first thing that does not hold.
 func (r *planRolesRig) walkImplementerProber() error {
 	r.t.Helper()
 	if first := r.firstStep(); first != phase.Implementing {
@@ -487,7 +488,7 @@ func (r *planRolesRig) walkImplementerProber() error {
 			return fmt.Errorf("the prober's task lacks %q:\n%s", want, task)
 		}
 	}
-	r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
+	r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
 	r.retro()
 	r.merge()
 	return nil
