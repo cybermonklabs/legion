@@ -5,6 +5,6 @@ body: |-
   no row, the decision answers that the request is already decided, and writes no event, grant or
   audit row. Before, the decision discarded the count and relied on the row lock and the unique
   index of the decision event alone.
-time: 2026-12-06T17:30:00Z
+time: 2026-12-06T17:23:39Z
 custom:
     Issue: INFRA-6454
