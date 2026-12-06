@@ -20,8 +20,9 @@ import (
 // beside it - internal/api/waiting_line_contract_extract.txt,
 // internal/workflow/waiting_line_words_extract.txt, cmd/legion/awaiting_summary_extract.txt and
 // cmd/legion/waiting_line_block_extract.txt.
-// This file reads those four copies and the texts and holds each copy to the text it was taken
-// from, including the one check no copy can carry.
+// This file is the other half. It reads those four copies and the texts and holds each copy to
+// its source text. It also checks the whole-file ban on claims of a position in the waiting line,
+// which no copy can carry.
 // Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
 // constants.
 //
@@ -350,8 +351,7 @@ func TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock(t *testing.T) {
 // (positionClaims), as written or, for a Markdown file, as its rendered page shows it.
 // What it does not: whether what a file says instead is true, which stays a reader's to judge,
 // and a wrong wording nobody has written yet, since the list holds the phrases these texts used
-// and no more. internal/workflow keeps the same ban over the files of packages/daemon, which are
-// in its own target's data either way.
+// and no more. internal/workflow keeps the same ban over the files of packages/daemon.
 func TestNoShippedTextClaimsAPositionInTheWaitingLine(t *testing.T) {
 	for _, file := range waitingLineBandTexts {
 		if err := positionClaimsIn(file, shippedText(t, file)); err != nil {

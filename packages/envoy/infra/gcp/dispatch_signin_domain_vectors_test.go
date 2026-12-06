@@ -23,8 +23,6 @@ import (
 // signInDomain and each signInWorkspaceDomains entry to copies of Dispatch's rules, the trim
 // included, and Dispatch's own test (packages/envoy/cmd/dispatch/signin_domain_vectors_test.go)
 // reads the same file, so neither copy of a rule changes without a test failing.
-// This package's test target (gcp_test) holds this file in its data, so a change to the file
-// alone runs the jobs that run gcp_test too.
 type dispatchDomainVectors struct {
 	SignInDomain     dispatchDomainVectorSet `json:"signInDomain"`
 	WorkspaceDomains dispatchDomainVectorSet `json:"workspaceDomains"`

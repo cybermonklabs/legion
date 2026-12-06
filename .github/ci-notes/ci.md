@@ -567,8 +567,7 @@ Those jobs are a strict subset of what an `every-job` dispatch runs, so the inpu
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects what the same dispatch without the input selects.
 Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
-It also holds the refusals, the three jobs' starts, the base step's sole event-only condition, and the six conditions that pair the event with the changes job's `pull_request` output.
-No gate reads the event's labels directly.
+It also holds the refusals, the three jobs' starts, the base step's sole event-only condition, the six conditions that pair the event with the changes job's `pull_request` output, and the absence of direct event-label reads by gates.
 `bazel/bazel-select.test.sh` holds the event fields and the refusals, and holds the plan and the answer of such a dispatch equal to a pull request's of the same change.
 `.github/scripts/ci-ok.test.sh` holds its verdict equal to the pull request's.
 
@@ -2611,14 +2610,8 @@ on the runner can fail stay in envoy-go-alone, as above. Each moved row is still
 its own test process, so no other test runs in that process while the row reads its heap or its
 thread's CPU time. Each target keeps its own test log and events file, `-test.run`, GODEBUG and
 database URL, and runs under the step's 8-minute `--test_timeout`.
-The longest measured binary took about 228 s: `docs_norace_test`'s 103 s plus 88.6 s for the
-settlement past ygo's queue and 35.9 s for the upload past the decode cap.
-`api_pg_stat_test` took up to 223 s, and the other norace binaries up to 128 s.
-Eight minutes is twice the longest measured binary.
-The norace targets' step took up to 322 s, about 194 s beyond its longest binary, so the step
-allows about 4 minutes to compile beside its 8-minute test bound.
-About 2 minutes of setup, the second Postgres's 3-minute bound, the Bazel step's 12 minutes,
-3 minutes for the CPU record and the round-trip probe's 7 (5+2) fit the job's 27-minute limit.
+The test, step and job timeouts are derived in
+[the workflow's timing note](ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts).
 `bazel test` names each target that failed and fails the step if any did.
 Running all four targets in one step lets the pg-stat target's 223 s run beside the others
 rather than after them.

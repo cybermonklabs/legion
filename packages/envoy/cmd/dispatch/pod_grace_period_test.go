@@ -1,8 +1,5 @@
 package main
 
-// cmd/dispatch/memory_profile_test.go reads three documents only when
-// DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets.
-
 import (
 	"encoding/json"
 	"go/constant"
