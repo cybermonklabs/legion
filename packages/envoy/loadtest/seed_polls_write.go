@@ -47,7 +47,7 @@ func pollsCommentBody(seed uint64, prefix string, n int) string {
 	return string(out)
 }
 
-func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPlan) error {
+func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPlan, lg *log.Logger) error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)
 	var done atomic.Int64
@@ -83,7 +83,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, trunc(up.body), up.err)
 			}
 			if n := done.Add(1); n%100 == 0 {
-				log.Printf("seed-polls: uploaded %d/%d block specs", n, len(specs))
+				lg.Printf("uploaded %d/%d block specs", n, len(specs))
 			}
 			return nil
 		})
@@ -289,7 +289,7 @@ func writePollsMessages(ctx context.Context, a *api, msgs []pollsMessagePlan) ([
 	return ids, nil
 }
 
-func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindowPlan) error {
+func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindowPlan, lg *log.Logger) error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)
 	var written atomic.Int64
@@ -306,7 +306,7 @@ func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindow
 						item+1, w.items, w.issue.Key, w.sessionID, res.status, trunc(res.body), res.err)
 				}
 				if n := written.Add(1); n%500 == 0 {
-					log.Printf("seed-polls: wrote %d person answer comments", n)
+					lg.Printf("wrote %d person answer comments", n)
 				}
 			}
 			return nil

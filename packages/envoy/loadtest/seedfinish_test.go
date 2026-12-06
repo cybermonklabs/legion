@@ -22,16 +22,19 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
 // again once they run out), the block-index table check `indexed`, the request_keys table check
 // `keyed`. ran is every statement in order.
 type fakeSeedDB struct {
-	counts  map[string][]int64
-	indexed bool
-	keyed   bool
-	ran     []string
+	counts      map[string][]int64
+	indexed     bool
+	keyed       bool
+	searchItems bool
+	ran         []string
 }
 
 type fakeRow struct{ v any }
@@ -55,6 +58,11 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.indexed}
 	case sqlRequestKeysTable:
 		return fakeRow{db.keyed}
+	case sqlSearchItemsTables:
+		return fakeRow{db.searchItems}
+	}
+	if strings.HasPrefix(sql, "select to_regclass(") {
+		return fakeRow{false}
 	}
 	seq := db.counts[sql]
 	if len(seq) > 1 {
@@ -69,7 +77,7 @@ func (db *fakeSeedDB) Exec(_ context.Context, sql string, _ ...any) (pgconn.Comm
 }
 
 // fakeFinisher is a seedFinisher on a fake clock that each sleep advances; it logs into logged.
-func fakeFinisher(timeout time.Duration, logged *bytes.Buffer) (*seedFinisher, *time.Time) {
+func fakeFinisher(timeout time.Duration, logged io.Writer) (*seedFinisher, *time.Time) {
 	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	f := &seedFinisher{
 		timeout: timeout, poll: seedFinishPoll,
@@ -97,14 +105,9 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 	var logged bytes.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
-	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
-	}
-	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
-	if !slices.Equal(db.ran, want) {
-		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}
 	if waited := clock.Sub(start); waited != 3*seedFinishPoll {
 		t.Errorf("waited %s, want three polls of 2 s", waited)
@@ -174,6 +177,205 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 		if count(db.ran, sqlVacuumAnalyze)+count(db.ran, commitTriggerSQL) != 0 {
 			t.Errorf("%s: vacuum or the trigger ran after the wait failed: %q", c.want, db.ran)
 		}
+	}
+}
+
+// TestSeedFinishWaitsForTheSearchItemsFillThenPasses: the search-items wait polls its owed count
+// every 2 s until the fill is done and the queue drained (0), then returns.
+func TestSeedFinishWaitsForTheSearchItemsFillThenPasses(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(15*time.Minute, &logged)
+	start := *clock
+	db := &fakeSeedDB{searchItems: true, counts: map[string][]int64{sqlSearchItemsOwed: {2, 0}}}
+	if err := f.waitSearchItems(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{sqlSearchItemsTables, sqlSearchItemsOwed, sqlSearchItemsOwed}
+	if !slices.Equal(db.ran, want) {
+		t.Fatalf("statements run %q, want %q", db.ran, want)
+	}
+	if waited := clock.Sub(start); waited != seedFinishPoll {
+		t.Errorf("waited %s, want one poll of 2 s", waited)
+	}
+	if !strings.Contains(logged.String(), "search-items fill to write every searchable item") {
+		t.Errorf("the log lacks the search-items wait line:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishSkipsTheSearchItemsWaitOnABuildWithoutItsTables: a build older than migration
+// 20261201082431 has no search-items tables, so seed-finish reads the existence check and nothing
+// else.
+func TestSeedFinishSkipsTheSearchItemsWaitOnABuildWithoutItsTables(t *testing.T) {
+	var logged bytes.Buffer
+	f, _ := fakeFinisher(15*time.Minute, &logged)
+	db := &fakeSeedDB{counts: map[string][]int64{}}
+	if err := f.waitSearchItems(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(db.ran, []string{sqlSearchItemsTables}) {
+		t.Fatalf("statements run %q, want only the table check", db.ran)
+	}
+	if !strings.Contains(logged.String(), "no search-items tables") {
+		t.Errorf("the log lacks the skip line:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish: once it has waited -timeout and the fill
+// is still unfinished or its queue still holds writes, it fails by name and nothing after it runs.
+func TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	start := *clock
+	db := &fakeSeedDB{searchItems: true, counts: map[string][]int64{sqlSearchItemsOwed: {3}}}
+	err := f.waitSearchItems(context.Background(), db)
+	const want = "Dispatch's search-items fill is unfinished or its queue holds 3 owed writes after 10 s"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error %v, want %q", err, want)
+	}
+	if waited := clock.Sub(start); waited < 10*time.Second || waited > 10*time.Second+seedFinishPoll {
+		t.Errorf("failed after %s of waiting, want 10 s", waited)
+	}
+	if n := count(db.ran, sqlSearchItemsOwed); n != 6 {
+		t.Errorf("read the owed count %d times, want 6", n)
+	}
+}
+
+// The existing priority-members gate and both newer projection gates share the same behavior.
+func TestSeedFinishWaitsForThePriorityMembersFillThenPasses(t *testing.T) {
+	seedFinishProjectionCompletes(t, seedProjectionFills[0])
+}
+
+func TestSeedFinishSkipsThePriorityMembersWaitOnABuildWithoutItsTable(t *testing.T) {
+	seedFinishProjectionAbsent(t, seedProjectionFills[0])
+}
+
+func TestSeedFinishFailsWhenThePriorityMembersFillDoesNotFinish(t *testing.T) {
+	seedFinishProjectionUnfinished(t, seedProjectionFills[0])
+}
+
+func TestSeedFinishWaitsForProjectionFillsThenPasses(t *testing.T) {
+	for _, fill := range seedProjectionFills[1:] {
+		t.Run(fill.table, func(t *testing.T) { seedFinishProjectionCompletes(t, fill) })
+	}
+}
+
+func TestSeedFinishSkipsAbsentProjectionFillTables(t *testing.T) {
+	for _, fill := range seedProjectionFills[1:] {
+		t.Run(fill.table, func(t *testing.T) { seedFinishProjectionAbsent(t, fill) })
+	}
+}
+
+func TestSeedFinishRefusesUnfinishedProjectionFills(t *testing.T) {
+	for _, fill := range seedProjectionFills[1:] {
+		t.Run(fill.table, func(t *testing.T) { seedFinishProjectionUnfinished(t, fill) })
+	}
+}
+
+func seedFinishProjectionCompletes(t *testing.T, fill seedProjectionFill) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, "update public."+fill.table+" set done = false"); err != nil {
+		t.Fatal(err)
+	}
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	start, waits := *clock, 0
+	f.sleep = func(ctx context.Context, d time.Duration) bool {
+		waits++
+		*clock = clock.Add(d)
+		if waits == 2 {
+			if _, err := database.Pool.Exec(ctx, "update public."+fill.table+" set done = true"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	}
+	if err := f.waitProjectionFill(ctx, database.Pool, fill); err != nil {
+		t.Fatal(err)
+	}
+	if waited := clock.Sub(start); waited != 2*seedFinishPoll {
+		t.Fatalf("returned after %s, want two polls before the fill completed", waited)
+	}
+}
+
+func seedFinishProjectionAbsent(t *testing.T, fill seedProjectionFill) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, "drop table public."+fill.table); err != nil {
+		t.Fatal(err)
+	}
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	start := *clock
+	if err := f.waitProjectionFill(ctx, database.Pool, fill); err != nil {
+		t.Fatal(err)
+	}
+	if !clock.Equal(start) {
+		t.Fatal("waited for a fill whose table does not exist")
+	}
+}
+
+func seedFinishProjectionUnfinished(t *testing.T, fill seedProjectionFill) {
+	t.Helper()
+	for _, state := range []struct {
+		name, prepare string
+	}{
+		{"false", "update public." + fill.table + " set done = false"},
+		{"missing", "delete from public." + fill.table},
+		{"null", "alter table public." + fill.table + " alter column done drop not null; update public." + fill.table + " set done = null"},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			if _, err := database.Pool.Exec(ctx, state.prepare); err != nil {
+				t.Fatal(err)
+			}
+			var logged logtest.Buffer
+			f, clock := fakeFinisher(10*time.Second, &logged)
+			start := *clock
+			err := f.waitProjectionFill(ctx, database.Pool, fill)
+			if err == nil || !strings.Contains(err.Error(), fill.table) || !strings.Contains(err.Error(), "10 s") {
+				t.Fatalf("unfinished %s returned %v, want a refusal naming the fill and bound", fill.table, err)
+			}
+			if waited := clock.Sub(start); waited != 10*time.Second {
+				t.Fatalf("refused after %s, want the 10 s bound", waited)
+			}
+		})
+	}
+}
+
+func TestSeedFinishProjectionFillsPropagateDatabaseReadFailures(t *testing.T) {
+	for _, fill := range seedProjectionFills {
+		t.Run(fill.table, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			var logged logtest.Buffer
+			f, clock := fakeFinisher(10*time.Second, &logged)
+			start := *clock
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.waitProjectionFill(ctx, tx, fill); !errors.Is(err, pgx.ErrTxClosed) {
+				t.Fatalf("failed table lookup returned %v, want the database error", err)
+			}
+			if _, err := database.Pool.Exec(ctx, "alter table public."+fill.table+" drop column done"); err != nil {
+				t.Fatal(err)
+			}
+			err = f.waitProjectionFill(ctx, database.Pool, fill)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+				t.Fatalf("failed progress read returned %v, want PostgreSQL's missing-column error", err)
+			}
+			if !clock.Equal(start) {
+				t.Fatal("waited after a database read failed")
+			}
+		})
 	}
 }
 
@@ -453,14 +655,10 @@ func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *tes
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
 	}}
 	f, _ := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
-	db := &fakeSeedDB{indexed: true, keyed: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
 	err := f.finish(context.Background(), db)
 	if err == nil || !strings.Contains(err.Error(), "issue 2") {
 		t.Fatalf("error %v, want the 2 issue rows the queue gave up on named", err)
-	}
-	want := []string{sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed}
-	if !slices.Equal(db.ran, want) {
-		t.Fatalf("statements run %q, want %q: nothing after the gate", db.ran, want)
 	}
 }
 

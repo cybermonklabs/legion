@@ -36,6 +36,23 @@
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and
 #       the sampler, and prints each copy container's requests and limits and the size of the
 #       Postgres data volume.
+#       With --database cloudsql, the database is INFRA-7289's scratch copy of production's Cloud
+#       SQL, in namespace dispatch-scratch of cluster dispatch, rather than a Postgres pod:
+#   cluster.sh up ... --database cloudsql --dsn-secret NAME --prod-address IP --instance-prefix P
+#                 [--dsn-secret-host-key host] [--dsn-secret-port-key port] [--dsn-secret-user-key user]
+#                 [--dsn-secret-password-key password] [--dsn-secret-instance-key instance]
+#       INFRA-7289's own Job makes and deletes the scratch copy and writes its instance name, private
+#       address, port, user and a random password into the Secret dispatch-copy-NAME in the run's
+#       namespace; up reads nothing of Google and calls no instance or database creation or deletion.
+#       It installs no Postgres pod; Dispatch reads the clone's DSN from that Secret's four keys as
+#       secretKeyRef env and composes it in its own command (keyword/value, sslmode=require), and
+#       the runner reads the same Secret to run the target guard (loadgen copy -check-target) before
+#       anything opens the DSN: the guard refuses production's --prod-address, an instance outside
+#       --instance-prefix, and a clone still holding broker. Dispatch stays at 0 replicas through up
+#       (only cluster.sh copy scales it up, after its own guard), so a refused target never starts
+#       Dispatch. --dsn-secret, --prod-address and --instance-prefix are required with --database
+#       cloudsql and no private name is a default; --database incluster (the default) is the Postgres
+#       pod path above. No value of the Secret ever reaches a command line of cluster.sh.
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
@@ -60,6 +77,78 @@
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA   Dispatch's image only, then a reset.
 #       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
 #       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
+#   cluster.sh rollout --namespace NS --to-commit SHA [--to-image REF@sha256]   Dispatch's image
+#       rolled to SHA in place,
+#       with no scale to zero and no reset (dispatch.yaml's RollingUpdate maxSurge 1
+#       maxUnavailable 0), so a replay-mix window keeps its replicas and the clone's database
+#       through the roll (the --rollout-at arm). With LOADTEST_CLUSTER_CHECKER set, that file
+#       becomes the run's stored-order checker for SHA (Prebuilt binaries, below).
+#   cluster.sh copy --namespace NS --multiple M --private-projects KEYS|none --rank-dsn-secret NAME
+#                   --recovery-point RFC3339-UTC [--resume]
+#       Only for a --database cloudsql run. Makes production's data at multiple M on INFRA-7289's
+#       multiply scratch copy (up's --dsn-secret) and ranks both the clone and the copy, in five
+#       steps, every loadgen step run in the runner pod: (1) the target guard on the multiply copy
+#       (again, since copy may run in a later shell than up) and on the ranking copy; (2) the
+#       clone's ranking -- apply dispatch-rank (manifests/dispatch.yaml rendered a second time with
+#       DISPATCH_NAME=dispatch-rank and the ranking copy's DSN Secret, --rank-dsn-secret's
+#       dispatch-copy-NAME, the same key names as up's), scale it to one, wait until it serves,
+#       loadgen copy -rank -rank-side clone through it, then scale it to 0 and delete its Deployment
+#       and its three Services; (3) the multiply, loadgen copy -multiple M -private-projects KEYS,
+#       resumable through public.loadtest_copy_progress under the run id; (4) scale the copy's
+#       Dispatch up (one replica, as the incluster start raises), wait until it serves, then loadgen
+#       copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy -rank -rank-side
+#       copy through it, so copy.json is complete. --recovery-point is the clone's recovery point,
+#       the point the operator gave INFRA-7289's make; it is recorded in state.json and passed to
+#       every loadgen copy call as -recovery-point, and names census-<recovery point>.md and
+#       copy.json's copy. A missing or malformed --recovery-point, --multiple, --private-projects or
+#       --rank-dsn-secret is refused by name before any step. A refused target guard ends copy with
+#       the guard's message, exit 1, and no Dispatch scaled above 0. copy creates and deletes no
+#       instance and no database: INFRA-7289's own Job makes and deletes both scratch copies.
+#       --private-projects 'none' means no private project; --rank-dsn-secret names INFRA-7289's
+#       second (ranking) scratch copy. No part of either Secret is on a command line: the multiply
+#       copy's DSN comes from the runner's secretKeyRef env, the ranking copy's from its Secret on an
+#       exec's standard input. The runner leaves copy.json, census-<recovery point>.md and the two
+#       rankings in its step directory /work/copy; the Job has no Dispatch credential, so a later
+#       item writes them to the Job's log rather than uploading them. --resume skips the clone's
+#       ranking when it is already in /work/copy and runs the multiply again (which itself resumes).
+#   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
+#                 --mix-hour day|peak|HH --duration D [--probe both|one]
+#                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
+#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
+#                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
+#                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
+#                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
+#       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
+#       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
+#       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
+#       Dispatch process (the copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
+#       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
+#       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
+#       pg-statements (statements and the lock waits) at the window's start, runs loadgen run
+#       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
+#       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
+#       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
+#       metrics lines, writes pods.json and stops the sampler, writes <step>/images.json and runs
+#       loadgen fleet-peers (the copy's DSN) for <step>/fleet.json, collects the step's files, and
+#       runs loadgen judge-input and loadgen job-files in the runner so the judge's input, fleet.json
+#       and the final metrics lines reach the Job's log. The judge is no cluster.sh command: loadgen
+#       judge, in the issue pod, reads that log and gives the verdict. With --probe both|one it
+#       passes -probe to loadgen run (the access probe). The arms: --fault-delay and
+#       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
+#       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
+#       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
+#       process whose /healthz reports outbox_publisher true, read per pod); --rollout-at rolls
+#       Dispatch to --to-commit's image in place (cluster.sh rollout); --fleet runs two builds, each
+#       a dispatch-<short sha> Deployment of SHA's image at N replicas behind the one dispatch
+#       Service, and --drain-at scales the build of --drain's SHA to 0 at its offset;
+#       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run and reports
+#       whether it serves (its /healthz answer, or the refusal it logged and its exit). images.json
+#       and loadgen fleet-peers run for every run, a --fleet run's two builds or the one build. Each
+#       build's image comes from image_for_commit, the route up uses, which reads GitHub (gh api) to
+#       walk to an image; in in-cluster mode, which has no GitHub credential, each build's image
+#       comes by digest as a flag instead (--fleet-image <sha>=<ref@sha256> per --fleet build,
+#       --to-image for a --rollout-at or --rollback-after-ddl build), refused by name when missing
+#       before anything is applied; tenfold passes these through.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -132,9 +221,48 @@
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
+#   cluster.sh start --namespace NS --reuse-copy copy.json
+#       Only for a --database cloudsql run. Brings a finished copy's Dispatch up again without
+#       copying: it guards the target (the copy's own guard, from up's Secret), checks that
+#       copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
+#       (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages the
+#       validated record at /work/copy/copy.json for replay, and only then scales Dispatch up (one
+#       replica). A refused check or failed transfer scales nothing.
+#   cluster.sh tenfold --namespace NS <up's flags> (--multiple M --private-projects KEYS|none
+#                  --rank-dsn-secret NAME --recovery-point RFC3339 | --reuse-copy copy.json)
+#                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
+#                  --duration D [--probe both|one] [--name tenfold]
+#       The ten-times run as one Job (dispatch://INFRA-7159): up (--database cloudsql), then copy
+#       (or start --reuse-copy), replay-mix and down, in one process. The copy census uses the mix's
+#       source.from / source.to for write targets, independently of the clone's recovery point.
+#       It leaves the judge's input and the final metrics lines in the Job's log and runs no judge:
+#       loadgen judge, in the issue pod, reads that log and gives the verdict. Any exit after up runs down.
+#   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
+#                  --active-deadline-seconds N -- <cluster.sh args...>
+#       Prints (never applies) the run's one batch/v1 Job manifest for INFRA's controller to submit
+#       from a comment (dispatch://INFRA-7159): serviceAccountName dispatch-scratch-runner (the one
+#       manifest that names a ServiceAccount) with its token mounted, backoffLimit 0, restartPolicy
+#       Never, activeDeadlineSeconds N, the --image (the loadtest image, loadtest:<sha> by digest)
+#       carrying cluster.sh, kubectl, jq and a static loadgen, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
+#       mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret value.
+#
+# In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
+# runs kubectl on the pod's own ServiceAccount token -- the in-cluster config kubectl reads from
+# KUBERNETES_SERVICE_HOST and the mounted token, with no kubeconfig and no --context (kube passes
+# neither) -- and needs no gh, no GitHub credential and no Google credential. up takes the head's
+# image by digest as --dispatch-image (image_for_commit's gh walk is skipped), requires
+# --listener-image rather than reading production's Pulumi file over gh, trusts --pg-major rather
+# than checking it against production's main over gh, and builds nothing (no go, no git): it uses
+# the image's baked static loadgen (INCLUSTER_LOADGEN, overridable by LOADTEST_CLUSTER_LOADGEN) and
+# builds and stages no stored-order checker and no browsertype (the in-cluster runs are copy,
+# replay-mix and tenfold, which run neither), so --stored-order-source, --stored-order-checker-commit
+# and --browsertype-commit are refused. state.json records in_cluster true and the image by digest;
+# replay-mix's --fleet-image <sha>=<ref@sha256> gives each --fleet build's image by digest, since
+# image_for_commit cannot walk to it. The copy's manifests name no ServiceAccount, so their pods run
+# as the namespace's default account (dispatch://INFRA-7289/comment/21be0339-8d74-429d-8a28-4110f39f0ff6).
 #
 # The session label: every pod of the copy -- each Deployment's and StatefulSet's pod template and
-# the bare runner pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
+# the runner Job's pod -- carries theorem.dev/omp-session=<session> (SESSION_LABEL) beside
 # dispatch-loadtest/run=<run id> and dispatch-loadtest/role, so the compute spend accounting
 # (agent_spend) charges its cost to the session that ran up. The session is the first of
 # OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, the order this
@@ -298,7 +426,8 @@
 # replay-NAME) and, with --typing, browsertype (typing-NAME) running in the runner pod until they
 # end by themselves after the step's window, grace and drain, still loading the copy. down ends
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
-# step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
+# step, in the runner Job's pod (its generated name is state.json's runner_pod):
+#   kubectl -n NS exec RUNNER_POD -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
 # (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
 # own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
@@ -306,9 +435,11 @@
 # and stopping nothing -- step names, job names and pods repeat across runs, so an orphan of one
 # run must never TERM another run's job of the same name.
 #
-# Every name the copy answers to is fixed -- the pods runner and postgres-0, the deployments
-# dispatch and listener, the lock ConfigMap -- so each of them reaches whatever run holds the
-# namespace now. Everything that writes into, kills in or removes from them goes through six
+# The names the copy answers to are fixed -- the Job runner and the pod postgres-0, the
+# deployments dispatch and listener, the lock ConfigMap -- except the runner Job's one pod, whose
+# generated name up resolves once and records in state.json (runner_pod, RUNNER_POD), so each name
+# reaches whatever run holds the namespace now and the runner pod reaches this run's own pod.
+# Everything that writes into, kills in or removes from them goes through six
 # helpers, each of which reads the lock first (copy_is_ours) and does nothing unless that read
 # names this run or finds no lock: runner_exec and postgres_exec (every kubectl exec that
 # writes, kills or removes in the runner or in postgres-0, the replay's two long streams among
@@ -369,7 +500,8 @@
 # names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
 # sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
 # with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
-# --from-dir, since the manifest names none).
+# --from-dir, since the manifest names none). In-cluster mode needs no gh, go or git, and run-job
+# needs only jq.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -405,6 +537,11 @@ RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
+BUILD_LABEL=dispatch-loadtest/build
+# The runner Job's one pod, resolved by up (resolve_runner_pod) and loaded from state.json by
+# set_run; every exec and cp into the runner names it. Bound to "" at load so a context that
+# sources this file without a run (cluster.test.sh) reads it under set -u.
+RUNNER_POD=""
 # The label that names the session that ran up on every pod of the copy (The session label, above).
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
@@ -412,9 +549,25 @@ ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE_PREFIX=mirror.gcr.io/pgvector/pgvector:0.8.1-pg
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+# In-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1, the run's Job in dispatch-scratch): the header's
+# in-cluster section documents it -- the pod's ServiceAccount token, no gh/GitHub/Google credential,
+# the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
+IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
+INCLUSTER_LOADGEN=/usr/local/bin/loadgen
+# The images a fleet or rollout arm names by digest (--fleet-image, --to-image), by build commit, so
+# image_for_commit answers from flags rather than gh in in-cluster mode.
+declare -A INCLUSTER_IMAGES=()
+# run-job: the ServiceAccount the run's Job runs as -- the one manifest that names one
+# (dispatch-scratch-runner holds the namespace's loadTestRules and its pods' log reads and has no
+# Google identity) -- the image path that carries cluster.sh, and the Job's resources (cluster.sh
+# drives the other pods, so it is sized for itself alone).
+RUNJOB_SERVICE_ACCOUNT=dispatch-scratch-runner
+RUNJOB_CLUSTER_SH=/usr/local/bin/cluster.sh
+RUNJOB_CPU_REQUEST=500m RUNJOB_CPU_LIMIT=1
+RUNJOB_MEM_REQUEST=512Mi RUNJOB_MEM_LIMIT=1Gi
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
 # ENVOY_OIDC_AUDIENCE in manifests/listener.yaml, and its life. The life outlasts any run: the
-# runner pod, which every step needs, ends 12 h after up creates it (manifests/runner.yaml), and
+# runner pod, which every step needs, ends 12 h after up starts its Job (manifests/runner.yaml), and
 # the token verifies at no listener but this run's, the one that reads this run's key.
 ACCOUNT_TOKEN_AUDIENCE=envoy-listener-loadtest
 ACCOUNT_TOKEN_LIFETIME=168h
@@ -457,6 +610,18 @@ PG_DISK_STOP_FINE_SECONDS=0.05
 # pg_disk_watch_stop writes when it has to kill it.
 PG_DISK_SIZE="" PG_DISK_USED="" PG_DISK_FREE=""
 PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
+# replay-mix (the ten-times mix replay against the Cloud SQL copy): the metrics port the sampler
+# scrapes on each Dispatch process, the sampler's scrape interval (loadgen metrics.go
+# judgeScrapeInterval) and the extra drain cluster.sh keeps every Dispatch process up for after the
+# load stops, so each frame of the window lands in the live histogram and the last scrape is taken
+# after it (loadgen metrics.go judgeDrain, 60 s), beside two scrape intervals. REPLAY_LOG_PIDS and
+# REPLAY_LOG_SEEN are the kubectl-logs-f followers of each Dispatch pod of a replay-mix run and the
+# pods already followed, so a pod a rollout or kill replaces gets its own follower and its own file.
+REPLAY_METRICS_PORT=6062
+REPLAY_SCRAPE_INTERVAL=5
+REPLAY_DRAIN_SECONDS=60
+REPLAY_LOG_PIDS=()
+REPLAY_LOG_SEEN=" "
 # The LINUX replay: INFRA-639's manifest, the template database replay-prepare makes,
 # where the dump goes in the Postgres pod (on its claim), and the outage's Dispatch figures that
 # loadgen codepaths sets a replay beside (production profile §5: 11.1-13.8 cores, 13.8 GiB).
@@ -552,7 +717,9 @@ OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
 # read (it may not list replicationcontrollers, daemonsets, horizontalpodautoscalers or
 # cronjobs, so `get all` itself is refused), and the claims, ConfigMaps and Secrets.
 COPY_KINDS=pods,services,deployments,statefulsets,replicasets,jobs,persistentvolumeclaims,configmaps,secrets
-DELETE_KINDS=deployments,statefulsets,jobs,pods,services,persistentvolumeclaims,configmaps,secrets
+# The runner Job is left out: down deletes it with --cascade=foreground (down_run), so its pod goes
+# with it, rather than being orphaned by a background delete that returns before the pod is gone.
+DELETE_KINDS=deployments,statefulsets,pods,services,persistentvolumeclaims,configmaps,secrets
 SSA=(apply --server-side --force-conflicts --field-manager=dispatch-loadtest -f -)
 # The nats-box pod that reset_copy looked up for nats_box; empty outside a reset.
 NATS_BOX_POD=""
@@ -644,6 +811,16 @@ valid() {
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
     rfc3339) re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$' ;;
+    # A Cloud SQL instance name, a Google project id and a clone-name prefix: lowercase letters,
+    # digits and '-', beginning with a letter or digit (a prefix may end in '-').
+    gcpname) re='^[a-z0-9][-a-z0-9]*$' ;;
+    # A Kubernetes Secret data key: letters, digits, '-', '_' and '.'.
+    secret_key) re='^[-._A-Za-z0-9]+$' ;;
+    # An IPv4 or IPv6 address, loosely (the target guard parses it strictly with netip.ParseAddr).
+    ip) re='^[0-9A-Fa-f:.]+$' ;;
+    # The envoy-dispatch container's command, a YAML flow sequence ([/usr/local/bin/envoy-dispatch]
+    # or [/bin/sh, -ec]); render_manifest fills __DISPATCH_COMMAND__ with the database shape's.
+    command) re='^\[[-/A-Za-z0-9, ._]+\]$' ;;
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
@@ -669,6 +846,12 @@ duration_seconds() {
     *m) echo $((n * 60)) ;;
     *h) echo $((n * 3600)) ;;
   esac
+}
+
+# positive_number N: succeeds when N is a decimal number above 0 (0.5 passes; 0, 0.0 and a
+# non-number fail). valid's factor is regex-only and cannot make the > 0 test, so this is its own.
+positive_number() {
+  awk -v n="$1" 'BEGIN { exit !(n ~ /^[0-9]+(\.[0-9]+)?$/ && n > 0) }'
 }
 
 # ---- arguments ----------------------------------------------------------------------------------
@@ -765,11 +948,19 @@ resolve_image() {
   printf '%s/%s@%s\n' "$registry" "$repo" "$got"
 }
 
-# image_for_commit SHA: ghcr.io's envoy image of SHA by digest. With none, it walks SHA's
-# first-parent ancestors on cybermonklabs/legion (gh api) to the newest that has one and dies naming
-# both; nothing has been created by then.
+# image_for_commit SHA: ghcr.io's envoy image of SHA by digest. It answers from INCLUSTER_IMAGES
+# first (a digest a flag gave). Outside in-cluster mode, with none there, it resolves the tag or
+# walks SHA's first-parent ancestors on cybermonklabs/legion (gh api) to the newest that has one and
+# dies naming both; in in-cluster mode, which has no GitHub credential, it dies naming the flag to
+# pass. Nothing has been created by then.
 image_for_commit() {
   local commit=$1 image c i
+  if [ -n "${INCLUSTER_IMAGES[$commit]:-}" ]; then
+    printf '%s\n' "${INCLUSTER_IMAGES[$commit]}"
+    return 0
+  fi
+  [ -z "$IN_CLUSTER" ] ||
+    die "in-cluster mode has no GitHub credential to walk to an image of $commit: pass its image by digest (--dispatch-image for up, --fleet-image $commit=<ref@sha256> for replay-mix --fleet, --to-image for a rollout)"
   if image=$(resolve_image "$ENVOY_IMAGE_REPO:$commit" 2>/dev/null); then
     printf '%s\n' "$image"
     return 0
@@ -784,6 +975,47 @@ image_for_commit() {
     fi
   done
   die "no image $ENVOY_IMAGE_REPO:$commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has one"
+}
+
+# incluster_arm_image CMD COMMIT FLAG: in in-cluster mode, record the image OPT[FLAG] gives for
+# COMMIT in INCLUSTER_IMAGES, so image_for_commit answers it (in-cluster has no gh to walk);
+# required and validated by name before anything is applied. Outside in-cluster mode, FLAG is
+# refused, since image_for_commit walks to the image there.
+incluster_arm_image() {
+  local cmd=$1 commit=$2 flag=$3 val=${OPT[$3]:-}
+  if [ -n "$IN_CLUSTER" ]; then
+    [ -n "$val" ] || die "$cmd (in-cluster): --$flag <ref@sha256> is required for commit $commit: in-cluster mode has no GitHub credential to walk to its image"
+    valid image "$val" || die "$cmd: --$flag '$val' is not registry/repository@sha256:<digest>"
+    INCLUSTER_IMAGES[$commit]=$val
+  else
+    [ -z "$val" ] || die "$cmd: --$flag is only for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it image_for_commit walks to the image"
+  fi
+}
+
+# incluster_fleet_images SPEC: in in-cluster mode, record each --fleet build's image by digest from
+# --fleet-image (<sha>=<ref@sha256>,<sha>=<ref@sha256>) in INCLUSTER_IMAGES, refusing by name a pair
+# that is malformed, names a commit SPEC does not, or leaves a build with no image; outside
+# in-cluster mode --fleet-image is refused, since image_for_commit walks. Refuses before anything is
+# applied.
+incluster_fleet_images() {
+  local spec=$1 fi=${OPT[fleet-image]:-} pairs pair sha ref
+  if [ -z "$IN_CLUSTER" ]; then
+    [ -z "$fi" ] || die "replay-mix: --fleet-image is only for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it image_for_commit walks to each build's image"
+    return 0
+  fi
+  [ -n "$fi" ] || die "replay-mix (in-cluster): --fleet-image <sha>=<ref@sha256>,... is required: in-cluster mode has no GitHub credential to walk to each --fleet build's image"
+  IFS=, read -r -a pairs <<<"$fi"
+  for pair in "${pairs[@]}"; do
+    sha=${pair%%=*} ref=${pair#*=}
+    { [ "$sha" != "$pair" ] && [ -n "$ref" ]; } || die "replay-mix: --fleet-image '$pair' is not <sha>=<ref@sha256>"
+    valid commit "$sha" || die "replay-mix: --fleet-image '$pair' names '$sha', which is not a full 40-hex commit sha"
+    valid image "$ref" || die "replay-mix: --fleet-image '$pair' image '$ref' is not registry/repository@sha256:<digest>"
+    replay_fleet_has "$spec" "$sha" || die "replay-mix: --fleet-image names build $sha, which is no build of --fleet ($spec)"
+    INCLUSTER_IMAGES[$sha]=$ref
+  done
+  while read -r sha _; do
+    [ -n "${INCLUSTER_IMAGES[$sha]:-}" ] || die "replay-mix (in-cluster): --fleet build $sha has no --fleet-image; give each build's image by digest (--fleet-image $sha=<ref@sha256>)"
+  done < <(replay_fleet_builds "$spec")
 }
 
 # production_file PATH: PATH on the production repository's main (--production-repo).
@@ -803,6 +1035,9 @@ declare -A PLACEHOLDER_KIND=(
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [ACCOUNT_JWT]=jwt
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
+  [DSN_SECRET_NAME]=pod [DSN_HOST_KEY]=secret_key [DSN_PORT_KEY]=secret_key
+  [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
+  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
 )
 
@@ -811,14 +1046,37 @@ declare -A PLACEHOLDER_KIND=(
 # no session labels no pod with one, and any other value is written in double quotes, so YAML
 # reads it as the string a label value must be (123 and true are label values, which YAML would
 # read as a number and a boolean).
-LABEL_PLACEHOLDERS=" OMP_SESSION "
+LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD "
+
+# manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql blocks are each closed by a # @end,
+# none nested and none left open. Returns non-zero when a marker is unclosed, nested or an # @end
+# stands with no open block, so render_manifest can refuse it rather than delete to end of file.
+manifest_markers_ok() {
+  awk '
+    /^[[:space:]]*# @(incluster|cloudsql)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
+    END { if (open) exit 1 }' "$1"
+}
 
 # render_manifest FILE KEY=VALUE...: FILE with each __KEY__ replaced by its VALUE, which must have
 # the key's shape (a LABEL_PLACEHOLDERS key's empty value leaves its line out); dies when a
-# placeholder is left. The sed script goes through stdin, so no credential is on a command line.
+# placeholder is left. It first chooses the database shape by state.json's database (incluster when
+# no state file): it deletes the other mode's # @<mode> ... # @end blocks and every marker line, so
+# a file holding both shapes renders as one. The sed script goes through stdin, so no credential is
+# on a command line.
 render_manifest() {
-  local file=$1 kv key value kind script="" out left
+  local file=$1 kv key value kind script="" out left mode=incluster
   shift
+  [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE")
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql marker left unclosed or an # @end with no open block"
+  # Delete the inactive mode's blocks, then every marker line; a manifest with no marker is
+  # unchanged. These lead the sed script so the substitutions below run on the kept lines alone.
+  if [ "$mode" = cloudsql ]; then
+    script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
+  else
+    script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
+  fi
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -848,6 +1106,8 @@ render_manifest() {
 manifest_values() {
   # shellcheck disable=SC2016 # $dispatch_memory is jq's variable
   jq -r --arg dispatch_memory "$DISPATCH_MEMORY_DEFAULT" '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
+    "DISPATCH_NAME=dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=",
+    "DISPATCH_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch]" end)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -861,7 +1121,13 @@ manifest_values() {
     "ACCOUNT_JWT=\(.secrets.account_token)",
     "OIDC_KEY_ID=\(.oidc_key.kid)", "OIDC_KEY_X=\(.oidc_key.x)", "OIDC_KEY_Y=\(.oidc_key.y)", "OMP_SESSION=\(.session // "")",
     "PG_PASSWORD=\(.secrets.pg_password)", "DISPATCH_TOKEN=\(.secrets.dispatch_token)",
-    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)"' "$STATE"
+    "LISTENER_TOKEN=\(.secrets.listener_token)", "SIGNING_KEY=\(.secrets.signing_key)",
+    (if .database == "cloudsql" then
+       "DSN_SECRET_NAME=dispatch-copy-\(.cloudsql.dsn_secret)",
+       "DSN_HOST_KEY=\(.cloudsql.keys.host)", "DSN_PORT_KEY=\(.cloudsql.keys.port)",
+       "DSN_USER_KEY=\(.cloudsql.keys.user)", "DSN_PASSWORD_KEY=\(.cloudsql.keys.password)",
+       "DSN_INSTANCE_KEY=\(.cloudsql.keys.instance)"
+     else empty end)' "$STATE"
 }
 
 # require_own_issuer: refuse, before anything changes, a run whose state.json a cluster.sh from
@@ -874,8 +1140,8 @@ require_own_issuer() {
 }
 
 # apply_manifest NAME [KUBECTL ARGS...]: manifests/NAME rendered from state.json, applied
-# server-side, or given to the kubectl arguments named instead (the runner pod is created: the
-# load-test Role may not patch a pod, and a server-side apply patches). Admission charges every
+# server-side, or given to the kubectl arguments named instead (the runner Job is created, not
+# applied: the load-test Role may not patch it, and a server-side apply patches). Admission charges every
 # new object to the namespace's ResourceQuota, and two objects admitted at once race on the
 # quota's status: the loser is refused with "the object has been modified" and nothing of it is
 # created. That refusal alone is retried, up to 5 tries 3 s apart; any other failure stops.
@@ -1055,6 +1321,12 @@ set_run() {
   LOADGEN=$RUN_DIR/loadgen
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
+  # The runner Job's one pod, read from state.json so a command run after up in a new shell names
+  # the same generated pod every exec and cp of the run reached; up resolves it (resolve_runner_pod)
+  # and every later call reads it from here. Empty until up has resolved it, or for a run whose
+  # state.json a cluster.sh from before the runner was a Job wrote.
+  RUNNER_POD=""
+  [ ! -f "$STATE" ] || RUNNER_POD=$(jq -r '.runner_pod // ""' "$STATE")
 }
 
 # state FILTER: one value of state.json.
@@ -1097,7 +1369,16 @@ pg_url() { printf 'postgres://dispatch:%s@postgres.%s.svc:5432/dispatch?sslmode=
 # credentials: the copy's Dispatch agent token, listener token and Postgres URL, one a line, in the
 # order RUNNER_CREDENTIALS writes them: the standard input of the runner call that writes them.
 credentials() {
-  state .secrets.dispatch_token && state .secrets.listener_token && pg_url
+  replay_api_tokens && pg_url
+}
+
+# replay_api_tokens: the copy's Dispatch agent token and listener token, one a line, in the order
+# REPLAY_RUN_CREDENTIALS writes them. A --database cloudsql run's loadgen (replay-mix's run and its
+# pg-statements) composes the clone's DSN from the runner's secretKeyRef env (as copy and Dispatch
+# do), not from a Postgres URL this pod holds, so these two tokens are the whole of its standard
+# input.
+replay_api_tokens() {
+  state .secrets.dispatch_token && state .secrets.listener_token
 }
 
 # RUNNER_SECRETS is where the runner jobs' credentials live: one directory per start under it
@@ -1115,6 +1396,17 @@ RUNNER_SECRETS=/work/secrets
 # that read returns).
 # shellcheck disable=SC2016 # expanded by the runner's sh
 RUNNER_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && for f in dispatch-token listener-token pg-url; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done) || { rm -rf -- "$secrets"; exit 1; }'
+
+# REPLAY_RUN_CREDENTIALS: like RUNNER_CREDENTIALS, but for a --database cloudsql job (runner_start
+# -C: replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
+# the two API tokens of replay_api_tokens into dispatch-token and listener-token, and composes the
+# clone's DSN into pg-url from the runner's own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER,
+# DSN_PASSWORD, as the Dispatch container and copy do), the password single-quoted as pgdsn reads
+# it. loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
+# credential is an argument of any process: the tokens come on standard input and the DSN parts
+# from env, and sh builtins alone (read, printf) touch them.
+# shellcheck disable=SC2016,SC1003 # expanded by the runner's sh; the esc() single-quote escaping is deliberate
+REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=require\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
 
 # RUNNER_SECRETS_CLEANUP: the traps of the runner sh that waits on a job given credentials: its
 # EXIT removes the directory $secrets names, and a HUP, INT or TERM exits through that EXIT, which
@@ -1495,8 +1787,11 @@ cmd__sampler() {
   parse "namespace run" "" "$@"
   use_run any-run
   printf '%s\n' "$$" >"$RUN_DIR/sampler.pid"
-  local role
-  for role in "${SAMPLE_ROLES[@]}"; do
+  # cloudsql has no Postgres pod (the clone is the database), so the sampler drops that role.
+  local role roles=("${SAMPLE_ROLES[@]}")
+  [ "$(state '.database // "incluster"')" != cloudsql ] || roles=("${roles[@]/postgres/}")
+  for role in "${roles[@]}"; do
+    [ -n "$role" ] || continue
     sample_role_loop "$role" "$RUN_DIR/cgroup.jsonl" &
   done
   sampler_wait
@@ -1813,20 +2108,23 @@ nats_box() {
   esac
 }
 
-# scale_to DEPLOYMENT N [SECONDS]: scale it; with 0, wait until none of its pods is left, else
-# until its rollout is done (at most SECONDS, default 900). Deployment names repeat across runs,
-# so a copy the lock no longer gives this run, or that the guard could not read the lock for
-# (copy_is_ours), is not scaled at all: no command may start or stop another run's Dispatch or
-# listener under it.
+# scale_to DEPLOYMENT N [SECONDS [POD_SELECTOR]]: scale it; with 0, wait until none of its pods is
+# left (those matching POD_SELECTOR, default $ROLE_LABEL=DEPLOYMENT; a --fleet build's pods carry
+# $ROLE_LABEL=dispatch and $BUILD_LABEL=DEPLOYMENT, not $ROLE_LABEL=DEPLOYMENT, so its caller passes
+# the build selector), else until its rollout is done (at most SECONDS, default 900). Deployment
+# names repeat across runs, so a copy the lock no longer gives this run, or that the guard could not
+# read the lock for (copy_is_ours), is not scaled at all: no command may start or stop another run's
+# Dispatch or listener under it.
 scale_to() {
-  local d=$1 n=$2 seconds=${3:-900} deadline pods
+  local d=$1 n=$2 seconds=${3:-900} selector=${4:-} deadline pods
+  [ -n "$selector" ] || selector=$ROLE_LABEL=$d
   copy_is_ours "deployment $d" ||
     die "refusing to scale deployment $d to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
   kube scale deployment "$d" --replicas "$n" >/dev/null || die "kubectl could not scale deployment $d to $n"
   if ((n == 0)); then
     deadline=$((EPOCHSECONDS + 180))
     while :; do
-      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=$d" -o name) || pods="(kubectl get failed)"
+      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$selector" -o name) || pods="(kubectl get failed)"
       [ -n "$pods" ] || break
       ((EPOCHSECONDS < deadline)) || die "deployment $d still has pods 180 s after it was scaled to 0: $pods"
       sleep 2
@@ -1837,8 +2135,24 @@ scale_to() {
   fi
 }
 
-# wait_dispatch_healthy [SECONDS]: until Dispatch's /healthz reports ok and nats (at most SECONDS,
-# default 180); its answer goes into HEALTHZ.
+# rollout_image DEPLOYMENT CONTAINER IMAGE [SECONDS]: set the container's image on the running
+# deployment and wait for its RollingUpdate to finish (at most SECONDS, default 900). Unlike
+# scale_to 0 and redeploy, it neither stops the deployment nor resets the database, so the clone's
+# connections and its data live through the roll (dispatch.yaml's RollingUpdate maxSurge 1
+# maxUnavailable 0). Like scale_to, a deployment the lock no longer gives this run, or one the
+# guard could not read the lock for, is not touched, so no command rolls another run's Dispatch.
+rollout_image() {
+  local d=$1 c=$2 image=$3 seconds=${4:-900}
+  copy_is_ours "deployment $d" ||
+    die "refusing to roll deployment $d in $NS to $image: the lock does not give this run that deployment (above), and rolling it would replace another run's copy under it"
+  kube set image "deployment/$d" "$c=$image" >/dev/null || die "kubectl could not set the image of deployment $d to $image"
+  kube_for $((seconds + 60)) rollout status "deployment/$d" --timeout="${seconds}s" >/dev/null ||
+    die "deployment $d did not finish rolling to $image within $seconds s (kubectl -n $NS describe deployment $d says why)"
+}
+
+# wait_dispatch_healthy [SECONDS]: until the copy's Dispatch reports /healthz ok and nats (at most
+# SECONDS, default 180); its answer goes into HEALTHZ. (The ranking Dispatch of cluster.sh copy is
+# instead waited for by scale_to's rollout status on its /healthz readinessProbe.)
 wait_dispatch_healthy() {
   local seconds=${1:-180} pod body=""
   local deadline=$((EPOCHSECONDS + seconds))
@@ -1849,7 +2163,7 @@ wait_dispatch_healthy() {
       HEALTHZ=$body
       return 0
     fi
-    ((EPOCHSECONDS < deadline)) || die "Dispatch's /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/dispatch -c envoy-dispatch says why"
+    ((EPOCHSECONDS < deadline)) || die "Dispatch /healthz did not report ok and nats within $seconds s (last answer: ${body:-none}); kubectl -n $NS logs deployment/dispatch -c envoy-dispatch says why"
     sleep 3
   done
 }
@@ -1912,6 +2226,278 @@ start_copy() {
 stop_copy() {
   scale_to dispatch 0
   scale_to listener 0
+}
+
+# runner_check NOTE DIE_PRE DIE_POST SCRIPT [ARG...]: the shared body of the copy's target and
+# completeness checks -- note NOTE, run SCRIPT in the runner (its positional params ARG..., and its
+# standard input RUNNER_CHECK_STDIN when that global is set), echo the runner's output, and on a
+# non-zero exit die "DIE_PRE (exit <rc>)DIE_POST".
+runner_check() {
+  local note=$1 die_pre=$2 die_post=$3 script=$4 out rc=0
+  shift 4
+  note "$note"
+  if [ -n "${RUNNER_CHECK_STDIN+set}" ]; then
+    out=$(runner_exec -i sh -c "$script" sh "$@" <<<"$RUNNER_CHECK_STDIN" 2>&1) || rc=$?
+  else
+    out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
+  fi
+  [ -z "$out" ] || note "$out"
+  ((rc == 0)) || die "$die_pre (exit $rc)$die_post"
+}
+
+# cloudsql_guard: the copy target guard, in the runner, before anything opens the DSN for a write or
+# starts Dispatch. The runner composes the clone's DSN (COPY_DSN_ENV_PREFIX) into a mode-600 file and
+# runs loadgen copy -check-target against it, reading no Secret from a command line; $1 is the
+# production address the guard refuses and $2 the clone-name prefix it requires, there is no
+# -project. Dispatch (dispatch.yaml's # @cloudsql shape) is at 0 replicas and up scales it nowhere,
+# so a refused guard ends up with the guard's message and exit 1 and no scale of Dispatch above 0:
+# a refused target never starts Dispatch, whose boot migrates the database it is given.
+cloudsql_guard() {
+  local script
+  # shellcheck disable=SC2016 # $1/$2 are the runner sh's positional params; $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are its vars
+  script=$(printf '%s\n/work/loadgen copy -check-target %s -prod-address "$1" -instance-prefix "$2"\n' \
+    "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET_ARGS")
+  runner_check "checking the copy target guard in the runner (loadgen copy -check-target -target cloudsql, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
+    "up --database cloudsql: the copy target guard refused the clone" \
+    ", so Dispatch was not started (it is still at 0 replicas); its message is above" \
+    "$script" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX"
+}
+
+# ---- the copy (cluster.sh copy) -------------------------------------------------------------------
+#
+# cluster.sh copy makes production's data, at a multiple, on INFRA-7289's multiply scratch copy (up's
+# --dsn-secret), and ranks both the clone (on the ranking scratch copy, --rank-dsn-secret) and the
+# copy, through Dispatch servers of the head's image. Every loadgen step runs in the runner pod and
+# composes the clone's DSN there -- from the runner's own secretKeyRef env (the multiply copy, up's
+# Secret) or from the ranking copy's Secret, read here and piped on standard input -- into a mode-600
+# file; no part of either Secret is on a command line. The runner leaves copy.json,
+# census-<recovery point>.md and the rankings in its step directory COPY_DIR; replay-mix's
+# replay_collect and replay_judge (loadgen job-files) write them to the Job's log, since the Job
+# has no Dispatch credential to upload them.
+COPY_DIR=/work/copy
+
+# -copy-id is the run id, stable across shells, so a resumed copy finds its rows of
+# public.loadtest_copy_progress.
+
+# COPY_DSN_ENV_PREFIX: the runner sh's lines that compose the multiply copy's DSN from the runner's
+# own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER, DSN_PASSWORD, from up's Secret) into a
+# mode-600 file "$f", the password single-quoted as pgdsn reads it (\ -> \\, ' -> \'). The scripts
+# below append their loadgen call, which reads "$f" through -dsn-file or -pg-file, and cloudsql_guard
+# appends the guard's call. A quoted heredoc keeps the lines literal; the trailing newline is dropped
+# so the appended call's leading one is the only break.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
+esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
+f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+printf %s "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require" >"$f"
+PREFIX
+COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
+
+# COPY_DSN_STDIN_PREFIX: the same, but for the ranking copy, whose five DSN parts (host, port, user,
+# password, instance) cluster.sh reads from its Secret and pipes here one a line, so the runner reads
+# them with the shell builtin read -- never a command line. The instance is DSN_INSTANCE, which the
+# ranking calls pass to loadgen's -instance. Each value must hold no newline (INFRA-7289 writes
+# random parts), the line the protocol rests on. The read of the five parts leads COPY_DSN_ENV_PREFIX.
+COPY_DSN_STDIN_PREFIX="IFS= read -r DSN_HOST; IFS= read -r DSN_PORT; IFS= read -r DSN_USER; IFS= read -r DSN_PASSWORD; IFS= read -r DSN_INSTANCE"$'\n'"$COPY_DSN_ENV_PREFIX"
+
+# Each loadgen copy call of the copy is built inline in copy_run (and the two guards in
+# copy_guard_self / copy_guard_rank) from a DSN-compose prefix and the call's own flags with their
+# values, so the recorded command line shows each call's flags. The ranking copy's guard carries
+# the marker "# rank-guard" so cluster.test.sh's fake tells it from the multiply copy's guard, since
+# both run loadgen copy -check-target.
+
+# COPY_TARGET_ARGS: the target flags every loadgen copy call of the copy shares, reading the DSN
+# file "$f" and the instance "$DSN_INSTANCE" the DSN prefix composes (the runner's sh variables,
+# kept literal here). copy_run appends each call's own flags with their values, so the recorded
+# command line shows each call's flags.
+# shellcheck disable=SC2016 # $f and $DSN_INSTANCE are the runner's sh variables
+COPY_TARGET_ARGS='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE"'
+
+# cloudsql_load_state: the clone's address and prefix (CS_PROD_ADDRESS, CS_INSTANCE_PREFIX), from
+# state.json. The multiply copy's guard, the ranking copy's guard, every loadgen copy call and the
+# reuse completeness check pass them.
+cloudsql_load_state() {
+  CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
+  CS_INSTANCE_PREFIX=$(state .cloudsql.instance_prefix)
+}
+
+# copy_load_state: cloudsql_load_state plus the ranking copy's Secret and keys (RANK_SECRET and
+# RANK_*_KEY). --rank-dsn-secret names INFRA-7289's second scratch copy; copy requires it, so there
+# is no default, and the key names are up's, from state.json.
+copy_load_state() {
+  cloudsql_load_state
+  RANK_SECRET=${OPT[rank-dsn-secret]:-}
+  valid gcpname "$RANK_SECRET" || die "copy: --rank-dsn-secret '$RANK_SECRET' is not a name (lowercase letters, digits and '-')"
+  RANK_HOST_KEY=$(state .cloudsql.keys.host)
+  RANK_PORT_KEY=$(state .cloudsql.keys.port)
+  RANK_USER_KEY=$(state .cloudsql.keys.user)
+  RANK_PASSWORD_KEY=$(state .cloudsql.keys.password)
+  RANK_INSTANCE_KEY=$(state .cloudsql.keys.instance)
+}
+
+# copy_rank_dsn_stdin: the ranking copy's five DSN parts, one a line, decoded from its Secret
+# dispatch-copy-<RANK_SECRET>. Each value is read with -o jsonpath (its base64 the kubectl output,
+# never an argument) and decoded; the password never reaches a command line. Fails, naming the
+# Secret, when a part is empty, so a Secret INFRA-7289 did not fill does not open a half DSN.
+copy_rank_dsn_stdin() {
+  local k raw
+  for k in "$RANK_HOST_KEY" "$RANK_PORT_KEY" "$RANK_USER_KEY" "$RANK_PASSWORD_KEY" "$RANK_INSTANCE_KEY"; do
+    raw=$(kube get secret "dispatch-copy-$RANK_SECRET" -o "jsonpath={.data.$k}") ||
+      die "copy: reading the ranking copy's Secret dispatch-copy-$RANK_SECRET failed"
+    [ -n "$raw" ] || die "copy: the ranking copy's Secret dispatch-copy-$RANK_SECRET has no key $k (INFRA-7289 writes host, port, user, password and instance)"
+    printf '%s\n' "$(printf %s "$raw" | base64 -d)"
+  done
+}
+
+# copy_script MARKER PREFIX HEAD TAIL: a runner script of one loadgen copy call -- an optional
+# "# MARKER" line, PREFIX (COPY_DSN_ENV_PREFIX or COPY_DSN_STDIN_PREFIX), then "/work/loadgen copy
+# HEAD <COPY_TARGET_ARGS> -prod-address <CS_PROD_ADDRESS> -instance-prefix <CS_INSTANCE_PREFIX>
+# TAIL". HEAD is the call's leading flags (empty for the multiply), TAIL the trailing ones
+# (-recovery-point and the rest, or -copy-id for the reuse check). The DSN file "$f" and
+# $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner sh's own; CS_* and the call's values are this
+# shell's.
+copy_script() {
+  local marker=$1 prefix=$2 head=$3 tail=$4 mark="" headp=""
+  [ -z "$marker" ] || mark="# $marker"$'\n'
+  [ -z "$head" ] || headp="$head "
+  # shellcheck disable=SC2016 # $f and $DSN_INSTANCE (in COPY_TARGET_ARGS) are the runner's sh vars
+  printf '%s%s\n/work/loadgen copy %s%s -prod-address %s -instance-prefix %s %s\n' \
+    "$mark" "$prefix" "$headp" "$COPY_TARGET_ARGS" "$CS_PROD_ADDRESS" "$CS_INSTANCE_PREFIX" "$tail"
+}
+
+# copy_detached NAME TIMEOUT DESC SCRIPT: start SCRIPT as the runner job NAME, wait at most TIMEOUT
+# for it, and die (naming DESC and the job's log) on a non-zero exit. copy_run's detached steps share
+# it; the per-call timeout and DESC stay each step's own.
+copy_detached() {
+  local name=$1 timeout=$2 desc=$3 script=$4 rc
+  runner_start "$name" sh -c "$script" sh
+  rc=$(runner_wait "$name" "$timeout")
+  [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
+}
+
+# copy_guard_self: the multiply copy's target guard, in the runner, from its own secretKeyRef env.
+# A refusal ends copy with the guard's message and exit 1, before any Dispatch is scaled above 0.
+copy_guard_self() {
+  local script
+  script=$(copy_script "" "$COPY_DSN_ENV_PREFIX" -check-target "-recovery-point $COPY_RECOVERY_POINT")
+  runner_check "copy: checking the multiply copy's target guard in the runner (loadgen copy -check-target, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
+    "copy: the multiply copy's target guard refused the clone" \
+    ", so no Dispatch was scaled above 0; its message is above" \
+    "$script"
+}
+
+# copy_guard_rank: the ranking copy's target guard, in the runner, from its Secret on standard
+# input. It runs before dispatch-rank is applied, so a ranking copy that still holds broker, or at
+# production's address or outside the prefix, never starts a Dispatch that would migrate it.
+copy_guard_rank() {
+  local vals script
+  vals=$(copy_rank_dsn_stdin)
+  script=$(copy_script rank-guard "$COPY_DSN_STDIN_PREFIX" -check-target "-recovery-point $COPY_RECOVERY_POINT")
+  RUNNER_CHECK_STDIN=$vals
+  runner_check "copy: checking the ranking copy's target guard in the runner (loadgen copy -check-target, Secret dispatch-copy-$RANK_SECRET, prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX)" \
+    "copy: the ranking copy's target guard refused the clone" \
+    ", so no Dispatch was scaled above 0 and dispatch-rank was not applied; its message is above" \
+    "$script"
+  unset RUNNER_CHECK_STDIN
+}
+
+# copy_rank_clone_done: whether the clone's ranking is already in the step directory (copy --resume
+# does not rank it again). The runner tests the marker the clone-ranking call writes on success.
+copy_rank_clone_done() {
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test -e "$1"' sh "$COPY_DIR/rank-clone.done" >/dev/null 2>&1
+}
+
+# apply_dispatch_rank: the ranking Dispatch (dispatch-rank), rendered from the same dispatch.yaml as
+# the copy's Dispatch, with DISPATCH_NAME dispatch-rank and the ranking copy's DSN Secret name and
+# keys in place of the multiply copy's, applied server-side. The override values lead
+# manifest_values so render_manifest's first-match-wins substitution takes them over the standard
+# ones. It renders at 0 replicas (dispatch.yaml); copy scales it to 1.
+apply_dispatch_rank() {
+  local values=()
+  mapfile -t values < <(manifest_values)
+  render_manifest "$MANIFESTS/dispatch.yaml" \
+    "DISPATCH_NAME=dispatch-rank" "DISPATCH_ROLE=dispatch-rank" "DSN_SECRET_NAME=dispatch-copy-$RANK_SECRET" \
+    "DSN_HOST_KEY=$RANK_HOST_KEY" "DSN_PORT_KEY=$RANK_PORT_KEY" "DSN_USER_KEY=$RANK_USER_KEY" \
+    "DSN_PASSWORD_KEY=$RANK_PASSWORD_KEY" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
+    die "copy: applying dispatch-rank (the ranking Dispatch) failed"
+}
+
+# delete_dispatch_rank: every object the ranking render made -- the Deployment dispatch-rank and the
+# Services dispatch-rank, dispatch-rank-pprof and dispatch-rank-metrics -- removed once the clone's
+# ranking is done. Guarded by the lock, as every write of the copy is: a run the lock no longer
+# names keeps its objects.
+delete_dispatch_rank() {
+  copy_is_ours "the ranking Dispatch dispatch-rank" ||
+    die "copy: refusing to delete dispatch-rank in $NS: the lock does not give this run that Deployment (above)"
+  kube delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof dispatch-rank-metrics --ignore-not-found >/dev/null ||
+    die "copy: deleting dispatch-rank (its Deployment and Services) failed"
+}
+
+# copy_run MULTIPLE PRIVATE RESUME RECOVERY_POINT [WRITE_FROM WRITE_TO]: the five steps of
+# cluster.sh copy. A refused guard (step 1) ends it before any Dispatch is scaled above 0.
+# tenfold supplies the mix's write-target bounds; standalone copy keeps loadgen's default window.
+# The multiply copy runs one Dispatch, as the incluster path's start_copy raises.
+copy_run() {
+  local multiple=$1 private=$2 resume=$3 recovery_point=$4 rc=0 vals script write_targets=""
+  [ -z "${5:-}" ] || write_targets=" -write-targets-from $5 -write-targets-to $6"
+  COPY_RECOVERY_POINT=$recovery_point
+  copy_load_state
+  ensure_daemons
+  put_loadgen
+  # The clone's recovery point (the operator's, given to INFRA-7289's make) names copy.json's copy
+  # id and census-<recovery point>.md; record it and pass it to every loadgen copy call.
+  # shellcheck disable=SC2016 # $rp is a jq variable
+  state_set '.copy = {recovery_point: $rp}' --arg rp "$recovery_point"
+
+  # Step 1: the guard on the multiply copy (again, since copy may run in a later shell than up) and
+  # on the ranking copy, before anything opens either DSN.
+  copy_guard_self
+  copy_guard_rank
+
+  # Step 2: the clone's ranking, through a Dispatch of the head's image on the ranking copy
+  # (dispatch-rank): apply it, wait until it serves, rank, then scale it to 0 and delete it.
+  if "$resume" && copy_rank_clone_done; then
+    note "copy --resume: the clone's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
+  else
+    note "copy: ranking the clone through dispatch-rank (loadgen copy -rank -rank-side clone)"
+    apply_dispatch_rank
+    scale_to dispatch-rank 1
+    vals=$(copy_rank_dsn_stdin)
+    script=$(copy_script rank-clone "$COPY_DSN_STDIN_PREFIX" "-rank -rank-side clone" "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
+    runner_exec -t 7200 -i sh -c "$script" sh <<<"$vals" || rc=$?
+    ((rc == 0)) || die "copy: ranking the clone failed (exit $rc); dispatch-rank's logs say why"
+    scale_to dispatch-rank 0
+    delete_dispatch_rank
+  fi
+
+  # Step 3: the multiply, on the copy, with -multiple and -private-projects, resumable. The copy's
+  # Dispatch is at zero first: a resume after a failed step 4 or 5 finds it scaled up, and the
+  # multiply's writers take no owner lock, since no server may serve the copy while they run
+  # (api's item_writer_census_test.go, copyScratchException).
+  scale_to dispatch 0
+  note "copy: multiplying the copy by $multiple (loadgen copy -multiple $multiple -private-projects $private)"
+  script=$(copy_script copy-multiply "$COPY_DSN_ENV_PREFIX" "" "-recovery-point $COPY_RECOVERY_POINT -multiple $multiple -private-projects $private -out $COPY_DIR -copy-id $RUN$write_targets")
+  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$script"
+
+  # Step 4: scale the copy's Dispatch up (its replica count from up: one, as start_copy raises),
+  # wait until it serves, then write the probe projects and run seed-finish.
+  scale_to dispatch 1
+  wait_dispatch_healthy
+  note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
+  script=$(copy_script copy-probe "$COPY_DSN_ENV_PREFIX" -probe-projects "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
+  note "copy: finishing the seed on the copy (loadgen seed-finish)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '# copy-seed-finish\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$COPY_DSN_ENV_PREFIX")
+  copy_detached copy-seed-finish 2400 "loadgen seed-finish" "$script"
+
+  # Step 5: the copy's ranking, through the copy's Dispatch. copy.json is then complete.
+  note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
+  script=$(copy_script copy-rank-copy "$COPY_DSN_ENV_PREFIX" "-rank -rank-side copy" "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
+  copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
+  note "copy done: copy.json, census-<recovery point>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
 
 # loadgen_mints BIN: die, naming BIN, when its oidc-mint -h lists no -sub <subject>=<file>. up runs
@@ -2043,14 +2629,14 @@ reset_copy() {
 # runner_exec [-t SECONDS] [-i] ARGS: ARGS in the runner pod's runner container, for a call that
 # writes, kills or removes something there (a job started or stopped, a step's files removed,
 # the replay's bundle streamed in), guarded by the lock (copy_exec).
-runner_exec() { copy_exec runner runner "the runner pod" "$@"; }
+runner_exec() { copy_exec "$RUNNER_POD" runner "the runner pod" "$@"; }
 
 # runner_put FILE DEST: FILE copied into the runner as DEST. A kubectl cp is no exec, so this is
 # the one copy into the runner and it reads the lock itself: a command never overwrites the files
 # of the run the runner pod belongs to now.
 runner_put() {
   copy_is_ours "the runner pod" || die "refusing to copy $1 into the runner: the lock does not give this run that pod (above)"
-  kube cp "$1" "runner:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
+  kube cp "$1" "$RUNNER_POD:$2" -c runner >/dev/null || die "kubectl cp of $1 into the runner failed"
 }
 
 # runner_has FILE DEST TEST: the runner's DEST passes `test TEST DEST` and has FILE's sha256. /work
@@ -2059,7 +2645,7 @@ runner_put() {
 runner_has() {
   local got
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  got=$(kube_read exec runner -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
+  got=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test "$1" "$2" && sha256sum "$2"' sh "$3" "$2" 2>/dev/null) || return 1
   [ "${got%% *}" = "$(sha256_of "$1")" ]
 }
 
@@ -2074,25 +2660,33 @@ put_executable() {
 # put_loadgen: the run's loadgen into the runner as /work/loadgen (put_executable).
 put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 
-# runner_start [-c DIR] NAME CMD...: CMD detached in the runner pod, its output in
+# runner_start [-c DIR | -C DIR] NAME CMD...: CMD detached in the runner pod, its output in
 # /work/logs/NAME.log, its pid in NAME.pid and its exit status in NAME.rc. It goes through
 # runner_exec, so no job of this run is started in a runner pod the lock gives another run. With
 # -c, the copy's three credentials go to the runner on the exec's standard input and are written
 # into DIR, the JOB_SECRETS endpoints gave CMD's -…-file flags, before CMD starts
-# (RUNNER_CREDENTIALS); the shell that waits on CMD removes DIR once CMD has ended, whatever ended
-# it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone), and on a HUP or TERM of its own
-# (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so no credential outlives the
-# job that read it. A job started without -c is given none.
+# (RUNNER_CREDENTIALS); with -C, the two API tokens go on standard input and the clone's DSN is
+# composed into DIR/pg-url from the runner's secretKeyRef env instead (REPLAY_RUN_CREDENTIALS, a
+# --database cloudsql run's loadgen run and pg-statements). The shell that waits on CMD removes DIR
+# once CMD has ended, whatever ended it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone),
+# and on a HUP or TERM of its own (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so
+# no credential outlives the job that read it. A job started without -c or -C is given none.
 runner_start() {
   local input="" stdin=() creds="" on_exit="" dir="" name
-  if [ "$1" = -c ]; then
+  if [ "$1" = -c ] || [ "$1" = -C ]; then
     dir=$2
+    [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start $1: '$dir' is no directory endpoints gave"
+    if [ "$1" = -C ]; then
+      input=$(replay_api_tokens) || die "reading the copy's API tokens from $STATE failed"
+      creds="$REPLAY_RUN_CREDENTIALS; trap - HUP INT TERM; "
+    else
+      input=$(credentials) || die "reading the copy's credentials from $STATE failed"
+      creds="$RUNNER_CREDENTIALS; trap - HUP INT TERM; "
+    fi
     shift 2
-    [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start -c: '$dir' is no directory endpoints gave"
-    input=$(credentials) || die "reading the copy's credentials from $STATE failed"
-    # The sh's own signal trap of RUNNER_CREDENTIALS is reset before the job starts, so the sh that
-    # returns once the job is started leaves its directory to the job's own shell.
-    stdin=(-i) creds="$RUNNER_CREDENTIALS; trap - HUP INT TERM; " on_exit=$RUNNER_SECRETS_CLEANUP
+    # The sh's own signal trap of the credentials script is reset before the job starts, so the sh
+    # that returns once the job is started leaves its directory to the job's own shell.
+    stdin=(-i) on_exit=$RUNNER_SECRETS_CLEANUP
   fi
   name=$1
   shift
@@ -2126,7 +2720,7 @@ runner_stop() {
   copy_is_ours "the runner job $1 in the runner pod" || guard=$?
   ((guard == 0)) || return "$guard"
   # The signal is this shell's, everything else the runner's sh expands.
-  kube_for 300 exec runner -c runner -- \
+  kube_for 300 exec "$RUNNER_POD" -c runner -- \
     sh -c "pid=\$(cat \"/work/logs/\$1.pid\" 2>/dev/null); kill -${2:-TERM} \"\$pid\" 2>/dev/null; exit 0" sh "$1" >/dev/null ||
     return 3
 }
@@ -2186,7 +2780,7 @@ runner_wait() {
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
       return 1
     fi
-    if rc=$(kube_read exec runner -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
+    if rc=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.rc" 2>/dev/null) && [[ $rc =~ ^[0-9]+$ ]]; then
       ((sent == 0)) || rc=timeout
       break
     fi
@@ -2227,7 +2821,7 @@ runner_wait() {
     fi
     sleep 15
   done
-  kube_read exec runner -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
+  kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
   printf '%s\n' "$rc"
 }
 
@@ -2631,7 +3225,7 @@ stored_order_evidence() {
 stored_order_run() {
   local seconds=$1 since=$2 txt=$3 rc=0
   shift 3
-  printf '%s\n' "$(pg_url)" | kube_for $((seconds + 60)) exec -i runner -c runner -- \
+  printf '%s\n' "$(pg_url)" | kube_for $((seconds + 60)) exec -i "$RUNNER_POD" -c runner -- \
     sh -c "$STORED_ORDER_SCRIPT" sh "$seconds" "$since" "$@" >"$txt" 2>&1 || rc=$?
   ((rc != 124)) || printf 'stored-order: timed out after %s s (exit 124)\n' "$seconds" >>"$txt"
   printf '%s\n' "$rc"
@@ -3683,7 +4277,7 @@ runner_copy_back() {
   for try in 1 2; do
     scratch=$(mktemp -d "$dir/.copy-back.XXXXXX") || return 1
     copied=no
-    if kube exec runner -c runner -- tar -C "$src" --exclude=./heap.txt -czf - . | tar -C "$scratch" -xzf - &&
+    if kube exec "$RUNNER_POD" -c runner -- tar -C "$src" --exclude=./heap.txt -czf - . | tar -C "$scratch" -xzf - &&
       find "$scratch" -mindepth 1 -maxdepth 1 -exec mv -f -t "$dir" -- {} +; then
       copied=yes
     fi
@@ -3693,14 +4287,14 @@ runner_copy_back() {
     note "step $name: copying $src back failed (try $try of 2); retrying"
   done
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  has=$(kube_read exec runner -c runner -- sh -c 'if test -f "$1"; then echo yes; else echo no; fi' sh "$src/heap.txt") || {
+  has=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'if test -f "$1"; then echo yes; else echo no; fi' sh "$src/heap.txt") || {
     runner_heap_note "$name" "$dir" "could not read whether $src/heap.txt exists; the rest of the step is here, and codepaths shows - for the MemStats rows. Nothing of the step was removed from the runner."
     return 0
   }
   if [ "$has" = yes ]; then
     got=no
     for try in 1 2; do
-      if kube exec runner -c runner -- gzip -1 -c "$src/heap.txt" | gzip -d >"$dir/heap.txt.part" &&
+      if kube exec "$RUNNER_POD" -c runner -- gzip -1 -c "$src/heap.txt" | gzip -d >"$dir/heap.txt.part" &&
         mv -- "$dir/heap.txt.part" "$dir/heap.txt"; then
         got=yes
         break
@@ -4275,7 +4869,7 @@ run_replay() {
     die "replay $name: preparing the runner's directories failed"
   tar -C "$RUN_DIR/replay" -cf - bundle | runner_exec -t 900 -i tar -C /work -xf - ||
     die "copying the bundle into the runner failed"
-  kube exec runner -c runner -- /work/loadgen replay-verify-bundle -dir /work/bundle >/dev/null ||
+  kube exec "$RUNNER_POD" -c runner -- /work/loadgen replay-verify-bundle -dir /work/bundle >/dev/null ||
     die "the bundle copied into the runner does not verify"
   runner_put "$dir/last-reset.json" /work/root/replay/last-reset.json
   runner_put "$dir/envoy-dispatch.json" /work/root/bin/envoy-dispatch.json
@@ -4451,6 +5045,12 @@ down_run() {
       for name in sampler heartbeat; do stop_daemon "$name"; done
     fi
   fi
+  # The runner Job first, with --cascade=foreground, so its generated pod goes with it rather than
+  # being orphaned by a background delete that returns before the pod is gone; --wait=false leaves
+  # the poll below to wait for it. Its pod carries the run label too, but a background Job delete
+  # would let the Job object vanish while its pod lingered.
+  kube delete jobs -l "$RUN_LABEL=$RUN" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
+    die "kubectl delete of run $RUN's runner Job failed"
   kube delete "$DELETE_KINDS" -l "$RUN_LABEL=$RUN" --ignore-not-found --wait=false >/dev/null ||
     die "kubectl delete of run $RUN's objects failed"
   deadline=$((EPOCHSECONDS + 900))
@@ -4467,7 +5067,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit" "" "$@"
+  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key" "" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -4503,14 +5103,78 @@ up_session() {
   note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
 }
 
+# resolve_runner_pod: the runner Job's one pod, once it is Ready. The Job's pod has a generated
+# name, so up reads it here (get pod -l job-name=runner), refuses a count other than one pod, and
+# records it in state.json (runner_pod) and in RUNNER_POD, which every later exec and cp of the
+# run names (runner_exec, runner_put, the unguarded reads of the runner); a command run after up in
+# a new shell reads it from state.json (set_run). Only up calls it, before it execs the runner.
+resolve_runner_pod() {
+  local out
+  out=$(kube get pod -l job-name=runner -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}') ||
+    die "up: kubectl could not read the runner Job's pod in $NS"
+  local -a pods=()
+  local p
+  while IFS= read -r p; do [ -z "$p" ] || pods+=("$p"); done <<<"$out"
+  ((${#pods[@]} == 1)) ||
+    die "up: the runner Job has ${#pods[@]} pod(s) (${pods[*]:-none}), not one: its backoffLimit is 0 and its restartPolicy Never, so exactly one pod runs loadgen"
+  RUNNER_POD=${pods[0]}
+  # shellcheck disable=SC2016 # $p is a jq variable
+  state_set '.runner_pod = $p' --arg p "$RUNNER_POD"
+  note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
+}
+
+# cloudsql_opts: --database and, for cloudsql, the clone's Secret flags. It sets DATABASE (incluster
+# or cloudsql) and, for cloudsql, DSN_SECRET, CS_PROD_ADDRESS and CS_INSTANCE_PREFIX (the guard's
+# inputs) and CS_HOST_KEY, CS_PORT_KEY, CS_USER_KEY, CS_PASSWORD_KEY, CS_INSTANCE_KEY (the Secret's
+# keys, default host/port/user/password/instance). INFRA-7289's own Job makes and deletes the
+# scratch copy and writes the clone's instance name and private address into the Secret, so up reads
+# nothing of Google: it takes the Secret's name, the address production uses (to refuse) and the
+# clone-name prefix, and the runner reads the instance and the address from the Secret. No private
+# name is a default. The incluster path refuses every cloudsql flag, so it stays today's.
+cloudsql_opts() {
+  DATABASE=${OPT[database]:-incluster}
+  local f
+  case $DATABASE in
+    incluster)
+      for f in dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key \
+        dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key; do
+        [ -z "${OPT[$f]:-}" ] || die "up: --$f is only for --database cloudsql"
+      done
+      return 0
+      ;;
+    cloudsql) ;;
+    *) die "up: --database '$DATABASE' is not incluster or cloudsql" ;;
+  esac
+  DSN_SECRET=${OPT[dsn-secret]:-}
+  CS_PROD_ADDRESS=${OPT[prod-address]:-}
+  CS_INSTANCE_PREFIX=${OPT[instance-prefix]:-}
+  CS_HOST_KEY=${OPT[dsn-secret-host-key]:-host}
+  CS_PORT_KEY=${OPT[dsn-secret-port-key]:-port}
+  CS_USER_KEY=${OPT[dsn-secret-user-key]:-user}
+  CS_PASSWORD_KEY=${OPT[dsn-secret-password-key]:-password}
+  CS_INSTANCE_KEY=${OPT[dsn-secret-instance-key]:-instance}
+  [ -n "$DSN_SECRET" ] || die "up --database cloudsql: --dsn-secret <name> is required: the copy's Secret dispatch-copy-<name>, which INFRA-7289's scratch-copy run makes in $NS"
+  valid gcpname "$DSN_SECRET" || die "up: --dsn-secret '$DSN_SECRET' is not a name (lowercase letters, digits and '-')"
+  [ -n "$CS_PROD_ADDRESS" ] || die "up --database cloudsql: --prod-address <ip> is required: production's Cloud SQL IP the guard refuses"
+  valid ip "$CS_PROD_ADDRESS" || die "up: --prod-address '$CS_PROD_ADDRESS' is not an IP address"
+  [ -n "$CS_INSTANCE_PREFIX" ] || die "up --database cloudsql: --instance-prefix <prefix> is required: the clone-name prefix the guard requires"
+  valid gcpname "$CS_INSTANCE_PREFIX" || die "up: --instance-prefix '$CS_INSTANCE_PREFIX' is not a clone-name prefix"
+  for f in "$CS_HOST_KEY" "$CS_PORT_KEY" "$CS_USER_KEY" "$CS_PASSWORD_KEY" "$CS_INSTANCE_KEY"; do
+    valid secret_key "$f" || die "up: a --dsn-secret-*-key value '$f' is not a Secret data key"
+  done
+}
+
 # up_run: up from OPT (also all's first phase).
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
   local so_source=${OPT[stored-order-source]:-} so_checker=${OPT[stored-order-checker-commit]:-} bt_commit=${OPT[browsertype-commit]:-}
   local pg_volume=${OPT[pg-volume]:-$PG_VOLUME_DEFAULT} dispatch_memory=${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}
   PRODUCTION_REPO=${OPT[production-repo]:-}
-  local tool
-  for tool in kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64; do
+  local tool tools=(kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64)
+  # In-cluster mode runs on the pod's ServiceAccount token and builds nothing, so it needs no gh,
+  # no go and no git.
+  [ -z "$IN_CLUSTER" ] || tools=(kubectl jq curl setsid timeout sha256sum awk tar gzip base64)
+  for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || die "up needs $tool on PATH"
   done
   [ -n "$sc" ] || die "up: --storage-class is required (for GKE: premium-rwo)"
@@ -4528,31 +5192,49 @@ up_run() {
     "") die "up: --pg-major is required: 16 or 18, production's Postgres major" ;;
     *) die "up: --pg-major '$major' is not 16 or 18" ;;
   esac
-  [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
-  valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
+  if [ -n "$IN_CLUSTER" ]; then
+    [ -z "$PRODUCTION_REPO" ] || valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
+  else
+    [ -n "$PRODUCTION_REPO" ] || die "up: --production-repo is required: the owner/repo whose main pins production's Dispatch"
+    valid repo "$PRODUCTION_REPO" || die "up: --production-repo '$PRODUCTION_REPO' is not owner/repo"
+  fi
   HOLDER_POD=$(hostname)
   valid pod "$HOLDER_POD" || die "up: this pod's name '$HOLDER_POD' is not a pod name"
   valid uid "${POD_UID:-}" || die "up: POD_UID ('${POD_UID:-}') is not a pod uid; the lock names its holder's uid (a Legion pod sets POD_UID)"
   valid issue "${LEGION_ISSUE:-}" || die "up: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the lock names it (a Legion pod sets LEGION_ISSUE)"
+  cloudsql_opts
   up_session
-  stored_order_args "$commit" "$so_source" "$so_checker"
+  # The head's image: by digest as --dispatch-image in in-cluster mode (no gh walk), refused outside
+  # it, where image_for_commit walks to it. --dispatch-image answers image_for_commit for this run's
+  # build commit.
+  incluster_arm_image up "$commit" dispatch-image
+  if [ -n "$IN_CLUSTER" ]; then
+    [ -z "$so_source$so_checker$bt_commit" ] ||
+      die "up (in-cluster): --stored-order-source, --stored-order-checker-commit and --browsertype-commit each need a go/git build, which in-cluster mode has not; the in-cluster runs (copy, replay-mix, tenfold) run no stored-order check and no browser typing"
+  else
+    stored_order_args "$commit" "$so_source" "$so_checker"
+  fi
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
-  prebuilt_valid LOADTEST_CLUSTER_CHECKER up
+  [ -n "$IN_CLUSTER" ] || prebuilt_valid LOADTEST_CLUSTER_CHECKER up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
       "so it has no browsertype for browser typing (INFRA-707)"
   fi
 
-  # Production's facts, from the production repository's main.
-  local prod_major listener_ref
-  prod_major=$(production_file dispatch/main.go | sed -n 's/^[[:space:]]*databaseVersion[[:space:]]*=[[:space:]]*"POSTGRES_\([0-9][0-9]*\)".*$/\1/p' | head -n1)
-  [ -n "$prod_major" ] || die "up: $PRODUCTION_REPO main's dispatch/main.go holds no databaseVersion = \"POSTGRES_<n>\""
-  [ "$prod_major" = "$major" ] || die "up: --pg-major $major differs from production's Postgres $prod_major ($PRODUCTION_REPO main, dispatch/main.go databaseVersion POSTGRES_$prod_major); the copy runs production's major"
-  listener_ref=${OPT[listener-image]:-}
-  if [ -z "$listener_ref" ]; then
-    listener_ref=$(production_file dispatch/Pulumi.prod.yaml | sed -n 's/^[[:space:]]*[A-Za-z0-9_.-]*:listenerImage:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*$/\1/p' | head -n1)
-    [ -n "$listener_ref" ] || die "up: $PRODUCTION_REPO main's dispatch/Pulumi.prod.yaml holds no <project>:listenerImage; give --listener-image"
+  # Production's facts, from the production repository's main. In-cluster mode reads none over gh: it
+  # trusts --pg-major and requires --listener-image.
+  local prod_major listener_ref=${OPT[listener-image]:-}
+  if [ -n "$IN_CLUSTER" ]; then
+    [ -n "$listener_ref" ] || die "up (in-cluster): --listener-image <ref> is required: in-cluster mode reads no production Pulumi file over gh"
+  else
+    prod_major=$(production_file dispatch/main.go | sed -n 's/^[[:space:]]*databaseVersion[[:space:]]*=[[:space:]]*"POSTGRES_\([0-9][0-9]*\)".*$/\1/p' | head -n1)
+    [ -n "$prod_major" ] || die "up: $PRODUCTION_REPO main's dispatch/main.go holds no databaseVersion = \"POSTGRES_<n>\""
+    [ "$prod_major" = "$major" ] || die "up: --pg-major $major differs from production's Postgres $prod_major ($PRODUCTION_REPO main, dispatch/main.go databaseVersion POSTGRES_$prod_major); the copy runs production's major"
+    if [ -z "$listener_ref" ]; then
+      listener_ref=$(production_file dispatch/Pulumi.prod.yaml | sed -n 's/^[[:space:]]*[A-Za-z0-9_.-]*:listenerImage:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}.*$/\1/p' | head -n1)
+      [ -n "$listener_ref" ] || die "up: $PRODUCTION_REPO main's dispatch/Pulumi.prod.yaml holds no <project>:listenerImage; give --listener-image"
+    fi
   fi
 
   # Every image by digest, before anything is created.
@@ -4565,7 +5247,15 @@ up_run() {
   nats_images=$(nats_manifest_images) || die "up: manifests/nats.yaml names an image that does not resolve"
 
   # The stored-order checker, before the lock, so a checker that does not build is refused.
-  stored_order_build "$commit" "$so_source" "$so_checker"
+  # In-cluster mode builds none (no go/git); it only makes the scratch directory the loadgen install
+  # below uses, and records no stored_order.
+  if [ -z "$IN_CLUSTER" ]; then
+    stored_order_build "$commit" "$so_source" "$so_checker"
+  else
+    (umask 077 && mkdir -p -- "$CLUSTER_ROOT") || die "up: cannot create $CLUSTER_ROOT"
+    CHECKER_TMP=$(mktemp -d "$CLUSTER_ROOT/.checker.XXXXXX") || die "up: cannot create a scratch directory in $CLUSTER_ROOT"
+    STORED_ORDER_STATE=null
+  fi
   # browsertype too, before the lock, so a driver that does not build or whose -help lists no
   # -protect or no -person is refused with nothing taken.
   if [ -n "$bt_commit" ]; then
@@ -4581,10 +5271,14 @@ up_run() {
   # loadgen too, before the lock: once the lock is taken up mints the copy's token issuer with its
   # oidc-mint (mint_identity), so a loadgen that does not build, or answers no oidc-mint -sub, is
   # refused with nothing taken (loadgen_mints), a prebuilt one (LOADTEST_CLUSTER_LOADGEN) as well.
-  if [ -n "${LOADTEST_CLUSTER_LOADGEN:-}" ]; then
-    note "loadgen: the prebuilt $LOADTEST_CLUSTER_LOADGEN (LOADTEST_CLUSTER_LOADGEN), the run's; nothing is built here"
-    install -m 755 -- "$LOADTEST_CLUSTER_LOADGEN" "$CHECKER_TMP/loadgen" ||
-      die "up: copying the prebuilt loadgen $LOADTEST_CLUSTER_LOADGEN (LOADTEST_CLUSTER_LOADGEN) failed"
+  # In-cluster mode has no go: it uses the image's baked static loadgen (INCLUSTER_LOADGEN), which
+  # LOADTEST_CLUSTER_LOADGEN overrides.
+  local loadgen_src=${LOADTEST_CLUSTER_LOADGEN:-}
+  [ -z "$IN_CLUSTER" ] || loadgen_src=${loadgen_src:-$INCLUSTER_LOADGEN}
+  if [ -n "$loadgen_src" ]; then
+    note "loadgen: the prebuilt $loadgen_src, the run's; nothing is built here"
+    install -m 755 -- "$loadgen_src" "$CHECKER_TMP/loadgen" ||
+      die "up: copying the prebuilt loadgen $loadgen_src failed"
   else
     note "building loadgen (static), the run's"
     (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$CHECKER_TMP/loadgen" ./loadtest) || die "up: go build of loadgen failed"
@@ -4597,7 +5291,7 @@ up_run() {
   note "took the lock $LOCK in $NS for run $RUN"
   (umask 077 && mkdir -p -- "$RUN_DIR/logs" "$RUN_DIR/tmp" "$RUN_DIR/steps")
   register_command
-  mv -- "$CHECKER_TMP/envoy-dispatch" "$STORED_ORDER_BIN" || die "moving the stored-order checker into $STORED_ORDER_BIN failed"
+  [ -n "$IN_CLUSTER" ] || mv -- "$CHECKER_TMP/envoy-dispatch" "$STORED_ORDER_BIN" || die "moving the stored-order checker into $STORED_ORDER_BIN failed"
   [ -z "$bt_commit" ] || mv -- "$CHECKER_TMP/browsertype" "$BROWSERTYPE_BIN" || die "moving browsertype into $BROWSERTYPE_BIN failed"
   mv -- "$CHECKER_TMP/loadgen" "$LOADGEN" || die "moving loadgen into $LOADGEN failed"
   checker_tmp_remove
@@ -4613,14 +5307,20 @@ up_run() {
   (umask 077 && jq -n --arg ns "$NS" --arg run "$RUN" --arg sc "$sc" --arg commit "$commit" --arg major "$major" \
     --arg issuer "$oidc_issuer" \
     --argjson stored_order "$STORED_ORDER_STATE" \
-    --arg repo "$PRODUCTION_REPO" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
-    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" \
+    --arg repo "$PRODUCTION_REPO" --arg incluster "$IN_CLUSTER" --arg created "$(utc_now)" --arg holder "$HOLDER_POD" --arg pidns "$(pid_ns)" \
+    --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
+    --arg csn "${DSN_SECRET:-}" \
+    --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
+    --arg ckh "${CS_HOST_KEY:-}" --arg ckp "${CS_PORT_KEY:-}" --arg cku "${CS_USER_KEY:-}" --arg ckw "${CS_PASSWORD_KEY:-}" --arg cki "${CS_INSTANCE_KEY:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
     --arg pg "$pg_image" --arg socat "$socat_image" --arg runner "$runner_image" --argjson nats "$nats_images" \
     --argjson tier "$tier" --rawfile pgpw <(random_hex 24) --rawfile dt <(random_hex 32) --rawfile lt <(random_hex 32) \
     --rawfile sk <(random_hex 32) '{namespace: $ns, run: $run, storage_class: $sc, dispatch_commit: $commit, oidc_issuer: $issuer,
-      pg_major: $major, production_repo: $repo, created: $created, holder_pod: $holder, pid_ns: $pidns,
-      session: (if $session == "" then null else $session end),
+      pg_major: $major, production_repo: (if $repo == "" then null else $repo end), in_cluster: ($incluster != ""), created: $created, holder_pod: $holder, pid_ns: $pidns,
+      session: (if $session == "" then null else $session end), database: $database,
+      cloudsql: (if $database == "cloudsql" then {dsn_secret: $csn,
+        prod_address: $csa, instance_prefix: $csx,
+        keys: {host: $ckh, port: $ckp, user: $cku, password: $ckw, instance: $cki}} else null end),
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
@@ -4634,28 +5334,44 @@ up_run() {
   fi
 
   note "installing the copy in $NS"
+  # No Postgres pod for a Cloud SQL clone: postgres.yaml and its rollout wait are skipped. For either
+  # database render_manifest reads state.json's database and renders dispatch.yaml, runner.yaml and
+  # secrets.yaml.tmpl in the matching shape. Dispatch starts at 0 and up leaves it there; only
+  # cluster.sh copy scales it up after its own guard.
   apply_manifest secrets.yaml.tmpl
-  apply_manifest postgres.yaml
+  [ "$DATABASE" = cloudsql ] || apply_manifest postgres.yaml
   apply_manifest nats.yaml
   apply_manifest oidc-issuer.yaml
   apply_manifest listener.yaml
   apply_manifest dispatch.yaml
   apply_manifest runner.yaml create -f -
-  kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
+  [ "$DATABASE" = cloudsql ] || kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
   kube_for 960 rollout status statefulset/nats --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
   kube_for 960 rollout status deployment/nats-box --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
-  kube_for 960 wait --for=condition=Ready pod/runner --timeout=900s >/dev/null || die "the runner was not ready within 15 min"
+  kube_for 960 wait --for=condition=Ready pod -l job-name=runner --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
+  resolve_runner_pod
   kube_for 960 rollout status deployment/oidc-issuer --timeout=900s >/dev/null ||
     die "the copy's token issuer (deployment oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
-  start_copy
-  check_dispatch_identity
-  put_loadgen
-  put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
-  [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
-  save_pg_settings "$RUN_DIR/postgres-settings.txt"
-  psql_at postgres 'select version()' >"$RUN_DIR/postgres-version.txt" || die "select version() failed"
-  start_daemon sampler
-  note "the copy is up: run $RUN, $(<"$RUN_DIR/postgres-version.txt")"
+  if [ "$DATABASE" = cloudsql ]; then
+    # Run the target guard in the runner before anything opens the DSN or starts Dispatch, which is
+    # still at 0 replicas: a refused guard ends up with exit 1 and no scale of Dispatch above 0.
+    put_loadgen
+    [ -n "$IN_CLUSTER" ] || put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
+    [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
+    cloudsql_guard
+    start_daemon sampler
+    note "the copy is up: run $RUN, the database is the Cloud SQL clone (Secret dispatch-copy-$DSN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
+  else
+    start_copy
+    check_dispatch_identity
+    put_loadgen
+    [ -n "$IN_CLUSTER" ] || put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
+    [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
+    save_pg_settings "$RUN_DIR/postgres-settings.txt"
+    psql_at postgres 'select version()' >"$RUN_DIR/postgres-version.txt" || die "select version() failed"
+    start_daemon sampler
+    note "the copy is up: run $RUN, $(<"$RUN_DIR/postgres-version.txt")"
+  fi
   print_resources
 }
 
@@ -4680,7 +5396,8 @@ nats_manifest_images() {
 # volume, which is the claim's and no container's.
 print_resources() {
   local jp='{range .items[*]}{.metadata.name}{range .spec.containers[*]}{"\t"}{.name}{": requests "}{.resources.requests}{", limits "}{.resources.limits}{end}{"\n"}{end}'
-  printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    printf 'postgres-0\tdata volume (claim data-postgres-0 on %s): %s\n' "$(state .storage_class)" "$(state .postgres.volume)"
   printf '$ kubectl -n %s get pod -l %s=%s -o jsonpath='"'"'%s'"'"'\n' "$NS" "$RUN_LABEL" "$RUN" "$jp"
   kube get pod -l "$RUN_LABEL=$RUN" -o jsonpath="$jp" || die "kubectl could not read the copy's pods"
 }
@@ -4716,12 +5433,17 @@ seed_run() {
   runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
   rc=$(runner_wait seed-finish 2400)
   [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
-  kube_read exec runner -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
+  kube_read exec "$RUNNER_POD" -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
   mv -- "$RUN_DIR/seed.json.tmp" "$RUN_DIR/seed.json"
   local migration counts
   migration=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the seed's migration failed"
   counts=$(psql_at dispatch "$SEED_COUNTS_SQL") || die "counting the seed failed"
   stop_copy
+  # pg_stat_statements goes into the template, so every reset from dispatch_seed already holds it
+  # and loadgen pg-statements reads it without a per-step create. shared_preload_libraries loads it
+  # (manifests/postgres.yaml); on the Cloud SQL clone loadgen copy creates it, which Cloud SQL
+  # preloads.
+  psql_write dispatch 'create extension if not exists pg_stat_statements' >/dev/null || die "create extension pg_stat_statements failed"
   psql_write postgres 'alter database dispatch rename to dispatch_seed' >/dev/null || die "renaming dispatch to dispatch_seed failed"
   jq -n --argjson migration "$migration" --arg commit "$(state .dispatch_commit)" --arg at "$started" \
     --argjson seconds "$(elapsed_since "$t0")" --argjson counts "$counts" \
@@ -4770,6 +5492,24 @@ cmd_db_size() {
   resize_postgres "${POS[0]}" "${POS[1]%Gi}"
 }
 
+# install_checker CMD COMMIT WARN_SCOPE: after CMD rolls Dispatch to COMMIT, install a prebuilt
+# LOADTEST_CLUSTER_CHECKER (recording stored_order), or warn when the run's checker was built for
+# another commit (WARN_SCOPE names where renderer_matches false lands: redeploy's "each step's",
+# rollout's "a later"). Both notes are CMD's own.
+install_checker() {
+  local cmd=$1 commit=$2 warn_scope=$3
+  if [ -n "${LOADTEST_CLUSTER_CHECKER:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_CHECKER" "$STORED_ORDER_BIN" ||
+      die "$cmd: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
+    # shellcheck disable=SC2016 # $c and $s are jq's variables
+    state_set '.stored_order = {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null,
+      renderer_matches: true, sha256: $s, prebuilt: true}' --arg c "$commit" --arg s "$(sha256_of "$STORED_ORDER_BIN")"
+    note "the stored-order checker is now the prebuilt $LOADTEST_CLUSTER_CHECKER, named as dispatch commit $commit's (sha256 $(state .stored_order.sha256))"
+  elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
+    note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so $warn_scope stored-order.json records renderer_matches false"
+  fi
+}
+
 cmd_redeploy() {
   parse "namespace run dispatch-commit" "" "$@"
   positional 0 "no positional arguments"
@@ -4786,21 +5526,588 @@ cmd_redeploy() {
   scale_to dispatch 0
   apply_manifest dispatch.yaml
   note "Dispatch now runs $image (commit $commit)"
-  if [ -n "${LOADTEST_CLUSTER_CHECKER:-}" ]; then
-    install -m 755 -- "$LOADTEST_CLUSTER_CHECKER" "$STORED_ORDER_BIN" ||
-      die "redeploy: copying the prebuilt checker $LOADTEST_CLUSTER_CHECKER (LOADTEST_CLUSTER_CHECKER) failed"
-    # shellcheck disable=SC2016 # $c and $s are jq's variables
-    state_set '.stored_order = {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null,
-      renderer_matches: true, sha256: $s, prebuilt: true}' --arg c "$commit" --arg s "$(sha256_of "$STORED_ORDER_BIN")"
-    note "the stored-order checker is now the prebuilt $LOADTEST_CLUSTER_CHECKER, named as dispatch commit $commit's (sha256 $(state .stored_order.sha256))"
-  elif [ "$(state '.stored_order.dispatch_commit // empty')" != "$commit" ]; then
-    note "WARNING: the stored-order checker was built for dispatch commit $(state '.stored_order.dispatch_commit // "none"'), not $commit: its renderer may differ from this Dispatch's, so each step's stored-order.json records renderer_matches false"
-  fi
+  install_checker redeploy "$commit" "each step's"
   if db_exists dispatch_seed; then
     reset_copy "$RUN_DIR/logs/redeploy-$commit-reset.json"
   else
     start_copy
   fi
+}
+
+# rollout: Dispatch's image rolled in place to --to-commit's, with no scale to zero and no reset,
+# so a replay-mix window keeps its replicas and the clone's database through the roll (the
+# --rollout-at arm). Unlike redeploy, which stops Dispatch and resets the copy.
+cmd_rollout() {
+  parse "namespace run to-commit to-image" "" "$@"
+  positional 0 "no positional arguments"
+  local commit=${OPT[to-commit]:-} image
+  [ -n "$commit" ] || die "rollout: --to-commit is required: the 40-hex commit whose envoy image Dispatch rolls to"
+  valid commit "$commit" || die "rollout: --to-commit '$commit' is not a full 40-hex commit sha"
+  incluster_arm_image rollout "$commit" to-image
+  use_run
+  require_own_issuer
+  prebuilt_valid LOADTEST_CLUSTER_CHECKER rollout
+  image=$(image_for_commit "$commit")
+  ensure_daemons
+  # shellcheck disable=SC2016 # $c and $i are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+  rollout_image dispatch envoy-dispatch "$image"
+  note "Dispatch rolled to $image (commit $commit), keeping its replicas and the clone's database (RollingUpdate maxSurge 1 maxUnavailable 0)"
+  install_checker rollout "$commit" "a later"
+}
+
+# replay_mix_check_opts CMD: validate replay-mix's own flags (--mix, --rate-multiple,
+# --session-multiple, --mix-hour, --duration, --probe) from OPT, CMD naming the command in each
+# message. cmd_replay_mix and cmd_tenfold share it.
+replay_mix_check_opts() {
+  local cmd=$1 mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
+  local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  [ -n "$mix" ] || die "$cmd: --mix <file> is required: the saved mix of loadgen mix-fetch the run replays"
+  [ -f "$mix" ] || die "$cmd: --mix '$mix' is not a file"
+  [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
+  positive_number "$rate" || die "$cmd: --rate-multiple '$rate' is not a number above 0"
+  [ -n "$sess" ] || die "$cmd: --session-multiple <s> is required: the live sessions, polls and sockets times s"
+  positive_number "$sess" || die "$cmd: --session-multiple '$sess' is not a number above 0"
+  [ -n "$hour" ] || die "$cmd: --mix-hour <day|peak|HH> is required"
+  [ "$hour" = day ] || [ "$hour" = peak ] || [[ $hour =~ ^([01][0-9]|2[0-3])$ ]] ||
+    die "$cmd: --mix-hour '$hour' is not day, peak or a UTC hour (00 to 23)"
+  [ -n "$duration" ] || die "$cmd: --duration <d> is required: the measured window"
+  valid duration "$duration" || die "$cmd: --duration '$duration' is not a whole number of s, m or h"
+  if [ -n "$probe" ]; then
+    [ "$probe" = both ] || [ "$probe" = one ] ||
+      die "$cmd: --probe must be both or one (the access probe)"
+  fi
+}
+
+# copy_check_opts CMD: validate the copy's own flags (--multiple, --private-projects,
+# --rank-dsn-secret, --recovery-point) from OPT, CMD naming the command. cmd_copy and (in its
+# non-reuse branch) cmd_tenfold share it.
+copy_check_opts() {
+  local cmd=$1 multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} key
+  [ -n "$multiple" ] || die "$cmd: --multiple <m> is required: the corpus multiple (>= 1)"
+  [[ $multiple =~ ^[1-9][0-9]*$ ]] || die "$cmd: --multiple '$multiple' is not a whole number >= 1"
+  [ -n "$private" ] || die "$cmd: --private-projects <keys|none> is required: the private project keys to scrub, comma-separated, or 'none' for none"
+  if [ "$private" != none ]; then
+    for key in ${private//,/ }; do
+      [[ $key =~ ^[A-Z][A-Z0-9]*$ ]] || die "$cmd: --private-projects '$private' holds '$key', which is not a project key (uppercase letters and digits, beginning with a letter) or 'none'"
+    done
+  fi
+  [ -n "${OPT[rank-dsn-secret]:-}" ] || die "$cmd: --rank-dsn-secret <name> is required: the Secret dispatch-copy-<name> of INFRA-7289's second (ranking) scratch copy in $NS"
+  [ -n "$recovery" ] || die "$cmd: --recovery-point <RFC3339 UTC> is required: the clone's recovery point, the point the operator gave INFRA-7289's make; it names census-<recovery point>.md and copy.json's copy"
+  valid rfc3339 "$recovery" || die "$cmd: --recovery-point '$recovery' is not an RFC3339 UTC timestamp (for example 2026-12-01T04:00:00Z)"
+}
+
+# copy: production's data at a multiple on INFRA-7289's multiply scratch copy, with the clone's and
+# the copy's rankings, the probe projects and seed-finish, every loadgen step run in the runner
+# (the copy). Only for --database cloudsql: it creates and deletes no instance or database
+# (INFRA-7289's own Job makes and deletes both scratch copies). A refused target guard ends it with
+# the guard's message, exit 1, and no Dispatch scaled above 0.
+cmd_copy() {
+  parse "namespace run multiple private-projects rank-dsn-secret recovery-point" "resume" "$@"
+  positional 0 "no positional arguments"
+  local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} resume=false
+  [ -z "${OPT[resume]:-}" ] || resume=true
+  copy_check_opts copy
+  use_run
+  require_own_issuer
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    die "copy: run $RUN's database is not the Cloud SQL clone (--database incluster); the copy runs only against --database cloudsql"
+  copy_run "$multiple" "$private" "$resume" "$recovery"
+}
+
+# replay-mix: the saved day's mix replayed against the Cloud SQL copy, inside the run's Job (the
+# samplers, the arms and cluster.sh). Only for a --database cloudsql run whose copy is up. It
+# runs the per-process sampler, loadgen pg-statements and loadgen run -source mix, drains, stops each
+# Dispatch process for its final metrics lines, and runs loadgen judge-input and loadgen job-files in
+# the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
+# is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
+cmd_replay_mix() {
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
+  positional 1 "NAME"
+  local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
+  local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  valid step "$name" || die "replay-mix: NAME '$name' may hold only letters, digits, '.', '_' and '-'"
+  replay_mix_check_opts replay-mix
+  replay_mix_validate_arms
+  use_run
+  require_own_issuer
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    die "replay-mix: run $RUN's database is not the Cloud SQL clone (--database incluster); replay-mix runs only against --database cloudsql"
+  replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
+}
+
+# replay_mix_validate_arms: each arm's flags, before use_run, so a malformed arm is refused before
+# anything of the run is touched. --kill-at names what to kill (one Dispatch pod, or the outbox
+# holder); --rollout-at rolls to --to-commit; --fleet runs two builds and --drain-at drains one of
+# them to 0; --rollback-after-ddl names the older commit whose server starts on the migrated copy.
+replay_mix_validate_arms() {
+  local delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} fleet=${OPT[fleet]:-}
+  if [ -n "$delay" ]; then
+    [[ $delay =~ ^[A-Z]+\ [^=]+=[0-9]+(ns|us|ms|s|m|h)$ ]] ||
+      die "replay-mix: --fault-delay '$delay' is not '<METHOD> <route>=<Go duration>' (for example 'GET /api/v1/issues/{key}=250ms')"
+  fi
+  if [ -n "$plant" ]; then
+    [[ $plant =~ ^[A-Z]+\ [^=]+=[A-Z][A-Z0-9]*-[0-9]+$ ]] ||
+      die "replay-mix: --fault-plant '$plant' is not '<METHOD> <route>=<issue key>' (for example 'GET /api/v1/issues/{key}/references=ACME-1')"
+  fi
+  if [ -n "${OPT[kill-at]:-}" ] || [ -n "${OPT[kill]:-}" ]; then
+    if [ -z "${OPT[kill-at]:-}" ] || [ -z "${OPT[kill]:-}" ]; then die "replay-mix: --kill-at <offset> and --kill <target> go together"; fi
+    valid offset "${OPT[kill-at]}" || die "replay-mix: --kill-at '${OPT[kill-at]}' is not an offset (0, or a whole number of s, m or h)"
+    [ "${OPT[kill]}" = dispatch-pod ] || [ "${OPT[kill]}" = outbox-holder ] ||
+      die "replay-mix: --kill '${OPT[kill]}' is not dispatch-pod (one Dispatch pod) or outbox-holder (the pod holding the outbox publisher's lease)"
+  fi
+  if [ -n "$fleet" ]; then
+    replay_fleet_parse "$fleet"
+    incluster_fleet_images "$fleet"
+  fi
+  if [ -n "${OPT[drain-at]:-}" ] || [ -n "${OPT[drain]:-}" ]; then
+    if [ -z "${OPT[drain-at]:-}" ] || [ -z "${OPT[drain]:-}" ]; then die "replay-mix: --drain-at <offset> and --drain <sha> go together"; fi
+    [ -n "$fleet" ] || die "replay-mix: --drain-at and --drain belong to --fleet: --drain names the fleet build scaled to 0 at --drain-at"
+    valid offset "${OPT[drain-at]}" || die "replay-mix: --drain-at '${OPT[drain-at]}' is not an offset (0, or a whole number of s, m or h)"
+    valid commit "${OPT[drain]}" || die "replay-mix: --drain '${OPT[drain]}' is not a full 40-hex commit sha of a --fleet build"
+    replay_fleet_has "$fleet" "${OPT[drain]}" ||
+      die "replay-mix: --drain '${OPT[drain]}' is no build of --fleet ($fleet); drain one of the fleet's builds"
+  fi
+  if [ -n "${OPT[rollout-at]:-}" ]; then
+    [ -z "$fleet" ] || die "replay-mix: --rollout-at and --fleet both change the running build; give one"
+    valid offset "${OPT[rollout-at]}" || die "replay-mix: --rollout-at '${OPT[rollout-at]}' is not an offset (0, or a whole number of s, m or h)"
+    [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollout-at needs --to-commit <sha>: the commit whose envoy image Dispatch rolls to at that offset"
+    incluster_arm_image replay-mix "${OPT[to-commit]}" to-image
+  fi
+  if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
+    valid commit "${OPT[rollback-after-ddl]}" || die "replay-mix: --rollback-after-ddl '${OPT[rollback-after-ddl]}' is not a full 40-hex commit sha"
+    incluster_arm_image replay-mix "${OPT[rollback-after-ddl]}" to-image
+    [ -z "${OPT[rollout-at]:-}" ] || die "replay-mix: give --rollout-at or --rollback-after-ddl, not both: each rolls the server once"
+  fi
+  if [ -n "${OPT[to-commit]:-}" ]; then
+    [ -n "${OPT[rollout-at]:-}" ] || die "replay-mix: --to-commit is used only by --rollout-at"
+    valid commit "${OPT[to-commit]}" || die "replay-mix: --to-commit '${OPT[to-commit]}' is not a full 40-hex commit sha"
+  fi
+  [ -z "${OPT[fleet-image]:-}" ] || [ -n "$fleet" ] || die "replay-mix: --fleet-image is used only with --fleet"
+  [ -z "${OPT[to-image]:-}" ] || [ -n "${OPT[rollout-at]:-}${OPT[rollback-after-ddl]:-}" ] || die "replay-mix: --to-image is used only with --rollout-at or --rollback-after-ddl"
+}
+
+# replay_fleet_parse SPEC: refuse a --fleet SPEC that is not '<shaA>:<n>,<shaB>:<n>' -- two builds
+# of two distinct 40-hex commits, each with a replica count above 0. Prints nothing.
+replay_fleet_parse() {
+  local spec=$1 pairs pair sha n seen=" "
+  IFS=, read -r -a pairs <<<"$spec"
+  [ "${#pairs[@]}" -eq 2 ] || die "replay-mix: --fleet '$spec' is not two builds '<shaA>:<n>,<shaB>:<n>'"
+  for pair in "${pairs[@]}"; do
+    [[ $pair == *:* ]] || die "replay-mix: --fleet build '$pair' is not '<sha>:<replicas>'"
+    sha=${pair%%:*} n=${pair#*:}
+    valid commit "$sha" || die "replay-mix: --fleet build '$pair' names '$sha', not a full 40-hex commit sha"
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --fleet build '$pair' names replicas '$n', not a whole number above 0"
+    [[ $seen != *" $sha "* ]] || die "replay-mix: --fleet names commit $sha twice; its two builds must differ"
+    seen+="$sha "
+  done
+}
+
+# replay_fleet_has SPEC SHA: whether a --fleet SPEC names build SHA.
+replay_fleet_has() {
+  local pairs pair
+  IFS=, read -r -a pairs <<<"$1"
+  for pair in "${pairs[@]}"; do
+    [ "${pair%%:*}" = "$2" ] && return 0
+  done
+  return 1
+}
+
+# replay_fleet_builds SPEC: one '<sha> <replicas>' line per --fleet build, in SPEC's order.
+replay_fleet_builds() {
+  local pairs pair
+  IFS=, read -r -a pairs <<<"$1"
+  for pair in "${pairs[@]}"; do
+    printf '%s %s\n' "${pair%%:*}" "${pair#*:}"
+  done
+}
+
+# replay_fleet_deployment SHA: the Deployment and role-label name of a fleet build, dispatch-<short
+# sha> (the first 12 hex of SHA); a DNS-1123 name under 63 bytes.
+replay_fleet_deployment() { printf 'dispatch-%s\n' "${1:0:12}"; }
+
+# replay_dispatch_pods: the names of the run's Dispatch pods not being deleted, one a line.
+replay_dispatch_pods() {
+  kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
+}
+
+# replay_logs_follow NAME DIR: a kubectl-logs-f follower, into DIR, of each Dispatch pod of the run
+# not already followed, so each process's final metrics lines are kept after the pod goes and a pod a
+# rollout or kill replaces gets its own file. The followers are raw kubectl, not kube(): a follow
+# lives for the pod, not the 300 s a kube() call is bound to, and a read is unguarded.
+replay_logs_follow() {
+  local name=$1 dir=$2 pod file
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    [[ $REPLAY_LOG_SEEN == *" $pod "* ]] && continue
+    REPLAY_LOG_SEEN+="$pod "
+    file=$dir/final-metrics-$pod.log
+    kubectl -n "$NS" logs "$pod" -c envoy-dispatch -f >"$file" 2>&1 &
+    REPLAY_LOG_PIDS+=("$!")
+    note "replay-mix $name: following $pod's log into ${file##*/} for its final metrics lines"
+  done < <(replay_dispatch_pods)
+}
+
+# replay_logs_stop: each follower reaped. Its Dispatch pod is gone (scaled to 0), so the stream it
+# follows has closed and the follower has ended on its own; this waits for it.
+replay_logs_stop() {
+  local pid
+  for pid in ${REPLAY_LOG_PIDS[@]+"${REPLAY_LOG_PIDS[@]}"}; do
+    [ -n "$pid" ] || continue
+    wait "$pid" 2>/dev/null || true
+  done
+  REPLAY_LOG_PIDS=()
+}
+
+# replay_mix_hooks NAME: the server's two test hooks set on each serving Dispatch deployment before
+# the run, for --fault-delay and --fault-plant, through DISPATCH_TEST_HOOKS=1 (a rolling set env the
+# deployment's RollingUpdate replaces the pod for). REPLAY_DISPATCH_DEPLOYMENTS is the one dispatch
+# deployment, or a --fleet run's two builds. Without either arm Dispatch keeps no hook. None is a
+# credential, so each is a set env argument.
+replay_mix_hooks() {
+  local name=$1 delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} env=(DISPATCH_TEST_HOOKS=1) d
+  [ -n "$delay$plant" ] || return 0
+  [ -z "$delay" ] || env+=("DISPATCH_TEST_ROUTE_DELAY=$delay")
+  [ -z "$plant" ] || env+=("DISPATCH_TEST_PLANT_ITEM=$plant")
+  for d in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
+    copy_is_ours "deployment $d" ||
+      die "replay-mix: the lock does not give this run the Dispatch deployment $d, so its test hooks are not set"
+    note "replay-mix $name: setting the server's test hooks on deployment/$d before the run (${env[*]})"
+    kube set env "deployment/$d" "${env[@]}" >/dev/null || die "replay-mix: setting the Dispatch test hooks on $d failed"
+    kube_for 960 rollout status "deployment/$d" --timeout=900s >/dev/null ||
+      die "replay-mix: Dispatch ($d) did not finish rolling with the test hooks within 900 s"
+  done
+  wait_dispatch_healthy
+}
+
+# replay_mix_arms_fire NAME: the timed arms (--kill-at, --rollout-at, --drain-at), in offset order,
+# each fired after sleeping from the last arm's offset, while the run drives the copy. A follower is
+# started for any Dispatch pod a roll, a kill or a drain brings up (replay_logs_follow).
+replay_mix_arms_fire() {
+  local name=$1 lines=() sec kind elapsed=0
+  [ -z "${OPT[kill-at]:-}" ] || lines+=("$(duration_seconds "${OPT[kill-at]}") kill")
+  [ -z "${OPT[rollout-at]:-}" ] || lines+=("$(duration_seconds "${OPT[rollout-at]}") rollout")
+  [ -z "${OPT[drain-at]:-}" ] || lines+=("$(duration_seconds "${OPT[drain-at]}") drain")
+  [ ${#lines[@]} -gt 0 ] || return 0
+  while IFS=' ' read -r sec kind; do
+    [ -n "$kind" ] || continue
+    if ((sec > elapsed)); then
+      sleep $((sec - elapsed))
+      elapsed=$sec
+    fi
+    case $kind in
+      kill) replay_arm_kill "$name" ;;
+      rollout) replay_arm_rollout "$name" ;;
+      drain) replay_arm_drain "$name" ;;
+    esac
+    replay_logs_follow "$name" "$RUN_DIR/steps/$name"
+  done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
+}
+
+# replay_arm_kill NAME: --kill deletes a Dispatch pod with --grace-period=0, so the killed process
+# loses its last interval and writes no final metrics line (its request measures are unmeasured).
+# --kill dispatch-pod deletes one Dispatch pod; --kill outbox-holder deletes the pod holding the
+# outbox publisher's lease (replay_outbox_holder_pod).
+replay_arm_kill() {
+  local name=$1 target=${OPT[kill]} pod
+  copy_is_ours "the Dispatch pods" || die "replay-mix --kill-at: the lock does not give this run Dispatch, so no pod is deleted"
+  if [ "$target" = outbox-holder ]; then
+    pod=$(replay_outbox_holder_pod) ||
+      die "replay-mix --kill-at: no Dispatch pod reports it holds the outbox publisher's lease (outbox_publisher), so none is deleted"
+  else
+    pod=$(replay_dispatch_pods | head -n1)
+    [ -n "$pod" ] || die "replay-mix --kill-at: no running Dispatch pod to delete"
+  fi
+  kube delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1 ||
+    note "replay-mix --kill-at: deleting pod $pod failed"
+  note "replay-mix $name: --kill-at deleted the $target pod $pod with --grace-period=0 at offset ${OPT[kill-at]}"
+}
+
+# replay_outbox_holder_pod: the run's Dispatch pod that holds the outbox publisher's lease. The
+# lease is dispatch-outbox in the copy's duty_holds table, its holder the publishing process's
+# instance (cmd/dispatch's outbox.publisherHold); each Dispatch process reads that lease row and
+# reports whether it is the holder in its /healthz member outbox_publisher (cmd/dispatch), so the
+# holder's pod is the one whose /healthz reports it true. Prints that pod; fails when none does.
+# (server_processes carries no pod address, so a holder uuid maps to no pod on its own; /healthz,
+# read from each Dispatch pod with curl, is the mapping.)
+replay_outbox_holder_pod() {
+  local pod body
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null) || continue
+    if jq -e '.outbox_publisher == true' <<<"$body" >/dev/null 2>&1; then
+      printf '%s\n' "$pod"
+      return 0
+    fi
+  done < <(replay_dispatch_pods)
+  return 1
+}
+
+# replay_arm_rollout NAME: Dispatch rolled to --to-commit's image in place (cluster.sh rollout), so
+# the old build serves until the new pod is ready and the window keeps its replicas and the clone.
+replay_arm_rollout() {
+  local name=$1 commit=${OPT[to-commit]} image
+  image=$(image_for_commit "$commit")
+  # shellcheck disable=SC2016 # $c and $i are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+  rollout_image dispatch envoy-dispatch "$image"
+  note "replay-mix $name: --rollout-at rolled Dispatch to $image (commit $commit) at offset ${OPT[rollout-at]}"
+}
+
+# replay_arm_drain NAME: with --fleet, the Deployment of --drain's build scaled to 0, so that
+# build's processes drain mid-window while the other build keeps serving the one Service.
+replay_arm_drain() {
+  local name=$1 d
+  d=$(replay_fleet_deployment "${OPT[drain]}")
+  scale_to "$d" 0 "" "$BUILD_LABEL=$d"
+  note "replay-mix $name: --drain-at scaled the fleet build $d (commit ${OPT[drain]}) to 0 at offset ${OPT[drain-at]}"
+}
+
+# replay_pods_json NAME DIR: one record per Dispatch pod the run saw (REPLAY_LOG_SEEN), in
+# judge_input.go's layout ({address, start_time, ended, final_log, unstamped}), written before the
+# sampler's SIGTERM so loadgen scrape-processes merges it. A pod still up gives its address and start
+# time from the live listing; one that a kill or a roll replaced is gone from the listing and is
+# marked ended. unstamped is read later by the judge from the final metrics log the record names.
+replay_pods_json() {
+  local name=$1 dir=$2 pods pod addr start ended records='[]'
+  pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) ||
+    die "replay-mix: kubectl could not list the Dispatch pods for pods.json"
+  for pod in $REPLAY_LOG_SEEN; do
+    addr=$(jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.podIP // empty][0] // ""' <<<"$pods")
+    start=$(jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // ""' <<<"$pods")
+    if [ -n "$addr" ]; then
+      ended=false
+      addr=$addr:$REPLAY_METRICS_PORT
+    else
+      ended=true
+    fi
+    records=$(jq -c --arg a "$addr" --arg s "$start" --argjson e "$ended" --arg f "final-metrics-$pod.log" \
+      '. + [{address: (if $a == "" then null else $a end), start_time: (if $s == "" then null else $s end), ended: $e, final_log: $f, unstamped: 0}]' <<<"$records")
+  done
+  printf '%s\n' "$records" >"$dir/pods.json"
+}
+
+# replay_collect NAME DIR: the step's files gathered where judge-input and job-files, which run in
+# the runner, read them. The final metrics logs cluster.sh followed go into the runner's step dir,
+# and copy.json, the census and the rankings where copy ran in the same Job go in beside them (the
+# judge reads them in the issue pod). The runner's step dir is copied back here too, for collect.
+replay_collect() {
+  local name=$1 dir=$2 logf base
+  for logf in "$dir"/final-metrics-*.log; do
+    [ -e "$logf" ] || continue
+    base=${logf##*/}
+    runner_put "$logf" "/work/steps/$name/$base"
+  done
+  # shellcheck disable=SC2016 # $1 is the runner's sh variable
+  runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; exit 0' sh "$name" ||
+    note "replay-mix $name: copying copy.json and the rankings into the step dir failed; job-files ships what it finds"
+  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
+    note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
+}
+
+# replay_judge NAME MIX: loadgen judge-input reads the exact staged MIX the replay used and
+# assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
+# judge-input.json, meta.json and summary.json (and copy.json, the census and the rankings) to this
+# exec's standard output, which is the run's Job log, so loadgen
+# judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) are not
+# shipped: judge-input already read their final metrics and request lines and wrote them into
+# judge-input.json, and the issue pod reads nothing else from them.
+replay_judge() {
+  local name=$1 mix=$2 step=/work/steps/$1
+  note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
+  runner_exec /work/loadgen judge-input -step "$step" -mix "$mix" ||
+    die "replay-mix $name: loadgen judge-input failed; the judge has no input"
+  note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
+  # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json 2>/dev/null)' sh "$name" "$RUN" ||
+    die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+# apply_dispatch_fleet NAME IMAGE: one --fleet build, rendered from the one dispatch.yaml with the
+# build's object name NAME (dispatch-<short sha>), the build label DISPATCH_BUILD=NAME that keeps the
+# two builds' Deployment selectors apart, the shared role label dispatch so the one dispatch Service
+# and the sampler's dispatch-pods Service reach both builds, and the build's image, at 0 replicas
+# (the caller scales it up). The copy's DSN Secret and keys come from state.json (manifest_values).
+apply_dispatch_fleet() {
+  local name=$1 image=$2 values=()
+  mapfile -t values < <(manifest_values)
+  render_manifest "$MANIFESTS/dispatch.yaml" \
+    "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" "ENVOY_IMAGE=$image" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
+    die "replay-mix: applying the fleet build $name failed"
+}
+
+# replay_mix_fleet_up NAME: the --fleet arm's two Dispatch Deployments, one per build. The single
+# dispatch Deployment is scaled to 0 first, so only the fleet serves; each build is a
+# dispatch-<short sha> Deployment of the build's image at its replica count, behind the one dispatch
+# Service (apply_dispatch_fleet). REPLAY_DISPATCH_DEPLOYMENTS becomes the builds, so the hooks, the
+# final stop and the log followers cover both.
+replay_mix_fleet_up() {
+  local name=$1 sha n d image deployments=()
+  note "replay-mix $name: --fleet: scaling the single Dispatch deployment to 0 and bringing up the two builds (${OPT[fleet]})"
+  scale_to dispatch 0
+  while read -r sha n; do
+    d=$(replay_fleet_deployment "$sha")
+    image=$(image_for_commit "$sha")
+    apply_dispatch_fleet "$d" "$image"
+    scale_to "$d" "$n"
+    deployments+=("$d")
+    note "replay-mix $name: --fleet: build $d is the image $image (commit $sha) at $n replica(s)"
+  done < <(replay_fleet_builds "${OPT[fleet]}")
+  REPLAY_DISPATCH_DEPLOYMENTS=("${deployments[@]}")
+  wait_dispatch_healthy
+}
+
+# replay_images_json NAME: the run's build-commit -> image-reference map into <step>/images.json,
+# then loadgen fleet-peers (in the runner, reading the copy's DSN composed from the runner's
+# secretKeyRef env) writes one fleet.json entry per Dispatch process of the run, each with its
+# build's image digest from images.json. A run without --fleet writes its one build; a --fleet run
+# writes both. It runs while the processes are still registered (before the final stop); fleet.json
+# ships to the Job's log with job-files (replay_judge) and the report carries it as fleet.peers.
+replay_images_json() {
+  local name=$1 dir=$RUN_DIR/steps/$1 images script sha _
+  if [ -n "${OPT[fleet]:-}" ]; then
+    images='{}'
+    while read -r sha _; do
+      images=$(jq -c --arg c "$sha" --arg i "$(image_for_commit "$sha")" '. + {($c): $i}' <<<"$images")
+    done < <(replay_fleet_builds "${OPT[fleet]}")
+  else
+    images=$(jq -nc --arg c "$(state .dispatch_commit)" --arg i "$(state .images.dispatch)" '{($c): $i}')
+  fi
+  printf '%s\n' "$images" >"$dir/images.json"
+  runner_put "$dir/images.json" "/work/steps/$name/images.json"
+  note "replay-mix $name: reading the fleet's processes from the copy (loadgen fleet-peers) into fleet.json"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable, composed from its secretKeyRef env
+  script=$(printf '%s\n/work/loadgen fleet-peers -pg-file "$f" -images %s -out %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "/work/steps/$name/images.json" "/work/steps/$name/fleet.json")
+  runner_exec -i sh -c "$script" sh ||
+    note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
+}
+
+# replay_mix_run NAME MIX RATE SESS HOUR DURATION PROBE: the replay of the saved mix against the
+# copy, into steps/NAME (the header, replay-mix). The copy's Dispatch must be up (cluster.sh copy or
+# start --reuse-copy raised it); replay-mix scales it nowhere up, only down at the drain.
+replay_mix_run() {
+  local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
+  local dir=$RUN_DIR/steps/$name base=${mix##*/}
+  [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
+  ensure_daemons
+  [ -n "$(find_pod dispatch || true)" ] ||
+    die "replay-mix: no running Dispatch pod; cluster.sh copy (or start --reuse-copy) must bring the copy up first"
+  mkdir -p -- "$dir" "$RUN_DIR/phases"
+  printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
+  REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
+  note "replay-mix $name: mix ${base}, rate-multiple $rate, session-multiple $sess, mix-hour $hour, window $duration${probe:+, probe $probe}"
+
+  # The serving Dispatch deployments: the one dispatch, or a --fleet run's two builds behind the one
+  # dispatch Service. The hooks, the final stop and the log followers read it.
+  REPLAY_DISPATCH_DEPLOYMENTS=(dispatch)
+  [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
+
+  # The server's two test hooks, before the run (--fault-delay, --fault-plant).
+  replay_mix_hooks "$name"
+
+  # The headless Service so the sampler resolves every Dispatch process.
+  note "replay-mix $name: applying the headless Service dispatch-pods so the sampler reaches each Dispatch process"
+  apply_manifest dispatch-pods.yaml
+
+  put_loadgen
+  runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
+  runner_put "$mix" "/work/steps/$name/$base"
+
+  # Follow each Dispatch pod's log for its final metrics lines, from before the window.
+  replay_logs_follow "$name" "$dir"
+
+  # The per-process sampler (no credential) and loadgen pg-statements (the copy's DSN), from the
+  # window's start to the drain's end / the window's end.
+  note "replay-mix $name: starting the per-process sampler (loadgen scrape-processes)"
+  runner_start "scrape-$name" /work/loadgen scrape-processes \
+    -targets "dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
+    -pods "/work/steps/$name/pods.json" -out "/work/steps/$name/envoy-processes.jsonl"
+  endpoints "pg-$name"
+  local pg_secrets=$JOB_SECRETS
+  note "replay-mix $name: starting loadgen pg-statements at the window's start"
+  runner_start -C "$pg_secrets" "pg-$name" \
+    /work/loadgen pg-statements -step "/work/steps/$name" -pg-file "$pg_secrets/pg-url"
+
+  # The replay: loadgen run -source mix with the mix, copy.json and the copy's DSN for its pools.
+  endpoints "replay-mix-$name"
+  local probe_args=() run_seconds
+  [ -z "$probe" ] || probe_args=(-probe "$probe")
+  run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  note "replay-mix $name: starting the replay (loadgen run -source mix)"
+  runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
+    /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+    -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
+    -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
+    -rng-seed 1 -build-commit "$(state .dispatch_commit)" ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+
+  # The timed arms fire while the run drives the copy.
+  replay_mix_arms_fire "$name"
+
+  local rc
+  rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
+  [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
+
+  # pg-statements gets its SIGTERM at the measured window's end, before the drain, so the drain's
+  # statements are out (loadtest/vm/vm.sh pg_collect_end).
+  note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
+  runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
+
+  # The drain: every Dispatch process stays up for 60 s and two scrape intervals, so each frame of
+  # the window lands in the live histogram and the last scrape is taken after it.
+  local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
+  note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
+  sleep "$drain"
+
+  # pods.json before the sampler's SIGTERM, then the sampler stopped.
+  replay_pods_json "$name" "$dir"
+  runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
+  note "replay-mix $name: stopping the per-process sampler"
+  runner_stop "scrape-$name" TERM || note "replay-mix $name: stopping the sampler returned non-zero"
+
+  # fleet.json, while the Dispatch processes are still registered (loadgen fleet-peers).
+  replay_images_json "$name"
+
+  # Each Dispatch process stopped so it writes its final metrics lines, which the followers keep.
+  replay_logs_follow "$name" "$dir"
+  note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
+  local stopd
+  for stopd in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
+    if [ -n "${OPT[fleet]:-}" ]; then
+      scale_to "$stopd" 0 "" "$BUILD_LABEL=$stopd"
+    else
+      scale_to "$stopd" 0
+    fi
+  done
+  replay_logs_stop
+
+  # The step's files collected, then judge-input and job-files run in the runner (the Job's log).
+  replay_collect "$name" "$dir"
+  replay_judge "$name" "/work/steps/$name/$base"
+
+  # --rollback-after-ddl: the older server of the named commit started on the head-migrated copy
+  # (the head's Dispatch migrated it during the run), and whether it serves: its /healthz answer, or
+  # the refusal it logged and its exit. rollout_image waits for the roll to finish (the new pod
+  # becoming ready); a server that refuses the ahead schema never becomes ready, which it reports.
+  if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
+    local commit=${OPT[rollback-after-ddl]} image pod body="" logs
+    image=$(image_for_commit "$commit")
+    # shellcheck disable=SC2016 # $c and $i are jq's variables
+    state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+    note "replay-mix $name: --rollback-after-ddl: starting the server of $commit ($image) on the head-migrated copy"
+    scale_to dispatch 1
+    isolated rollout_image dispatch envoy-dispatch "$image"
+    if ((ISOLATED_RC == 0)); then
+      pod=$(find_pod dispatch || true)
+      [ -z "$pod" ] || body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null || true)
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy (/healthz ${body:-unavailable})"
+    else
+      logs=$(kube logs deployment/dispatch -c envoy-dispatch --tail=20 2>/dev/null | tr '\n' ' ' || true)
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (its roll did not become ready, exit $ISOLATED_RC); the refusal it logged: ${logs:-none}"
+    fi
+  fi
+  note "replay-mix $name done: steps/$name (loadgen judge, in the issue pod, reads the Job's log for the verdict)"
 }
 
 # collect: the run's own outputs, read from its directory on this pod. It reaches no pod of the
@@ -4935,7 +6242,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit profile manifest upload-issue keep-for" "keep" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key profile manifest upload-issue keep-for" "keep" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
   case ${OPT[profile]:-} in
@@ -5029,6 +6336,233 @@ all_exit() {
   exit "$rc"
 }
 
+# run-job: the run's Job manifest for INFRA's controller to submit (dispatch://INFRA-7159, the access
+# probe). It prints, never applies, a v1 List in --namespace carrying a batch/v1 Job -- and, when the
+# cluster.sh args after -- name local --mix or --reuse-copy files, a ConfigMap holding each. The Job
+# runs cluster.sh <args...> in in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with POD_UID from the
+# downward API (metadata.uid) and LEGION_ISSUE from this printing shell, so up's lock names its
+# holder. serviceAccountName dispatch-scratch-runner -- the one manifest that names a ServiceAccount
+# -- its token mounted (automountServiceAccountToken true), backoffLimit 0, restartPolicy Never, the
+# operator's --active-deadline-seconds as activeDeadlineSeconds, the --image carrying cluster.sh,
+# kubectl, jq and a static loadgen, and resources for cluster.sh alone (it drives the other pods). The
+# ConfigMap is mounted read-only and the command line is rewritten to the mounted paths; a file over
+# the ConfigMap's 1 MiB limit is refused. The output holds no Secret value: the images and the DSN
+# Secret's name reach it, no Secret value does.
+cmd_run_job() {
+  local -a outer=() inner=()
+  local a seen=0
+  for a in "$@"; do
+    if [ "$seen" = 0 ] && [ "$a" = -- ]; then seen=1; continue; fi
+    if [ "$seen" = 0 ]; then outer+=("$a"); else inner+=("$a"); fi
+  done
+  [ "$seen" = 1 ] ||
+    die "run-job: the cluster.sh args come after -- (run-job --name <job> --namespace <ns> --image <ref@sha256> --active-deadline-seconds <n> -- <cluster.sh args...>)"
+  parse "namespace name image active-deadline-seconds" "" "${outer[@]}"
+  positional 0 "no positional arguments before --"
+  local name=${OPT[name]:-} image=${OPT[image]:-} deadline=${OPT[active-deadline-seconds]:-}
+  ((${#inner[@]} > 0)) || die "run-job: no cluster.sh args after --; the Job runs cluster.sh <args...>"
+  [ -n "$name" ] || die "run-job: --name <job> is required: the Job's name (up makes the run id)"
+  [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
+    die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> for loadtest:<sha>, published beside envoy:<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
+  valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
+  [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
+  [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"
+  # LEGION_ISSUE reaches the Job from this printing shell; up's lock names it, so refuse an invalid
+  # one before printing.
+  valid issue "${LEGION_ISSUE:-}" ||
+    die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
+  # Each local file the cluster.sh args name (--mix, --reuse-copy) is carried in a ConfigMap mounted
+  # read-only; the arg is rewritten to the mounted path. A file over the ConfigMap's 1 MiB limit is
+  # refused.
+  local mountdir=/etc/loadtest-run-job cmname=$name-files
+  local -a rewritten=("${inner[@]}") found_flags=() found_files=()
+  local i flag f size
+  for ((i = 0; i < ${#inner[@]}; i++)); do
+    case ${inner[i]} in
+      --mix | --reuse-copy)
+        flag=${inner[i]#--}
+        ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
+        f=${inner[i + 1]}
+        [ -f "$f" ] || die "run-job: ${inner[i]} '$f' is not a file; run-job carries the local file the cluster.sh args name into the Job's ConfigMap"
+        size=$(wc -c <"$f") || die "run-job: could not read ${inner[i]} '$f'"
+        ((size <= 1048576)) ||
+          die "run-job: ${inner[i]} '$f' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in the Job's ConfigMap"
+        found_flags+=("$flag")
+        found_files+=("$f")
+        rewritten[i + 1]=$mountdir/$flag
+        ((i++))
+        ;;
+    esac
+  done
+  local args_json
+  args_json=$(printf '%s\n' "${rewritten[@]}" | jq -R . | jq -sc .) || die "run-job: could not render the cluster.sh args"
+  local has_files=0
+  ((${#found_flags[@]} > 0)) && has_files=1
+  local job
+  job=$(jq -n \
+    --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" \
+    --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
+    --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
+    --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" \
+    --arg runlabel "$RUN_LABEL" --arg mountdir "$mountdir" --arg cmname "$cmname" \
+    --argjson args "$args_json" --argjson hasfiles "$has_files" '
+    {
+      apiVersion: "batch/v1", kind: "Job",
+      metadata: {name: $name, namespace: $ns, labels: {($runlabel): $name}},
+      spec: {
+        backoffLimit: 0, activeDeadlineSeconds: $deadline,
+        template: {
+          metadata: {labels: {($runlabel): $name}},
+          spec: {
+            serviceAccountName: $sa, automountServiceAccountToken: true, restartPolicy: "Never",
+            containers: [{
+              name: "cluster", image: $image, command: [$clustersh], args: $args,
+              env: [
+                {name: "LOADTEST_CLUSTER_IN_CLUSTER", value: "1"},
+                {name: "LEGION_ISSUE", value: $issue},
+                {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
+              ],
+              resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
+            }]
+          }
+        }
+      }
+    }
+    | if $hasfiles == 1 then
+        .spec.template.spec.containers[0].volumeMounts = [{name: "run-job-files", mountPath: $mountdir, readOnly: true}]
+        | .spec.template.spec.volumes = [{name: "run-job-files", configMap: {name: $cmname}}]
+      else . end') || die "run-job: could not render the Job"
+  local items_json
+  if ((has_files)); then
+    local cm_data='{}' idx cm
+    for idx in "${!found_flags[@]}"; do
+      cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
+        die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
+    done
+    cm=$(jq -n --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
+      --argjson data "$cm_data" \
+      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: $data}') ||
+      die "run-job: could not render the Job's ConfigMap"
+    items_json=$(jq -nc --argjson cm "$cm" --argjson job "$job" '[$cm, $job]')
+  else
+    items_json=$(jq -nc --argjson job "$job" '[$job]')
+  fi
+  jq -n --argjson items "$items_json" '{apiVersion: "v1", kind: "List", items: $items}'
+}
+
+# start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. Only for
+# a --database cloudsql run. It guards the target (the copy's own guard, from up's Secret), checks
+# that the copy.json's copy-id is a complete copy in the clone's public.loadtest_copy_progress
+# (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), stages that record
+# at /work/copy/copy.json for replay, and only then scales Dispatch up (one replica).
+# A refused check or failed transfer scales nothing.
+cmd_start() {
+  parse "namespace run reuse-copy" "" "$@"
+  positional 0 "no positional arguments"
+  local file=${OPT[reuse-copy]:-}
+  [ -n "$file" ] || die "start: --reuse-copy <copy.json> is required: the finished copy's copy.json"
+  [ -f "$file" ] || die "start: --reuse-copy '$file' is not a file"
+  use_run
+  require_own_issuer
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    die "start --reuse-copy: run $RUN's database is not the Cloud SQL clone (--database incluster); reuse runs only against --database cloudsql"
+  reuse_copy_run "$file"
+}
+
+# reuse_copy_run FILE: start --reuse-copy's core. Guard, completeness check, stage, then scale.
+reuse_copy_run() {
+  local file=$1 file_copy_id
+  file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
+  [ -n "$file_copy_id" ] || die "start --reuse-copy: $file holds no copy_id; it is no copy.json of a finished copy"
+  cloudsql_load_state
+  ensure_daemons
+  put_loadgen
+  # Guard the target before anything opens the DSN or scales Dispatch (the copy's own guard, from
+  # up's Secret env in the runner); a refused guard scales nothing.
+  cloudsql_guard
+  reuse_check_complete "$file_copy_id"
+  runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
+  runner_put "$file" "$COPY_DIR/copy.json"
+  note "start --reuse-copy: copy $file_copy_id is complete on the clone; scaling the copy's Dispatch up (one replica)"
+  scale_to dispatch 1
+  wait_dispatch_healthy
+  note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
+}
+
+# reuse_check_complete COPY_ID: loadgen copy -check-complete in the runner, from up's Secret env, so
+# it reads the clone's public.loadtest_copy_progress and exits 0 only when COPY_ID's rows are
+# complete. A non-zero exit (a foreign or unfinished copy-id) ends start before any scale.
+reuse_check_complete() {
+  local copy_id=$1 script
+  script=$(copy_script "" "$COPY_DSN_ENV_PREFIX" -check-complete "-copy-id $copy_id")
+  runner_check "start --reuse-copy: checking copy $copy_id is complete on the clone (loadgen copy -check-complete)" \
+    "start --reuse-copy: copy $copy_id is not a complete copy on the clone" \
+    ": a foreign or unfinished copy is refused and no Dispatch is scaled up; its message is above" \
+    "$script"
+}
+
+# tenfold: the ten-times run as one Job -- up, then copy (or start --reuse-copy), replay-mix, down,
+# leaving the judge's input and the final metrics lines in the Job's log; it runs no judge (loadgen
+# judge, in the issue pod, reads that log). It is the in-cluster run dispatch://INFRA-7159 names.
+# Any exit after up runs down. up's, copy's and replay-mix's flags all reach it; --reuse-copy takes
+# the place of copy's flags, and --name names the replay-mix step (default tenfold).
+cmd_tenfold() {
+  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
+  positional 0 "no positional arguments"
+  local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} key
+  local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-}
+  local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
+  local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  local write_from="" write_to=""
+  [ "${OPT[database]:-cloudsql}" = cloudsql ] ||
+    die "tenfold: --database must be cloudsql (the ten-times run is against the Cloud SQL clone); omit it for the default"
+  OPT[database]=cloudsql
+  valid step "$name" || die "tenfold: --name '$name' may hold only letters, digits, '.', '_' and '-'"
+  # replay-mix's flags, validated as cmd_replay_mix validates them.
+  replay_mix_check_opts tenfold
+  # The copy's flags, validated as cmd_copy validates them, unless --reuse-copy takes their place.
+  if [ -n "$reuse" ]; then
+    [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
+    [ -z "$multiple$private$recovery${OPT[rank-dsn-secret]:-}" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, --private-projects, --recovery-point and --rank-dsn-secret; give one or the other"
+  else
+    copy_check_opts tenfold
+    write_from=$(jq -er '.source.from' "$mix") || die "tenfold: --mix '$mix' holds no source.from"
+    write_to=$(jq -er '.source.to' "$mix") || die "tenfold: --mix '$mix' holds no source.to"
+    valid rfc3339 "$write_from" || die "tenfold: --mix '$mix' source.from is not an RFC3339 timestamp"
+    valid rfc3339 "$write_to" || die "tenfold: --mix '$mix' source.to is not an RFC3339 timestamp"
+  fi
+  # replay-mix's arms (the fleet/rollout/rollback images among them) pass through tenfold, validated
+  # and recorded before anything is applied, as cmd_replay_mix validates them.
+  replay_mix_validate_arms
+  RUN_TAKEN=""
+  trap tenfold_exit EXIT
+  up_run
+  if [ -n "$reuse" ]; then
+    reuse_copy_run "$reuse"
+  else
+    copy_run "$multiple" "$private" false "$recovery" "$write_from" "$write_to"
+  fi
+  replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
+  down_run
+  RUN_TAKEN=""
+}
+
+# tenfold_exit: tenfold's trap: up's checker scratch removed; any exit after up took the lock runs
+# down, so a failed tenfold leaves nothing of the run up.
+tenfold_exit() {
+  local rc=$?
+  trap - EXIT
+  checker_tmp_remove
+  if [ -n "${RUN_TAKEN:-}" ]; then
+    note "tenfold: exiting with status $rc; tearing run $RUN down"
+    isolated down_run
+    ((ISOLATED_RC == 0)) || note "tenfold: down failed; run: cluster.sh down --namespace $NS --run $RUN"
+  fi
+  exit "$rc"
+}
+
 main() {
   CMD=${1:-}
   [ $# -eq 0 ] || shift
@@ -5040,6 +6574,9 @@ main() {
     soak) cmd_soak "$@" ;;
     db-size) cmd_db_size "$@" ;;
     redeploy) cmd_redeploy "$@" ;;
+    rollout) cmd_rollout "$@" ;;
+    copy) cmd_copy "$@" ;;
+    replay-mix) cmd_replay_mix "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;
     replay) cmd_replay "$@" ;;
     open-docs) cmd_open_docs "$@" ;;
@@ -5048,6 +6585,9 @@ main() {
     down) cmd_down "$@" ;;
     all) cmd_all "$@" ;;
     hold) cmd_hold "$@" ;;
+    run-job) cmd_run_job "$@" ;;
+    start) cmd_start "$@" ;;
+    tenfold) cmd_tenfold "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;

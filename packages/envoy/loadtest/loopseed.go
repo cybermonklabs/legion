@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
-	"log"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -1011,7 +1010,7 @@ func runLoopSeedPlan(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
 		return err
 	}
-	lg := log.New(os.Stderr, "loadgen loop-seed-plan: ", 0)
+	lg := newLogger("loop-seed-plan")
 	writeJSONFile(*out, plan, 0o644, lg)
 	rehearsalNote := ""
 	if plan.Rehearsal > 0 {

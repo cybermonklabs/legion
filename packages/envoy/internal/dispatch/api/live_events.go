@@ -193,6 +193,10 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// replay's bounds ends the subscription instead: the page subscribes again from the last id
 	// it applied, which resolves its position as any resume does.
 	//
+	// The frames this loop sends of what the relay published are the event's fresh deliveries,
+	// which the socket times from the event's commit (sendLiveEvent); the replay above and a
+	// catch-up after an overflow send bare frames, which no series observes.
+	//
 	// A reset reuses ids, and the comparison cannot tell this page apart from the events of the
 	// log it was reading; the relay ends the generation at a reset instead, which ends this
 	// subscription, and the page comes back on a new one, which clamps its since against the log
@@ -207,7 +211,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
+				if sendLiveEvent(ctx, stream, sub, event) != nil {
 					return
 				}
 				after = event.Event.ID

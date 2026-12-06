@@ -1,0 +1,15 @@
+[
+  {
+    "session_id": "5e550000-0000-4000-8000-000000000001",
+    "source": "claim",
+    "machine": "machine-1",
+    "cwd": "/work/agent-1"
+  },
+  {
+    "session_id": "5e550000-0000-4000-8000-000000000002",
+    "source": "window",
+    "session_title": "yq-vhc-gpgrn-936",
+    "machine": "machine-2",
+    "cwd": "/work/agent-3"
+  }
+]

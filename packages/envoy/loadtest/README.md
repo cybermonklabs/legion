@@ -18,7 +18,7 @@ same step before and after its change, and compares the two rows.
 | `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
-| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
+| `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, the waits for the search-items and priority-members fills, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
 | `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
@@ -1028,7 +1028,11 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most
    900 s; a build older than migration 0121 has neither table and skips this wait). A seed that
    still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes
-   20 documents every 2 s. Then it deletes the idempotency keys of the reference writes
+   20 documents every 2 s. Then it waits until Dispatch's search-items fill has recorded itself
+   done and `search_items_queue` is empty (at most 900 s; skipped on a build older than migration
+   20261201082431), and until Dispatch's priority-members fill (`priority_members_fill`) has
+   recorded itself done (at most 900 s; skipped on a build older than migration 20261203101734).
+   Then it deletes the idempotency keys of the reference writes
    (`request_keys`, a build older than migration 0137 has none), which protect retries during the
    seed only, and checks that none is left. Left in the template, Dispatch's sweep of keys older
    than a day would delete about 19,800 rows inside the window of every step on a seed older than
@@ -1720,7 +1724,7 @@ document websocket, as the dashboard's editor does
 - The editors connect when the step starts, at the start of the warm-up. An editor whose
   connection ends or fails connects again 1 s later, with a new copy of the document.
 - Each editor sends updates at `--editor-rate` per second, open-loop Poisson from the RNG seed
-  (stream 3 + i, which also picks each update's word), from the step's start to the window's end.
+  (stream 2<<32 + i, which also picks each update's word), from the step's start to the window's end.
   Where an update lands in the document comes from another stream, so a skipped update does not
   move the schedule. An update scheduled while its editor is not connected and synced is not sent;
   `not_sent` counts it by reason.
@@ -3025,7 +3029,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `envelope-agent.<type>.json` | The same for an agent topic. `envelope-agent.send.json` is a listener send there, which carries no event type: a mention under `--mention-frac`. |
 | `relay-frames.csv` | Under consumer delivery, one row per relay frame: the session, the stored subject, the stream sequence, `Envoy-Delivered`, the store time and the receipt time (Unix ns), the event id, whether it was a duplicate, the frame's dedupe identity (the envelope's `event_id`, else its `dedupe_key`) and whether the session answered it `done`. |
 | `lost-pairs.json` | Only in a step whose accounting found a `lost` (write, session) pair (`events.by_class.<class>.lost`, Sessions, above): one record per pair, by commit time, earliest first. `lost` counts every lost pair of the step, `written` those below, `limit` the bound of 1,000, and `truncated` says the bound was reached and the later `lost - written` pairs were left out. Each pair carries `event_id`, `kind` and `marker` (the write's counter in the run; with `config.marker_nonce` it is the marker the write carried), the `issue` whose topic it was owed on, `commit_ns`, the `session` and its `class`, the session's own `sub_sent_ns`, `sub_ack_ns`, `unsub_sent_ns` and `unsub_ack_ns` (so a reader sees for itself that the commit fell inside the session's life and on neither edge of it), the write's `write_status` and `write_error`, `event_receipts` and `event_relay_frames` (the receipts of that event any session took, and those of them that came as a relay frame: both 0 says the event reached no session at all, above 0 says this session alone missed it), and `session_received` with `session_last_recv_ns` (what this session did take, and when it last took anything). A step that lost no pair writes no such file. |
-| `pg-statements.json` | Postgres's slowest statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the slowest by total time first, each with `query` (normalized by `pg_stat_statements`), `queryid`, `calls`, `total_ms`, `mean_ms`, `rows`, `shared_blks_read` and `shared_blks_hit`, a column the installed extension does not offer being null. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `reset` records the reset at the window's start — its `call`, `result_type`, `ok`, `at`, `returned` and `error` — so a step whose reset failed is not read as a step with few statements, and `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
+| `pg-statements.json` | Postgres's statements over the step's window and the lock waits beside them, which R6 of dispatch://INFRA-988 asks for; `loadgen pg-statements` writes it (The step's Postgres readings, below). `statements` is the window's statements ranked by the increase of their total execution time, greatest first, each with `queryid`, `query` (normalized by `pg_stat_statements`), `calls_increase`, `total_exec_time_increase`, `rows_increase`, `shared_blks_read_increase` and `shared_blks_hit_increase` — the figures at the window's end minus those at its start, by `queryid`, so a statement's runs before the step are subtracted out. `statements_partial` is true when `pg_stat_statements_info.dealloc` rose between the two reads, so the server evicted a statement and a start figure was lost. `lock_waits` is one entry per (lock, waiter, blocker) its samples of `pg_locks` saw, each with `lock_type`, `target`, `mode`, `waiter_query`, `blocker_query`, `observations`, `first_seen`, `last_seen`, `seen_for_s` and, where the server has `pg_locks.waitstart`, `wait_ms_max` and `wait_ms_mean`, longest wait first. `lock_samples`, `lock_sample_failures`, `lock_interval_s` and `lock_wait_source` say how the waits were sampled. `loadgen step-check` reads it: the file must be there with at least one statement, and `lock_waits` must be there and may be empty, which is a step where nothing waited. |
 | `pg-size.json` | The database's size in bytes at the step's start and at its end (`start_bytes`, `end_bytes`, with `start_at` and `end_at`), which R6 asks for; the two phases of `loadgen pg-size` write it. `end_bytes` is null until the end phase has run. `loadgen step-check` takes both above 0 and the end at or above the start: a step adds rows and drops no table. |
 | `dispatch.log` | Dispatch's log for the step. |
 | `listener.log`, `nats.log` | The listener's and NATS's logs since their restart in the reset. |
@@ -3111,26 +3115,28 @@ kill -TERM "$!"
 ```
 
 `pg-statements` runs for the length of the step. At its start it reads the catalogue — the
-installed `pg_stat_statements`, the columns its version of the view offers, the
-`pg_stat_statements_reset` the server has and what that call returns, and whether `pg_locks`
-carries the `waitstart` Postgres 14 added — and resets the statistics, so the statements it
-reads at the end are this step's own. A database with no `pg_stat_statements`, or a view it
-cannot read a total time from, is refused there and then, with no file written.
+installed `pg_stat_statements` and whether `pg_locks` carries the `waitstart` Postgres 14
+added — and reads every row of `pg_stat_statements` for the step's database and
+`pg_stat_statements_info.dealloc`: the measured window's start edge. A database with no
+`pg_stat_statements` is refused there and then, with no file written.
 `pg_stat_statements.track` and `.max` are flags of the instance, and they carry no view: the
-extension belongs to the database it was created in, and every reset makes the step's database
-again from the template, so `vm/vm.sh` runs `create extension if not exists
-pg_stat_statements` in the step's database after the reset and before these collectors
-(`pg_collect_start`). A reset the server refused does not stop the step; it is recorded in
-the file's `reset`, so a window whose statistics still hold older steps is not read as a step
-with few statements.
+extension belongs to the database it was created in, and every reset of the deployment makes the
+step's database again from the template, so `vm/vm.sh` runs `create extension if not exists
+pg_stat_statements` in the step's database after that reset and before these collectors
+(`pg_collect_start`). It never resets `pg_stat_statements`: the window's statements are the
+increase of each row between the two edge reads, by `queryid`, so a statement's figures from
+before the step are subtracted out, and no step reads another's.
 
 Over the window it reads `pg_locks` every `-interval` (2 s), naming each waiter's blocker from
 the same scan as the run's own sampler does and never calling `pg_blocking_pids`. A lock wait
 that is over leaves no row, so the waits are sampled rather than read once, and each entry says
 how many samples saw it and how long it was in view beside the length `pg_locks.waitstart`
-gives. On SIGTERM or SIGINT it reads the window's `-top` (50) slowest statements, writes
-`pg-statements.json` and exits 0; a run killed before that leaves no file, which is how
-`loadgen step-check` tells a collector that never ran from one that ran and found nothing.
+gives. On SIGTERM or SIGINT it reads every row of `pg_stat_statements` and
+`pg_stat_statements_info.dealloc` again — the window's end edge, before the drain — ranks the
+`-top` (50) statements by the increase of their total execution time (greatest first), marks the
+list partial when `dealloc` rose between the two reads, writes `pg-statements.json` and exits 0; a
+run killed before that leaves no file, which is how `loadgen step-check` tells a collector that
+never ran from one that ran and found nothing.
 
 `pg-size -phase start` writes the size before the load and `-phase end` adds the size after it
 to that same file. An end phase with no start file is refused rather than writing a start size
@@ -4684,6 +4690,13 @@ off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes it
 image before it creates anything. It names the commit and the newest first-parent ancestor on main
 that has an image.
 
+The same dispatch publishes `ghcr.io/cybermonklabs/legion/loadtest:<full sha>` beside
+`envoy:<sha>` (dispatch://INFRA-7159): the Dispatch load test's own image, carrying `cluster.sh`
+and its manifests, `kubectl`, `jq` and a static `loadgen`. It is what the ten-times run's Job in
+`dispatch-scratch` runs — `cluster.sh run-job --image ghcr.io/cybermonklabs/legion/loadtest@sha256:<digest>`
+prints that Job — so the Job needs no checkout and no build. Resolve the digest of `loadtest:<sha>`
+as `up` resolves the listener image's, from the same run.
+
 ### Clean up after a killed run
 
 A run killed with no `down` leaves the copy and the lock. Its heartbeat stops (and its sampler
@@ -4868,8 +4881,8 @@ identity is a federated Kubernetes principal with no POSIX profile of its own, s
 pod's authenticates anywhere. Before it reaches a machine, each subcommand:
 
 1. mints an access token for `login_service_account` — the account that holds
-   `roles/compute.osAdminLogin` on the machines — at `iamcredentials`, with the pod's own metadata
-   token;
+   `roles/compute.osAdminLogin` on the machines — at `iamcredentials`, with the driver's own Google
+   token (`gcloud auth print-access-token`);
 2. imports the run's public key for that account at `oslogin`, with an expiry of 24 hours, and
    records the second it did so in `oslogin.imported` beside the keypair, which is where the
    work that follows reads how much of that life is left;
@@ -5033,8 +5046,7 @@ script does. What the example cannot carry is why each key is there, which is be
   `"/sys/fs/cgroup/system.slice/docker-%s.scope"`, `pprof_url` (the profiling endpoint the
   sampler is given when no step tunnel stands in for it, `http://<the host of Dispatch's
   machine>:<ports.pprof>`), `embed_tokens_per_minute` `1000000`, production's own quota, and
-  `token_url`, `sqladmin`, `compute`, `iamcredentials` and `oslogin`, the Google endpoints, for a
-  test server.
+  `sqladmin`, `compute`, `iamcredentials` and `oslogin`, the Google endpoints, for a test server.
 
 ### The containers
 
@@ -5180,12 +5192,14 @@ Postgres readings, above; when the step runs them is here:
 | When | What runs | What it writes |
 | --- | --- | --- |
 | after the reset of the deployment, before any load | `loadgen pg-size -phase start` | `<step>/pg-size.json`, `start_bytes` |
-| the same moment, for the length of the step | `loadgen pg-statements` | `<step>/pg-statements.json` when the step stops it: `statements`, slowest first, and `lock_waits` |
+| the same moment, for the length of the step | `loadgen pg-statements` | `<step>/pg-statements.json` when the step stops it: `statements`, ranked by their increase in the window, and `lock_waits` |
 | when the load has ended | `loadgen pg-size -phase end` | `end_bytes` in the same file |
 
-Both run **after** the reset, so what a step's statements show is the step's own writes and not
-the reset's: `pg-statements` resets `pg_stat_statements` at its start, then samples `pg_locks`
-while the load runs. A collector that ran and found nothing writes its file with an empty array;
+Both run **after** the reset of the deployment, so what a step's statements show is its own
+load: `pg-statements` reads every row of `pg_stat_statements` at the window's start, samples
+`pg_locks` while the load runs, reads every row again at the window's end, and ranks each
+statement by the increase of its total time between the two reads — never a reset. A collector
+that ran and found nothing writes its file with an empty array;
 one that never ran leaves no file, and `loadgen step-check` reads the difference, so neither file
 is written to be tidy. Each one failing is a note and never a step failure, as `cgroup-merge` and
 `cloudsql-cpu` are: what the step measured stands without it.
@@ -5215,6 +5229,56 @@ leaves half:
   traps `INT` and `TERM` beside `EXIT`, and ends with the status a shell killed by that signal
   has (130 and 143). The load is waited on in the background, so the trap runs the moment the
   signal arrives rather than when that `ssh` returns, which for a step's load is an hour away.
+
+## The ten-times run (dispatch://INFRA-7159)
+
+This harness also copies production's data at a multiple and replays a named day's request mix
+against the copy at a multiple of its rate, then judges the run against the response-time, error
+and access limits of [INFRA-6722](dispatch://INFRA-6722). The copy and the run never touch
+production: they run on a Cloud SQL scratch copy that [INFRA-7289](dispatch://INFRA-7289) makes and
+deletes. Each command below gives its own flags under `loadgen <command> -h` and in `cluster.sh`'s
+header comment; this section says what each is for and the order a run uses them.
+[INFRA-7294](dispatch://INFRA-7294) cuts this README and moves these commands into `--help`.
+
+**The copy.** `cluster.sh up --database cloudsql` installs the copy against the scratch copy's DSN,
+read from INFRA-7289's Secret, and keeps Dispatch at zero replicas until the target guard has
+passed. `cluster.sh copy` then runs `loadgen copy` in the runner pod to census the clone, replace
+every private project's text, multiply each kind by the corpus multiple, write the probe projects
+and rank the largest issues, all recorded in `copy.json`. `loadgen copy`'s modes are the target
+guard alone (`-check-target`), the completeness check of a copy id (`-check-complete`), the
+multiply with the private-text scrub (its default), the probe projects (`-probe-projects`) and the
+ranking (`-rank`). `cluster.sh start --reuse-copy copy.json` brings a finished copy's Dispatch up
+again without copying, after `loadgen copy -check-complete` confirms the copy id is a complete copy.
+
+**The mix.** `loadgen mix-fetch` reads a named UTC day from the request-log view and writes the mix
+document (`mix-<day>.json` and `MIX-<day>.md`): the day's shape from 96 one-minute windows and an
+exact per-route count for the routes too rare to sample. `loadgen mix-redact` reduces a captured
+page of request lines, or a captured HTTP answer, to one redacted fixture, the way `mix-fetch`
+redacts, for the parser's test data. `loadgen route-census` reads, for each mounted workload route,
+whether the request-log view held a line of it over the days, and writes `ROUTE-CENSUS-<date>.md`
+with the mix's requests a day, so a route with no call is named.
+
+**The run.** `cluster.sh replay-mix` replays the saved mix against the copy inside the run's Job: it
+runs `loadgen run -source mix` at the rate and session multiples, with `-probe one|both` for Part
+E's access probe, while `loadgen scrape-processes` scrapes each Dispatch process's `/metrics` and
+`loadgen pg-statements` reads the statements and the lock waits over the window. Its arms drive a
+fault (`--fault-delay`, `--fault-plant`), a kill (`--kill-at`), a rollout (`--rollout-at`), a fleet
+of builds (`--fleet`) and a post-run migration rollback (`--rollback-after-ddl`); `cluster.sh`'s
+header gives each. After the window `cluster.sh replay-mix` runs `loadgen fleet-peers` for
+`fleet.json`, `loadgen judge-input` to assemble the judge's input, and `loadgen job-files` to write
+that input and the final metrics lines to the Job's log as framed lines. `cluster.sh tenfold` runs
+the whole copy-and-replay as one Job, and `cluster.sh run-job` prints that Job's manifest, which
+carries the `loadtest` image (`cluster.sh`, `kubectl`, `jq` and a static `loadgen`).
+
+**The verdict.** A run is two steps: the Job, which ends leaving the judge's input and the final
+metrics lines in its log, and then the judge in the issue pod. INFRA's controller submits the Job,
+from a manifest the role that needs the run posts on the issue, until
+[INFRA-939](dispatch://INFRA-939) moves INFRA's pods to the worker login. In the issue pod,
+`loadgen job-files-fetch` reassembles each file from the Job's log (refusing a missing chunk, a
+wrong byte count or a wrong sha256), `loadgen judge -job` reads the scratch copy's CPU and the run's
+four series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
+effects, and `loadgen prod-latency` reads a route family's p95 from production beside the same
+hour's request lines.
 
 ## What this harness does not do
 

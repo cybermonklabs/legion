@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Synthetic bundles only: every text here is made up.
@@ -34,7 +36,7 @@ func rpDetBundle(t *testing.T) *replayBundle {
 	files := map[string]string{}
 	var lines []string
 	id := int64(0)
-	ev := func(typ, key string, actor replayActor, off time.Duration, payload any) {
+	ev := func(typ, key string, actor model.Actor, off time.Duration, payload any) {
 		id++
 		lines = append(lines, rpEvent(id, typ, key, actor, off, payload))
 	}
@@ -52,7 +54,7 @@ func rpDetBundle(t *testing.T) *replayBundle {
 			},
 			Comments: []replayComment{{ID: "C" + n, Actor: rpSession, Body: "c", Open: true}},
 			Asks: []replayAsk{{ID: "K" + n, Kind: "question", State: "open", Question: "q", Author: rpSession,
-				BlockID: &blk, BlockArtifactID: &dd}}})
+				BlockID: &blk, BlockArtifact: &model.AskBlockArtifact{ID: dd}}}})
 		quote := fallbackCandidates(text)[0]
 		child, cn := "ACME-"+itoa(100+i), itoa(100+i)
 		at := func(k int) time.Duration { return time.Duration(i)*time.Millisecond + time.Duration(k)*20*time.Second }
@@ -443,7 +445,7 @@ func TestEndStateDigest(t *testing.T) {
 // TestEndStateBlockIndexes: a document's blocks are indexed in document order, a table's rows and
 // cells under their table's index, and a block the live document has not stamped is left out.
 func TestEndStateBlockIndexes(t *testing.T) {
-	var served []servedBlock
+	var served []model.ArtifactBlock
 	body := `[{"id":"p1","type":"paragraph","from":0,"to":5},
 		{"id":"t1","type":"table","from":5,"to":40,"table":{"rows":[
 			{"id":"r0","index":0,"cells":[{"id":"c00"},{"id":""}]},

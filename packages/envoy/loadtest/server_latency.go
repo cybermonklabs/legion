@@ -59,8 +59,8 @@ type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
-// requestLine is what the reduction reads of one request line.
-type requestLine struct {
+// latencyLine is what the reduction reads of one request line.
+type latencyLine struct {
 	at time.Time
 	routeKey
 	status    int
@@ -123,17 +123,17 @@ func clipField(s string) string {
 	return s
 }
 
-// requestLineFields are the fields parseRequestLine reads, each one's bit in its mask its index.
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+// latencyLineFields are the fields parseLatencyLine reads, each one's bit in its mask its index.
+var latencyLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
-// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms. It
+// parseLatencyLine reads a request line's time, method, route, status, elapsed_ms and db_ms. It
 // returns the time it read even when the line fails, so that a broken line outside the window is
 // not counted as one in it; at is zero when the time itself did not parse.
-func parseRequestLine(line string) (requestLine, error) {
-	var r requestLine
+func parseLatencyLine(line string) (latencyLine, error) {
+	var r latencyLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
-		field := slices.Index(requestLineFields[:], key)
+		field := slices.Index(latencyLineFields[:], key)
 		if field < 0 {
 			return nil
 		}
@@ -172,7 +172,7 @@ func parseRequestLine(line string) (requestLine, error) {
 		return r, err
 	}
 	var missing []string
-	for field, key := range requestLineFields {
+	for field, key := range latencyLineFields {
 		if have&(1<<field) == 0 {
 			missing = append(missing, key)
 		}
@@ -197,7 +197,7 @@ type routeLatency struct {
 	slow    int
 }
 
-func (rl *routeLatency) add(r requestLine) {
+func (rl *routeLatency) add(r latencyLine) {
 	rl.elapsed = append(rl.elapsed, r.elapsedMs)
 	rl.dbSum += r.dbMs
 	if rl.status == nil {
@@ -213,12 +213,6 @@ func (rl *routeLatency) add(r requestLine) {
 	if r.elapsedMs >= slowRequestMs {
 		rl.slow++
 	}
-}
-
-// nearestRank is the p-th percentile of sorted by nearest rank: the value at rank ⌈p/100 × n⌉.
-func nearestRank(sorted []int64, p int) int64 {
-	rank := (p*len(sorted) + 99) / 100
-	return sorted[max(rank, 1)-1]
 }
 
 // malformedLine is a request line in the window that did not parse, by its line number.
@@ -248,7 +242,7 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 			out.other++
 			continue
 		}
-		req, err := parseRequestLine(line)
+		req, err := parseLatencyLine(line)
 		if !req.at.IsZero() && (req.at.Before(from) || (!to.IsZero() && req.at.After(to))) {
 			out.outside++
 			continue
@@ -428,10 +422,10 @@ func (row *latencyRow) judge() {
 		return
 	}
 	sorted := row.rl.elapsed
-	if p95 := nearestRank(sorted, 95); p95 > latencyP95LimitMs {
+	if p95 := nearestRank(sorted, 0.95); p95 > latencyP95LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p95 %d ms > %d ms", p95, latencyP95LimitMs))
 	}
-	if p99 := nearestRank(sorted, 99); p99 > latencyP99LimitMs {
+	if p99 := nearestRank(sorted, 0.99); p99 > latencyP99LimitMs {
 		row.reasons = append(row.reasons, fmt.Sprintf("p99 %d ms > %s ms", p99, num(latencyP99LimitMs, 0)))
 	}
 	if 1000*row.rl.fiveXX > count {
@@ -477,7 +471,7 @@ func (row *latencyRow) cells(withSchedule bool) []string {
 	} else {
 		sorted := row.rl.elapsed
 		ms := func(v int64) string { return num(float64(v), 0) }
-		out = []string{n(count), ms(nearestRank(sorted, 50)), ms(nearestRank(sorted, 95)), ms(nearestRank(sorted, 99)),
+		out = []string{n(count), ms(nearestRank(sorted, 0.50)), ms(nearestRank(sorted, 0.95)), ms(nearestRank(sorted, 0.99)),
 			ms(sorted[count-1]), n(row.rl.slow), n(row.rl.fiveXX), n(row.rl.five03), num(float64(row.rl.dbSum)/float64(count), 1)}
 	}
 	if !withSchedule {

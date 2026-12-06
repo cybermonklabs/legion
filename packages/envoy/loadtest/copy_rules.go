@@ -1,0 +1,1653 @@
+package main
+
+// copyRuleKind classifies how loadgen copy handles each base table of the Dispatch schema.
+type copyRuleKind string
+
+const (
+	copyRuleReplicate copyRuleKind = "replicate"
+	copyRuleGlobal    copyRuleKind = "global"
+	copyRuleCache     copyRuleKind = "cache"
+	copyRuleOmit      copyRuleKind = "omit"
+)
+
+// copyTableRule describes how loadgen copy handles one base table in public.
+type copyTableRule struct {
+	Table copyRuleKind
+	// ProjectKeyCol names the column holding a project key directly, if any.
+	ProjectKeyCol string
+	// IssueKeyCol names the column holding an issue key directly, if any.
+	IssueKeyCol string
+	// KeyCols are issue/project/link key-named columns classified by this rule.
+	KeyCols []string
+	// UUIDCols are uuid columns remapped per replica via md5(id || ':' || r)::uuid.
+	UUIDCols []string
+	// IDCols are non-uuid identifier columns (slugs, session ids, graph addresses, polymorphic
+	// entity ids) handled structurally by the copy.
+	IDCols []string
+	// EventIDCols are columns referencing events.id.
+	EventIDCols []string
+	// TextCols are text-bearing columns holding private/project text that step 3 replaces for
+	// private projects and author-visibility rows, and step 4 remaps references in.
+	TextCols []string
+	// MetaTextCols are text-bearing columns that hold structural/enum/non-prose metadata (status,
+	// kind, visibility, actor JSON, digests, trigger-maintained tsvector/lexemes) or binary state
+	// rebuilt structurally (such as Yjs doc_updates/doc_snapshots/doc_checkpoints, which step 3/4
+	// delete and reseed via docs.CopySeedUpdate). Every text-bearing column on a replicate table
+	// must appear in TextCols, KeyCols, IDCols, or MetaTextCols so no column escapes classification.
+	MetaTextCols []string
+	// PrivateScrubWhere, when non-empty, is a SQL predicate (with table alias `t` and `$1::text[]`
+	// as the private project keys) selecting rows of `t` that belong to a private project or have
+	// an author-visibility graph node.
+	PrivateScrubWhere string
+	// PKCols lists primary key columns used to update rows in place during private scrubbing.
+	PKCols []string
+	// Why explains global, derived, cache, or omit classification (required for omit).
+	Why string
+	// KeptBy names the trigger that writes this replicate table's rows for each replica when the
+	// copy writes the rows it hangs off (the copy writes with triggers on, plan step 4), so the copy
+	// writes none of this table's rows itself and never empties it.
+	KeptBy string
+}
+
+// copyRules maps every base table of the migrated public schema at HEAD to its copy rule.
+// Every table in information_schema.tables (table_schema='public', table_type='BASE TABLE') must
+// have an entry here; TestEveryTableOfTheSchemaHasACopyRule enforces full table and column
+// coverage. Note: graph_edges is a SQL view, not a base table.
+var copyRules = map[string]copyTableRule{
+	// -------------------------------------------------------------------------
+	// Global tables (copied once, shared across replicas)
+	// -------------------------------------------------------------------------
+	"schema_migrations": {
+		Table: copyRuleGlobal,
+		Why:   "migration version ledger, kept once",
+	},
+	"projects": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "key",
+		KeyCols:       []string{"key"},
+		TextCols:      []string{"name", "default_repo", "slack_channels"},
+		PKCols:        []string{"key"},
+		Why:           "decision 3 keeps each project once and multiplies issues inside it; next_number advances past multiplied issues; private project display fields scrubbed",
+	},
+	"people": {
+		Table: copyRuleGlobal,
+		Why:   "registered people accounts, shared once across replicas",
+	},
+	"access_groups": {
+		Table: copyRuleGlobal,
+		Why:   "access control groups, shared once across replicas",
+	},
+	"access_group_members": {
+		Table: copyRuleGlobal,
+		Why:   "access control group memberships, shared once across replicas",
+	},
+	"project_access": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		Why:           "project ACL memberships, shared once per project (probe projects add their own rows in step 6)",
+	},
+	"delivery_settings": {
+		Table: copyRuleGlobal,
+		Why:   "singleton deployment delivery settings",
+	},
+	"repo_projects": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		TextCols:      []string{"repo", "renamed_to"},
+		PKCols:        []string{"repo"},
+		Why:           "repository-to-project configuration mapping",
+	},
+	"spec_sources": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"repo", "branch"},
+		PKCols:        []string{"project_key", "repo"},
+		Why:           "per-project specification source configuration",
+	},
+	"architecture_sources": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"repo", "branch", "last_commit", "last_error", "last_tree_sha"},
+		PKCols:        []string{"project_key", "id"},
+		Why:           "per-project architecture source configuration",
+	},
+	"legion_settings": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project",
+		TextCols:      []string{"state_url"},
+		PKCols:        []string{"project"},
+		Why:           "per-project Legion state URL configuration",
+	},
+	"delivery_session_groups": {
+		Table: copyRuleGlobal,
+		Why:   "shared delivery session group definitions",
+	},
+	"delivery_session_group_members": {
+		Table: copyRuleGlobal,
+		Why:   "shared delivery session group memberships",
+	},
+	"deploys": {
+		Table: copyRuleGlobal,
+		Why:   "global deployment log entries",
+	},
+	"broadcasts": {
+		Table: copyRuleGlobal,
+		Why:   "global broadcast records referenced by messages.broadcast_id",
+	},
+	"priority_nodes": {
+		Table: copyRuleGlobal,
+		Why:   "priorities are fixed per deployment rather than multiplied (cmd/dispatch-seed/sizes.go)",
+	},
+	"workflow_nodes": {
+		Table: copyRuleGlobal,
+		Why:   "workflow definition nodes, global per deployment",
+	},
+	"workflow_tuples": {
+		Table: copyRuleGlobal,
+		Why:   "workflow definition tuples, global per deployment",
+	},
+
+	// -------------------------------------------------------------------------
+	// Cache tables (emptied by the copy and rebuilt on read by the server).
+	// Each one has a subtest of TestCacheTablesRebuildOnRead.
+	// -------------------------------------------------------------------------
+	"text_trees": {
+		Table: copyRuleCache,
+		Why:   "content-keyed display tree cache with no project/issue key; emptied by the copy and rebuilt on read from stored text",
+	},
+	"search_term_stats": {
+		Table: copyRuleCache,
+		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
+	},
+	"search_term_totals": {
+		Table: copyRuleCache,
+		Why:   "per-project item totals beside search_term_stats, rebuilt by the same related check",
+	},
+
+	// -------------------------------------------------------------------------
+	// The keyword-search tables: search_text_versions is replicated with each
+	// replica's keys, ids and search vectors (FillToHorizon stops at the first
+	// unreadable event payload); search_text_versions_fill and search_items_fill
+	// are the single global fill cursor rows, moved to the copy's newest event.
+	// -------------------------------------------------------------------------
+	"search_text_versions": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		UUIDCols:      []string{"spec_artifact_id"},
+		IDCols:        []string{"id"},
+		EventIDCols:   []string{"event_id"},
+		TextCols:      []string{"body"},
+		MetaTextCols:  []string{"kind", "body_from", "search"},
+		PKCols:        []string{"kind", "id", "event_seq"},
+		PrivateScrubWhere: `(t.project_key = any($1::text[]) or exists (
+			select 1 from graph_nodes gn
+			where gn.visibility = 'author' and (
+				(t.kind in ('issue', 'comment', 'message', 'ask') and gn.kind = t.kind and gn.id = t.id)
+				or (t.issue_key is not null and gn.kind = 'issue' and gn.id = t.issue_key)
+			)
+		))`,
+		Why: "keyword rows of every text version; replicated with the replica's keys, ids and search vectors because FillToHorizon stops at the first unreadable event payload",
+	},
+	"search_text_versions_fill": {
+		Table: copyRuleGlobal,
+		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
+	},
+	"search_items_fill": {
+		Table: copyRuleGlobal,
+		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
+			"because truncating it removes the one row the fill records its place in and the server then " +
+			"reads store.ErrSearchItemsFillGone and never fills. The migration leaves it at the start of a " +
+			"pass (done false, no kind or id) whenever the clone holds a searchable item, so the server's " +
+			"background fill (store.FillSearchItems) runs again from the first item over the multiplied live " +
+			"tables; a copy whose source already recorded the pass done must reset this row to done false so " +
+			"the fill runs again (see search_items)",
+	},
+	"priority_members_fill": {
+		Table: copyRuleGlobal,
+		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
+			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
+			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
+			"the fill, done stays true and every replica's rows came from the three triggers during " +
+			"replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
+			"replicas included, until done is true",
+	},
+	"issue_sessions_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
+			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
+			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
+			"so the fill would never run over the clone's events stored before the triggers. On a clone " +
+			"whose production already ran the fill, the row is gone, the server's fill returns at its " +
+			"first read, and every replica's pairs came from events_issue_sessions_inserted as the copy " +
+			"wrote each replica's events. On a clone that the copy's own migrations brought to this " +
+			"release, the migration seeded the row with a null cursor because the clone's events held " +
+			"rows, so the server's boot fill walks every event in (issue_key, seq) order from the first, " +
+			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
+			"guard, and deletes the row once done",
+	},
+	"issue_resolved_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
+			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
+			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
+			"listing on the walk. On a clone whose production already ran the fill, done stays true and " +
+			"every replica's row came from issues_issue_resolved_insert and issue_components_issue_resolved " +
+			"during replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillIssueResolved) recomputes every issue in key " +
+			"order, replicas included, until done is true; the listings read the walk until then",
+	},
+	"priority_members_fields_fill": {
+		Table: copyRuleGlobal,
+		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
+			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
+			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
+			"fill for good and keeps the priorities read on the values of issues. On a clone whose " +
+			"production already ran the fill, done stays true and every replica's row came with its " +
+			"replica issue's values from priority_members_recompute, which the three triggers of " +
+			"priority_members call during replication. On a clone that the copy's own migrations brought " +
+			"to this release, done stays false and the server's boot fill " +
+			"(store.FillPriorityMembersFields) writes each issue's values onto its rows in place, replicas " +
+			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
+			"read takes the values from issues until then",
+	},
+
+	// -------------------------------------------------------------------------
+	// Omit tables (emptied by the copy): credentials, request keys, leases and
+	// process rows, per-process queues and rate-limit state, one-time backfill
+	// markers and the work queues of backfills whose results the copy carries.
+	// -------------------------------------------------------------------------
+	"access_events_scrubbed": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of a historical access-event scrub",
+	},
+	"agent_read_tokens": {
+		Table: copyRuleOmit,
+		Why:   "credentials: production read tokens are not carried into a load-test copy",
+	},
+	"agent_tokens": {
+		Table: copyRuleOmit,
+		Why:   "credentials: production agent tokens are not carried into a load-test copy",
+	},
+	"block_grammar_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of block-grammar re-reads; the copy carries every block row, so nothing is owed, and the copy's own writes fill it again",
+	},
+	"block_index_event_cursors": {
+		Table: copyRuleOmit,
+		Why:   "process row: one server build's block-index event cursor",
+	},
+	"broker_revocations": {
+		Table: copyRuleOmit,
+		Why:   "credentials: the secrets broker's revocation queue",
+	},
+	"doc_compaction_owed": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of document compactions",
+	},
+	"doc_conditional_edit_queue": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of live conditional document edits",
+	},
+	"document_edit_notices": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of pending human-edit notices; kept, the copy's first boot would append stale artifact.human_edited events",
+	},
+	"document_search_backfill": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of document_search",
+	},
+	"dpop_proofs": {
+		Table: copyRuleOmit,
+		Why:   "credentials: DPoP replay nonces",
+	},
+	"duty_holds": {
+		Table: copyRuleOmit,
+		Why:   "leases: live process duty holds",
+	},
+	"duty_passes": {
+		Table: copyRuleOmit,
+		Why:   "process rows: live process duty passes",
+	},
+	"embedder_active": {
+		Table: copyRuleOmit,
+		Why:   "process row: the embedder identity the running server sets",
+	},
+	"embeddings_project_key_backfill": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of embeddings.project_key",
+	},
+	"embeddings_rate_limit": {
+		Table: copyRuleOmit,
+		Why:   "rate-limit state: the embedder's token bucket",
+	},
+	"event_horizon": {
+		Table: copyRuleOmit,
+		Why:   "process row: the safe event horizon the running server recomputes",
+	},
+	"github_rate_limits": {
+		Table: copyRuleOmit,
+		Why:   "rate-limit state: GitHub API backoff",
+	},
+	"graph_backfill_horizon": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of the graph backfill",
+	},
+	"machine_login_revocations": {
+		Table: copyRuleOmit,
+		Why:   "credentials: machine login revocation queue",
+	},
+	"outbox_kept_expiry_cursor": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue state: the outbox's role-copy expiry cursor",
+	},
+	"outbox_role_copy_expiries": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue state: the outbox's role-copy deliveries to production destinations",
+	},
+	"outbox_role_undelivered_notes": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue state: the outbox's undelivered-role notes to production destinations",
+	},
+	"owner_lock_legacy_mark": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of the fleet owner-lock rollout",
+	},
+	"parent_status_fix": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of a parent-status migration",
+	},
+	"pull_request_attribution_moves": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of pull request attribution moves to GitHub state",
+	},
+	"pull_request_reads_owed": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue of GitHub reads the copy's server must not make",
+	},
+	"reference_excerpt_backoff": {
+		Table: copyRuleOmit,
+		Why:   "rate-limit state: the reference-excerpt retry backoff",
+	},
+	"refs_forms_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of reference-form re-reads; the copy carries every refs row, and its own writes fill it again",
+	},
+	"refs_grammar_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of reference-grammar re-reads; the copy carries every refs row, and its own writes fill it again",
+	},
+	"request_key_steps": {
+		Table: copyRuleOmit,
+		Why:   "request keys: the idempotency step log",
+	},
+	"request_keys": {
+		Table: copyRuleOmit,
+		Why:   "request keys: idempotency responses holding raw HTTP bodies",
+	},
+	"search_items": {
+		Table: copyRuleOmit,
+		Why: "one row per item today's five keyword arms search (migration 20261201082431), which no " +
+			"release reads yet; emptied by the copy and rebuilt, item by item, by the server's background " +
+			"fill (store.FillSearchItems) and queue worker (store.DrainSearchItemsQueue) when a server next " +
+			"boots. Both read each item's current row from the multiplied live tables, which the copy has " +
+			"already scrubbed of private and author-visibility text, so no stale or private text is carried " +
+			"here; the copy writes no row of it and keeps none. Its fill cursor (search_items_fill) must be " +
+			"set to run a pass again so the fill walks every multiplied item, and the copy's own replica " +
+			"inserts, made with triggers on, also queue every copied item in search_items_queue",
+	},
+	"search_items_queue": {
+		Table: copyRuleOmit,
+		Why: "queue of items owed a search_items write, filled by 20261201082432's six triggers inside " +
+			"each write; the copy writes with triggers on, so its own inserts queue every copied item here, " +
+			"and the copy empties the queue in its rebuild step as it empties every queue. The server's fill " +
+			"(store.FillSearchItems) rebuilds search_items from the first item over the multiplied live " +
+			"tables, and the triggers on later live writes fill the queue again for the worker",
+	},
+	"search_term_queue": {
+		Table: copyRuleOmit,
+		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
+	},
+	"server_build_announcements": {
+		Table: copyRuleOmit,
+		Why:   "process rows: live build announcements",
+	},
+	"server_processes": {
+		Table: copyRuleOmit,
+		Why:   "process rows: live server process heartbeats",
+	},
+	"session_titles_backfill": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of session_titles",
+	},
+	"suggestion_outcome_cursor": {
+		Table: copyRuleOmit,
+		Why:   "process row: the write-suggestion outcome sweep's cursor",
+	},
+	"text_tree_rebuild": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of text_trees, which the copy empties; reset so the server's fill (texttreefill) rebuilds it",
+	},
+	"user_sessions": {
+		Table: copyRuleOmit,
+		Why:   "credentials: live browser login sessions",
+	},
+
+	// -------------------------------------------------------------------------
+	// Global tables the server reads to answer workload routes, with no issue or
+	// document of their own (GitHub, delivery, dashboard, Legion intake, roster).
+	// -------------------------------------------------------------------------
+	"branch_commits": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub branch membership by repo and sha, read by the issue results and comparison routes (api/results_comparison.go)",
+	},
+	"commit_holds": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub commit holds by repo and sha, read by the results comparison route",
+	},
+	"commit_pull_reads": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub commit-to-pull answers by repo and sha, read by the results comparison route",
+	},
+	"delivery_runs": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub workflow runs by repo, read by the delivery routes (api/delivery.go)",
+	},
+	"delivery_run_jobs": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub workflow jobs by repo and run, read by the delivery routes",
+	},
+	"delivery_run_warnings": {
+		Table: copyRuleGlobal,
+		Why:   "delivery warnings by repo and run, read by the /api/v2/delivery routes",
+	},
+	"delivery_changes": {
+		Table: copyRuleGlobal,
+		Why:   "the delivery change feed the delivery live hub reads (api/delivery_live_hub.go)",
+	},
+	"dashboard_builds": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard build registry read by api/dashboard_builds.go",
+	},
+	"dashboard_assets": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard asset bytes the web app's routes serve (dashboard/dashboard.go)",
+	},
+	"dashboard_build_assets": {
+		Table: copyRuleGlobal,
+		Why:   "dashboard build-to-asset map the web app's routes serve",
+	},
+	"pull_request_reviews": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub reviews by repo and number, read by the merge window (delivery/window_facts.go)",
+	},
+	"pull_request_texts": {
+		Table:    copyRuleGlobal,
+		TextCols: []string{"title", "body", "commit_messages", "head_ref", "base_ref"},
+		PKCols:   []string{"repo", "number"},
+		PrivateScrubWhere: `(
+			exists (select 1 from delivery_pull_requests d join issues i on i.key = d.issue_key where d.repo = t.repo and d.number = t.number and i.project_key = any($1::text[]))
+			or exists (select 1 from pull_request_heads h join issues i on i.key = h.issue_key where h.repo = t.repo and h.number = t.number and i.project_key = any($1::text[]))
+		)`,
+		Why: "GitHub pull request texts by repo and number, read by the attribution of pull requests to issues; a private project's are replaced",
+	},
+	"pull_request_window_checks": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window check state by repo, number and head, read by the merge window",
+	},
+	"pull_request_window_facts": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window facts by repo and number, read by the merge window",
+	},
+	"merge_window_merge_groups": {
+		Table: copyRuleGlobal,
+		Why:   "merge-queue groups by repo and head, read by the merge window",
+	},
+	"merge_window_repositories": {
+		Table: copyRuleGlobal,
+		Why:   "merge-window repository state, read by the merge window",
+	},
+	"merge_window_verdicts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+	},
+	"merge_window_passes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+	},
+	"merge_window_post_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
+	},
+	"pull_request_link_reads": {
+		Table: copyRuleGlobal,
+		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
+	},
+	"delivery_pull_requests": {
+		Table:             copyRuleGlobal,
+		IssueKeyCol:       "issue_key",
+		TextCols:          []string{"title", "url", "unfetchable_reason"},
+		PKCols:            []string{"repo", "number"},
+		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
+		Why:               "pull requests keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+	},
+	"pull_request_heads": {
+		Table:             copyRuleGlobal,
+		IssueKeyCol:       "issue_key",
+		TextCols:          []string{"head_ref", "base_ref", "title", "url"},
+		PKCols:            []string{"repo", "number"},
+		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+	},
+	"pull_request_closes": {
+		Table:        copyRuleGlobal,
+		IssueKeyCol:  "issue_key",
+		MetaTextCols: []string{"rule", "status"},
+		PKCols:       []string{"id"},
+		Why:          "the pull request closer's record of each close it made or held back (internal/dispatch/prclose), keyed by repo, number and issue; a replica holds no pull request of its own, so the copy keeps each row once, attributed to the clone's issue; it holds no free text",
+	},
+	"going_requests": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"words"},
+		PKCols:            []string{"id"},
+		PrivateScrubWhere: `(t.project = any($1::text[]))`,
+		Why:               "'going' prompt requests of a project, read by the going routes (api/going.go); a private project's words are replaced",
+	},
+	"going_events": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"data"},
+		PKCols:            []string{"request_id", "sequence"},
+		PrivateScrubWhere: `exists (select 1 from going_requests g where g.id = t.request_id and g.project = any($1::text[]))`,
+		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream; a private project's are replaced",
+	},
+	"going_request_posts": {
+		Table: copyRuleGlobal,
+		Why:   "the posts a going request made, read by the going routes",
+	},
+	"legion_event_parts": {
+		Table:             copyRuleGlobal,
+		TextCols:          []string{"events"},
+		PKCols:            []string{"project", "first_seq"},
+		PrivateScrubWhere: `(t.project = any($1::text[]))`,
+		Why:               "Legion state event chunks per project, read by the Legion intake and its board (legion/whole_read.go); a private project's are replaced",
+	},
+	"legion_event_cursors": {
+		Table: copyRuleGlobal,
+		Why:   "Legion intake cursors per project, read by the Legion board route (api/legion_board.go)",
+	},
+	"legion_reads": {
+		Table: copyRuleGlobal,
+		Why:   "Legion intake reads per project, read by the Legion board and issue routes",
+	},
+	"route_roster": {
+		Table: copyRuleGlobal,
+		Why:   "the listener's session roster the agents and route-status routes read (api/agents.go, api/issue_route_status.go)",
+	},
+	"route_roster_session_projects": {
+		Table: copyRuleGlobal,
+		Why:   "the roster's sessions by project, kept beside route_roster by its trigger and read by access checks",
+	},
+	"ci_reconcile_passes": {
+		Table: copyRuleGlobal,
+		Why:   "CI reconciler passes, read by api/ci_reconcile_passes.go",
+	},
+	"delivery_reconcile_progress": {
+		Table: copyRuleGlobal,
+		Why:   "the delivery reconciler's progress per step, read by the delivery store",
+	},
+	"issue_facts_computed": {
+		Table: copyRuleGlobal,
+		Why:   "the Legion facts consumer's record of its last whole read of each project (legionfacts.ComputeProject), kept so the copy's server does not read every project whole again",
+	},
+	"issue_facts_cursor": {
+		Table: copyRuleGlobal,
+		Why:   "the Legion facts consumer's position in the event log, kept as the clone holds it; the replicas' events stand past it, so the consumer reads them as it reads new events",
+	},
+	"project_controllers": {
+		Table: copyRuleGlobal,
+		Why:   "one controller record per project, read by the Legion status routes",
+	},
+	"search_records": {
+		Table:    copyRuleGlobal,
+		TextCols: []string{"words"},
+		PKCols:   []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) p(key) where p.key = any($1::text[]))
+			or t.filters->>'number_project' = any($1::text[])
+			or exists (
+				select 1 from unnest(t.result_kinds, t.result_ids) as r(kind, id)
+				where (r.kind = 'issue' and exists (select 1 from issues i where i.key = r.id and i.project_key = any($1::text[])))
+				   or (r.kind in ('document', 'artifact') and exists (select 1 from artifacts a where a.id::text = r.id and a.project_key = any($1::text[])))
+				   or (r.kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+				   or (r.kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = r.id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+				   or (r.kind = 'message' and exists (select 1 from messages m join issues i on i.key = m.issue_key where m.id::text = r.id and i.project_key = any($1::text[])))
+			)
+		)`,
+		Why: "the record of each search the server answered, with no issue of its own; kept as the clone holds it, and a search naming or hitting a private project has its words replaced",
+	},
+	"search_opened_hits": {
+		Table: copyRuleGlobal,
+		Why:   "the hits a person opened from a search record, kept with search_records",
+	},
+	"delivery_changes_pending": {
+		Table: copyRuleOmit,
+		Why:   "per-process queue: the outbox of delivery change notices the eval and Legion tables' triggers write, which the copy's own writes fill again",
+	},
+	"github_read_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "GitHub read outcomes by read, read by githubreads",
+	},
+	"project_role_holder_marks": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		Why:           "per-project role-holder marks, read by the role-holder and Legion status routes",
+	},
+	"search_coverage_counts": {
+		Table: copyRuleGlobal,
+		Why:   "search coverage base counts; the statement triggers on the tables the copy writes add each replica's rows to search_coverage_deltas",
+	},
+	"search_coverage_filled": {
+		Table: copyRuleGlobal,
+		Why:   "marker that the coverage base counts are filled, kept with them",
+	},
+	"session_projects_filled": {
+		Table: copyRuleGlobal,
+		Why:   "marker that session_projects is filled, kept with it",
+	},
+	"doc_pending_authors": {
+		Table: copyRuleGlobal,
+		Why:   "unsettled authors of a clone document's room, kept for that room; a replica's room starts from its own seed and owes none",
+	},
+	"doc_retired_clients": {
+		Table: copyRuleGlobal,
+		Why:   "retired Yjs clients of a clone document's room, kept for that room; a replica's room starts from its own seed",
+	},
+	"doc_settlements_pending": {
+		Table: copyRuleGlobal,
+		Why:   "pending settlements of a clone document's room, kept for that room; a replica's room starts from its own seed",
+	},
+
+	// -------------------------------------------------------------------------
+	// Replicate tables the server derives from other rows. With no rebuild the
+	// copy calls, each keeps its rows: the copy writes each replica's rows, or a
+	// trigger does (KeptBy) when the copy writes the rows it hangs off.
+	// -------------------------------------------------------------------------
+	"document_search": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"search"},
+		PKCols:       []string{"artifact_id"},
+		KeptBy:       "artifact_versions_document_search",
+	},
+	"search_coverage_deltas": {
+		Table: copyRuleGlobal,
+		Why:   "coverage count deltas by kind and model with no owner; kept as the clone holds them, and the statement triggers search_coverage_count_rows and search_coverage_count_embeddings add each replica's deltas as the copy writes its rows",
+	},
+	"search_coverage_issues": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "key",
+		KeyCols:      []string{"key"},
+		MetaTextCols: []string{"model", "inputs"},
+		PKCols:       []string{"key"},
+		KeptBy:       "search_coverage_issues_rows",
+	},
+	"comment_watermarks": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id"},
+		KeptBy:      "comments_watermark",
+	},
+	// priority_members holds the stored advances projection, kept by the three deferred constraint
+	// triggers on issues and priority_tuples (migrations 20261203101732 and 20261203101733). The
+	// copy writes each replica with triggers on, one transaction per table and replica, so the
+	// triggers populate each replica's membership from the replica's own issues and priority_tuples
+	// while leaving the clone's own rows intact. Order check: an issue with no parent that asserts
+	// its own advances tuple gets its row only from priority_tuples_priority_members, which finds
+	// the issue only if the replica's issues committed before its priority_tuples. Because
+	// priority_tuples has no foreign key to issues, copyReplicatedTables placed issues before
+	// priority_tuples only alphabetically; copyWrittenAfter lists priority_tuples after issues so
+	// that order holds structurally too. Also, issues.parent_key is a self-referential foreign key
+	// (issues -> issues) that loadCopyTableMeta excludes (cl.oid <> rf.oid), and issues has no
+	// foreign key to any other replicate table (project_key references global projects), so
+	// parent_key is never deferred to writeDeferred: every replica's parent_key is written in the
+	// issues insert transaction itself, before priority_tuples commits and fires
+	// priority_tuples_priority_members over the full replica subtree.
+	//
+	// Each row also holds seven values of its member issue (migration 20261206010100): project_key,
+	// status, closed_at, claimed, last_seq, last_event_at and last_event_at_seq.
+	// priority_members_recompute, the function of the three triggers above, writes them with each row
+	// from the issue as it reads it at the commit, so a replica's rows take the replica issue's values
+	// as the copy wrote them: project_key is the replica issue's project, its source's (a replica issue
+	// is in its source's project), and status is a state, so both stay as the issue holds them.
+	// issues_priority_members_fields and issues_priority_members_pair (20261206010101) write the values
+	// onto an issue's rows when an update of the issue changes one, and no write of the copy does: the
+	// scrub updates an issue's title, labels and repo, and artifact_versions_issues_search its search.
+	// The time shift moves closed_at and last_event_at once, by priority_members' own update: issues'
+	// update runs with every trigger of issues off, those two included (shiftTableTimes takes them, as
+	// constraint triggers are pg_trigger user triggers enabled 'O'), so neither writes the shifted
+	// issue's times onto its rows before priority_members' update moves them again.
+	"priority_members": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		IDCols:        []string{"priority_id"},
+		MetaTextCols:  []string{"status"},
+		PKCols:        []string{"priority_id", "issue_key"},
+		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
+	},
+	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
+	// earliest created_at, kept by the deferred constraint triggers on events (migration
+	// 20261204124951). The copy writes each replica's events with triggers on, one transaction per
+	// table and replica, so events_issue_sessions_inserted writes each replica's pairs at the commit
+	// of the replica's events, from the replica's own rows: issue_key is the replica's key (the
+	// events rule maps issue_key by loadtest_copy.key), session_id the actor's id, which the events
+	// rule keeps as the clone holds it (actor is one of its MetaTextCols), and first_at the replica
+	// event's created_at, its source's after the shift. A replica's keys are its own, so the
+	// trigger's upsert leaves the clone's own rows intact, whose first_at the shift moves once, by
+	// issue_sessions' own update, with the triggers on events off (shiftTimes). session_id is a
+	// MetaTextCols column rather than an IDCols one because a replica's pairs name the clone's
+	// sessions: written by the copy as an IDCols column, a pair would name its session <id>-r<r>
+	// (loadtest_copy.ses), which no replica event names.
+	"issue_sessions": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"session_id"},
+		PKCols:       []string{"issue_key", "session_id"},
+		KeptBy:       "events_issue_sessions_inserted",
+	},
+	// issue_resolved holds what each issue resolves by its parent chain (its repository, its priority
+	// and that priority's source, the owner of its component attachment), kept by the deferred
+	// constraint triggers on issues and issue_components (migrations 20261205103100 and
+	// 20261205103101) through issue_resolved_recompute, the table's one writer. The copy writes each
+	// replica with triggers on, one transaction per table and replica: at the commit of a replica's
+	// issues, issues_issue_resolved_insert writes each replica issue's row from the replica's own
+	// chain, whose parent_key that insert writes (see priority_members); at the commit of the
+	// replica's issue_components, which their foreign key to issues orders after them,
+	// issue_components_issue_resolved recomputes the subtree of each issue that holds one, which
+	// writes the component owners. priority_source and component_owner are read from the replica's
+	// chain, so they are the replica's issue keys. repo is a MetaTextCols column although issues.repo
+	// is a TextCols one: the scrub's update of issues.repo fires issues_issue_resolved_update, which
+	// writes the replaced repository into the row of the issue and of each issue below it that
+	// resolves it, so the copy writes no row of this table, in the scrub as in the multiply. The
+	// table has no time column for the shift to move.
+	"issue_resolved": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key", "priority_source", "component_owner"},
+		MetaTextCols: []string{"repo"},
+		PKCols:       []string{"issue_key"},
+		KeptBy:       "issues_issue_resolved_insert, issue_components_issue_resolved",
+	},
+	// The question-map revisions (migration 20261203165018): for each key a question map is made of,
+	// a number that rises with every write of it, the sum of the weights of the key's rows (0 where it
+	// has none), which GET /api/v1/references/questions seals into its ETag and compares to answer 304
+	// (api/question_map_etag.go, refs/question_map.go), and for each stored version the stamp the
+	// parsed-blocks cache keys on (refs/question_blocks_cache.go). Only that migration's plain row
+	// triggers write them, after the writes of artifact_versions, artifacts, asks, comments,
+	// document_blocks, graph_nodes, graph_tuples, messages, project_access and projects. The copy
+	// writes each replica with triggers on, so the insert triggers each rule's KeptBy names bump a
+	// replica document's, version's and primary spec's issue's keys as the copy writes the replica's
+	// rows, read from the replica row the trigger fires on; the copy writes none of these rows itself
+	// and keeps the clone's. A replica's revision need not equal its source's, which production's
+	// updates and deletes also moved: each is a counter compared only with itself on one database, so
+	// a replica's tag opens and answers 304 as its source's does. None of the tables has a time column.
+	"question_document_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy: "artifact_versions_question_revisions_written, asks_question_revisions_written, " +
+			"document_blocks_question_revisions_inserted, graph_nodes_question_revisions_inserted, " +
+			"graph_tuples_question_revisions_inserted",
+	},
+	"question_owner_revisions": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id"},
+		KeptBy:      "artifacts_question_revisions_inserted, graph_nodes_question_revisions_inserted",
+	},
+	"question_version_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy:   "artifact_versions_question_revisions_written",
+	},
+	"question_project_revisions": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		Why: "each project's question-map revision (migration 20261203165018), kept by the triggers on " +
+			"project_access and projects, neither of which the copy multiplies; kept once with the " +
+			"projects it is keyed by (decision 3), as project_access is",
+	},
+	"user_threads": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		UUIDCols:      []string{"thread_id", "artifact_id", "last_reply_id"},
+		MetaTextCols:  []string{"login", "kind"},
+		PKCols:        []string{"login", "thread_id"},
+		Why:           "kept by the user_threads_* triggers; the copy writes each replica's rows over the trigger's so read state matches the source",
+	},
+	"embedding_issue_sources": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "key",
+		KeyCols:     []string{"key"},
+		TextCols:    []string{"source"},
+		PKCols:      []string{"key"},
+	},
+	"embedding_window_states": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"owner_key"},
+		MetaTextCols: []string{"kind", "block_state"},
+		PKCols:       []string{"kind", "owner_key"},
+	},
+	"session_projects": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"session_id"},
+	},
+	"session_reached_projects": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"session_id"},
+	},
+	"document_indexed_versions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+	},
+	"document_block_versions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why:      "the copy writes each replica's row over the owed row the document_block_versions_owe trigger writes, so a replica owes no block index",
+	},
+	"reference_excerpt_freshness": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why:      "each document's excerpt freshness (migration 20261204150510), written with the replica's document id beside the replica's versions and refs rows, whose version numbers and excerpt_version stamps the copy keeps; a replica document with no row would have every mention stamped below its latest version owed again by the reconciliation's first refs.MarkStaleExcerpts",
+	},
+	"reference_excerpt_owed": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why: "each document owed its excerpts whole at a version (migration 20261205112557), which " +
+			"refs.OweExcerpts writes from Go and no trigger keeps; written, as reference_excerpt_freshness " +
+			"is, with the replica's document id beside the replica's versions, refs rows and freshness, " +
+			"whose numbers the copy keeps, so a replica document is owed whole while its source is " +
+			"(refs.documentOwedWhole) and the server's excerpt pass records it as it records its source",
+	},
+	"comment_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id"},
+		MetaTextCols: []string{"body_sha256"},
+	},
+	"ask_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		MetaTextCols: []string{"body_sha256"},
+	},
+	"message_block_state": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		MetaTextCols: []string{"body_sha256"},
+	},
+	"doc_closed_edit_sources": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"last_actor"},
+	},
+
+	// -------------------------------------------------------------------------
+	// Replicate tables (multiplied m times; private project & author-visibility
+	// text columns scrubbed in step 3)
+	// -------------------------------------------------------------------------
+	"issues": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "key",
+		KeyCols:       []string{"key", "project_key", "parent_key"},
+		TextCols:      []string{"title", "labels", "repo"},
+		MetaTextCols:  []string{"status", "route", "created_by", "search", "rank", "assignee", "claimed_by", "title_lexemes"},
+		PKCols:        []string{"key"},
+		PrivateScrubWhere: `(t.project_key = any($1::text[]) or exists (
+			select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.key and gn.visibility = 'author'
+		))`,
+	},
+	"issue_links": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key", "target_key"},
+		MetaTextCols: []string{"kind"},
+		PKCols:       []string{"issue_key", "kind", "target_key"},
+	},
+	"issue_external_links": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		TextCols:     []string{"url"},
+		MetaTextCols: []string{"kind"},
+		PKCols:       []string{"issue_key", "url"},
+	},
+	"issue_components": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		TextCols:     []string{"reason"},
+		MetaTextCols: []string{"mode"},
+		PKCols:       []string{"issue_key"},
+	},
+	"issue_component_members": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		IDCols:        []string{"component_id"},
+		PKCols:        []string{"issue_key", "component_id"},
+	},
+	"issue_role_holders": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		IDCols:       []string{"session"},
+		MetaTextCols: []string{"role"},
+		PKCols:       []string{"issue_key", "role"},
+	},
+	"design_gates": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue",
+		KeyCols:      []string{"issue"},
+		IDCols:       []string{"artifact_id"},
+		MetaTextCols: []string{"step"},
+		PKCols:       []string{"issue", "step"},
+	},
+	"artifacts": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key", "ref_key"},
+		UUIDCols:      []string{"id"},
+		IDCols:        []string{"slug", "session_id"},
+		TextCols:      []string{"name"},
+		MetaTextCols:  []string{"kind", "created_by", "role"},
+		PKCols:        []string{"id"},
+		PrivateScrubWhere: `(
+			t.project_key = any($1::text[])
+			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = t.ref_key and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"artifact_versions": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"id", "artifact_id", "renamed_by_delete", "accepted_from"},
+		TextCols:     []string{"markdown", "content", "summary"},
+		MetaTextCols: []string{"mime", "sha256", "authors", "search", "doc_update_row", "document_token"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"artifact_reviews": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"id", "artifact_id", "ask_id"},
+		TextCols:     []string{"reason"},
+		MetaTextCols: []string{"state", "actor", "kind", "content_sha256", "content_sha256_source"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"doc_updates": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"update"},
+		PKCols:       []string{"artifact_id", "version"},
+		Why:          "Yjs state deleted and rebuilt via docs.CopySeedUpdate for scrubbed/remapped documents",
+	},
+	"doc_snapshots": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"name", "state"},
+		PKCols:       []string{"artifact_id", "name"},
+		Why:          "Yjs snapshots deleted for scrubbed/remapped documents",
+	},
+	"doc_checkpoints": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"state"},
+		PKCols:       []string{"artifact_id"},
+		Why:          "Yjs checkpoints deleted for scrubbed/remapped documents",
+	},
+	"doc_ask_block_authors": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		IDCols:       []string{"block_id"},
+		MetaTextCols: []string{"actor"},
+	},
+	"decision_keeps": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		IDCols:       []string{"block_id"},
+		MetaTextCols: []string{"text_sha256", "kept_by"},
+		PKCols:       []string{"artifact_id", "block_id"},
+	},
+	"document_blocks": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		IDCols:       []string{"block_id", "node_id", "node_address", "parent_block_id"},
+		TextCols:     []string{"excerpt"},
+		MetaTextCols: []string{"type", "text_sha256", "node_kind"},
+		PKCols:       []string{"artifact_id", "block_id"},
+		PrivateScrubWhere: `(
+			exists (
+				select 1 from artifacts a left join issues i on i.key = a.issue_key
+				where a.id = t.artifact_id and (
+					coalesce(a.project_key, i.project_key) = any($1::text[])
+					or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+					or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+				)
+			)
+			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
+		)`,
+	},
+	"document_block_texts": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"artifact_id", "block_id", "version"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'block' and gn.id = a.ref_key || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"block_refs": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		IDCols:       []string{"block_id", "from_node", "to_id", "node_address"},
+		MetaTextCols: []string{"to_kind", "kind", "to_types", "node_kind"},
+		PKCols:       []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"},
+	},
+	"comments": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id", "reply_to", "ask_id", "artifact_id", "answers"},
+		IDCols:       []string{"replies_to_block", "node_address"},
+		TextCols:     []string{"body", "anchor", "suggestion", "replies_to_quote"},
+		MetaTextCols: []string{"author", "search", "resolved_by", "turn", "node_kind", "deleted_by"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = t.id::text and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"comment_blocks": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id"},
+		IDCols:       []string{"block_id", "node_id"},
+		TextCols:     []string{"excerpt"},
+		MetaTextCols: []string{"type", "text_sha256"},
+		PKCols:       []string{"comment_id", "block_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
+			where c.id = t.comment_id and (
+				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'comment_block' and gn.id = 'comment/' || c.id::text || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"comment_block_texts": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"comment_id", "block_id", "revision"},
+		PrivateScrubWhere: `exists (
+			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
+			where c.id = t.comment_id and (
+				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'comment_block' and gn.id = 'comment/' || c.id::text || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"comment_block_refs": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id"},
+		IDCols:       []string{"block_id", "from_node", "to_id"},
+		MetaTextCols: []string{"to_kind", "kind"},
+		PKCols:       []string{"comment_id", "block_id", "to_kind", "to_id", "kind"},
+	},
+	"comment_deliveries": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id", "reply_id"},
+		IDCols:       []string{"target", "session_id", "envelope_id"},
+		TextCols:     []string{"error", "resolve_error"},
+		MetaTextCols: []string{"delivery", "state"},
+		PKCols:       []string{"comment_id", "target", "attempt"},
+		PrivateScrubWhere: `exists (
+			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
+			where c.id = t.comment_id and (
+				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"comment_fallback_copies": {
+		Table:       copyRuleReplicate,
+		UUIDCols:    []string{"comment_id"},
+		EventIDCols: []string{"event_id"},
+		IDCols:      []string{"destination", "session_id", "target"},
+		PKCols:      []string{"comment_id", "destination"},
+	},
+	"comment_mentions": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id"},
+		IDCols:       []string{"target", "resolved_session_id"},
+		MetaTextCols: []string{"delivery"},
+		PKCols:       []string{"comment_id", "target"},
+	},
+	"comment_thread_follows": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"session_id"},
+		PKCols:   []string{"comment_id", "session_id"},
+	},
+	"asks": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id", "artifact_id", "block_artifact_id", "handed_back_reply_id"},
+		IDCols:       []string{"block_id", "node_address"},
+		TextCols:     []string{"question", "options", "anchor", "answer", "resolution", "approval"},
+		MetaTextCols: []string{"author", "urgency", "state", "kind", "search", "asked_of", "asked_of_by", "node_kind"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = t.id::text and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"ask_blocks": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		IDCols:       []string{"block_id", "node_id"},
+		TextCols:     []string{"excerpt"},
+		MetaTextCols: []string{"type", "text_sha256", "made_by"},
+		PKCols:       []string{"ask_id", "block_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
+			where k.id = t.ask_id and (
+				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = k.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'ask_block' and gn.id = 'ask/' || k.id::text || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"ask_block_texts": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"ask_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"ask_id", "block_id", "revision"},
+		PrivateScrubWhere: `exists (
+			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
+			where k.id = t.ask_id and (
+				coalesce(i.project_key, a.project_key) = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = k.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'ask_block' and gn.id = 'ask/' || k.id::text || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"ask_block_refs": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		IDCols:       []string{"block_id", "from_node", "to_id"},
+		MetaTextCols: []string{"to_kind", "kind"},
+		PKCols:       []string{"ask_id", "block_id", "to_kind", "to_id", "kind"},
+	},
+	"ask_followers": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		IDCols:       []string{"session_id", "node_address"},
+		MetaTextCols: []string{"node_kind"},
+		PKCols:       []string{"ask_id", "session_id"},
+	},
+	// send_request_key (migration 20261204090404) is the Idempotency-Key a browser's direct Send
+	// carried, a client token of contracts.IdempotencyKeyPattern rather than text a person wrote,
+	// which the server stores with the message and returns to its author alone (api/messages.go,
+	// ownsSendRequestKey) and by which it looks no message up. A replica keeps its source's, as
+	// MetaTextCols. What a retry of that key reads back is request_keys' row, which the copy empties
+	// (its omit rule), so no replica's or clone's key answers a retry on the copy.
+	"messages": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id", "in_reply_to", "broadcast_id"},
+		IDCols:       []string{"target", "replies_to_block"},
+		TextCols:     []string{"body", "replies_to_quote"},
+		MetaTextCols: []string{"author", "search", "deleted_by", "send_request_key"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = t.id::text and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"message_blocks": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		IDCols:       []string{"block_id", "node_id"},
+		TextCols:     []string{"excerpt"},
+		MetaTextCols: []string{"type", "text_sha256"},
+		PKCols:       []string{"message_id", "block_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from messages m left join issues i on i.key = m.issue_key
+			where m.id = t.message_id and (
+				i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'message_block' and gn.id = 'message/' || m.id::text || '#' || t.block_id and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"message_block_refs": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		IDCols:       []string{"block_id", "from_node", "to_id"},
+		MetaTextCols: []string{"to_kind", "kind"},
+		PKCols:       []string{"message_id", "block_id", "to_kind", "to_id", "kind"},
+	},
+	"message_deliveries": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id", "reply_id"},
+		IDCols:       []string{"session_id", "envelope_id"},
+		TextCols:     []string{"error"},
+		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only"},
+		PKCols:       []string{"message_id", "attempt"},
+		PrivateScrubWhere: `exists (
+			select 1 from messages m left join issues i on i.key = m.issue_key
+			where m.id = t.message_id and (
+				i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"post_body_history": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"comment_id", "message_id"},
+		TextCols:     []string{"body"},
+		MetaTextCols: []string{"edited_by"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (
+				select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
+				where c.id = t.comment_id and (
+					coalesce(i.project_key, a.project_key) = any($1::text[])
+					or exists (select 1 from graph_nodes gn where gn.kind = 'comment' and gn.id = c.id::text and gn.visibility = 'author')
+				)
+			)
+			or exists (
+				select 1 from messages m left join issues i on i.key = m.issue_key
+				where m.id = t.message_id and (
+					i.project_key = any($1::text[])
+					or exists (select 1 from graph_nodes gn where gn.kind = 'message' and gn.id = m.id::text and gn.visibility = 'author')
+				)
+			)
+		)`,
+	},
+	"handoffs": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id"},
+		TextCols:     []string{"body"},
+		MetaTextCols: []string{"phase", "author"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"events": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key", "owed_keys"},
+		UUIDCols:      []string{"artifact_id"},
+		EventIDCols:   []string{"id"},
+		TextCols:      []string{"payload", "publish_error"},
+		MetaTextCols:  []string{"type", "actor", "published_destinations", "refused_destinations"},
+		PKCols:        []string{"id"},
+		PrivateScrubWhere: `(
+			t.project_key = any($1::text[])
+			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
+		)`,
+	},
+	"project_access_changes": {
+		Table:        copyRuleReplicate,
+		EventIDCols:  []string{"event_id"},
+		MetaTextCols: []string{"principal", "owner", "visibility"},
+		PKCols:       []string{"event_id"},
+	},
+	"check_results": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key", "check_issue_key"},
+		UUIDCols:     []string{"id", "check_artifact_id"},
+		IDCols:       []string{"check_block_id", "session"},
+		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "commit_repo", "check_subject", "check_program"},
+		MetaTextCols: []string{"check_sha256", "role", "surface", "commit_sha", "verdict", "actor"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key in (t.issue_key, t.check_issue_key) and i.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id in (t.issue_key, t.check_issue_key) and gn.visibility = 'author')
+		)`,
+	},
+	"check_result_retractions": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"result_id"},
+		IDCols:       []string{"session"},
+		TextCols:     []string{"reason"},
+		MetaTextCols: []string{"actor"},
+		PKCols:       []string{"result_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from check_results cr join issues i on i.key = cr.issue_key
+			where cr.id = t.result_id and (
+				i.project_key = any($1::text[])
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')
+			)
+		)`,
+	},
+	"spec_check_results": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		UUIDCols:      []string{"id"},
+		IDCols:        []string{"check_id", "session"},
+		TextCols:      []string{"repository", "job", "leg", "attestation"},
+		MetaTextCols:  []string{"commit_sha", "procedure_digest", "verdict"},
+		PKCols:        []string{"id"},
+	},
+	"spec_check_run_reads": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"repository", "workflow_path", "reason"},
+		MetaTextCols:  []string{"event", "head_sha", "outcome", "reason_code"},
+		PKCols:        []string{"repository", "run_id", "attempt"},
+		Why:           "Dispatch's record of each CI-results run attempt it read (specresults/reads.go), keyed by the run, so the copy keeps it once: a replica runs no CI of its own; a private project's repository, workflow path and refusal text scrubbed",
+	},
+	"refs": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"from_id", "to_id", "excerpt_block_id"},
+		TextCols:     []string{"excerpt_text"},
+		MetaTextCols: []string{"from_kind", "to_kind", "kind"},
+		PKCols:       []string{"from_kind", "from_id", "to_kind", "to_id"},
+		PrivateScrubWhere: `(
+			(t.from_kind = 'issue' and exists (select 1 from issues i where i.key = t.from_id and i.project_key = any($1::text[])))
+			or (t.to_kind = 'issue' and exists (select 1 from issues i where i.key = t.to_id and i.project_key = any($1::text[])))
+			or (t.from_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.from_id or a.id::text = t.from_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
+			or (t.to_kind = 'artifact' and exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where (a.ref_key = t.to_id or a.id::text = t.to_id) and coalesce(a.project_key, i.project_key) = any($1::text[])))
+			or (t.from_kind = 'comment' and exists (select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where c.id::text = t.from_id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+			or (t.from_kind = 'ask' and exists (select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where k.id::text = t.from_id and coalesce(i.project_key, a.project_key) = any($1::text[])))
+			or (t.from_kind = 'message' and exists (select 1 from messages m left join issues i on i.key = m.issue_key where m.id::text = t.from_id and i.project_key = any($1::text[])))
+			or exists (select 1 from graph_nodes gn where gn.kind = t.from_kind and gn.id = t.from_id and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = t.to_kind and gn.id = t.to_id and gn.visibility = 'author')
+		)`,
+	},
+	"graph_nodes": {
+		Table:             copyRuleReplicate,
+		ProjectKeyCol:     "project_key",
+		KeyCols:           []string{"project_key"},
+		IDCols:            []string{"id"},
+		EventIDCols:       []string{"source_event"},
+		TextCols:          []string{"attributes"},
+		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
+		PKCols:            []string{"kind", "id"},
+		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
+	},
+	"graph_tuples": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"from_id", "to_id"},
+		EventIDCols:  []string{"source_event"},
+		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
+		PKCols:       []string{"seq"},
+	},
+	"priority_tuples": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"from_id", "to_id"},
+		EventIDCols:  []string{"source_event"},
+		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
+		PKCols:       []string{"seq"},
+	},
+	"embeddings": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id"},
+		TextCols:      []string{"text_snapshot"},
+		MetaTextCols:  []string{"kind", "content_hash", "embedded_hash", "model", "dead_model", "covers"},
+		PKCols:        []string{"kind", "id"},
+		PrivateScrubWhere: `(
+			t.project_key = any($1::text[])
+			or (t.kind = 'issue' and exists (select 1 from issues i where i.key = t.id and i.project_key = any($1::text[])))
+			or (t.kind = 'issue' and exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.id and gn.visibility = 'author'))
+			or exists (
+				select 1 from graph_nodes gn
+				where gn.visibility = 'author' and (
+					(t.kind = 'document_block' and gn.kind = 'artifact' and gn.id = split_part(t.id, '#', 1))
+					or (t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
+					or (t.kind = 'comment_block' and gn.kind = 'comment' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'comment_block' and gn.kind = 'comment_block' and gn.id = t.id)
+					or (t.kind = 'ask_part' and gn.kind = 'ask' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'message_block' and gn.kind = 'message' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+				)
+			)
+		)`,
+	},
+	"architecture_snapshots": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"commit", "files"},
+		PKCols:        []string{"id"},
+		Why:           "a project's architecture snapshots, unique by project and commit, which a replica inside the same project cannot hold twice; kept once and read by the architecture routes; a private project's text is replaced",
+	},
+	"components": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id", "parent"},
+		TextCols:      []string{"title", "prose", "paths"},
+		PKCols:        []string{"project_key", "id"},
+		Why:           "a project's architecture components, keyed by project and component id, which a replica inside the same project cannot hold twice; kept once; a private project's text is replaced",
+	},
+	"component_depends": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"from_id", "to_id"},
+		PKCols:        []string{"project_key", "from_id", "to_id"},
+		Why:           "dependencies between a project's components, kept once with them",
+	},
+	"component_facts": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id"},
+		MetaTextCols:  []string{"digest"},
+		PKCols:        []string{"project_key", "id"},
+		Why:           "facts of a project's components, kept once with them",
+	},
+	"session_titles": {
+		Table:    copyRuleReplicate,
+		IDCols:   []string{"session_id"},
+		TextCols: []string{"title"},
+		PKCols:   []string{"session_id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
+			or exists (select 1 from session_reached_projects srp where srp.session_id = t.session_id and srp.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a left join issues i on i.key = a.issue_key where a.session_id = t.session_id and coalesce(a.project_key, i.project_key) = any($1::text[]))
+			or exists (select 1 from events e left join issues i on i.key = e.issue_key left join artifacts a on a.id = e.artifact_id where e.actor->>'id' = t.session_id and coalesce(e.project_key, i.project_key, a.project_key) = any($1::text[]))
+		)`,
+	},
+	"session_owners": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"session_id"},
+		MetaTextCols: []string{"login"},
+	},
+	"user_agent_pin": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"session_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "session_id"},
+	},
+	"user_agent_read": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"session_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "session_id"},
+	},
+	"user_agent_reply_read": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"reply_id"},
+		IDCols:       []string{"session_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "reply_id"},
+	},
+	"user_agent_state": {
+		Table:        copyRuleReplicate,
+		IDCols:       []string{"session_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "session_id"},
+	},
+	"user_agent_thread_dismissed": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "message_id"},
+	},
+	"user_ask_snooze": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"ask_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "ask_id"},
+	},
+	"user_document_reads": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"login"},
+		PKCols:       []string{"login", "artifact_id"},
+	},
+	"user_issue_state": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"login", "dismissed"},
+		PKCols:       []string{"login", "issue_key"},
+	},
+	"near_copy_checks": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"project_key", "parent_key", "issue_key"},
+		UUIDCols:      []string{"id"},
+		IDCols:        []string{"actor_id"},
+		TextCols:      []string{"title", "spec", "candidates"},
+		MetaTextCols:  []string{"actor_kind", "outcome", "reason", "spec_sha256", "build_commit", "read_stage"},
+		PKCols:        []string{"id"},
+	},
+	"related_checks": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "source_issue_key",
+		KeyCols:       []string{"project_key", "source_issue_key"},
+		UUIDCols:      []string{"id", "source_artifact_id", "source_ask_id"},
+		IDCols:        []string{"source_block_id", "actor_id"},
+		TextCols:      []string{"terms"},
+		MetaTextCols:  []string{"source_kind", "actor_kind", "outcome", "search", "reason"},
+		PKCols:        []string{"id"},
+	},
+	"write_suggestions": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "source_issue_key",
+		KeyCols:      []string{"source_issue_key", "suggested_issue_key"},
+		UUIDCols:     []string{"id", "source_artifact_id", "source_ask_id"},
+		IDCols:       []string{"actor_id", "suggested_id"},
+		TextCols:     []string{"outcome_detail"},
+		MetaTextCols: []string{"source_kind", "actor_kind", "role", "suggested_kind", "outcome"},
+		PKCols:       []string{"id"},
+		PrivateScrubWhere: `(
+			exists (select 1 from issues i where i.key in (t.source_issue_key, t.suggested_issue_key) and i.project_key = any($1::text[]))
+			or exists (select 1 from artifacts a where a.id = t.source_artifact_id and a.project_key = any($1::text[]))
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id in (t.source_issue_key, t.suggested_issue_key) and gn.visibility = 'author')
+			or exists (select 1 from graph_nodes gn where gn.kind = 'ask' and gn.id = t.source_ask_id::text and gn.visibility = 'author')
+		)`,
+	},
+	"legion_current": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		TextCols:      []string{"value"},
+		MetaTextCols:  []string{"field"},
+		PKCols:        []string{"project", "issue_key", "field"},
+	},
+	"issue_facts": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"project_key", "issue_key", "root_key"},
+		MetaTextCols:  []string{"hours_by_phase", "waiting_reason", "bars", "idle_by_role", "repo", "growth", "written_build"},
+		PKCols:        []string{"project_key", "issue_key"},
+	},
+	"issue_filings": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"project_key", "issue_key", "filer_issue", "root_key"},
+		MetaTextCols:  []string{"filer_role", "filer_phase", "class", "written_build"},
+		PKCols:        []string{"issue_key"},
+	},
+	"legion_observations": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key"},
+		TextCols:      []string{"value"},
+		MetaTextCols:  []string{"field"},
+		PKCols:        []string{"id"},
+	},
+}

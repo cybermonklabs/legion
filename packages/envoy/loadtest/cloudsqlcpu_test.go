@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -12,8 +14,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -22,19 +27,10 @@ const (
 	cloudsqlTestToken    = "ya29.test-token"
 )
 
-// cloudsqlTokenServer is the metadata server: it answers the default service account's token to
-// a read that carries Metadata-Flavor: Google, as the real one does.
-func cloudsqlTokenServer(t *testing.T) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Metadata-Flavor") != "Google" {
-			http.Error(w, "missing Metadata-Flavor", http.StatusForbidden)
-			return
-		}
-		fmt.Fprintf(w, `{"access_token":%q,"expires_in":3599,"token_type":"Bearer"}`, cloudsqlTestToken)
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+// cloudsqlTestTokens is the command's token source in a test: a static token, as a Google identity
+// gives one.
+func cloudsqlTestTokens(context.Context) (oauth2.TokenSource, error) {
+	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: cloudsqlTestToken, TokenType: "Bearer"}), nil
 }
 
 // cloudsqlAnswer is Cloud Monitoring's answer to projects.timeSeries.list for the CPU in its
@@ -125,16 +121,15 @@ func cloudsqlStepDir(t *testing.T) string {
 	return dir
 }
 
-// runCloudSQLCPUAgainst runs the command against the two test servers and reads back what it
-// wrote.
+// runCloudSQLCPUAgainst runs the command against the test Monitoring server with the static token
+// source and reads back what it wrote.
 func runCloudSQLCPUAgainst(t *testing.T, api string, extra ...string) (string, cloudsqlCPUFile, error) {
 	t.Helper()
 	dir := cloudsqlStepDir(t)
 	args := append([]string{
-		"-step", dir, "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance,
-		"-api", api, "-token-url", cloudsqlTokenServer(t).URL,
+		"-step", dir, "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-api", api,
 	}, extra...)
-	err := runCloudSQLCPU(args)
+	err := cloudSQLCPUCommand(args, cloudsqlTestTokens)
 	out := filepath.Join(dir, "cloudsql-cpu.json")
 	var f cloudsqlCPUFile
 	if b, readErr := os.ReadFile(out); readErr == nil {
@@ -179,7 +174,7 @@ func TestCloudSQLCPUReadsTheWindow(t *testing.T) {
 		t.Errorf("the read asked for %s, want %s", got.URL.Path, want)
 	}
 	if auth := got.Header.Get("Authorization"); auth != "Bearer "+cloudsqlTestToken {
-		t.Errorf("the read carries %q, want the metadata server's token", auth)
+		t.Errorf("the read carries %q, want the token source's token", auth)
 	}
 	q := got.URL.Query()
 	for key, want := range map[string]string{
@@ -401,21 +396,32 @@ func TestCloudSQLCPURefusesWhatItCannotMeasure(t *testing.T) {
 	}
 }
 
-// TestCloudSQLCPURefusesAMetadataServerWithNoToken: a pod whose identity gives no access token
-// says so, rather than reading Cloud Monitoring without one.
-func TestCloudSQLCPURefusesAMetadataServerWithNoToken(t *testing.T) {
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "no service account", http.StatusNotFound)
-	}))
-	t.Cleanup(metadata.Close)
-	err := runCloudSQLCPU([]string{
-		"-step", cloudsqlStepDir(t), "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance,
-		"-api", "http://127.0.0.1:1", "-token-url", metadata.URL,
-	})
-	if err == nil || !strings.Contains(err.Error(), "no access token") {
-		t.Fatalf("want a refusal naming the missing access token, got %v", err)
+// TestCloudSQLCPURefusesAnIdentityWithNoToken: a process whose Google identity gives no access
+// token says so, rather than reading Cloud Monitoring without one.
+func TestCloudSQLCPURefusesAnIdentityWithNoToken(t *testing.T) {
+	var read atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { read.Store(true) }))
+	t.Cleanup(srv.Close)
+	for name, tokens := range map[string]oauth2.TokenSource{
+		"a source that fails": failingTokenSource{errors.New("no service account")},
+		"an empty token":      oauth2.StaticTokenSource(&oauth2.Token{}),
+	} {
+		err := cloudSQLCPUCommand([]string{
+			"-step", cloudsqlStepDir(t), "-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-api", srv.URL,
+		}, func(context.Context) (oauth2.TokenSource, error) { return tokens, nil })
+		if err == nil || !strings.Contains(err.Error(), "no access token") {
+			t.Errorf("%s: want a refusal naming the missing access token, got %v", name, err)
+		}
+	}
+	if read.Load() {
+		t.Error("the command read Cloud Monitoring with no access token")
 	}
 }
+
+// failingTokenSource is a Google identity that gives no token.
+type failingTokenSource struct{ err error }
+
+func (s failingTokenSource) Token() (*oauth2.Token, error) { return nil, s.err }
 
 // TestCloudSQLCPURefusesBadFlags: the flags are checked before any connection.
 func TestCloudSQLCPURefusesBadFlags(t *testing.T) {
@@ -432,5 +438,65 @@ func TestCloudSQLCPURefusesBadFlags(t *testing.T) {
 		if err := runCloudSQLCPU(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("runCloudSQLCPU(%v): want an error naming %q, got %v", tc.args, tc.want, err)
 		}
+	}
+}
+
+// TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute: against the recorded 60 s ALIGN_MEAN
+// read of production's instance (testdata/cloudsql-cpu-60s.json, project and instance redacted),
+// the file's utilization_p95_1m is the p95 of the 60 minute means and utilization_max the highest
+// minute. The expected values are computed from the fixture's own doubleValues, sorted by hand,
+// never from the summary under test.
+func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
+	raw, err := os.ReadFile("testdata/cloudsql-cpu-60s.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		TimeSeries []struct {
+			Points []struct {
+				Value struct {
+					DoubleValue float64 `json:"doubleValue"`
+				} `json:"value"`
+			} `json:"points"`
+		} `json:"timeSeries"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.TimeSeries) != 1 {
+		t.Fatalf("the fixture holds %d series, want one instance's", len(fixture.TimeSeries))
+	}
+	var values []float64
+	for _, p := range fixture.TimeSeries[0].Points {
+		values = append(values, p.Value.DoubleValue)
+	}
+	if len(values) != 60 {
+		t.Fatalf("the fixture holds %d points, want 60 minute means", len(values))
+	}
+	slices.Sort(values)
+	wantMax := values[len(values)-1]
+	// Nearest rank: p95 of 60 values is the value at rank ceil(0.95*60)=57, the 57th low to high.
+	wantP95 := values[57-1]
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, ok := cloudsqlMemoryAnswer(r); ok {
+			_, _ = fmt.Fprint(w, body)
+			return
+		}
+		_, _ = w.Write(raw)
+	}))
+	t.Cleanup(srv.Close)
+	_, f, err := runCloudSQLCPUAgainst(t, srv.URL)
+	if err != nil {
+		t.Fatalf("cloudsql-cpu: %v", err)
+	}
+	if f.Samples != 60 {
+		t.Fatalf("the file holds %d samples, want 60", f.Samples)
+	}
+	if math.Abs(f.UtilizationP95-wantP95) > 1e-12 {
+		t.Errorf("utilization_p95_1m is %g, want %g (the 57th of the 60 sorted minute means)", f.UtilizationP95, wantP95)
+	}
+	if math.Abs(f.UtilizationMax-wantMax) > 1e-12 {
+		t.Errorf("utilization_max is %g, want %g (the highest minute)", f.UtilizationMax, wantMax)
 	}
 }

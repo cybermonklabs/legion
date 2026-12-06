@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"math/rand/v2"
 	"net/url"
 	"os"
@@ -589,7 +588,7 @@ func runLoopSeedExport(args []string) error {
 	if err != nil {
 		return err
 	}
-	lg := log.New(os.Stderr, "loadgen loop-seed-export: ", 0)
+	lg := newLogger("loop-seed-export")
 	writeJSONFile(f.out, ls, 0o644, lg)
 	lg.Printf("%d proposals of project %s, %d id-map rows, missing %s: %s",
 		len(ls.Proposals), ls.Project, len(ids), ls.Missing.summary(), f.out)

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // roomConnectionsQuery counts, in one read, the backends of database dispatch that hold rooms'
@@ -83,8 +85,9 @@ func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 	return pgx.ConnectConfig(ctx, config)
 }
 
-// dispatchRooms is the part of Dispatch's dispatch_rooms variable (/debug/vars) the tables use:
-// what the rooms' browser append transactions committed.
+// dispatchRooms is the summary's record of the rooms' browser append transactions over the window:
+// the append figures of Dispatch's dispatch_rooms variable (/debug/vars, docs.RoomFigures), the
+// window's end minus its start.
 type dispatchRooms struct {
 	AppendBatches    uint64            `json:"append_batches"`
 	AppendedUpdates  uint64            `json:"appended_updates"`
@@ -97,7 +100,7 @@ type dispatchRooms struct {
 type windowReading struct {
 	proxy    *proxyStats
 	proxyErr string
-	rooms    *dispatchRooms
+	rooms    *docs.RoomFigures
 	roomsErr string
 	// versionBytes and versionRows are pg_total_relation_size('artifact_versions') and its rows.
 	versionBytes, versionRows int64
@@ -131,7 +134,7 @@ func readWindow(ctx context.Context, ep endpoints) windowReading {
 	} else if raw, ok := vars["dispatch_rooms"]; !ok {
 		r.roomsErr = notServed
 	} else {
-		var rooms dispatchRooms
+		var rooms docs.RoomFigures
 		if err := json.Unmarshal(raw, &rooms); err != nil {
 			r.roomsErr = "dispatch_rooms: " + err.Error()
 		} else {

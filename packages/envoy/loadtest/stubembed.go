@@ -50,22 +50,24 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// What Dispatch's Azure client sends and accepts, held here because the client holds them
-// unexported: the route and api-version it posts to
+// What Dispatch's Azure client sends and accepts: the route and api-version it posts to
 // (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
-// header it sets for the key form of credential (azure.go:211), the batch limits it is built
-// with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every
-// vector has (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of
-// embeddings.embedding and its HNSW index).
+// header it sets for the key form of credential (azure.go:211) and the batch limits it is built
+// with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes), held here because the
+// client holds them unexported. The width every vector has is embed.Dimension, which the embed
+// package exports (internal/dispatch/embed/embed.go:23, the width of embeddings.embedding and its
+// HNSW index).
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"
 	stubEmbedKeyHeader  = "api-key"
 	stubEmbedMaxTexts   = 96
 	stubEmbedMaxBytes   = 320_000
-	stubEmbedDimension  = 1536
+	stubEmbedDimension  = embed.Dimension
 )
 
 // stubEmbedRequestLimit bounds how much of a request body is read. A batch the client means
@@ -80,15 +82,6 @@ const stubEmbedCertLife = 30 * 24 * time.Hour
 // stubEmbedDefaultHosts is what the certificate covers when -host names nothing: the loopback
 // names a Dispatch on the same box dials.
 var stubEmbedDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
-
-// stubEmbedRequest is the body Dispatch's client sends (azure.go:azureEmbedRequest).
-type stubEmbedRequest struct {
-	Model          string   `json:"model"`
-	Input          []string `json:"input"`
-	InputType      string   `json:"input_type"`
-	Dimensions     int      `json:"dimensions"`
-	EncodingFormat string   `json:"encoding_format"`
-}
 
 // stubEmbedVector is one answered vector: the index of the text it embeds, which the client
 // places the vector by rather than trusting the order (azure.go:placeAzureVectors).
@@ -178,7 +171,7 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	case len(payload) > stubEmbedRequestLimit:
 		return stubEmbedRefuse(http.StatusRequestEntityTooLarge, "request_too_large")
 	}
-	var request stubEmbedRequest
+	var request embed.AzureEmbedRequest
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return stubEmbedRefuse(http.StatusBadRequest, "invalid_request")
 	}
@@ -425,7 +418,7 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg = log.New(os.Stderr, "loadgen stub-embed: ", log.LstdFlags)
+	opts.lg = newLogger("stub-embed")
 	stub, err := newStubEmbed(opts)
 	if err != nil {
 		return err
