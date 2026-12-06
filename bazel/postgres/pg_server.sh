@@ -17,11 +17,11 @@
 #
 # The log of initdb and of the server is $TEST_UNDECLARED_OUTPUTS_DIR/postgres-<port>.log when Bazel
 # sets that directory, so the job's bazel-bep-* artifact keeps it, and this script's stderr
-# otherwise. When the directory is set, this script appends two lines to its
-# services-start.jsonl, each one JSON object {"service", "part", "seconds", "pid"}: `initdb`, the
-# seconds initdb took, and `start`, the seconds from the exec of postgres to its first answer to
-# pg_isready. pid is the server's: this script's own, which postgres takes over at the exec.
-# pg_ready.sh writes the `healthy` line of the same server.
+# otherwise. When the directory is set, this script appends the `initdb` line to its
+# services-start.jsonl, one JSON object {"service", "part", "seconds", "pid"} with the seconds
+# initdb took. pid is the server's: this script's own, which postgres takes over at the exec.
+# pg_ready.sh writes the `start` and `healthy` lines of the same server, from the time of the exec
+# that this script leaves in pg-<port>.started beside the cluster.
 set -euo pipefail
 
 : "${PORT:?pg_server.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
@@ -61,8 +61,9 @@ timing() {
 }
 
 # A cluster of an earlier start on this port (svcinit restarts a service under ibazel) is replaced:
-# initdb refuses a directory that is not empty.
-rm -rf -- "$data"
+# initdb refuses a directory that is not empty. Its pg-<port>.started and pg_ready.sh's marker
+# pg-<port>.timed go with it, so the new server's first passing check writes its own lines.
+rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
@@ -76,28 +77,8 @@ if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=t
 fi
 timing initdb "$began"
 
-# The watch for the `start` line asks pg_isready until the server answers, the server ends, or 60
-# seconds (the health check's limit) pass, and it always exits 0. It runs under a subshell that
-# exits at once, so it is no child of postgres: the postmaster reaps every child of its own, and
-# it takes a child it did not fork that exits with a status above 1 for a crashed backend and
-# restarts the cluster. Its output goes to the server's log, so it holds none of svcinit's pipes.
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"
-if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
-  (
-    (
-      deadline=$((started + 60000000))
-      while kill -0 "$server" 2>/dev/null && [ "$(now_us)" -lt "$deadline" ]; do
-        if "$bin/pg_isready" -q -h 127.0.0.1 -p "$PORT" -U postgres; then
-          timing start "$started"
-          break
-        fi
-        sleep 0.02
-      done
-      exit 0
-    ) </dev/null >>"$log" 2>&1 &
-  )
-fi
 
 exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c listen_addresses=127.0.0.1 -c unix_socket_directories= \
