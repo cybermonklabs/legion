@@ -545,14 +545,18 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // older broker wrote, with caller text in its detail, for the grant-log answer's redaction
 // (api/redact_record_test.go), the append-only trigger's own appends
 // (store/audit_append_only_test.go), the frozen statement of the default branch that
-// withhold's write is compared with (requests/grant_readers_test.go), and the previous release's
-// own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go).
+// withhold's write is compared with (requests/grant_readers_test.go), the previous release's
+// own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go),
+// and the rows of past, current and future months the partition conversion keeps and routes,
+// which AppendAudit, whose rows take the clock's time, cannot date (store/audit_partition_test.go's
+// insertAuditAt, which store/audit_keep_test.go calls).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
 	"requests/grant_readers_test.go",
 	"store/audit_append_only_test.go",
 	"store/audit_facts_test.go",
+	"store/audit_partition_test.go",
 	"store/grantlog_test.go",
 }
 
