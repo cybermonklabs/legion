@@ -30,10 +30,10 @@ const claimsReadsVersion = 20261205105245
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
 // file was written, not the time it merged: main merged those later versions while this change
-// was open, so a deployed database has run them before it meets claims_reads, and Migrate then
+// was open, so a database already at main has run them before it meets claims_reads, and Migrate then
 // applies claims_reads after them, since it applies each version a database has not recorded
-// wherever that version stands in the order (Store.migrate). A database migrated only through the
-// version before claims_reads' would lack main's later migrations: a database no deployment has.
+// wherever that version stands in the order (Store.migrate). A cutoff before claims_reads would
+// omit main's newer migrations and would not model this fixture's pre-change schema.
 // A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
 // version below it recorded and runs claims_reads alone.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
