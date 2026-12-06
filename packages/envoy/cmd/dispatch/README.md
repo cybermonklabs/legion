@@ -126,6 +126,14 @@ Each item below names a variable, then its purpose.
   `DISPATCH_SIGNING_KEY` stays refused beside it.
   Unset, each dev-sign-in process generates a key of its own.
 
+- `DISPATCH_TEST_RUM_INTAKE_ORIGIN`
+
+  A loopback HTTP origin for a test receiver, with no credentials, query, fragment or path other than `/`.
+  Only a loopback listener with trusted-header identity or dev sign-in that passes the fences above may use it.
+  Ordinary cookie mode, including OIDC, refuses it at boot.
+  With all four browser RUM settings present and the site supported, Dispatch sends batches to this origin instead of Datadog.
+  The browser still posts to Dispatch's `/api/v2/rum/forward` route and never receives the receiver's origin.
+
 - `DISPATCH_FILE_STORE_BUCKET`
 
   Files are stored under `files/sha256/<hash>`, one object however often a file is uploaded; a document's markdown never leaves Postgres.
@@ -849,6 +857,11 @@ Six tables hold the facts, beside `pull_request_heads`, which stays the record o
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
 `merge_window_repositories` holds the default branch, its head, its required check names, and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
+A queue read marks a group destroyed if no entry heads it and its record is more than an hour old.
+This has the same effect as GitHub's destroyed event.
+A headless entry prevents this prune unless it is `QUEUED` or `UNMERGEABLE` with a read pull request.
+Other headless states, including unknown states, and headless incomplete entries still keep groups open.
+A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
 Statements that change rows of the first five notify the evaluator on `dispatch_merge_window`; `merge_window_queues`, which each queue read writes whole, notifies nobody.
 A queue read that changes which pull requests are queued notifies through the rows it writes in the others, but a write of the queue record alone, as a refresh's queue read makes, wakes no evaluator: its effect waits for the next timed pass, at most `PassInterval` later, while a complete read wakes the evaluator through its write of `merge_window_repositories`.
@@ -1545,10 +1558,12 @@ It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the state those writes leave owed, so a Dispatch server started on the seeded database rewrites none of it:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the decisions step's first phase, the embeddings `project_key` fill, the keyword fill, the text tree fill, the refs forms index and the coverage counts fill.
+A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event (`events.OpenedEventIDs`) and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
 The newest move of an issue is into the status that the issue is in now, so the second fault of `GET /api/v1/priorities` and the listing with `?moved=true` read real moves, and the report counts the moves and the moves into `backlog` or `icebox`, which are the rows of `events_backlog_moves`.
+An issue in `backlog` or `icebox` is still re-ranked after its newest move: its later updates are `issue.updated` events whose `changed` names `rank` alone, each with the payload that a rank write gives that event, and the newest leaves the issue at the rank its row holds.
+So `events_issue_state` holds entries above the move that `events_backlog_moves` does not, and the backlog move's measurement in `TestStatementTimings` reads what that index saves; the report counts the re-ranks.
 The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
@@ -2286,6 +2301,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
 
+- **The keyword table's narrowed issue versions.**
+  Each process registers how it reads the keyword table's issue versions in `server_processes.keyword_spec_vectors` (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`, and a build before it reads the column's default 0 and reads that stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
+  So while a row at 0 is in the fleet (`processes.EarlierKeywordSpecVectors`, the window of "An earlier build in the fleet", below), the keyword fill's pass narrows no version, and no process of this build narrows again until none is.
+  Before a rollback to a build before this release, run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0` (Database migrations, below).
+  A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
+
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
@@ -2325,7 +2346,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs two of them as Jobs from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and neither writes an owner's row.
   `census` runs before the server's Deployment moves to that image, and runs again only when the Job's template changes, a new image among them, or after a run that failed (`declareCensusJob`): so a roll forward runs the later build's census beside the earlier server, and a rollback the earlier build's census beside the later server.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -2483,7 +2504,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
-  `backfill-files` moves file bytes and parses no document, so it installs no schema.
+  `backfill-files` moves file bytes and `keyword-versions-restore` writes keyword versions' vectors, and neither parses a document, so neither installs a schema.
   Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
 - The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
@@ -2526,9 +2547,41 @@ A process that finds it held tries again
   `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1` runs the architecture import's first pass as the process starts, rather than after the random delay, for an end-to-end test that must see a pass inside its window, as `DISPATCH_TEST_RECONCILE_AT_START=1` does for the delivery reconcile, and a deployment never sets either.
   GitHub has no feed of what these three would miss.
   A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
-  It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
+  Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
+  Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
-  Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh and the close step, if enabled, run.
+  Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh, the prune and the close step, if enabled, run.
+  After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
+
+- The attribution step of a delivery reconcile pass (`Reconcile.reconcileDeployAttribution`) reads at most 200 merged pull requests with no row of `pull_request_deploys`, of any repository that has deploys, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
+  It reads the compare through `githubapp.Client.CommitOnBranch`, which asks for page 2 with one commit a page and decodes only `status`.
+  One pull request's turn spends at most 10 of those calls, compare asks and commit reads together (`delivery.attributionTurnCalls`), so a pull request no deploy holds takes no more of a pass than that.
+  A pull request merged into the default branch is held by its first or second candidate, so the turn's bound leaves room for rollbacks and several programs.
+  It ranks those pull requests within each repository, first those whose turn never ended with no holder (`delivery_pull_requests.attribution_tried_at` null), then the others by the time their last such turn ended, each oldest merge first, and reads the 200 of lowest rank, in order of rank, then `attribution_tried_at` (nulls first), then oldest merge first, so a pass lists the first pull requests of every repository before the second of any and no repository fills the listing.
+  A deploy made before the merge cannot hold the merge commit, so the bound changes no attribution: `recorded_at` covers a sender's `deployed_at` later than the truth, and `deployed_at` covers a row recorded late, such as the first `RecordProductionDeploys` pass, which records every earlier deploy at once.
+  GitHub's 422 `not_available` on the compare (a diff too long to generate) is its answer that the deploy does not hold the merge, since a deploy that holds it leaves an empty diff: `githubapp.Client.CommitOnBranch` answers it as `ahead`, `commit_holds` stores it like any answer, and the step goes on to the next deploy with no read of the deploy's commit.
+  Where the compare fails for a reason of the repository (a 403 that is no rate limit, a rate limit, a 422 that is neither GitHub's `No commit found` nor its `not_available`, such as its throttle of the endpoint, a 5xx, a transport failure, a token mint that failed), the failure is the repository's whatever the step has read in the pass: the pull request stays listed for the next pass and its repository is unanswered for the rest of the pass.
+  Where the compare fails for a reason of the pair (its 404 that is no rate limit, or its 422 `No commit found`, which `githubapp.Client.CommitOnBranch` alone tags `githubapp.ErrCompareNotFound`), the step asks whether the repository holds the deploy's commit, with one more call, once a pass for each commit of a repository (`delivery.RepositoryHoldsCommit`).
+  GitHub's proof that it does not (`422 No commit found for SHA`) is stored in `commit_holds` as that deploy's no, and the step goes on to the next deploy, so a deploy recorded at a commit the repository does not hold stalls no pull request and is never asked about again.
+  Where that read finds the commit, the repository is readable and the failure is the pair's: the step stores nothing for the pair and goes on to the next pull request, of the same repository too.
+  Where that read fails too (an unreadable repository, a rate limit, a 5xx, a transport failure), the failure is the repository's, as above.
+  Once a repository is unanswered, the step asks nothing more for its pull requests and goes on with the other repositories, so a repository GitHub cannot read costs at most two calls a pass and holds back no pull request of another repository.
+  An unknown pair ends its pull request's turn whoever's failure it is, so a later deploy is never taken for an earlier one that was not read.
+  It logs `dispatch delivery: attributed pull requests to deploys` with `listed`, `pull_requests` and `calls`.
+
+- A turn of the attribution step that ends with no holder for a reason of the pull request itself (a pair that fails while the repository holds the deploy's commit, the turn's bound, or every deploy answering that its commit does not hold the merge) sets the pull request's `attribution_tried_at` to the time it ended, and a turn that ends at a failure of the repository or at the end of the pass's calls does not, so such a pull request goes behind every pull request of its repository not tried since, holds back no other pull request, and takes turns with the others like it.
+  A pull request every deploy is known not to hold leaves the listing until a new deploy of its repository, which lists it again behind those not tried since.
+  No read but the listing takes `attribution_tried_at`, and the pull requests' change trigger ignores it, so its write changes no view.
+  The step stores the deploy it finds once, in `pull_request_deploys`, one row for each pull request, which no later deploy changes, so a rollback ships nothing again.
+  Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins that stored row (`pullRequestShipJoin`), and none decides by time.
+  `RecordDeployedEvents` writes one `issue.deployed`, naming the run, for a pull request whose attributed deploy has a run, and none for one whose attributed deploy has no run (a route's), which reads deployed at that deploy's `deployed_at`; a run's `ShippedPRs`, its `with_prs` and the timeline's `prs[]` list the pull requests attributed to that run's deploy.
+  The pull requests merged before a window that its deploys shipped (`Deploys.Earlier`, which `Deploys.ShippedBy` reads beside the window's own) are read from those deploys' rows of `pull_request_deploys` (`pull_request_deploys_deploy`), however long before the window they merged.
+  A pull request of a repository that has a row of `deploys` is tracked, whether or not that repository is the deploy repository, and one with no row of `pull_request_deploys` waits (`delivery.ComputeDeployedStatus`).
+  A pull request merged before the `deployed_at` of its repository's first row of `deploys` is attributed and reads deployed, but Dispatch has no record of the deploy that shipped it first, so the measures count no lead time to production for it (`PullRequestDeploy.LeadTimed`, `measures.PR.LeadTimed`), and open to merge still counts it.
+
+- The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy owes (`deploys.fanned_out_at` null): every new deploy a route records (`delivery.RecordDeploy`), a config-only roll at a new generation included, and each deploy `delivery.RecordProductionDeploys` records whose commit is not its program's current deploy's, outside the repository's first such pass.
+  It runs a pass at start, when `dispatch_deploy_fan_out` says a deploy write that owes events committed, and every minute (`delivery.DeployFanOutScan`), so a deploy whose notification reached no listening process still reaches its issues.
+  It takes no lease: each transaction takes the oldest deploy that owes events `for no key update skip locked`, so two processes never announce one deploy, and announces it on the next 50 issues after its cursor (`delivery.DeployFanOutBatch`), which one statement reads and filters by repository, under those issues' owner locks, and moves the cursor in the same transaction.
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub for heads.
@@ -2627,7 +2680,7 @@ The read takes ACCESS SHARE on its table and holds it until its transaction roll
 Row writes go on beside it, but a `TRUNCATE` or another statement that wants ACCESS EXCLUSIVE waits behind it for that long.
 A read that fails, a timeout included, gives `unknown` and the error in `search_text_versions_rows_error` or `search_text_versions_fill_rows_error`, and the boot goes on.
 So the boot log alone, with no read of the database, shows whether a process started with the fill off found both tables empty.
-No route reads the table yet (Search, below), so search answers alike with the fill off, and a later boot with it `on` or unset starts the fill from the cursor where it stands.
+A search at a past time reads the table only at a cut the fill has reached ("A search at a past time reads the keyword table", below), so with the fill off it answers each cut up to the reach the fill stored and refuses a later one, the present search answers alike, and a later boot with it `on` or unset starts the fill from the cursor where it stands.
 `on` and unset start the fill; any other value refuses the boot, naming the variable.
 
 - The hold has the values of the delivery intakes' holds.
@@ -2654,7 +2707,7 @@ No route reads the table yet (Search, below), so search answers alike with the f
   The fill creates the row when it finds none.
   A new holder, in this process or in another, continues from the cursor, so no event gets its rows twice and no event is missed.
   Each batch checks the log against the cursor (`events.EventLogWasReset`).
-  When the log was reset, the batch deletes the rows of both tables and writes the cursor row again at event 0 with no reach, in one transaction, and the fill starts again from the first event.
+  When the log was reset, the batch deletes the rows of both tables and the spec vector pass's marks and writes the cursor row again at event 0 with no reach and a new token, in one transaction, and the fill starts again from the first event.
   An event whose payload the rules cannot read stops the fill at that event.
   The fill then tries the pass again after 1 s, doubling to a minute, and logs the error each time.
 
@@ -2672,10 +2725,27 @@ No route reads the table yet (Search, below), so search answers alike with the f
   `idle_in_transaction_session_timeout` is 10 s, which ends the transaction of a holder frozen inside a batch and frees the cursor row.
   After each batch the holder rests for as long as the batch ran, so the fill takes at most half of the time of one backend.
 
+- After each fill pass that ends without an error, the holder runs the spec vector pass, which narrows each issue version that a later version of the same issue replaced, so its row stores its spec's vector once (`textversions`' `specvectors.go`; migration `20261202072449_search_text_versions_spec`, Database migrations, below).
+  Its work is the first sweep of each hold, which walks the issue rows by the primary key from a cursor in memory, and once that sweep has ended the issues whose versions the fill's batches wrote since, which the fill keeps in memory.
+  A new hold starts its first sweep from the first issue row, since the sweep's cursor is the hold's own, so a process that restarts or loses the hold starts again there; the issue keys the fill kept stay in its memory until the first batch of the next hold's first sweep clears them, the one place the pass forgets them, since that sweep reads every row they name.
+  A batch takes at most 200 replaced rows with no mark and at most 2 MB of their vectors and their spec versions' vectors, and a batch of a first sweep reads at most 5,000 keys, in pages of 201, and no page past the one where a bound cut it.
+  A batch over the issues the fill wrote takes no row whose spec version has markdown and no vector, which the pass cannot compare and leaves for the next first sweep, so a round over those issues ends once it has marked every row it can.
+  A batch is one transaction, with a `lock_timeout` of 1 s and the fill's `statement_timeout` for the bytes it reads: it locks the cursor row as a fill batch does, and writes nothing where `duty_holds` no longer names this holder, where the log was reset under the cursor, or while a process of an earlier build is in the fleet ("Two builds at once", above).
+  It narrows its rows and writes the mark of each row it decides in one statement, each mark with the token of the cursor row it locked.
+  Before any batch of a first sweep takes a row, its first batches delete the marks of another token, which a fill of an earlier build leaves where it empties the table for a reset log (Database migrations, below): at most 5,000 a batch, by their primary key, one statement a batch, a batch that deletes that many taking no row, until one deletes fewer and goes on to take its rows.
+  Before each batch the pass waits out the pause above, and after each it rests for as long as the batch ran.
+  It gives way to a fill pass once an event's commit wakes the fill during a rest, or once the fill's read of the horizon again is due.
+  With the first sweep ended and no issue kept, it arms no timer and sends no statement, so a fill that is caught up still sends none but its hold's renewal.
+  A batch that fails rests as long as it ran, as every batch does, and is logged, and the pass tries again after the next fill pass; it never stops the fill.
+
 - The fill logs when it takes, loses or releases its hold, when it pauses and continues, when it finds a reset log, and when it keeps a cut body.
   While it catches up, it logs a progress line at most every 30 s.
   When it is caught up, a pass logs at most once a minute the reach, the lag of the reach behind `now()`, and how many events the cursor is behind the newest event.
-  It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads, and `search text versions fill hold renewal`.
+  The spec vector pass logs each batch at debug level, a progress line at most every 30 s while a first sweep works, and `dispatch: the keyword spec vectors swept` at the end of each first sweep, with the rows it examined, narrowed, kept whole and left, the narrowed rows' vector bytes before and after, and the marks of another token it deleted (`stale`).
+  A first sweep that deleted any such mark logs `dispatch: the keyword spec vector sweep deleted the marks of a keyword table a reset emptied` once none is left, with how many it deleted, so a reset by an earlier build's fill shows in the log.
+  It logs `dispatch: the keyword spec vector pass writes nothing while a process of a build that reads no narrowed keyword version serves` once while that lasts.
+  At ERROR, each first sweep logs `dispatch: a keyword version names a spec vector that changed`, with the count and the first ten of the rows marked `'version'` whose spec vector is gone or changed size since the pass compared them.
+  It takes two connections of the lease pool: `search text versions fill`, for its hold statements, batches and reads and the spec vector pass's batches, and `search text versions fill hold renewal`.
 
 **One shared listener per process.**
 Every woken loop waits on the process's one `pglisten.Hub`, the shared LISTEN connection the document rooms' room sync is registered on too (named `dispatch-listener <process id>` in `pg_stat_activity`, logged under the owner `dispatch`), which holds one connection from the store's listener pool and LISTENs on every loop's channel beside the room-sync channels.
@@ -2705,6 +2775,9 @@ The hand-off and that recovery come in the same release, so no such envelope is 
 Messages of one key run in delivery order, each after the one before has finished, since each fetches its pull request's or run's current state from GitHub and writes it, and run at once an older fetch could be written over a newer one;
 messages of different keys run at once, at most 4, the durable's `MaxAckPending`.
 Its durable's `AckWait`, `MaxAckPending` and filter subject are unchanged.
+A GitHub delivery can reach the intake more than once.
+`applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.
+The intake and the reconcile store only the conclusions the columns take, `success`, `failure` and `cancelled` in `delivery_runs` and `skipped` and `timed_out` too in `delivery_run_jobs`, and any other as none (`mapRunConclusion`, `mapJobConclusion`), so no measure sees `startup_failure`, `action_required` or `stale`.
 Every envelope is acknowledged once its handler has run, whatever the handler made of it, with one exception:
 a `pull_request` envelope whose pull request's head row could not be stored at all is handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of it, and acknowledged with an error at the last of them.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
@@ -4368,6 +4441,26 @@ The constant default rewrites no row, so the ALTER holds `issue_role_holders` `A
 The previous release neither reads nor writes the column: a pair that its publication inserts takes the default, unmarked.
 The migration's census answers `0`.
 
+Migration `20261203183106_issue_role_holders_by_session` is the expanding half of an expand-then-contract change, so it drops, renames and narrows nothing.
+`issue_role_holders` keeps its primary key on `(issue_key, role)`, its unique index on `(issue_key, session)` and its columns, as the previous release has them, and that release reads and writes it unchanged.
+A new table `issue_role_session_holders`, keyed by `(issue_key, session)`, holds each session with the role it holds, the claim it holds the role by, whether that claim works the role's step and when the pair was recorded;
+the migration fills it from `issue_role_holders`, one row per stored pair, with no claim, `works_step` false and the stored `recorded_at`.
+A server of this release writes both tables:
+it replaces the issue's rows in `issue_role_session_holders` and writes `issue_role_holders` one row per role, the holder whose claim works the role's step, else the newest (`recorded_at`, then `session`).
+It serves the by-session set, with each holder's claim and `works_step`, at `PUT` and `GET /api/v2/issues/{key}/role-holder-session-set`, a new route the previous release does not serve;
+`/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`, which the previous release serves too, keep their one-session-per-role shape and answer the fold (Routes below).
+A server of the previous release writes `issue_role_holders` alone, with its `PUT`'s `on conflict (issue_key, role)` insert, which the kept primary key still takes, so the two builds that serve while this release rolls out both answer `200`;
+its write reaches `issue_role_session_holders` through the `role_holders_mirror` trigger (`AFTER INSERT OR UPDATE OR DELETE`), which this release's own write of `issue_role_holders` does not fire, because it sets `legion.role_holders_by_session` for its transaction and the trigger reads and skips it.
+A new table and a trigger: nothing existing is refused or rewritten, and its census answers `0`.
+The `role_holders_mirror` trigger mirrors only rows of `issue_role_holders`, so during a roll that mixes this release's by-session publications with the previous release's writes, a session that exists only in `issue_role_session_holders` survives a previous-release whole-set replace, and the new table can hold a session the old table does not.
+There is no deploy order: a publication of a role two sessions hold to `/api/v2/issues/{key}/role-holder-session-set` that a server of the previous release does not serve is answered with its router's `404 NO_ROUTE`, which a publisher must read as a wait, so Dispatch and its callers deploy in either order.
+The `role-holder-set` and `/api/v1` routes, which the previous release serves with its own handler, keep their one-session-per-role shape; a claim member sent to them is dropped in silence (the decode ignores a field the shape does not declare), and two sessions of one role are refused a coded `400`.
+The contracting half is a later migration:
+once every running Dispatch server and every daemon that publishes role holders runs this release or a later one, it ends the dual write, drops the `role_holders_mirror` trigger and its function, drops `issue_role_holders`' own primary key, and serves the `/api/v1` routes from `issue_role_session_holders`.
+It ships no earlier than then.
+`20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
+it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
+
 Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
 `ran_at` is when the fix wrote the row, by the database's clock.
@@ -4413,15 +4506,19 @@ This release also writes both again for every unpublished event a batch reads no
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
 Its key is `(kind, id, event_seq)`, and a new version is a new row.
-A row is updated in one case alone: the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules.
-`search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the holder that wrote the last batch, and the version of the event rules that wrote the rows up to the cursor.
+A row is updated in three cases alone: the fill's re-read, below, writes again the rows a fill of a lower rules version decided otherwise than this build's rules;
+the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (migration `20261202072449_search_text_versions_spec`, below);
+and `envoy-dispatch keyword-versions-restore` writes such a row whole again.
+`search_text_versions_fill` holds the fill's one cursor row, with the reach the fill stored, the holder that wrote the last batch, the version of the event rules that wrote the rows up to the cursor, and, from migration `20261202072449_search_text_versions_spec` on, the token the spec vector pass's marks carry (below).
 `search_text_versions_item_start` on `(kind, id, started_at)` serves the relation's test for a later version of the same item.
 `search_text_versions_search` is a GIN index on the vector with `fastupdate = off`, so a search never scans a pending list and an insert never empties one.
 Neither table has a foreign key: a key locks the table it names, and a version is history that a later change to its item must not follow or refuse.
 It is a new-table migration: it holds only `create table` and `create index` on the two new tables, the release before it neither reads nor writes them, and its census answers `0`.
-No migration writes a row of either table.
-At production's counts the table and its indexes take about 2 GB (1.9 GB measured on real text, 2,134 MB on the keyed copy) and grow by 30 to 40 MB a day, which is above the census's 1 GiB limit.
-So once the table is filled, the census refuses a later migration that names it unless the census admits every statement of that migration.
+No migration writes a row of either table, except migration `20261202072449_search_text_versions_spec`: the volatile default of its `token` column makes Postgres rewrite the one cursor row of `search_text_versions_fill` to give it a token.
+The migration estimated the table and its indexes at about 2 GB, growing by 30 to 40 MB a day, from production's counts at the time.
+A read of production's `pg_total_relation_size` at 2026-12-02T06:59:16Z gave 3,673,063,424 bytes, and the total grew by about 160 MB a day between that read and one 11.8 hours before it.
+With the spec vector pass, the growth is predicted, not measured, to fall to about 134 MB a day at 2026-12-01's versions, once new rows have used the space the pass's first sweep frees.
+A filled table of that size is far above the census's 1 GiB limit, so the census refuses a later migration that names it unless the census admits every statement of that migration.
 A change to its shape is a new table that the fill writes again.
 The cursor row's `rules` holds the lowest version of the event rules that wrote the rows up to the cursor: each batch keeps the lower of its own version and the one stored, so a newer build that takes the hold after an older one does not hide the older one's events.
 Version 2 reads, besides version 1's, `message.edited`, `comment.deleted` and `message.deleted`, and takes a cut post body from the post's body history (`post_body_history`).
@@ -4436,6 +4533,40 @@ Its read takes the events of the types that change a post's text through `events
 Migration `20261121160853_events_post_text_changes` creates `events_post_text_changes` on `events (id)` where the type is `comment.deleted`, `comment.edited`, `message.deleted` or `message.edited`: the events the keyword fill's re-read reads, in id order, which it took from a scan of the whole log before, 7.4 s of an 8.0 s re-read at 900,000 events.
 The re-read's statement names the same list as text, not as a bound argument, so a generic plan proves the predicate too (`textversions`' `rereadLogTypes`, held to the migration and to the plan by `TestTheReReadsLogReadUsesItsIndex`).
 It is built `concurrently` and non-transactional, as `20261111002444_events_person_words_with_declines` is, so it holds off no write to `events`; its census answers `0`.
+
+Migration `20261202072449_search_text_versions_spec` lets an issue version that a later version of the same issue replaced store its spec's vector once, since the spec version's own vector is already stored in its `artifact_versions.search`.
+The fill still writes every version whole and marks none, so an issue's latest version is always whole.
+The fill's spec vector pass (Background loops, above) narrows a replaced issue version whose vector equals `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')` byte for byte:
+it stores `ts_filter(search, '{a}') || strip(artifact_versions.search)` in its place, the key and the title with their positions and the spec's lexemes without them, which the GIN index still holds.
+A narrowed vector holds the same lexemes as its whole vector, so a search at a past time matches it through the GIN index by the query's words alone, unless its querytree is T, which it tests on `search` with no index read, and keeps and ranks the versions whose whole vector the query matches (A search at a past time reads the keyword table, below).
+The migration creates `search_text_versions_spec`, the pass's marks: one row for each issue version the pass examined, keyed `(id, event_seq)` with no foreign key, `'version'` for a narrowed row with the bytes of the spec vector it was compared with (`spec_vector_bytes`), and `'row'` for a row the pass keeps whole, each with `fill_token`, the token of the fill's cursor row the pass wrote it under.
+It adds `server_processes.keyword_spec_vectors`, `integer not null default 0`, which this build registers as 1 ("Two builds at once", above).
+It adds `search_text_versions_fill.token`, `uuid not null default gen_random_uuid()`, which each new cursor row takes: the one a fill writes where it finds none, and the one it writes again where it finds the log reset, a fill of the release before this one included, whose insert names its columns and not `token`.
+A mark counts only while its `fill_token` is the cursor row's `token`.
+A fill of the release before this one knows no mark: where it finds the log reset, it deletes the keyword table's rows and its cursor row, writes the cursor row again, fills the table again and leaves the marks, each keyed by a row of the table it emptied, and a row of the new table under such a key may not recompose from its spec version.
+`store.TextVersions` reads a row whose mark carries another token as an unmarked one, its stored vector as its `search`, reading the cursor row's token once in each statement; the first batches of each first sweep of this build's pass, so at the start of each hold, delete such marks, at most 5,000 a batch, before any batch marks a row, and log how many; and `envoy-dispatch keyword-versions-restore` deletes such a mark, writes no row, and counts it as `stale`.
+A reset of this build's fill deletes every mark itself.
+It adds no column to `search_text_versions`, since an added column takes `ACCESS EXCLUSIVE` on that table for the catalog write: the marks are a table of their own, and no statement of the migration names the keyword table.
+The new table holds no row, and the constant default of `keyword_spec_vectors` rewrites no row of `server_processes`; the volatile default of `token` makes Postgres rewrite `search_text_versions_fill`, one row at most, under `ACCESS EXCLUSIVE` until the migration commits, so a fill batch and a read of the cursor row wait only for the migration's last statements; no value a row holds changes, so its census answers `0`.
+The release before it names neither the new table nor the two columns.
+
+Before rolling back past migration `20261202072449_search_text_versions_spec` to a build before it, run `envoy-dispatch keyword-versions-restore`, and roll back only once it reports none left:
+the keyword fill's pass of this build stores a replaced issue version's spec vector once (`search_text_versions_spec` marks such a row `'version'`), and a build before the migration reads that stored vector as the version's whole one ("Two builds at once", above).
+The command writes each such row whole again, `ts_filter(search, '{a}') || setweight(artifact_versions.search, 'C')`, which is what this build reads it as, and deletes its mark in the same statement, so no read sees a narrowed row without its mark.
+A `'version'` mark whose `fill_token` is not the cursor row's, which a fill of the release before this one leaves where it empties the table for a reset log, it deletes and writes no row, as `store.TextVersions` reads that row whole as it stands.
+It works in batches of at most 200 rows and 2 MB of vectors, each one transaction with the pass's `lock_timeout` of 1 s and statement bound, resting as long as each batch ran, and then deletes every `'row'` mark, those of another token among them.
+A row whose spec version's vector is gone (`artifact_versions.search` null), or whose rebuilt whole vector's parts reach the pass's 1,000,000-byte size guard (`pg_column_size(head) + pg_column_size(spec) >= 1000000`, which only a change of the spec version's stored vector since the pass compared it makes: an update of its `markdown`, which the trigger `artifact_versions_search` follows, or a write of the vector past that trigger), keeps its narrowed vector and its mark, and the command names the first ten such rows in `failed_rows` and exits 1.
+Each batch first locks the fill's cursor row, as a batch of the pass does, so it waits for a batch of the pass under way, which may have read the fleet just before a process of an earlier build started, and then reads the marks that batch wrote; a batch that waits longer than 1 s fails, and the command can be run again.
+Each batch then reads the fleet and writes nothing while a live process of this build serves and no process of an earlier build is in the fleet, since that process's pass would narrow again what the batch writes:
+start a process of the build you roll back to first, whose row at 0 holds every pass of this build ("Two builds at once", above), or stop every process, then run the command.
+A run stopped anywhere leaves each row whole and unmarked or narrowed and marked, so it can be run again at any time.
+
+```bash
+envoy-dispatch keyword-versions-restore   # the rollback: write every narrowed issue version whole again; exit 1 naming any it could not
+```
+
+It needs `DATABASE_URL`, which it opens and migrates as `backfill-files` does, and prints `keyword-versions-restore: written=<n> failed=<n> stale=<n>`, with `failed_rows=` naming the first ten rows it left; where it refuses or stops, it prints a second line that says why (`refused:` or `stopped:`).
+`stale` counts the marks of another token than the cursor row's, of both kinds, that it deleted and wrote no row for, which a reset by a fill of the release before this one leaves, and is 0 where none did.
 
 Migration `20261102122300_pull_request_heads` creates `pull_request_heads`, the newest head Dispatch holds of every pull request it has seen an event for, so a recorded result can say whether it ran at the commit the work stands at.
 This is not `delivery_pull_requests`, which keeps the merged pull requests of the delivery population and no head commit:
@@ -5454,6 +5585,13 @@ Because every tick reads its events, which build's ticks come first in each peri
 The cursor is one row per build commit of `block_index_event_cursors`, a table migration `20261118115645` creates and the previous release never reads, and its `event_id` is the highest event id the build's ticks have read or passed; its `marking_rule` (migration `20261120122600`) is the marking rule of that build.
 A build that holds a row starts at its own row, however old, and reads every event since, one page a tick.
 A build with no row of its own inserts one at its first tick that reads a proven safe horizon: at the highest `event_id` a row of a build of its own marking rule holds; where no such row exists, at the horizon the newest backfill of its own rule recorded when it began; and where neither exists, at that tick's horizon, so the cursor never starts at the beginning of the log (`TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore`, `TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore`, `TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft`).
+Reset handling is defined by `startAgainIfTheEventLogWasReset` in `internal/dispatch/docs/block_index_roll.go`, including a new process of the same build and a process whose peer already recovered the row.
+Both the pool check and the transaction's recheck use `checkTheEventLogUnderTheCursor`.
+`startAgainFromTheFirstEvent` conditionally recovers the cursor, resets the horizon and logs outside the transaction.
+The tick observes its horizon before `Begin`, then validates the cursor and proven pairs under the transaction's event-log lock.
+On a stale proof, it rolls back and returns so the next tick observes again.
+The cursor pairs `event_id` with the event's `created_at` in `event_at` (migration `20261206092814`); each tick writes them atomically and keeps a newer stored pair intact.
+An older row with null `event_at` checks only for a lower log top until a tick bootstraps its timestamp; null alone does not prove a reset.
 A build reads no cursor and no horizon of another rule, since that build or that backfill marked what its own rule owes (`TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon`, `TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill`, `TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon`).
 The backfill's horizons are the rows of `graph_backfill_horizon`, which the same migration creates and migration `20261120122600` keys by `marking_rule`: one row for each rule.
 Before it reads any row, `backfill-graph-store` takes a mark of the event log, waits until no transaction that can still write an event took its transaction id before the mark (`events.Horizon.WriterFloor`), and records the newest event id the mark saw, at or below which every event was final by then, so every event the run cannot have seen is above it; it prints it as `backfill-graph-store: horizon=<id>`, and each run replaces the row of its own marking rule and leaves every other rule's (`TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon`).
@@ -5755,6 +5893,9 @@ The functions that make the item's own `search` column make the vector of each v
 The keyword fill writes the rows from the event log while Dispatch serves (Background loops, above); after a fill of an earlier rules version wrote during a roll, it reads again what that version passed over or decided otherwise (Database migrations, above).
 `store.TextVersionsAt(ctx, cut)` answers `store.TextVersions`, the relation of the version of each item that held at the cut.
 A statement joins it as `from <SQL()> v` and matches, ranks and cuts snippets in itself, as the arms of the present search do over the items' own tables.
+The fill writes every version whole, and its spec vector pass then narrows each issue version that a later version of the same issue replaced: such a row stores its spec's lexemes without positions, where its whole vector recomposes from its spec version's `artifact_versions.search`, and `search_text_versions_spec` marks it (migration `20261202072449`, Database migrations above).
+The relation answers each version's whole vector as its `search`, recomposed for a narrowed row, and the vector the row stores, which the GIN index holds, as its `match_search`.
+So a search at a cut matches `match_search` through the index by its query's words alone (lexemes, `&` and `|`, which a stored vector answers as its whole vector does, since the two hold the same lexemes), unless its querytree is T, which it tests on `search` with no index read, then keeps and ranks the versions whose `search` the query matches, and answers as it would over whole rows.
 `TextVersionsAt` refuses a cut that the fill has not reached with `*store.TextVersionsNotReachedError`, which names the reach (`internal/dispatch/store/README.md`).
 The relation's `deleted_at` is the post's own delete mark on every version of a deleted comment or message, at every cut, so a reader gives no deleted post's words, and a search at a cut finds no post deleted after the cut.
 `GET /api/v1/search` and `GET /api/v1/search/results` search at a past time through the relation (Reads at a past time, below).
@@ -5891,6 +6032,10 @@ The forms are read in Go rather than by a pattern inside the statement, because 
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+Meaning search can walk a vector index for each kind.
+For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
+The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
+A short walk does not reduce those arms' candidate count below the exact sort's count.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
@@ -7151,7 +7296,7 @@ Each item below names a path with its method and identity, then its purpose.
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
     A build was served at its last start (`last_started_at`, which a process's boot writes before it serves), when a process of it last left the registry (`last_live_at`, which every delete from `server_processes` stamps: a deregistration, or the prune of a process that died, which comes ten minutes or more after its last heartbeat), and at the last heartbeat of a row of it still in the registry but no longer live.
     So the hour counts from when the fleet last served two builds: a rollout that kept two builds live for longer, a rollback to a build that first served days ago, and a rollout stopped halfway and undone, whose pages loaded the build it took back, each give the pages of the other build their hour from the moment its last process left.
-    The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
+    The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names both the live build's entry (`live_entry`) and the page's own build (`web_build`, the upgrade's parameter, cut as the request line cuts it), so the line alone says which build's socket was closed.
     It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.
     Every other socket is served as before: one naming the live build, a value that is no entry chunk or is longer than 256 bytes, no value (an agent's, a CLI's, a page from before pages named their build), and any socket while two builds are live, within the hour after the live build first started or after another build was last served, or when that read fails.
     On 4002 the page stops reconnecting, every live view it holds fails with `BUILD_RETIRED` and draws its failed line, a view it opens after fails at once, and it offers Reload (`/api/v1/dashboard/builds`, below).
@@ -7260,8 +7405,11 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects` (GET; cookie, trusted header, or bearer)
 
-  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
+  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `rank_order`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
   `proven_sessions` is `true` while the project's proven-sessions setting is on (`/api/v1/projects/{key}/proven-sessions`, below).
+  `rank_order` is `priority_first` (resolved priority, then board rank) or `board_rank_alone` (board rank only).
+  A project with no stored value reports `priority_first`, and no route writes this setting in this release.
+  Treat an older response with no `rank_order` as `priority_first`.
   A project's default assignee is not listed: `GET /api/v1/settings/project-default-assignees`, which needs the `person` scope, is the one read of it.
 
 - `/api/v1/projects` (POST; cookie, trusted header, or bearer)
@@ -7312,6 +7460,19 @@ Each item below names a path with its method and identity, then its purpose.
   A body without `repo`, or a `repo` that is not a repository GitHub could hold, is `400 INVALID_PROJECT` naming `repo`, and an unknown project is `404 PROJECT_NOT_FOUND`.
   The default belongs to the deployment, so a project-scoped credential is refused it with `403 PROJECT_SCOPE_DEPLOYMENT`, the project this path names included.
   It needs no `person` scope: the credential the deployment configured writes it, and so does a person.
+
+- `/api/v2/projects/{key}/delivery-rank` and `/api/v1/projects/{key}/delivery-rank` (POST; cookie, trusted header, or bearer)
+
+  Read the delivery rank for the exact `returned` and `starting` issue keys, and the `holding` keys of the issues that hold the project's slots, from one snapshot.
+  `returned` and `starting` are required, and a key can appear only once across them; `holding` defaults to an empty array, and a holding key can also stand in the line, once.
+  `waiting` defaults to an empty array and names the keys of `returned` and `starting` that wait for a slot, each once; a key outside the line is refused.
+  More than 2,000 keys across `returned`, `starting` and `holding` answers `400 CAP_EXCEEDED`; `waiting` is not counted, because it names only keys of the line.
+  The answer gives the setting, ordered bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  Returned issues keep the caller's order and precede starting issues in their band.
+  `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
+  An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
+  A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
+  The route does not store a decision, append an event, or use `Idempotency-Key`.
 
 - `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)
 
@@ -7386,6 +7547,13 @@ Each item below names a path with its method and identity, then its purpose.
   The cursor age is of the deployment's one consumer and not of the project, so it says how fresh the facts are and is null on a deployment whose consumer has never run.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v2/legion/admission-blocks` (GET; cookie, trusted header, or bearer)
+
+  List the projects that name a Legion daemon, by project key, as `{projects: [{project, admission, observed_at}]}`.
+  Each entry holds the newest admission block Dispatch stored and its observation time, or `null` for both where it has no block.
+  If the daemon supplied a `rank`, the block includes it.
+  A project-scoped credential gets `403 PROJECT_SCOPE`.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 
@@ -7812,7 +7980,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
     Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
-    That session is the one that the parent's own `architect` row of `issue_role_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
+    That architect is a session that one of the parent's own `architect` rows of `issue_role_session_holders` names (`PUT /api/v2/issues/{key}/role-holder-session-set`, below), in whatever project the parent is.
     While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
     The architect of an issue further above, a session that holds another role of the parent, and the holder of the parent's claim do not count.
     If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` naming `p0` before the duplicate check and writes nothing.
@@ -8210,6 +8378,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   Apply and accept an anchored suggestion.
   An accept that would leave the document's markdown (what `.../text` answers) longer than 1 MiB and longer than it was, or making more than 65,536 elements and more than it did, is `413 CAP_EXCEEDED` and leaves the suggestion open.
+  A suggestion over part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 INVALID_OP` on `replace_with`, naming the whole link text, and leaves the suggestion open, since the accept would leave a link that shows one address and goes to another.
+  A suggestion over the whole text of such a link leaves the link to its replacement: an address there is a link to that address, and words that are no address are written with no link.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and leaves the suggestion open;
   one removed after it answers `200` with `lost: true`.
 
@@ -8280,10 +8450,11 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/deploys` (POST; cookie, trusted header, or bearer)
 
-  Record `{repo, program, commit, deployed_at?, url?}` through `dispatch deploy` or the API.
+  Record `{repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}` through `dispatch deploy` or the API.
   `repo` is lowercased `owner/repo`.
   `program` matches `^[a-z0-9-]{1,64}$`.
   `commit` is 40 lowercase hexadecimal characters.
+  `generation` is an integer of 1 or more, `image_digest` is `sha256:` and 64 lowercase hexadecimal characters, and `config_fingerprint` is 1 to 128 characters; each is optional, and a value that breaks its rule is `400 DEPLOY_INPUT`.
   An omitted `deployed_at` uses the server's clock.
   A time over five minutes ahead is `400 DEPLOY_INPUT`.
   A repository proved not to hold the commit gives `400 DEPLOY_COMMIT_UNKNOWN`.
@@ -8294,12 +8465,15 @@ Each item below names a path with its method and identity, then its purpose.
   An unbound personal token names its proved account, with the token's ID, name and scopes in `act`.
   A credential-proved nonempty session keeps that session's identity.
   This is audit attribution, not person-scope authority.
-  `201` carries `{deploy}` for the new build.
-  Recording the current commit again gives `200` with that unchanged row.
-  A different build whose time precedes the current deploy gives `409 DEPLOY_NOT_NEWEST`.
-  The delivery timeline also records program `delivery` after its configured production job succeeds.
+  `201` carries `{deploy}` for the new deploy.
+  A deploy with no generation keeps the rule of the senders deployed before generations: recording the current commit again gives `200` with that unchanged row, and a different build whose time precedes the current deploy gives `409 DEPLOY_NOT_NEWEST`.
+  A deploy with a generation is keyed by its repository, program and generation: the same generation again gives `200` with the stored row, a generation below the program's newest gives `409 DEPLOY_NOT_NEWEST`, a new generation whose time precedes the program's current deploy gives `409 DEPLOY_NOT_NEWEST` too, and any other generation records a new deploy whatever its commit, so a roll of the same build with a new config opens a new observation window.
+  The record takes the advisory lock of its repository and program alone and no issue-owner lock.
+  The delivery timeline also records program `delivery` after its configured production job succeeds, from the intake and the reconcile, under that same lock.
   The run's overall conclusion alone cannot establish that job's success.
-  Each record publishes `deploy.recorded` to the affected open recording issues and check-owning issues, once per issue.
+  Every new deploy this route records owes `deploy.recorded` to the affected open recording issues and check-owning issues, once per issue, a config-only roll at a new generation included.
+  A deploy the delivery timeline records owes them when its commit is not its program's current deploy's, except in the repository's first such pass, which records every earlier deploy run at once (`delivery.RecordProductionDeploys`).
+  The deploy fan-out worker appends them after the record commits, in batches of 50 issues, each batch under those issues' owner locks.
   Its payload is `{repo, program, commit, deployed_at, source}`.
   It promises no check verdict.
   Recipients have an unretracted stored live result for that repository and either that program or no named program.
@@ -8307,7 +8481,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/deploys?repo=owner/repo` (GET; cookie, trusted header, or bearer)
 
   `dispatch deploys` reads `{repo, deploys}`, one current row per program, ordered by program.
-  Each row names its build, deploy time, source, writer and URL.
+  Each row names its build, deploy time, source, writer and URL, and the `generation`, `image_digest` and `config_fingerprint` its sender gave, each absent where it gave none.
   Delivery rows also name the run and its actual attempt, or an unknown attempt.
 
 - `/api/v1/issues/{key}/results` (GET; cookie, trusted header, or bearer)
@@ -8400,6 +8574,7 @@ Each item below names a path with its method and identity, then its purpose.
     They remain usable when the App cannot read the repository.
     A failed read is never stored as no.
     A commit that still needs a repository read is unknown when that read cannot answer.
+    GitHub's 422 `not_available` to a compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the commit, as `ahead` is, so where no other branch carries the commit the result reads `other_commit`, not `unknown`.
     No repository read is needed to reject a known absent merge or an `after_merge` check with no merge anywhere.
     An earlier branch of an `after_merge` check is the one exception, and only where GitHub refused the read of it
     — a 403 or a 404, which a base branch GitHub no longer holds answers with: that says the branch does not carry the commit, and the default branch decides.
@@ -8486,6 +8661,7 @@ Each item below names a path with its method and identity, then its purpose.
     `state` is `pass`, `fail`, `no_result` or `unread`.
     `case` is the conclusion that decided it — `success` passes, and `failure`, `timed_out`, `action_required`, `startup_failure`, `stale` and a conclusion this list does not name, as GitHub wrote it, fail — or one of the cases of no result:
     `neutral`, `skipped`, `cancelled`, `not_completed`, `absent` (no run of that name at the head), `no_head` (Dispatch holds no open or merged pull request head of the issue, or none in the repository the check's `ci_repo` names, which its `repo` then names) and `not_derived_at` (above), each `no_result`, and `github_unreadable` (`unread`: no App key, a token GitHub would not mint, an HTTP error, a rate limit or the deadline).
+    The read classes a conclusion (`delivery.ProofOfCheckRun`) as the measures do (`measures.OutcomeOf`), by `githubapp.Conclusion.Class`, which gives each of the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run one class: pass, fail, no result, cancelled or not completed.
     `detail` is one sentence naming the case, at most 2,000 runes; for `github_unreadable` it names GitHub's own answer, a refusal by its status and the `message` of its JSON body, never the body itself and never a token.
     `line` is the pull-request body line for the check: `- Check <id> (before_merge): <verdict> at <sha>, from CI run <name>. <the check's words>` for a pass or a fail, and `- Check <id> (before_merge): CI run <name> has no result (<case>)` for every other state; the check's words are kept, and the words cut, as a recorded line's reading is (POST below), so `text` keeps an issue key the line leaves out.
     The run's name is written word for word, its blanks as one, only when the line keeps every word of it; a name holding a word the line drops, such as an issue key or a word holding `_`, reads `the CI run the check names`, and `ci_check` and `run` keep it whole.
@@ -8514,7 +8690,7 @@ Each item below names a path with its method and identity, then its purpose.
   - `verdict` is `pass` or `fail`, `commit` is 40 lowercase hex, absent counts are 0, and a `role` the request names is at most 32 characters of `[a-z-]`;
     a `pass` counting any failed, skipped or excluded case is `400 RESULT_CONTRADICTS`, and any other malformed field `400 RESULT_INPUT`.
 
-  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_holders`, `PUT /api/v1/issues/{key}/role-holders` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
+  - The stored `role` is the role that the recording session holds on `{key}`, as the Legion daemon last published it (`issue_role_session_holders`, `PUT /api/v2/issues/{key}/role-holder-session-set` below), read in the transaction that writes the result; it is `""` for a session that holds no role of `{key}` and for a person, whose actor names no session (dispatch://INFRA-3994).
     While the project of `{key}` records proven sessions (`PUT /api/v1/projects/<project>/proven-sessions`), a session's role is taken only from a credential that proves that session (`model.Actor.Proven`), as the spec-writer check and the P0 check of a new child take an architect's: a credential that proves no session, such as the shared token, records with no role whatever session it names.
     It is the recording issue's role, not the check's issue's: a child's session that records its parent's check records it on the child, under its role there.
     A `role` the request names is never stored and refuses nothing: the answer says what Dispatch recorded instead (`role_notice` below), and each such write is counted in `envoy_dispatch_result_roles_named_total`, labelled `held="yes"` where the named role is the role Dispatch stored and `held="no"` where it is not (the session holds another role or none, or its credential does not prove it on a project that records proven sessions), and logged as `dispatch: a result write named its role` with the issue, the session and `held`.
@@ -8653,11 +8829,11 @@ Each item below names a path with its method and identity, then its purpose.
   The answer is `200 {issue, holders}`, the set that this write stored, each holder `{role, session, recorded_at}`, Legion's six in the order of the default steps, then every role the deployment defines by name.
 
   - **The change event.**
-    A write that changes the set appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
-    Its payload is `{key, holders, previous_holders}`: the set the write stored and the set it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
+    A write that changes the fold appends one issue event, `issue.role_holders_changed`, in the transaction that stores it.
+    Its payload is `{key, holders, previous_holders}`: the fold the write stored and the fold it replaced, each in the order the answer names them (Legion's six in workflow order, then each role the deployment defines by name) and each pair `{role, session, recorded_at}`.
     The event's actor and `created_at` are the write's actor, the daemon's session, and the time of the write.
     `GET /api/v1/issues/{key}/events` serves it, so the issue's log says which session held each role at a past time; the log holds no change made before the release that writes the event.
-    A write that stores the set already stored, as the daemon's publication at each boot does, appends nothing.
+    A write that leaves the fold as it stands, as the daemon's publication at each boot does, appends nothing.
     The event is quiet (`events.Quiet`): it wakes nobody, and the daemon's intake reads no fact from it.
 
   - **Two writes of one issue.**
@@ -8684,8 +8860,16 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/issues/{key}/role-holders` (GET; cookie, trusted header, or bearer)
 
-  The set that the daemon last published: `{issue, holders}`, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
+  The fold of the set the daemon last published: `{issue, holders}`, one session per role, Legion's six in the order of the default steps, then every role the deployment defines by name, and `[]` when no session holds a role.
   A closed issue reads too, and an issue that Dispatch does not know is `404 ISSUE_NOT_FOUND`.
+
+- `/api/v2/issues/{key}/role-holder-session-set` (PUT, GET; cookie, trusted header, or bearer; the PUT as `PUT /api/v1/issues/{key}/role-holders` above)
+
+  The whole set of an issue's role holders by session: `{holders: [{role, session, claim?, works_step?}], actor}` on the `PUT`, and `{issue, holders}` on the `GET`, each holder `{role, session, claim, works_step, recorded_at}`, ordered by role then session, and `[]` when no session holds a role.
+  A role may name two sessions, the agent that works a role's step beside that role's own claim among them, so the set holds both; `claim` is the Legion claim token the session holds its role by, and `works_step` whether that claim works the role's step.
+  The previous release does not serve the route, so a publication there that reaches it is answered `404 NO_ROUTE`, which a publisher must read as a wait.
+  The `PUT` writes as `PUT /api/v1/issues/{key}/role-holders` does, both role-holder tables and the project's mark, and folds to the one-session-per-role set the `/api/v1` and `role-holder-set` routes answer; its no-op rule compares the body with the whole stored set by session, `claim` and `works_step` among its members, and the stored fold with the fold of that set.
+  A body without `holders`, a session or a `claim` named twice, a `claim` that is no claim token of the issue, an empty session, `works_step` with no claim, and a session that is no session id or is over 256 bytes, are each `400 INVALID_ROLE_HOLDER`, as are the `role-holders` refusals this route shares — a role that is no role of an issue; a role named by two sessions is taken here, not refused.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
 
@@ -9375,16 +9559,65 @@ Each item below names an operation and its required fields, then its behavior.
   Each route reads the request body a second time for each operation's member names (`api.replaceFieldsRefusal`), since a decoded operation's `with` is empty both for no `with` and for `with: ""`, and a member the operation type does not declare decodes to nothing.
   `dispatch doc-edit` refuses both shapes before it sends anything, exit 2 naming `ops[<index>]` and the field.
 
-- `delete` (`find`)
+  - Text that stays in the matched block keeps every bold, italic, strikethrough, link or code span the target lies wholly inside (replacing `said` in `**Sami said bold**` gives `**Sami answered bold**`), and a `find` that spells a span's own markup over all of the span's text it covers lets `with` decide that span's formatting over that text, whether the `find` covers the whole span (`**Sami bold**`) or runs past its edge (`**old** now` over `**Sami said bold** now`, `wrote [one](https://example.com/Sami)` over `wrote [one two](https://example.com/Sami)`), where the rest of the span keeps its mark, a link its URL and title - unless the part of a bold or italic span it keeps would end or start on a space beside written text the span's mark does not cover, or covers under other marks written outside it than the part's, which markdown cannot write (`**bold** now` there leaves `Sami said ` beside `X`), and that `find` is `400 FIND_CROSSES_SPAN`; one that spells it over part of that text (`a **b** c` over `**a b c**`) keeps the span.
+    A `find` inside the span that spells its markup does the same, the span cut where the `find` starts and where it ends (`**ai**` over `See **Sami said bold** now.` gives `See **Sami s**X**d bold** now.` for `X`), and is `400 FIND_CROSSES_SPAN` where the part before it or the part after it would end or start on a space beside written text the span's mark does not cover, or covers under other marks written outside it than the part's (`**said**`, `**bold**` or `**Sami**` there, for `X`).
+    A `with` whose text carries the span's own mark on the character beside such a part, under the same marks written outside it as the part, joins that part to it, so the span stays whole there and the edit is taken (`**said**` with `**X**` gives `See **Sami X bold** now.`, `**said**` with `***X***` gives `See **Sami *X* bold** now.`, and `**bold** now` with `**X** later` gives `See **Sami said X** later.`), and an empty `with` writes no text for a part to meet (`**said**` with `""` gives `See **Sami  bold** now.`).
+    Dispatch writes a link's markup outside bold and italic markup, and bold outside italic, so a character beside the part under such a mark that the part does not carry, or without such a mark that the part carries, closes the span at that space as a character without the span's mark does, and the `find` is refused (`**said**` with `[**X**](https://x.example/1)` or `**[X](https://x.example/1)**`, `*this*` with `***that***` in `Say *keep this text* now.`, and `**[said](https://u.example/1)**` with `**X**` in `See **[Sami said bold](https://u.example/1)** now.`, where `[**X**](https://u.example/1)` gives `See [**Sami X bold**](https://u.example/1) now.`).
+    In a textblock that carries a block id, a `with` of blocks meets no part: its blocks split the paragraph where the `find` stood and drop the spaces beside it, so the parts end and start off a space and the edit is taken (`**said**` with two paragraphs, `X` and `Y`, gives `See **Sami**`, the two paragraphs, and `**bold** now.`).
+    A `find` matched as the text is written spells no markup: `2*3*4` inside `*a 2\*3\*4 b*` is the span's own text, so the replacement stays in the italic.
 
-  Delete one plain-text target.
+  - A `find` that crosses a span's edge, covering text inside it and text outside it without spelling the span's markup over all of the span's text it covers (`wrote this`, where only `this` is a link), is `400 FIND_CROSSES_SPAN` with nothing written; the refusal names the `find` that spells that markup over the same text (`wrote [this](https://example.com/Sami)`) where it is taken, and otherwise gives the advice of the span that stops every such `find` (`400 FIND_CROSSES_SPAN` below).
+    A link the `replace` removes whole must be spelled as it is wherever the `find` spells it, since the edit would remove a link another writer may have changed, its URL and title with it: a `find` that spells it with another URL or title is refused naming the link where it covers the link's whole text (`[this](https://wrong.example/9)`, `[one](https://wrong.example/9) two` over `[one two](https://example.com/Sami)`), or part of it whose rest is whitespace beside the `find`, which a `with` of blocks drops.
+    A `replace` that removes only part of a link (`[one](https://wrong.example/9)` or `wrote [one](https://wrong.example/9)` over `wrote [one two](https://example.com/Sami)`) changes only the text its `find` names, and the rest of the link keeps the document's URL and title.
+    The refusal names the `find` over the very text the refused `find` named, the link under its own URL and title, with the `occurrence` at which it matches that text and only where it is taken there.
+    That `find` leaves unspelled a bold or italic span that holds all of that text and whose markup the refused `find` does not spell, so `with` lands inside that span as it would have (`*it* b` for `it b` over `**a *it* b**`).
+    A link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is its own markup, so a `find` that covers the whole of it spells it, however the finder reads it (`docs at https://example.com/x`, or `https://example.com/x` alone), and `with` decides the link: an address in `with` is a link to that address, and words that are no address are written with no link, never under a link to the old address; a `find` that spells it as a link to another URL (`[https://example.com/x](https://wrong.example/9)`) is refused as any other link's is.
+    A `find` that covers part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 FIND_CROSSES_SPAN` with nothing written, whatever it spells and whatever other span it crosses, since the link would show one address and go to another (`docs/2` over `docs/1` in `https://a.example/docs/1`): the refusal names the whole link text as the `find` to send, the whole of both links where the `find` cuts two, with the text outside the link the `find` covered, and that `find` with the whole new address in `with` writes the new link.
+    Where that `find` would cross another span, such as an italic span over the link or a bold span before it, the `find` the refusal names spells that span's markup, which then replaces the markup too (`*https://a.example/docs/1* now` for `docs/1 now` over `See *https://a.example/docs/1* now.`).
+    A bold or italic span that holds all of that text, and whose markup the `find` does not spell, stays unspelled, so `with` lands inside it (`**https://a.example/docs/1** b` for `docs/1 b` over `See *a **https://a.example/docs/1** b* now.`).
+    Where the `find` also spells another link with another URL or title, which the `replace` removes whole, the refusal says that too and names the `find` that writes that link as it is (`[one](https://a.example/x) and https://b.example/docs/1` for `[one](https://wrong.example/9) and https://b.example/docs` over `See [one](https://a.example/x) and https://b.example/docs/1 now.`), never the text alone, which would remove a link the caller took for another.
+    No `find` spells strikethrough's markup: replace the text outside a struck span in an operation of its own.
+    A `with` that parses to blocks keeps none of the spans the match lies inside.
+    Each span is weighed alone: `wrote [this](https://a.example/1) and that`, where `that` is a second link, spells the first link and crosses the second's edge, so it is refused naming `that`.
+
+- `delete` (`find` or `block`)
+
+  Delete one plain-text target; a `find` that is a block's whole text removes the block, and `block` removes the block with that id and everything it holds.
+  A `find` that opens with a list marker and matches no text as written selects an item of that kind of list whose text starts with the rest, and the delete removes that whole item, the items nested in it included.
+  A link the delete removes whole must be spelled as it is wherever the `find` spells it, as for a `replace`, since the delete would remove a link another writer may have changed: a `find` that spells a link with another URL or title is `400 FIND_CROSSES_SPAN` with nothing deleted where it covers the link's whole text, and where its list marker selects the item holding the link, which the delete removes whole (`- [one](https://wrong.example/9)` over `- [one two](https://example.com/Sami) and more`).
+  The refusal names the `find` that deletes what the refused `find` would have, the same item selected by the same marker (`- [one](https://example.com/Sami)`); a `find` with no marker over part of a link deletes only the text it names, and the rest of the link keeps the document's URL and title.
+  A `find` that covers part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 FIND_CROSSES_SPAN` with nothing deleted, as for a `replace`, whatever other span it crosses, naming the whole link text as the `find` to send, the whole of both links where the `find` cuts two; a `find` whose list marker selects the item holding such a link removes the link whole, and is taken.
+  Where that `find` also spells another link with another URL or title, which the delete removes whole, the refusal says that too and names the `find` that writes that link as it is (`https://b.example/docs/1 and [one](https://a.example/x)` for `docs/1 and [one](https://wrong.example/9)` over `See https://b.example/docs/1 and [one](https://a.example/x) now.`), never the text alone, which would delete a link the caller took for another.
 
 - `insert` (`markdown`, exactly one of `after` or `before`)
 
-  Insert a sibling block before or after a quote or heading's enclosing document block.
+  Insert blocks before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - beside it among the children of that block's own parent: the innermost typed block (`requirement`, `check`, `plan_task`, `ask`, `callout`), list item or blockquote holding it, or the document where none does.
+  Markdown anchored on a paragraph of a requirement is that requirement's, markdown anchored on a list item's text lands in that item, after or before its text, and markdown anchored on a quote's paragraph lands in the quote; markdown anchored on a typed block's or a quote's own block lands beside that block, one anchored on a list item's own block beside its list, and one anchored in a table after the whole table, while list content anchored inside a list joins that list.
+  Markdown that parent's content rule cannot hold there - a heading in a requirement, a paragraph after an ask's options, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
   `"start"` and `"end"` select document edges.
   Pipe-table row fragments at a table-cell target are the exception: they extend that table before or after the containing row.
   Use `replace` for inline continuation.
+  A quote anchor names a place, not text to change, so it finds its block whatever URL or title it spells a link with and whatever span's edge it crosses, and the link stays as the document holds it; so does a `move`'s.
+
+- `move` (`block`, exactly one of `after` or `before`)
+
+  Move the block with that id before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - where an `insert` anchored there lands: beside it among the children of that block's own parent, the innermost typed block (`requirement`, `check`, `plan_task`, `ask`, `callout`), list item or blockquote holding it, or the document where none does.
+  A block moved beside a paragraph of a requirement or a `plan_task` lands in that block, next to the paragraph, one moved beside a list item's text lands in that item, and one moved beside a quote's paragraph lands in the quote; one moved beside a typed block's or a quote's own block lands beside that block, and one moved beside a block at the document's own level lands beside it there.
+  A moved block that parent's content rule cannot hold there - a heading in a requirement, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
+  A list item, named by its own id or by the paragraph that is its whole content as `dispatch doc-read --blocks` lists it, moves among the items of the innermost list holding the anchor instead, beside the item the anchor stands in; anchored outside every list, the paragraph moves as any other block does and its emptied item goes, while a move naming the item's own id is `400 INVALID_OP`.
+  `"start"` and `"end"` select document edges, and an anchor inside the moved block is `400 INVALID_OP`.
+
+The operations of one request apply in order, each reading the document as the operations before it left it, and none removes or changes a block it does not name.
+A delete of a block removes all it holds but the blocks an earlier `insert` or `move` of the request wrote into it: list content an `insert` joined to a list it was anchored on, a paragraph it wrote into a typed block, or a list item a `move` put in a list or a block it landed in a typed block, stays where the deleted block stood, a list keeping it as a list of its own; a block an earlier `replace` wrote there goes with it.
+An operation whose `block` names a block an earlier `delete` by `block` removed, that block or one inside it, is `400 INVALID_OP` naming that delete; a `block:<id>` anchor naming such a block, and an operation whose block, text or heading is gone otherwise, are `404 TARGET_NOT_FOUND`, as a target the document never held is;
+either way, nothing in the request is written.
+A block guard (`precondition.blocks`) must name the block each operation names or whose text it matches, and for a move the block it moves: one that leaves such a block out is `400 INVALID_PRECONDITION` naming it.
+A guarded removal is refused when it takes a block that neither the guard names nor a named block contains: such a removal - the rest of what a delete or a move removes, such as the nested lists of an item a `find`'s list marker selects - is `409 PRECONDITION_FAILED` with nothing written, whose `error` names each such block and whose `unguarded_blocks` lists each as `{id, token}` at the token it carries now.
+That token is one to compare, never one to send: the caller compares it with the token its own read listed for that block, and where they match it adds the block to its guard at the token it read and sends the edit again, while where they differ, or its read listed no token for the block, another writer changed or added the block since that read, so the caller reads the document again before it removes the block.
+A list, a list item or a quote the removal empties of blocks the guard covers holds nothing of its own but its attributes, which no listed token covers, so it is taken; where the guard covers part of what it holds, the refusal names only the blocks the guard does not cover.
+A `delete` of an item's whole text whose one nested list takes the item's place removes that text alone, so a guard on its paragraph takes it.
+A typed block a `replace`'s `with` of blocks rewrites in place under its own id the guard need not name: the answer's `unguarded_blocks` lists each such block the guard did not name, `{id, token}` at the token it carried before the edit rewrote it, to compare with the token the caller read, and a guard that names one is `409 PRECONDITION_FAILED` when that block changed.
+Such a block may still be covered by one the guard names that holds it, whose token covers it; `dispatch doc-edit` prints that list on a `Block guard:` line, which says only that the guard did not name those blocks, and under a refusal for the blocks an edit would remove it prints, under the refusal's `error`, which says what to do with each token, a `Block guard:` line naming each block with the token it carries now and saying that a guard names a block in `precondition.blocks` (`--precondition-json`), and at which token: the one the caller's own read listed.
 
 Table-row fragments contain body rows only: omit the table header and delimiter row.
 Short rows are padded to the table width while all operations in the edit request add at most 10,000 cells;
@@ -9521,17 +9754,48 @@ Each item below names a status and code, then its meaning.
 - `409 TARGET_AMBIGUOUS`
 
   A quote matches more than once without an `occurrence`; the response includes candidate ranges and context.
+  A document edit's quote - a `replace`'s or a `delete`'s `find`, an `insert`'s or a `move`'s anchor - counts only its matches inside one block, here and for its `occurrence`: a match that runs across two or more blocks is none an edit can take, so a quote with one match inside a block applies to it whatever such matches it also has, and the candidates and the count the message names are the matches inside blocks alone.
   It also answers a reply's `quote` that its block holds more than once, sent without an `occurrence`, on the same routes, with no candidate ranges: a position inside one block means nothing to the reply's writer.
 
 - `400 TARGET_SPANS_BLOCKS`
 
-  A document edit quote crosses textblock boundaries.
+  A document edit quote crosses textblock boundaries: every match it has runs across two or more blocks.
+
+- `400 FIND_CROSSES_SPAN`
+
+  A `replace`'s `find` covers text inside a bold, italic, strikethrough, link or code span and text outside it without spelling the span's markup over all of the span's text it covers, which would write the replacement outside the span, dropping a link with its URL or cutting the span to end on a space; nothing is written.
+  So is one that spells it so where the part of a bold or italic span it leaves would end or start on a space beside written text the span's mark does not cover, or covers under other marks written outside it than the part's, which markdown cannot write: its message names that part, and says to move that space out of the span.
+  So is a `find` inside a bold or italic span that spells the span's markup, whose replacement lands outside the span and splits it where the `find` starts and where it ends, where the part before it or the part after it would end or start on a space beside written text the span's mark does not cover, or covers under other marks written outside it than the part's (`**said**` over `**Sami said bold**`, for `X` or `[**X**](https://x.example/1)`): its message says the `find` lies inside the span and spells its markup, names each such part, and says to move each such space out of the span.
+  The message of a `find` that spells no such markup, and cuts no link written as its own text (below), names the span's text and kind, and the `find` to send in its place, over the same text with the span's markup spelled over the part of it the `find` covers, which then replaces the markup too, where that `find` is taken.
+  That `find` leaves unspelled a bold or italic span that holds all of the text and whose markup the refused `find` does not spell, so the replacement lands inside that span as it would have (`*it* b` for `it b` over `**a *it* b**`).
+  A span whose markup the refused `find` spells there is spelled too, and where that leaves a part of it on a space no `find` is named: the message says the `find` lies inside that span and spells its markup (`**it b**` over `**a *it* b**`).
+  Where none is taken, the message gives the advice of the span that stops every such `find`, naming it where it is another than the span the `find` crosses: to move the space out of a bold or italic span the `find` would leave ending or starting on one (`b c d` over `**ab** c *d e*`), for a struck span, whose markup no `find` spells, to replace the text inside it and the text outside it in two operations, and otherwise to read the document again.
+
+  - A link the edit removes whole must be spelled as it is wherever the `find` spells it, since the edit would remove a link another writer may have changed, so a `replace`'s or a `delete`'s `find` that spells such a link with another URL or title than it has is refused the same way, nothing in the batch written.
+    That is a `find` over the link's whole text, with or without text outside it, however much of that text it spells so, a bare link's included; a `delete`'s whose list marker selects the item holding the link, which the delete removes whole (`- [one](https://wrong.example/9)` over `- [one two](https://example.com/Sami) and more`); and a `replace`'s over part of a link whose rest is whitespace beside the `find`, which a `with` of blocks drops.
+    A `replace`'s or a `delete`'s `find` over part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is refused whatever it spells and whatever other span it crosses, since the rest of the link would keep the address its text no longer shows: its message says the edit would leave a link that shows one address and goes to another, names the whole link text as the `find` to send, the whole of both links where the `find` cuts two, with the text outside the link the `find` covered (`See https://a.example/docs/1` for `See https://a.example/docs`) and the markup of each other span that `find` would cross otherwise (`**bold** https://a.example/docs/1` for `bold https://a.example/docs`), and for a `replace` says to write the whole new address in `with`, which then replaces that markup too.
+    Where that `find` also spells another link with another URL or title, which the edit removes whole, its message says that too, and the `find` it names writes that link as it is over the whole link written as its own text (`[one](https://a.example/x) and https://b.example/docs/1` for `[one](https://wrong.example/9) and https://b.example/docs`), never the text alone, which would remove a link the caller took for another.
+    An edit that removes only part of any other link, with or without text outside it, is never refused for the URL or title its `find` spells the link with: it changes only the text the `find` names, and the rest of the link keeps the document's URL and title.
+    An `insert`'s or a `move`'s quote anchor names a place, so it finds its block whatever it spells a link with, and is never refused with this code.
+
+  - The message of such a `find` names the `find` that covers the very text it named, selects as it does and is taken there, to send in its place, with the `occurrence` at which it matches that text where the `find` had one or the text matches in more than one place; a `replace`'s that spells the link's markup replaces that markup too.
+    The message of a `find` over the link's whole text and text outside it (`wrote [this](https://wrong.example/9) today`) says it crosses the link's edge and spells the link with another URL or title, and to write the whole link as it is in `find`, giving that `find` with the link's own URL and title (`wrote [this](https://example.com/Sami) today`).
+    The message of one over the link's whole text and nothing more (`[this](https://wrong.example/9)`) says it spells the link with another URL or title, and to write the link as it is in `find`, which then replaces the markup too, so `with` decides that formatting.
+    The message of a `delete`'s `find` whose list marker selects the item holding the link says the delete removes that item whole with the link, and names the link as it is after the same marker (`- [one](https://example.com/Sami)`); that of a `replace`'s whose `with` is blocks says the blocks drop the rest of the link.
+    Each span the `find` covers is weighed alone: one that spells a span's markup crosses the edge of every other span it covers whose markup it does not spell, as `wrote [this](https://a.example/1) and that` does where `that` is a second link.
 
 - `400 REPLACE_FIELDS`
 
   A `replace` names no `with` (a JSON `null` is none), or carries a member besides `op`, `find`, `with` and `occurrence`, whatever that member holds (`markdown`, `markdown: ""`, `text`, `replacement`); nothing in the batch is written.
   Such a replace was read as an empty `with`, which deleted the text its `find` matched, or applied beside a member it never read; `with: ""` still deletes the match on purpose.
   The message names the operation and each such member: `operation 1: replace names no with, which would delete the text find matches, and carries markdown, which replace does not take; …`.
+
+- `400 INSERT_DOES_NOT_FIT`
+
+  An `insert` writes markdown, or a `move` lands a block, that the block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, an `ask` the paragraphs of its question and then one bullet list of options, and a list item opens with its text, so no other block stands before it; nothing in the batch is written.
+  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that lands the markdown or the moved block outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`, and for a `move` `operation 0: move after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
+  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last, with the `before:` anchor on that reading, which writes it ahead of them, and the anchor on the block itself; where the same edit on that `before:` anchor would be refused too, as markdown that puts an `ask` over its length limit is, the message says why in place of that anchor; where it lands inside a reading, the anchor the message names is the one on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
+  Markdown holding a reading is read where it lands, so a reading inserted beside a reading of a `decision` or an `ask` lands among its readings; where that block's rule cannot hold such markdown there, the message names no anchor outside the block, since a reading stands nowhere outside a `decision` or an `ask`.
 
 - `400 TABLE_WIDTH`
 

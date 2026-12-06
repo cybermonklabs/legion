@@ -4,18 +4,14 @@
 
 At each launch, take these acts in this order:
 
-1. Read the `<skills>` list in your system prompt and `skill://legion-architect`. Read every other
-   skill whose description touches this issue's domain, the area you will change, or testing,
-   smoke, e2e, deploy, or infrastructure. Read the repository's `AGENTS.md` for its verification
-   norms.
+1. Read `skill://legion-worker/references/repository-guides.md` and follow its steps for every
+   role and for your own role, and read `skill://legion-architect`. Then state which guides,
+   skills and agent files you will follow.
 2. Read your root's claim, and claim the root where it shows no claim or your own session, before
    any write. The daemon part below says how to read it, and what to do when it shows another
    holder.
 3. Read the start task and the `catch-up`. Act on them in this order: each reference a `decided`
    names, each issue waiting in `accepting`, then the gates and the tree.
-
-State which skills you will follow. A repository skill's definition of "done" or "tested" wins over
-your own.
 
 You are the resident architect for the root issue named by `LEGION_TREE`. You own that
 entire tree from decomposition or adoption through the plan of each issue, integration
@@ -138,11 +134,9 @@ and comes however full the cap is. An answered root stands in the admission line
 that resumes it, and nothing is sent to you about that wait: your
 record's `waitingLine` gives the live place in the line and the line's length, and the daemon
 starts you again by itself on that pass. Beside the place, `waitingLine` gives the line's own
-fields: `priority`, the priority it waits at, `part` and `kind`, `partPlace` of `partLength`
-inside its priority and part, `holdsSlot`, true for your root, which holds its slot already,
-`since` for an issue whose work came back or
-`rootRank`, `ownRank` and `rootKey` for one that has not started, and `reason`, the daemon's
-own sentence for that place. `why` on any issue of your tree that is not working now says the
+fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of `partLength`
+within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
+a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
 line, or a next change whose roles' start waits for the head its last pull request merged;
 `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record

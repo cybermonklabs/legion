@@ -389,13 +389,14 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
-storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
-is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
-that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The natslive build
-covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
-keeps the fill from saving test results, as every reader passes it too.
+a test asks for one (testdb, testnats and cmdtest are lazy), but for storetest's: under Main or
+Run it finds or makes Open's template in TestMain, and under MainEager or RunEager its filled
+templates too, only where DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under
+-test.list; a template it cannot make fails each test that asks for it, not the binary. So each
+binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its
+start would fail the fill and say so. The natslive build covers the five packages envoy-go's
+natslive step tests, not internal/testnats alone. -count=1 keeps the fill from saving test
+results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -639,10 +640,11 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
-superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
-ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
-.github/scripts). A cache key is text any build that saves on this ref chose, so the
+those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
+job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
+size moves its bodies to .github/scripts).
+A cache key is text any build that saves on this ref chose, so the
 script never splits or prints one raw: the list stays JSON, jq selects the numeric ids to delete,
 and each id is checked to be a number before `gh cache delete` gets it. One leg per family and
 architecture, each keeping the key that fill's leg saved, under the output name the fill gives it;

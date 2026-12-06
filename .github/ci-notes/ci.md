@@ -149,8 +149,8 @@ tree that its sources' tsc programs compile or bundles load, which the changes j
 worker_image and browser_image are the two filters kept by hand, each in its own file of
 `.github/ci-gates` (`EXCLUDED = excluded(...)`): their judge is the image check,
 .github/scripts/check-image-trigger-paths.sh, which proves each covers every file its image build
-reads, and the worker image's context holds packages/daemon's test files while the .dockerignore
-drops packages/envoy's. Their `!` patterns drop what the .dockerignore keeps out of the build
+reads, and the .dockerignore drops packages/daemon's test files as it drops packages/envoy's, and
+every testdata directory (.github/ci-notes/ci-job-worker-image.md#why-the-filter-leaves-out-daemon-test-files-and-testdata). Their `!` patterns drop what the .dockerignore keeps out of the build
 context.
 
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
@@ -799,18 +799,19 @@ this repository's own notes through the composite action
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
 file under packages/envoy, and
 the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
-packages, built before the listenerwire step so its clients test reads their export data from the
-build cache) and the darwin vet compile packages of that module alone, as the two actions' builds
-of their commands do.
+packages, queued in the job's pool right before the listenerwire step so its clients test reads
+from the build cache the export data the build has written) and the darwin vet compile packages of
+that module alone, as the two actions' builds of their commands do.
 
 The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
-job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
-re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
-readings unlike the read-only engine's, and version readings unlike the editing engine's.
+read-only engine. Both it and the edited-migrations check take the migration-base step's base
+output. Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
+panics, head panics in the gate's re-read, documents newly refused by the writer, engine readings
+Go's schema refuses, display readings unlike the read-only engine's, and version readings unlike
+the editing engine's.
 Churn, engine-tree churn, and lost fixed points are reported without failing the job.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
 when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
@@ -993,8 +994,8 @@ top-level directories but infra is named; the scripts that write the image's
 third-party notices; the Oh My Pi pin; and the context's .dockerignore. Then a `!`
 pattern for each .dockerignore line that drops part of those packages, of
 packages/envoy or of skills/, which the step's some-with-excludes reads as an
-exclusion, so a pull request touching only files the build does not read builds no
-image.
+exclusion, so a merge group touching only files the build does not read builds no
+image (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a
 file the image build reads, including a new top-level directory of packages/envoy, or
 matches a file it does not read other than the two workflow files; it reads this
@@ -1004,8 +1005,8 @@ for a single glob and leaves the list flat.
 ## worker_image: Changelog fragments, which worker_image's package patterns match and
 
 Changelog fragments, which worker_image's package patterns (`'packages/daemon/**'` and the rest) match and no build reads: .dockerignore
-leaves them out of the context, so a pull request that only writes a changelog entry
-builds no worker image, and a fragment stays where it was written, so no pattern
+leaves them out of the context, so a change that only writes a changelog entry builds no
+worker image in its merge group, and a fragment stays where it was written, so no pattern
 here matches nothing.
 
 ## browser_image: Every file the browser image's build reads, for the browser-image
@@ -1021,8 +1022,8 @@ label the image at it carries. But .github/scripts/check-image-trigger-paths.sh
 reads what a build reads from its context and its Dockerfile alone, and it
 refuses a path matched by a filter that decides nothing but an image build and
 that no build reads by that reading: "browser_image matches
-.github/ci-images.yaml, which no image build reads, so a pull request touching
-only that builds an image for nothing; narrow the filter". The worker_image filter
+.github/ci-images.yaml, which no image build reads, so a pull request or a merge group
+touching only that builds an image for nothing; narrow the filter". The worker_image filter
 leaves .github/scripts/repo-paths.sh out for that same reason, though its build
 job runs that script. That refusal does not reach this filter today: the steps of
 browser-image.yaml's build job are in no BUILD_PLUMBING_STEPS entry of that check
@@ -1310,7 +1311,7 @@ The first job, `changes`, reads the changed paths and uses one dorny/paths-filte
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
-Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+Pull-request-only jobs (`dispatch-browser-pr` and `dispatch-references`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `worker-image` runs there alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 `ci-ok` fails when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -1574,7 +1575,8 @@ selection, and a job it fails that the merge groups before it skipped points at 
 from that job's gate under .github/ci-gates.
 
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
-while a scheduled run replaces none.
+while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
+alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -1902,11 +1904,13 @@ push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub
 
 ## ci-ok's classes are read off each job's if
 
-ci-ok judges each job by one of three classes, and no list beside the jobs names them: each
+ci-ok judges each job by one of four classes, and no list beside the jobs names them: each
 job's own `if:` says which (.github/scripts/ci-ok-classes.jq). A job CI_OK_EXEMPT does not
 name is selected by the one output of `changes` its `if:` tests for 'true', on a pull request
 only when its `if:` also holds `github.event_name == 'pull_request'`; a job whose `if:` tests no
-output runs on every change. A test that an output is not 'true' counts as a test of that output:
+output runs on every change. A job whose `if:` also holds `github.event_name == 'merge_group'` is
+selected on a merge group only (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
+A test that an output is not 'true' counts as a test of that output:
 it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
 would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT, as
 dispatch-references does. The list of matched
@@ -1938,7 +1942,7 @@ it selects every other job, `lint` because every change is linted, and `priority
 because any change can conflict with a priority pull request
 (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails). ci-ok.sh
 reads this class rather than knowing those names, and every job of ci.yaml but those CI_OK_EXEMPT
-names is in exactly one of the three classes.
+names is in exactly one of the four classes.
 
 ## The jobs outside ci-ok's accounting
 
@@ -2067,8 +2071,9 @@ the two named for a required check — `ci-ok` and `pr-title`, each of which ref
 attempt in a step instead — carries:
 `(github.event_name != 'merge_group' || github.run_attempt == '1')` in
 a job that runs on more than one event, and `github.run_attempt == '1'` in
-`cancel-started`, which runs on merge_group alone, and in `private-names`, beside its
-`github.event_name == 'merge_group'`. No job may lean on this one's skip
+`cancel-started`, which runs on merge_group alone, in `private-names`, beside its
+`github.event_name == 'merge_group'`, and in `worker-image`, beside its own
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only). No job may lean on this one's skip
 instead: `gh run rerun --failed` leaves out a `changes` that succeeded and hands the attempt
 that job's outputs again, so an `if:` testing only `needs.changes.outputs.<x> == 'true'`
 would run the job again in full, and its own report step would post a failing ci-ok on the
@@ -2250,7 +2255,7 @@ In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispa
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs a job when the queue's own generator selects it,
-on the tree the change lands as, except the three jobs that run on a pull request alone (below),
+on the tree the change lands as, except the two jobs that run on a pull request alone (below),
 so a slow test runs once, in the queue, and main stays green. The rule that
 sorts a job, read off its pull-request runs (attempt 1, every leg of the job that ran succeeded,
 a job's time from its first leg's start to its last leg's end; the numbers below are
@@ -2291,10 +2296,10 @@ dashboard is held to (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-
 A job whose numbers cross the line moves class by the same rule. dispatch-references is in
 neither class: it is outside ci-ok, runs on a pull request alone and never in the queue, whose
 full lane already runs every row of it
-(.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr and worker-image,
-the two jobs ci-ok reads as pull request only, run on a pull request alone too, and ci-ok accepts
-their skip in the queue
-(.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if).
+(.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr, the one job ci-ok
+reads as pull request only, runs on a pull request alone too, and ci-ok accepts its skip in the
+queue (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if). worker-image runs in the
+queue alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
 What this accepts: a slow test that would have failed the pull request now fails first in the
 queue, where the failure takes the entry out and the queue rebuilds the groups behind it. Every
@@ -2614,7 +2619,8 @@ its `if:` the draft term alone, and it gates nothing (CI_OK_EXEMPT); the daemon 
 step of lint runs on a pull request and on a merge group (ci-job-lint.yaml), and
 dispatch-browser-pr and the dispatch-references preview on a pull request, so an approval's run
 skips all three, and each ran at the same head on that head's push run; worker-image runs on a
-pull request alone, so an approval's run skips it as a merge group does; ci-ok's step "Refuse a
+merge group alone, so an approval's run skips it where a merge group runs it
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only); ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
 is no draft, so it skips that step as a merge group does; cancel-started, ci-ok's steps "Refuse a
 re-run attempt of a merge-group run" and "Hold a failing verdict until this group is the front of
@@ -2785,10 +2791,10 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it, or on a merge group the job's step "Find
-main's commit under this merge group", fetches its base from origin with git,
-with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
-routes read.
+The daemon API contract check reads no pull request: on a pull request the job's base-fetch step,
+and on a merge group its step "Find main's commit under this merge group", fetch its base from
+origin with git, as the check's lazy blob reads do, with no token. The pull request's text is the
+`pr-title` job's, which declares the scopes its own routes read.
 
 ## The census of file classes and the ShellCheck error gate
 
@@ -2819,31 +2825,39 @@ among them, as unknown). To add a class, add its line to .gitattributes and its 
 classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
 and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
-The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
-severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
-with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
-checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
-script, no harness and no gate file. When the
-change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
-file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
-list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
-holds no error, the changed files are the whole set that can hold a new one. On a pull request the
-base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. On a merge group it is main's commit under the group,
-which the job's step "Find main's commit under this merge group" found with
-edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
-from one commit and the group checks the files of every entry ahead of it
-(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
-finds the commit itself. `!cancelled()` lets the step report beside a failed
-census step or any earlier failed step. When the `shell` class lists no tracked file, the step
-prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
-step, since every path still has a value, and would leave this step nothing to read and a pass. A
-typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
-class value. A dispatched run of main skips the step, as it skips the daemon API contract step of
-the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has
-merged, and no base is there to compare with.
+The lint job's step "Check the daemon API contract: no numbered entry is added or renumbered, an
+entry and its fixture stay, and no file commits a number; then every shell file the change adds or
+edits with ShellCheck at error severity" runs the daemon API contract check when `JOB_STATUS` is
+`success` and then runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml
+carries, with `--norc --severity=error` over the `shell`-class files that a pull request or a
+merge group adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
+checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The ShellCheck half is
+written inline, with Git and that image alone, so it adds no script, no harness and no gate file,
+and it fetches nothing: on a pull request the synchronous base-fetch step before the pool has
+already fetched `BASE` (together with the base commits the contract check and the quality report
+read, in one depth-1 fetch), and on a merge group the job's step "Find main's commit under this
+merge group" has found and fetched it, so no pooled command fetches with a depth. When the change
+edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class file
+instead, because a reclassified file or a new ShellCheck then reaches files the diff does not list.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds
+no error, the changed files are the whole set that can hold a new one. On a pull request the base
+is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds
+files to the set, never removes one. On a merge group it is main's commit under the group, which
+that step found with edited-migrations-base.sh for the daemon API contract check too, so both
+checks measure the group from one commit and the group checks the files of every entry ahead of it
+(#the-commit-a-change-is-measured-against). That step runs under `!cancelled()`, as this one does,
+so an earlier failure does not skip it; where it found no commit it failed, and ShellCheck refuses
+rather than fetch. The census is a pooled command of its own and cannot stop ShellCheck;
+ShellCheck runs after the contract check whatever its result; and `!cancelled()` lets the step
+queue them after an earlier plain step failed (the bun.lock check, the base step or the base
+fetch). The combined command exits 1 if either half failed. When the `shell` class lists no
+tracked file, ShellCheck prints UNKNOWN and fails: an edit of .gitattributes that leaves the class
+empty passes the census step, since every path still has a value, and would leave this check
+nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
+report's to show, as an unknown class value. A dispatched run of main skips this step, the base
+step and the base-fetch step before it
+(`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has merged, and no
+base is there to compare with.
 
 Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
 One ShellCheck process holds the memory of every file it read, so a process over many files grows
@@ -2862,7 +2876,7 @@ the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
 ## The quality report in the lint job
 
-The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
+The lint job also builds tools/quality/cmd/quality and runs `quality report`: for each
 of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
 and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
 first parent (the base) and on the merge commit (the head), with the head's tool versions and the
@@ -2880,23 +2894,31 @@ while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` 
 running check run).
 
 The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
-the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
-`timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
-cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
-deadline starts with the report, so it covers the git reads, the base worktree's checkout (a
-partial clone fetches each base blob then) and the queue read as well as the tools. The step
-passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and the report ends earlier
+the merge queue runs none of it. The build step runs synchronously after the Go-using checks are
+queued, while the job's pool works, and the report runs in a second harness pool of its own
+(`$RUNNER_TEMP/harness-pool/quality`, bounded by `--minutes 15` beside the report's own deadline
+of 14 minutes) with its own wait step after the job pool's wait; the build, worktree
+(`quality-head`, .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head),
+queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so the report
+overlaps the required checks while a finding, a tool that cannot read its input or a hang never
+fails lint, and ci-ok never depends on the report. The deadline starts with the report, so it
+covers the git reads, the base worktree's checkout (the base commit itself is already in the
+checkout from the job's base-fetch step, and a partial clone fetches each base blob then) and the
+queue read as well as the tools.
+The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
 tool's row is FAILED, naming the job's limit. The job's start is the `started_at` of the record
-the queue read reads; when that read fails, it is the start of the step's Runner.Worker process,
-read from /proc as `.github/scripts/gh-read.sh#_gh_read_deadline` reads it
-(`tools/quality/internal/busy/busy.go#WorkerStart`). With neither, nothing keeps the report
-inside the job's limit, so it sheds the whole-tree tools, as the busy limit below does, and says
-why. The token the step passes reaches the queue read alone: the report takes `GH_TOKEN` out of
-its environment before it starts a tool, git or docker. On a runner (`GITHUB_ACTIONS=true`) the
-report removes none of its worktrees or files, since GitHub throws the runner away, so no cleanup
-runs between the summary and the step's limit. The report's verdict is the check run
+the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
+parents in /proc, as `.github/scripts/gh-read.sh#_gh_read_deadline` does
+(`tools/quality/internal/busy/busy.go#WorkerStart`) — which finds none once the queuing step has
+ended and the pooled process is no longer a child of that step's shell. With neither, nothing
+keeps the report inside the job's limit, so it sheds the whole-tree tools, as the busy limit below
+does, and says why. The token the step passes reaches the queue read alone: the report takes
+`GH_TOKEN` out of its environment before it starts a tool, git or docker. On a runner
+(`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub throws the
+runner away, so no cleanup runs between the summary and its 15-minute bound. The report's verdict
+is the check run
 `quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
 requires. It is failure when a tool could not read its input, ran past its deadline or was not at
 its pin (a FAILED row), or when a path has no class or one the table does not hold. A failed
@@ -2907,9 +2929,10 @@ files it did not read (a TypeScript or JavaScript file in no tsc program, a Go f
 default build tags leave out); the row keeps the counts of what it read, and the summary names
 each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
 as passed. Otherwise it is success. A new finding never fails it. The report writes the
-conclusion into `conclusion` beside summary.md, and the post step posts failure when the file is
-missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
-check run, so the post step skips a fork's pull request; its job summary still holds the report.
+conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
+posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
+fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
+job summary still holds the report.
 
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
@@ -3361,15 +3384,21 @@ the first four hold every slot: the one that generates en_US.UTF-8 where the run
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
 fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks,
+envoy-go-build and lint queue their independent commands the same way, and each job's note says
+which and why:
+.github/ci-notes/ci-job-text-checks.md#which-steps-run-in-the-pool-and-which-stay-plain-steps,
+.github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
+.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need
 comes before it. That job uploads no harness-times record: each command's go test events file
 already holds the start and the end of each test it ran (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
-Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
-also keeps a record of when each line of each harness's log was written.
+Each other job that queues commands through the pool (envoy-go-checks, envoy-session-stall, test,
+text-checks, envoy-go-build and lint) also keeps a record of when each line of each harness's log
+was written.
 GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
 when the wait prints it at the end, so the job's log says when the wait printed each line and
 nothing about when the harness wrote it: every shell row of the weekly test inventory had no
@@ -3388,10 +3417,13 @@ record from a part. The step "Upload the harness case
 times" (.github/actions/harness-times-upload, `if: always()`) keeps those files, with each
 entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
 artifact `harness-times-<the job's check
-run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
-stamper reads the log and never the harness, every file the record needs is written so that a
-failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
+run id>` for 90 days (a job with a second pool keeps that pool's directory under
+`$RUNNER_TEMP/harness-pool/`, as lint's `harness-pool/quality`, whose record the artifact holds
+under that directory's name), and .github/scripts/harness_case_times.py reads one run's cases out
+of the top-level pool (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides
+nothing: the stamper reads the log and never the harness, every file the record needs is written
+so that a failure to write it cannot end the recorder, the harness runs in a subshell of its own
+whose
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
 fails leaves an incomplete record, which the reader reports as UNKNOWN, and its error output in
 the entry's recorder log, which the wait prints in the harness's group. The upload step has
@@ -4587,15 +4619,18 @@ whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
 says the same): its workflow-level block
 (the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A pull request run still skips
-`attest` (its `if:` requires `github.event_name != 'pull_request'`), and, passing no
-`attest_digest`, leaves it empty, so the build job runs.
+step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+whose `if:` requires `github.event_name != 'merge_group'`
+(.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
+passing no `attest_digest`, leaves it empty, so the build job runs.
 
 ## Why the browser image's build runs on a merge group too
 
 The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
 pushes it when the package does not already hold an image built from it. Unlike the worker-image
-job, this job has no `pull_request` term: it runs on a merge group too, so the image a
+job, which runs on a merge group alone
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only), this job has no
+event term: it runs on a merge group too, so the image a
 merged head's `container:` jobs pin — the shard and alone jobs of
 .github/workflows/dispatch-browser.yaml — is built from that head.
 
@@ -5029,8 +5064,8 @@ script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib
 and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml and
-release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
+and release.yaml, and those of the architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and three setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.

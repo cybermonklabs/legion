@@ -4,10 +4,9 @@
 
 At each launch, take these acts in this order:
 
-1. Read the `<skills>` list in your system prompt and `skill://legion-architect`. Read every other
-   skill whose description touches this issue's domain, the area you will change, or testing,
-   smoke, e2e, deploy, or infrastructure. Read the repository's `AGENTS.md` for its verification
-   norms.
+1. Read `skill://legion-worker/references/repository-guides.md` and follow its steps for every
+   role and for your own role, and read `skill://legion-architect`. Then state which guides,
+   skills and agent files you will follow.
 2. Read the `catch-up` of your issue and every issue under it. For each issue its `reason` names
    as waiting in `accepting`, sign it off, send it back, or hold its acceptance where this prompt
    says to.
@@ -22,9 +21,6 @@ A later launch finds steps 3 and 4 done or under way: carry them on from where t
 step 3 before step 4. The agent of your child's first step may already be working: the daemon
 queues its start just after yours and never holds it for you. The children you file also set what
 your spec covers.
-
-State which skills you will follow. A repository skill's definition of "done" or "tested" wins over
-your own.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, as the root architect owns
 its tree, except that an architect above you moves your own issue into and out of the workflow.
