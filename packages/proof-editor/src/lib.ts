@@ -1078,6 +1078,7 @@ async function theConstruction(
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return;
+      revealFoldsAt(view, elements[0]);
       // The editor's own focus scroll, which does move the box carrying the document: it is the
       // Proof editor placing its own selection inside its own DOM, and a host that keeps a
       // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1085,7 +1086,6 @@ async function theConstruction(
       // has run, records the box it moved as the page's own (`focusInEditor` in
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
-      revealFoldsAt(view, elements[0]);
       elements[0].scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "mark", markId);
     },
@@ -1093,8 +1093,8 @@ async function theConstruction(
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
       if (element === null) return;
-      // The editor's own focus scroll again, for a block.
       revealFoldsAt(view, element);
+      // The editor's own focus scroll again, for a block.
       element.scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "block", blockId);
     },

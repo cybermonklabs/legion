@@ -610,6 +610,8 @@ export const outlinerFoldsPlugin = $prose(
           if (node === null) return false;
           const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
           if (!element?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) return false;
+          // ProseMirror's own scroll to its selection, not the page's place-keeping: the view would
+          // otherwise make it to the head itself. At the fold's anchor it measures no hidden text.
           foldAnchor(element).scrollIntoView({ block: "nearest", inline: "nearest" });
           return true;
         },

@@ -1154,6 +1154,7 @@
 -        element.classList.add(PULSE_CLASS);
 -        window.setTimeout(() => element.classList.remove(PULSE_CLASS), PULSE_DURATION_MS);
 -      }
++      revealFoldsAt(view, elements[0]);
 +      // The editor's own focus scroll, which does move the box carrying the document: it is the
 +      // Proof editor placing its own selection inside its own DOM, and a host that keeps a
 +      // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1161,7 +1162,6 @@
 +      // has run, records the box it moved as the page's own (`focusInEditor` in
 +      // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
 +      // `features/doc/refocus-when-settled.ts`).
-+      revealFoldsAt(view, elements[0]);
 +      elements[0].scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "mark", markId);
      },
@@ -1172,8 +1172,8 @@
 -      element.scrollIntoView({ behavior: "smooth", block: "center" });
 -      element.classList.add(PULSE_CLASS);
 -      window.setTimeout(() => element.classList.remove(PULSE_CLASS), PULSE_DURATION_MS);
-+      // The editor's own focus scroll again, for a block.
 +      revealFoldsAt(view, element);
++      // The editor's own focus scroll again, for a block.
 +      element.scrollIntoView(FOCUS_SCROLL);
 +      pulseHighlight(view, "block", blockId);
 +    },
