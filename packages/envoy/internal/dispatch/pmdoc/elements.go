@@ -373,22 +373,7 @@ const lineFeedWeight = (blockWeight + inlineWeight) / 2
 // did not finish its write in twenty minutes. Nothing is charged here; the parse of the rendering
 // charges the write what it makes.
 func (b *WriteBudget) RefusePlainText(texts ...string) error {
-	weight := 0
-	for _, text := range texts {
-		for index := range len(text) {
-			switch {
-			case text[index] == '\n':
-				weight += lineFeedWeight
-			case strings.IndexByte(plainTextSyntax, text[index]) >= 0:
-				weight += escapeWeight
-			}
-		}
-	}
-	if b.elements.made+weight <= b.elements.limit {
-		return nil
-	}
-	return fmt.Errorf("%w: this write's text weighs at least %d elements as markdown - its line feeds and the characters its markdown writes escaped or reads as syntax (%s) - past the %d one write may make (%s); shorten it, or split the document",
-		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
+	return nil
 }
 
 func nextInTree(root, node ast.Node) ast.Node {
