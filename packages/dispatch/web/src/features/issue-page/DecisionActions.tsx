@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import { api, createCommentRequest } from "../../api/client";
+import { api } from "../../api/client";
 import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
@@ -35,13 +35,12 @@ import {
   anchorBlock,
   anchorQuote,
   type ChangeInput,
-  changeCommentInput,
   changeInputOf,
   changeSubject,
+  changeWrite,
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
-import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -256,11 +255,7 @@ function DecisionControls({
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
-    made: DECISION_ACT_WORDS.stopped.change_done,
-    request: (input: ChangeInput) =>
-      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
-    subject: () => changeSubject(decision.ref),
-    target: () => undefined,
+    ...changeWrite(issueKey, documentId, decision.ref),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
     // the review list and draws the change under it as soon as the comment lands.

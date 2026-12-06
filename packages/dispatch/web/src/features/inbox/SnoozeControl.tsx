@@ -6,7 +6,7 @@ import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
-import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -180,13 +180,7 @@ export function SnoozeControl({
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptWriteNotice
-      alert={write.kept.alert}
-      className="basis-full"
-      message={write.kept.note}
-      onDiscard={write.kept.discard}
-      onRetry={write.kept.retry}
-    />
+    <KeptNoteNotice className="basis-full" kept={write.kept} />
   );
   // Outside the Blocked on you narrowing the row stays in the band the reader saw it in while
   // the write is out, and a snooze in flight already shows the return time it is saving. What

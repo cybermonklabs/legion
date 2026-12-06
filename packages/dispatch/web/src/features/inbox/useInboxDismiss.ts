@@ -45,6 +45,7 @@ import type {
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
+import type { KeptNote } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
@@ -282,14 +283,7 @@ export interface InboxDismiss {
    *  while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what it says - not
    *  sent, or not confirmed - and its Retry, under its own key, and Discard; `undefined` while
    *  none is kept. */
-  readonly kept:
-    | {
-        readonly alert: boolean;
-        readonly discard: () => void;
-        readonly note: string;
-        readonly retry: () => void;
-      }
-    | undefined;
+  readonly kept: KeptNote | undefined;
   /** Dismisses, or restores, the rows one press names, which are `pending` from the press until
    *  Dispatch has decided it. No press is dropped: one made while another of the list's presses,
    *  or a kept one a Retry or a reload made again, is out waits behind it in the one line every

@@ -34,3 +34,30 @@ export function KeptWriteNotice({
     </div>
   );
 }
+
+/** A kept write as a control's own hook reads it for the subject it controls (`useAskHandOn`,
+ *  `useAskSnooze`, `useInboxDismiss`): what the control says of it - not sent, or not confirmed -
+ *  whether that note is an `alert` (the control's own Retry ended in this page), and its Retry,
+ *  under its own key, and Discard. */
+export interface KeptNote {
+  readonly alert: boolean;
+  readonly discard: () => void;
+  readonly note: string;
+  readonly retry: () => void;
+}
+
+/** `kept` drawn as every kept write is (`KeptWriteNotice`); every other prop goes on the line. */
+export function KeptNoteNotice({
+  kept,
+  ...line
+}: Omit<ComponentPropsWithoutRef<"div">, "children"> & { readonly kept: KeptNote }): ReactNode {
+  return (
+    <KeptWriteNotice
+      alert={kept.alert}
+      message={kept.note}
+      onDiscard={kept.discard}
+      onRetry={kept.retry}
+      {...line}
+    />
+  );
+}

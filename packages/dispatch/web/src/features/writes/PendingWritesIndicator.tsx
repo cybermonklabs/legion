@@ -95,6 +95,24 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
   );
 }
 
+/** A write still out, in `text`, with Stop trying once it is late (`onStop`). */
+function OutLine({
+  onStop,
+  row,
+  text,
+}: {
+  onStop: () => void;
+  row: Write;
+  text: string;
+}): ReactNode {
+  return (
+    <>
+      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>{text}</span>
+      {row.status === "late" ? <StopTrying onStop={onStop} stopping={row.stopping} /> : null}
+    </>
+  );
+}
+
 /** The writes the indicator shows: every one shown there that Dispatch has not yet made, but for
  *  a refusal a surface mounted now settles with the reader (`claimed`), which is that surface's. */
 function shown(rows: readonly Write[]): readonly Write[] {
@@ -364,16 +382,13 @@ export function PendingWritesIndicator(): ReactNode {
                     </button>
                   </>
                 ) : checking !== undefined ? (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {row.status === "late"
-                        ? KEPT_EDIT_WORDS.checking
-                        : KEPT_EDIT_WORDS.checkingNow}
-                    </span>
-                    {row.status === "late" ? (
-                      <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
-                    ) : null}
-                  </>
+                  <OutLine
+                    onStop={() => writes.stop(row.id)}
+                    row={row}
+                    text={
+                      row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow
+                    }
+                  />
                 ) : heldForSignOut(row) ? (
                   <>
                     <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
@@ -403,16 +418,13 @@ export function PendingWritesIndicator(): ReactNode {
                     </button>
                   </>
                 ) : (
-                  <>
-                    <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                      {uploaded === undefined
-                        ? row.label
-                        : `${row.label} — Uploading… ${uploaded}%`}
-                    </span>
-                    {row.status === "late" ? (
-                      <StopTrying onStop={() => writes.stop(row.id)} stopping={row.stopping} />
-                    ) : null}
-                  </>
+                  <OutLine
+                    onStop={() => writes.stop(row.id)}
+                    row={row}
+                    text={
+                      uploaded === undefined ? row.label : `${row.label} — Uploading… ${uploaded}%`
+                    }
+                  />
                 )}
               </li>
             );

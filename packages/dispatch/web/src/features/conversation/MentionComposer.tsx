@@ -1157,7 +1157,8 @@ export function MentionComposer({
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
   const appendToField = useAppendToField(setBody, previousBody);
-  const homes = useDraftHomes(owner, edit !== undefined, appendToField);
+  // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
+  const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
   /** The composer's own Discard as the latest render defines it (`discard`, below), which the
    *  host's handle on the field runs (`DraftIntake.drop`). */

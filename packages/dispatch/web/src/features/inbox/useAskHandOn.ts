@@ -5,6 +5,7 @@ import { askHandOnRequest, type WriteMethod } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import type { KeptNote } from "../writes/KeptWriteNotice";
 import {
   type KeptSurfaceWrite,
   type KeyedWriteOptions,
@@ -25,14 +26,7 @@ export interface AskHandOnWrite {
    *  for the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`):
    *  what it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
    *  `undefined` while none is kept. */
-  kept:
-    | {
-        readonly alert: boolean;
-        readonly discard: () => void;
-        readonly note: string;
-        readonly retry: () => void;
-      }
-    | undefined;
+  kept: KeptNote | undefined;
   /** True while a hand-on of this ask is out: the card's own, or one it did not press
    *  (`KeyedWriteResult.keptPending`). */
   pending: boolean;

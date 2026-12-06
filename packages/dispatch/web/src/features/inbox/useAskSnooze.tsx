@@ -11,6 +11,7 @@ import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
+import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
@@ -26,14 +27,7 @@ export interface AskSnoozeWrite {
    *  the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what
    *  it says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
    *  kept. */
-  kept:
-    | {
-        readonly alert: boolean;
-        readonly discard: () => void;
-        readonly note: string;
-        readonly retry: () => void;
-      }
-    | undefined;
+  kept: KeptNote | undefined;
   /** True while a save of this ask is out: the Inbox's own, or one no control of it pressed
    *  (`KeyedWriteResult.keptPending`). */
   pending: boolean;

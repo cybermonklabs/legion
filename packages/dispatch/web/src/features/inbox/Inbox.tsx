@@ -101,7 +101,7 @@ import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
-import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -3517,13 +3517,7 @@ function InboxBody({
         </p>
       )}
       {dismissWrite.kept === undefined ? null : (
-        <KeptWriteNotice
-          alert={dismissWrite.kept.alert}
-          data-inbox-dismiss-kept=""
-          message={dismissWrite.kept.note}
-          onDiscard={dismissWrite.kept.discard}
-          onRetry={dismissWrite.kept.retry}
-        />
+        <KeptNoteNotice data-inbox-dismiss-kept="" kept={dismissWrite.kept} />
       )}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}

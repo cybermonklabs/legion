@@ -27,7 +27,7 @@ import {
   badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
-import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -274,13 +274,7 @@ function HandOnControl({
       ) : null}
       {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
       {write.kept === undefined ? null : (
-        <KeptWriteNotice
-          alert={write.kept.alert}
-          className="basis-full"
-          message={write.kept.note}
-          onDiscard={write.kept.discard}
-          onRetry={write.kept.retry}
-        />
+        <KeptNoteNotice className="basis-full" kept={write.kept} />
       )}
     </div>
   );

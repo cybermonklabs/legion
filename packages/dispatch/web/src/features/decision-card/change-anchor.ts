@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { api, createCommentRequest } from "../../api/client";
 import type {
   Artifact,
   CreateCommentInput,
@@ -12,6 +12,7 @@ import type {
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { DECISION_ACT_WORDS } from "./decision-card-words";
 import { storedReading } from "./stored-reading";
 
 /**
@@ -222,6 +223,21 @@ export function changeCommentInput(documentId: string, input: ChangeInput): Crea
       quote: input.anchor.quote,
     },
     body: input.body,
+  };
+}
+
+/** What a Change of the decision at `ref` writes, in the decisions document `documentId` of issue
+ *  `issueKey`, whichever control presses it (`useKeyedWrite`'s spec): the issue's own comment made
+ *  from its request alone, what it may have been once it ends without Dispatch's verdict, and its
+ *  subject (`changeSubject`) on no target line. The decision card and the issue page's controls
+ *  each write it so, so either takes up the Change a reload kept of the other's. */
+export function changeWrite(issueKey: string, documentId: string, ref: string) {
+  return {
+    made: DECISION_ACT_WORDS.stopped.change_done,
+    request: (input: ChangeInput) =>
+      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
+    subject: () => changeSubject(ref),
+    target: () => undefined,
   };
 }
 

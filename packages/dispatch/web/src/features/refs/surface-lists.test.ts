@@ -2339,6 +2339,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
   },
+  {
+    file: `${FEATURES}/writes/PendingWritesIndicator.tsx`,
+    holds:
+      "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
+    written: "text",
+  },
 ];
 
 /** Whether `draw` is one the list of fields that hold no stored text names. */

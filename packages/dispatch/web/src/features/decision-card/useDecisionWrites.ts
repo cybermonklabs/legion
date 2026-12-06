@@ -1,17 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api, createCommentRequest } from "../../api/client";
+import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Decision, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
-  type ChangeInput,
-  changeCommentInput,
   changeInputOf,
   changeSubject,
+  changeWrite,
   keptDecisions,
   readChangeAnchor,
 } from "./change-anchor";
@@ -86,11 +85,7 @@ export function useDecisionWrites({
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
-    made: DECISION_ACT_WORDS.stopped.change_done,
-    request: (input: ChangeInput) =>
-      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
-    subject: () => changeSubject(decision.ref),
-    target: () => undefined,
+    ...changeWrite(issueKey, documentId, decision.ref),
   });
   // Whether the send is reading the decisions document's text, which it does before the comment
   // goes out: Send change is off while it does, as it is while the comment is out.
