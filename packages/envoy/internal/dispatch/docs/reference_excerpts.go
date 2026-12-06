@@ -139,8 +139,19 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
-	return changes, decisions.Stated(), err
+	// PLANTED FAULT R25: a version whose blocks the write deferred owes none of its mentions' excerpts (no refs.OweExcerpts, no refs.ClearExcerpts), so its document's stamped rows stay served at an older version's cut.
+	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(reader.Mentions(markdown)), &versionAt)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), decisions.Moved()))
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	return changes, decisions.Stated(), write(ctx, tx, func(b *store.WriteBatch) error {
+		replacement.Queue(b)
+		return nil
+	})
 }
 
 // indexDocument indexes one document version, written at versionAt, in its writer's transaction,
