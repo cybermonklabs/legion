@@ -30,12 +30,10 @@ func TestLivezIsLiveWithNoService(t *testing.T) {
 	require.Equal(t, http.StatusOK, livenessStatus(nil))
 }
 
-// /livez reports a stalled callout loop so the liveness probe can restart it. Waiting for the
-// stuck decision to start proves it holds the replica's only slot, which the heartbeat needs
-// to renew. The idle replica runs on its own hub and shares the stalled replica's clock. After
-// both heartbeats arm their first tick, advance each tick and wait for the idle heartbeat to
-// arm the next one, proving it finished the current beat. Past the staleness bound, only the
-// stalled replica should report 503; the idle one should still report 200.
+// /livez reports a stalled callout loop so the liveness probe can restart it. A stuck decision
+// holds the replica's only slot, which the heartbeat needs to renew. The idle replica shares
+// its clock and must stay live past the staleness bound. Waiting for the idle heartbeat's next
+// tick proves it finished the current beat before the clock advances.
 func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
 	t.Parallel()
 	const (

@@ -22,17 +22,13 @@ import (
 // connect allows, so the same blocking stub makes that client fail rather than be refused.
 const raisedBudget = 2500 * time.Millisecond
 
-// The Go client and the hub each allow two seconds for authorization. On a hub of its own, each
-// row uses the default Go client timeout to check the deployed decision budget against those two
-// deadlines. A verifier that answers in 100 ms is admitted. One that tries to take three seconds
-// is refused inside two seconds. Waiting for the hub to log the budget refusal proves it read
-// the answer and ended its timer rather than giving up.
-//
-// The control raises the budget to 2.5 seconds with the same slow verifier. The client fails
-// before then, and waiting for the hub's give-up line before releasing the verifier proves that
-// a longer budget would leave the hub without an answer.
+// The deployed decision budget must admit a fast verifier and refuse a slow one inside the
+// Go client's and the hub's two-second authorization deadlines. The hub's refusal log
+// distinguishes a reply it read from a timeout. With a 2.5-second budget, the same slow
+// verifier must outlast both deadlines; the control waits for the hub's give-up line before
+// releasing the verifier so an early answer cannot hide the missing reply.
 func TestTheServiceAnswersInsideTheGoClientsConnectDeadline(t *testing.T) {
-	// Not parallel: the deployed decision budget (decideBudget) must refuse a slow verifier inside the Go client's and the hub's two-second authorization deadlines (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
+	// Not parallel: the deployed decision budget (decideBudget) must refuse a slow verifier inside the Go client's and the hub's two-second authorization deadlines (testnats.CalloutAuthTimeout).
 	account := "system:serviceaccount:example-ns:example-daemon"
 
 	// blockingFor simulates a verifier waiting on a key set. It answers a live token after

@@ -61,7 +61,6 @@ func (t *tally) init() {
 	}
 }
 
-// now is the moment on the tally's clock.
 func (t *tally) now() time.Time {
 	if t.clock == nil {
 		return time.Now()

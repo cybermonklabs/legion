@@ -73,12 +73,9 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 	return sessions
 }
 
-// The budget starts at delivery, not when a decision slot opens. Waiting for the first
-// introspection to arm and two requests to queue proves all three budgets have started.
-// Two 710 ms introspections leave less than the minimum time to decide; two 700 ms
-// introspections would leave exactly the minimum. The budget counter must record a refusal
-// before a third introspection starts. The client results show that the other two were
-// admitted, and the histogram counts the wait as well as the work.
+// The budget starts at delivery, not when a decision slot opens, and the histogram includes
+// the wait. Two 710 ms introspections leave less than the minimum time to decide; two 700 ms
+// introspections would leave exactly the minimum.
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -165,9 +162,8 @@ func holdingDecision(holder *session) (decide decideFunc, entered <-chan struct{
 }
 
 // A waiting request is refused when its budget ends, even if the holder ignores cancellation.
-// The entry signal proves the slot is held, and the waiting count and both armed deadlines prove
-// the waiter has arrived before the clock moves. The client error alone could be the hub's own
-// timeout: the hub log must show it read the replica's budget refusal before the gate opens.
+// The client error alone could be the hub's own timeout, so its log must show the replica's
+// budget refusal before the gate opens.
 func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -202,9 +198,8 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 }
 
 // A request that spends its budget waiting for a slot is refused naming the wait, without
-// introspecting its token. The entry signal, waiting count and armed deadlines prove the holder
-// and waiter are in place before the clock moves. Waiting for the budget refusal before releasing
-// the holder makes the waiter's reason the first recorded; Close writes it if no tick did.
+// introspecting its token. Keep the holder blocked until that refusal is counted so the
+// waiter's reason is the first recorded; Close writes it if no tick did.
 func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -256,11 +251,9 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	require.Zero(t, asked.Load(), "the broker was asked about a token whose wait had spent its budget:\n%s", log.String())
 }
 
-// A replica with one occupied slot and two queued requests refuses the next request within half
-// a second, naming the waiting bound. The entry signal and waiting count prove the slot and queue
-// are full before the extra client connects. The hub must log the replica's refusal, not its own
-// timeout, with both requests still queued. Releasing the holder then lets all three clients in;
-// Close makes the replica's own refusal log available even if the reporter has not yet written it.
+// A request past the waiting bound is refused within half a second, naming the bound.
+// The hub must read the replica's refusal while the slot and queue remain full; its own
+// timeout would not prove that the replica refused the request.
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -319,11 +312,9 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	require.Contains(t, log.String(), "2 requests already wait for a decision slot", "the refusal did not name the bound:\n%s", log.String())
 }
 
-// A request past both bounds goes unanswered. With both bounds zero, the hub's two give-up
-// lines prove it refused both clients at its own timeout. The first metric and report establish
-// when the log interval starts; the second metric and tally prove the next drop is counted and
-// ready to report. A report at 59 seconds must leave the line count and tally unchanged. Waiting
-// for the reporter's own line after 61 seconds proves it writes the held count after the minute.
+// A request past both bounds goes unanswered and is counted immediately, but logged at most
+// once a minute. The hub's give-up lines distinguish drops from replica refusals. The metric
+// and tally must count the second drop before the clock advances to test the log interval.
 func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -418,7 +409,6 @@ func newDeliveryHold() *deliveryHold {
 	return &deliveryHold{entered: make(chan struct{}, 64), gate: make(chan struct{})}
 }
 
-// arm holds every delivery from now on, until release.
 func (h *deliveryHold) arm() { h.armed.Store(true) }
 
 // release lets every held delivery through, and every later one; a second call does nothing.
@@ -442,11 +432,9 @@ func (h *deliveryHold) hold() {
 	<-h.gate
 }
 
-// A connected replica drains its subscription so it can answer every request already routed to
-// it. The delivery hold and three pending messages show that one is in delivery and two are
-// buffered. Waiting for the subscription to start draining before releasing the hold tests that
-// Close drains rather than unsubscribes, which would drop the two buffered requests. All three
-// clients must be admitted by the time their connects return.
+// A connected replica drains its subscription so it can answer every request already routed
+// to it. Keep delivery held until the drain starts: unsubscribing instead would drop the two
+// buffered requests.
 func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
@@ -490,10 +478,8 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 // A replica closed while reconnecting must unsubscribe, not drain. A drain keeps the subscription
 // in the connection so nats.go sends it again on reconnect; when the drain ends, it removes the
 // subscription only on the client side. The hub would then route requests to a replica with no
-// subscriber while its decisions finish. A held delivery keeps Close in progress. The test checks
-// the subscription before restart and after a round trip on the reconnected replica, so it sees
-// whether Close left a subscription that could be sent again. It then waits for the held request
-// to enter its decision and keeps it there while all twenty new clients connect to the other replica.
+// subscriber while its decisions finish. Keep the first decision held while new clients connect
+// so they prove the closing replica left the group before its decisions finished.
 func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
@@ -546,10 +532,8 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 // If a replica reconnects during a drain, nats.go sends the draining subscription again. When
 // the drain ends, nats.go removes it only on the client side. Close must close the connection
 // before waiting for decisions, or the hub keeps routing to a replica with no subscriber.
-// A held delivery keeps the drain open until the reconnect and flush confirm the hub has seen
-// the subscription again. After releasing the delivery, the test waits for the drain to end.
-// It checks that each of twenty new clients is admitted and that the closing connection is
-// closed, all while the first decision is still held.
+// Keep delivery held until the reconnect and flush confirm the hub saw the subscription again.
+// New clients must be admitted while the first decision remains held.
 func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
@@ -599,7 +583,6 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	testwait.Receive(t, "the closing replica's Close to return", closed)
 }
 
-// awaitStatus waits until every connection reports want.
 func awaitStatus(t *testing.T, what string, want nats.Status, conns ...*nats.Conn) {
 	t.Helper()
 	states := make([]nats.Status, len(conns))
@@ -613,7 +596,6 @@ func awaitStatus(t *testing.T, what string, want nats.Status, conns ...*nats.Con
 	})
 }
 
-// requireEachAdmittedWithin connects the sessions in order and checks each admission's duration.
 func requireEachAdmittedWithin(t *testing.T, url string, sessions []*session, bound time.Duration, when, why string) {
 	t.Helper()
 	for _, s := range sessions {
@@ -662,13 +644,9 @@ func holdOneProbe(t *testing.T, url string, probes []*session, sub *nats.Subscri
 	require.Positive(t, pending, "the closing replica was routed no request to hold")
 }
 
-// Close must wait for the delivery callback to return before waiting for its decisions. The
-// delivery hold proves the callback has not started a decision when the hub stops. The
-// reconnecting connection and invalid subscription show Close has unsubscribed while the
-// callback is still held. Only then does the test release delivery and check that the decision
-// was finished at Close's return. An early Close would miss the decision the callback is about
-// to start. This is the replica's first request from the hub, so it has no earlier hub clock
-// reading that could make it drop the request as late.
+// Close must wait for the delivery callback to return before waiting for its decisions, or it
+// could miss the decision the callback is about to start. This is the replica's first request,
+// so no earlier hub clock reading can make it drop the request as late.
 func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
@@ -792,10 +770,9 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 	return recorder.Body.String()
 }
 
-// nats.go drops a request past the subscription's pending limit before the replica can deliver
-// it. The first delivery's entry signal proves the one-message buffer is full when two more
-// clients connect. Waiting for the pending_limit metric before releasing delivery proves the
-// running replica reads the subscription's own drop count, not just the requests it delivers.
+// nats.go drops requests past the pending limit before the replica can deliver them. The
+// pending_limit metric must count those drops while delivery is still held, proving the
+// running replica reads the subscription's own drop count.
 func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()

@@ -26,13 +26,9 @@ import (
 )
 
 // When Dispatch hangs, the hold gate must leave enough of the replica's one-second decision
-// budget to read the broker's stored answer. Both sessions connect concurrently through a real
-// hold gate and broker store. Waiting for both results proves that the session kept as not held
-// is admitted and the one kept as held is refused. Counting two requests at Dispatch proves
-// neither decision skipped the ask and went straight to the stored answer.
-//
-// Before the read reserve, the ask used up the decision's deadline. The gate then tried to read
-// the stored answer with an expired context, so even the session kept as not held was refused.
+// budget to read the broker's stored answer. The session kept as not held must be admitted and
+// the one kept as held refused. Both decisions must ask Dispatch before reading the stored
+// answer, or they could pass without exercising the read reserve.
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)

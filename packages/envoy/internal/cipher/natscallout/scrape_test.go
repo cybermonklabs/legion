@@ -53,14 +53,11 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
 
-// A scrape client that stops reading must not hold a decision slot. The metrics handler once
-// held the decision counter's lock across its response write. That kept Metrics.record from
-// returning after a refusal, so answer could not release its slot even after sending the reply.
-// With one slot, the test waits for the scrape to block writing the counter's series. The hub
-// must then read another refusal, a live session must be admitted within half a second, and
-// the replica must return to holding nothing while the scrape is still blocked.
+// A scrape client that stops reading must not hold a decision slot. A metrics lock held across
+// the response write would keep Metrics.record from returning and answer from releasing its
+// slot, even after sending the reply.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce), which missed under -race in this family of tests beside the package's other tests.
+	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
@@ -73,13 +70,11 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 	requireHoldsNothing(t, service)
 }
 
-// At the deployed slot count, a scrape blocked writing the decision counter must not keep
-// requests from recording their decisions. The test waits for the scrape's write to stall,
-// then checks the hub reads each of concurrentDecisions+6 refusals. If each refusal kept its
-// slot, they would fill all the slots. A live admission within half a second and the wait for
-// empty counts and slots show the replica can still finish requests while the scrape is stuck.
+// At the deployed slot count, a stalled scrape must not prevent requests from finishing.
+// More than concurrentDecisions refusals would fill every slot if each kept its slot while
+// recording its decision.
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

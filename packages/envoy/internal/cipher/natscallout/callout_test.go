@@ -46,7 +46,6 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideF
 // only its own, so the tests that tune one run beside each other.
 type replicaOption func(*replicaSettings)
 
-// withReplica is s with the deployed settings (deployed) and options applied over them, in order.
 func (s Settings) withReplica(options ...replicaOption) Settings {
 	rs := deployed()
 	for _, option := range options {
@@ -56,15 +55,11 @@ func (s Settings) withReplica(options ...replicaOption) Settings {
 	return s
 }
 
-// startTuned is startService with options applied over the deployed settings of its replica.
 func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
 }
 
-// replicaSlots gives the replica n decision slots. It and the options after it each set the one
-// setting they name: the decision slots, the waiting and refusing bounds, the heartbeat's tick and
-// staleness bound, the decision's budget, the refusal's work, the redial waits and the delivery hold.
 func replicaSlots(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.slots = n }
 }
@@ -338,11 +333,8 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 
 // A request in the clear is refused and logged at error even when the hub has given up on it.
 // A drop would hide from the operator that the hub lost its curve key. Wait for the reporter's
-// first ERROR line so the two refusals cannot be counted on the same line. The delivery hold
-// signals when the second request reaches the replica; then advance the replica's clock past the
-// hub's timeout before releasing it. The client's refusal and the metric confirm the late
-// request was refused as unsealed, not dropped. Only seven seconds have passed on the replica's
-// clock, so its once-a-minute reporter leaves the second ERROR line for Close to write.
+// first ERROR line so the two refusals cannot be counted on the same line. Only seven seconds
+// pass on the replica's clock, so the reporter leaves the second ERROR line for Close to write.
 func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -425,10 +417,8 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 
 // Two replicas answer in one queue group, so the server sends each request to one of them: with
 // both up, every connection is decided once. After one closes, every client is still admitted:
-// the closed replica left the group, so the server sends it nothing. The control uses a separate
-// hub with a shorter authorization timeout and one subscriber that never answers. Waiting for its
-// callback proves the request reached it; waiting for the client's refusal proves the missing
-// answer mattered.
+// the closed replica left the group, so the server sends it nothing. The control's subscriber
+// never answers; its callback distinguishes a missing answer from a request never routed to it.
 func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

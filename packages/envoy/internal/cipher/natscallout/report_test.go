@@ -53,14 +53,11 @@ func (t *tally) count(key string) int64 {
 	return t.counts[key]
 }
 
-// A stalled log must hold only the reporter's write. The test waits for that write to stall
-// before making fifty more refused connections. Each client must hear the refusal promptly,
-// and the hub must read the replica's answer. Waiting for the tally to count all fifty proves
-// that the requests reached the reporting path while its writer was still blocked. The tally
-// must keep at most one label, and the log handler's high-water mark must stay at one record:
-// a refusal that logged its own line, even after answering, would wait behind the reporter.
+// A stalled log must hold only the reporter's write and keep at most one count per label.
+// A refusal that logged its own line, even after answering, would wait behind the reporter
+// and raise the log handler's high-water mark above one record.
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	log := newStalledLog()
@@ -83,11 +80,8 @@ func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	require.LessOrEqual(t, len(refusals.counts), 1, "the refusals since the last line are kept by more than their one label: %v", refusals.counts)
 }
 
-// The drop metric must advance while the reporter is blocked writing to the log. Both bounds
-// are zero, so the replica drops each request without answering. The test waits for the first
-// drop in the metric and for its report to reach the stalled log before sending a second
-// request. Seeing the second drop in the metric before releasing the write proves the drop
-// counter does not wait for the reporter.
+// The drop metric must advance while the reporter is blocked writing to the log.
+// Count the second drop before releasing the write to prove the counter is independent.
 func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -114,10 +108,7 @@ func TestTheDropMetricMovesWhileTheLogIsStalled(t *testing.T) {
 
 // Close must count what nats.go dropped since the counter's last tick. It must read Dropped
 // before unsubscribing, since a closed subscription returns an error. The hour-long tick
-// prevents a periodic count. Waiting for the first delivery to reach the hold ensures it
-// occupies the one-request pending limit before two clients connect behind it. The test
-// waits for nats.go to report both drops before releasing the hold and closing, so the
-// pending_limit metric after Close must account for both.
+// prevents a periodic count, so only Close can account for the pending-limit drops.
 func TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()

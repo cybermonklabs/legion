@@ -141,21 +141,10 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 }
 
 // A refused client must hear the replica's answer while the broker's log cannot be written.
-// At c24391bbc6 answer wrote the refusal's line before sending it, so a stalled log made
-// clients wait for the hub's two-second timeout. Refusals stuck on the log also filled the
-// refusing bound, so the replica dropped requests past the waiting bound without answering.
-// With the broker's stdout reader limited to 5 KB/s, 1401 of 3000 session connections and 47
-// of 78 connections without credentials waited out the client's 2 s, and 471 were dropped
-// past_bounds. The run with the refusal on the delivery goroutine (8ed6996826) answered all
-// and none late. Now answer sends first and only counts the refusal for the reporter.
-//
-// Each row waits for the reporter's first refusal line to reach the stalled log before
-// connecting again. The second client must hear the refusal within half a second, and the
-// hub's log must confirm it read the replica's answer. The wait for empty counters and slots
-// shows that the replica released the request despite the stalled write. The row with a
-// refusing bound of one would run out of room if even one refusal kept its place.
+// A refusing bound of one would run out of room if even one refusal kept its place while
+// waiting on the log.
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
-	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce), which missed under -race beside the package's other tests.
+	// Not parallel: each refusal must be heard within half a second (requireRefusedAtOnce).
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -182,13 +171,10 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 }
 
 // A refusal must release its decision slot even when the broker's log cannot be written.
-// When answer wrote the refusal's line itself, deliver could not release the slot until the
-// write returned. Enough refusals could hold every slot and leave live sessions unanswered.
-// With one slot, the test waits for the reporter to block on the first refusal's line, then
-// checks that the hub read a second refusal promptly. A live session admitted within half a
-// second proves that the second refusal released the slot while the log was still stalled.
+// A live session admitted through the only slot proves refusals did not keep it while the
+// reporter's write was stalled.
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce), which missed under -race in this family of tests beside the package's other tests.
+	// Not parallel: each refusal and the live admission must be heard within half a second (requireRefusedAtOnce, requireLiveAdmittedAtOnce).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

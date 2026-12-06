@@ -48,7 +48,6 @@ type redialRecorder struct {
 
 func newRedialRecorder() *redialRecorder { return &redialRecorder{} }
 
-// take records pass and its drawn wait and answers testRedialWait.
 func (r *redialRecorder) take(pass int, wait time.Duration) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -56,17 +55,14 @@ func (r *redialRecorder) take(pass int, wait time.Duration) time.Duration {
 	return testRedialWait
 }
 
-// mark is the position of the next wait to be recorded, for since.
 func (r *redialRecorder) mark() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.passes)
 }
 
-// recorded is every wait recorded so far.
 func (r *redialRecorder) recorded() []redialPass { return r.since(0) }
 
-// since is every wait recorded at or after mark.
 func (r *redialRecorder) since(mark int) []redialPass {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -84,10 +80,9 @@ func startRefused(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps
 }
 
 // A refused replica must keep redialling on a backoff and stay live: restarting it would only
-// start another replica the hub refuses. A refused seed dial calibrates the hub's connection
-// count. Waiting for seven recorded passes ties the backoff's waits to real refused dials.
-// Each next heartbeat tick proves the previous beat finished; after advancing past the
-// staleness bound, only the replica that can take a decision slot should still report live.
+// start another replica the hub refuses. Recorded passes must correspond to real refused dials.
+// The next heartbeat tick proves the previous beat finished before the clock advances.
+// Past the staleness bound, only a replica that can take a decision slot should report live.
 func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 	t.Parallel()
 	const (
@@ -173,11 +168,9 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 	}
 }
 
-// A replica must redial promptly when a restart drops its connection: every other client waits
-// on it. First let a refusing hub drive the backoff to waits of at least a second. Wait for
-// admission on the restarted hub, then cut the link until the replica sees the disconnect.
-// Once the link is restored and the replica reconnects, the first wait recorded after the cut
-// must be from pass 1. A replica that kept its place would still draw a wait of at least a second.
+// A replica must restart its backoff at pass 1 when an admitted connection drops: every other
+// client waits on it. Admission follows waits of at least a second, so keeping the previous
+// backoff position cannot pass.
 func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -213,12 +206,9 @@ func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 		"the new outage started at redial pass %d with a wait of %s, want pass 1 in [0s, 50ms)", first.pass, first.wait)
 }
 
-// A replica started as a deployment starts it, with no test's settings, waits each redial its
-// connection's schedule draws (bus.WithPromptReconnect): no take of a test's (bus.WithRedialWait)
-// stands in its place. The two tests above hand their replica a recorder, which answers
-// testRedialWait in place of each draw, so neither sees a replica whose own connection waits
-// something else: the merge base's backoff test, which counted the hub's refused dials over 5 s,
-// failed one that redials every 10 ms (415 dials where it allowed 9).
+// A replica with no test settings must wait each redial its schedule draws
+// (bus.WithPromptReconnect). The recorder-backed tests replace those waits with testRedialWait,
+// so they cannot detect a connection that waits something other than the drawn backoff.
 func TestAReplicaWithNoTestSettingsWaitsTheBackoffItDraws(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

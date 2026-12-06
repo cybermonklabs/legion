@@ -17,16 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A replica that closes logs what it counted since its last line. The reporter writes a kind's
-// line at most once a logInterval, and Close "waits for its last report" (reportWhileRunning); at
-// 2da040012c that last report kept to the interval as well, so everything a replica refused or
-// dropped in the minute before it stopped was never logged: on a rolling restart after a storm,
-// the minute an operator reads the log for. Each row waits for its first line, then sends each
-// later request only once the replica has counted the one before it: the drops row's bounds of
-// zero make the subscription's pending limit one request, so two sent together could lose one to
-// nats.go (pending_limit) rather than to the bounds. The clients' own waits for the hub still
-// overlap, each on a goroutine of its own. Close must then write one more line naming the two
-// counted after the first, and each of the three clients is refused.
+// A replica that closes logs what it counted since its last line, even inside logInterval.
+// Each later request waits for the previous one to be counted: the drops row's zero bounds
+// make the subscription's pending limit one request, so concurrent sends could lose one to
+// nats.go (pending_limit) rather than to the bounds. The clients' waits for the hub still overlap.
 func TestAClosingReplicaLogsWhatItCountedSinceItsLastLine(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {

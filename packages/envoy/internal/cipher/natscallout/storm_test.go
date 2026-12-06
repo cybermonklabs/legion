@@ -93,11 +93,8 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 
 // A hub restart drops the auth service as well as its clients. The hub refuses each client that
 // returns before the service does, and two refusals in a row close a client for good unless it
-// was configured to keep trying. The give-up control shows that failure on a hub with a shorter
-// timeout. In the storm, wait for each client to sign two new nonces before starting the service:
-// signing the second proves its first attempt at the restarted hub ended without admission.
-// Then wait for every client to reconnect and check that each holds a nonce the service admitted,
-// every decision fit its budget, and the service logged no dropped, refused or unanswered request.
+// was configured to keep trying. A second new nonce proves the first reconnect attempt ended
+// without admission; keep the service stopped until every client has signed two.
 //
 // Five hundred is the size the auth service verification's check c-callout-available names, and
 // more than the service's decision slots, so the reconnects that reach it together queue for a
@@ -119,7 +116,7 @@ func reconnectingSession(t *testing.T, url string, s *session, giveUpOnRefusal b
 // that service: one it never decided is one it dropped without a word, which neither its log nor
 // its decided nonces could show.
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
+	// Not parallel: the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	connections := 500
 	if raceEnabled {
 		connections = 200
@@ -442,14 +439,12 @@ func (l *lastNonces) signer(id string) func(nonce string) {
 	}
 }
 
-// mark starts counting new nonces for each client.
 func (l *lastNonces) mark() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sinceMark = make(map[string]int, len(l.last))
 }
 
-// signedAtLeast counts the clients that signed at least minimum new nonces since the mark.
 func (l *lastNonces) signedAtLeast(minimum int) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -542,9 +537,8 @@ func (d *decidedNonces) undecidedSince(clients *lastNonces, since time.Time) (un
 const hubGaveUp = "not received in time"
 
 // hubReadLine is how nats-server writes the refusal it read from the auth service, at every log
-// level, with no client id (server/auth_callout.go; captured from v2.15.1 on
-// dispatch://INFRA-6803/artifact/hub-lines-capture-md): the hub read the service's answer inside
-// its authorization timeout, so its timer for that request ended.
+// level, with no client id (server/auth_callout.go, v2.15.1): the hub read the service's answer
+// inside its authorization timeout, so its timer for that request ended.
 const hubReadLine = "[WRN] Auth callout service returned an error: "
 
 // hubReadRefusals is how many refusals whose reason begins with reason server's log says it read
@@ -554,7 +548,6 @@ func hubReadRefusals(server *testnats.Server, reason string) int {
 	return hubReadRefusalsIn(server.Log(), reason)
 }
 
-// hubReadRefusalsIn is hubReadRefusals over log, a part of a server's log.
 func hubReadRefusalsIn(log, reason string) int {
 	return linesWithPrefix(log, hubReadLine+reason)
 }
@@ -563,13 +556,11 @@ func hubReadRefusalsIn(log, reason string) int {
 // alone writes.
 func hubGaveUps(server *testnats.Server) int { return hubGaveUpsIn(server.Log()) }
 
-// hubGaveUpsIn is hubGaveUps over log, a part of a server's log.
 func hubGaveUpsIn(log string) int {
 	const prefix = "[DBG] Authorization callout response " + hubGaveUp + " on account "
 	return linesWithPrefix(log, prefix)
 }
 
-// linesWithPrefix counts log lines that begin with prefix.
 func linesWithPrefix(log, prefix string) int {
 	count := 0
 	for line := range strings.Lines(log) {
@@ -813,11 +804,9 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // The replica refuses excess requests off the goroutine nats.go delivers on; doing the refusal
 // work there would hold later requests back until the hub had already refused their clients.
 // Two decision slots and sixteen waiting put this storm past the bound even at its smaller size.
-// Once every client returns, readStorm waits for the replica to finish counting, so the verdict
-// can verify both that the storm crossed the waiting bound and that the hub never gave up.
-// It also checks that some connections were admitted.
+// The verdict must show the waiting bound was crossed and the hub gave up on no request.
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
@@ -833,9 +822,7 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 
 // The hub's log must show that it gave up on a storm answered too late. Refusals past the
 // waiting bound take half a second longer than the deployed timeout; the requests inside the
-// bound fit that timeout, so their give-ups cannot stand in for missed late refusals. Client
-// results mean the hub has written its give-ups; readStorm waits for the replica to count its
-// answers before comparing the totals.
+// bound fit that timeout, so their give-ups cannot stand in for missed late refusals.
 func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -856,11 +843,9 @@ func TestTheHubCountsAStormAnsweredPastItsTimeout(t *testing.T) {
 // A client can connect without a credential, so the replica must refuse a flood of these
 // connections before the hub gives up. Each decision needs no broker call, but the flood still
 // outruns one slot and sixteen waiting. Refusals past the bound run off the delivery goroutine
-// so they do not delay later requests. Wait for every client result and for readStorm to see the
-// replica's counts: they prove that none was admitted, the flood reached the bound, and the hub
-// never gave up.
+// so they do not delay later requests.
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout), which it missed under -race beside the package's other tests.
+	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	registry := metrics.New()
