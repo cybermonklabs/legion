@@ -342,7 +342,7 @@ type headMigration struct {
 
 // headMigrations are the embedded migrations from firstIssueSessionsMigration on, in version
 // order, read from the migrations directory as versionBeforeIssueSessions reads it: the five this
-// change adds.
+// change adds, and each later migration of this head.
 func headMigrations(t *testing.T) []headMigration {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
@@ -375,8 +375,9 @@ func headMigrations(t *testing.T) []headMigration {
 // The runner logs nothing for a single migration, so each is applied by itself, in version order,
 // with Store.MigrateThrough, which applies what is not recorded up to the version and no more; the
 // time of a call includes the runner's own preparation of its version table, a few milliseconds.
-// A migration before the first of this change's is applied first and is not timed: on main's schema
-// there is none.
+// A migration before the first of this change's that the database has not recorded is applied
+// first and is not timed: on a seed of main 6fe28d84, these are the migrations main added after
+// that commit with a version below the first of this change's.
 func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {
