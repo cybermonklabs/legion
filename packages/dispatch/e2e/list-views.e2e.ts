@@ -388,6 +388,8 @@ async function inboxCaughtUp(reader: ReaderTab, key: string, login = "alice"): P
     },
     ({ ordered, handed }) => ordered && handed
   );
+  // A baseline of the /metrics read counter rather than a page state: whichever instant it is
+  // taken at, a later count that differs only restarts the quiet window the drain below measures.
   let reads = atLeastOne(await readerReads("inbox", "database", login), "setup inbox reads");
   let unchangedSince = Date.now();
   await byDeadline(
@@ -395,6 +397,8 @@ async function inboxCaughtUp(reader: ReaderTab, key: string, login = "alice"): P
     began,
     LOAD_MS,
     async () => {
+      // One sample of the counter per poll: byDeadline asks again every 50 ms, and a sample that
+      // differs restarts the quiet window rather than ending the step.
       const current = await readerReads("inbox", "database", login);
       if (current !== reads) {
         reads = current;
@@ -1213,6 +1217,8 @@ test("inbox: gap fallback", async ({ browser }) => {
       ];
     let nextMovingAt = Date.now();
     for (const [name, write, shows] of movingWrites) {
+      // Wait out what is left of the check's 3 s between moving writes, counted from the last
+      // write's start; the frame, not elapsed time, proves each write reached R's view.
       await delay(Math.max(0, nextMovingAt - Date.now()));
       const wrote = Date.now();
       nextMovingAt = wrote + 3_000;
@@ -1235,6 +1241,8 @@ test("inbox: gap fallback", async ({ browser }) => {
       ["second", second],
       ["first", first],
     ] as const) {
+      // Wait out what is left of the check's 3 s between the two releases, counted from the last
+      // release's start; the frame, not elapsed time, proves each ask reached R's view.
       await delay(Math.max(0, nextReleaseAt - Date.now()));
       const released = Date.now();
       nextReleaseAt = released + 3_000;
@@ -1513,6 +1521,8 @@ test("inbox: read rate", async ({ browser }) => {
     let lastWrite = 0;
     for (let n = 0; n < 100; n += 1) {
       const turn = start + n * 300 - Date.now();
+      // Wait out the rest of this write's 300 ms turn, counted from the start, so the hundred
+      // writes keep the check's cadence of one each 300 ms over 30 s.
       if (turn > 0) await delay(turn);
       const moved = nth(issues, n % issues.length);
       lastWrite = Date.now();
@@ -2359,6 +2369,8 @@ for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
             resumed,
             delay,
             async () => {
+              // One poll of byDeadline, which asks again every 50 ms and reads a throw as not
+              // yet, so no single report decides the step before its deadline.
               const report = (await reportedListViews(page))[key];
               if (report === undefined) throw new Error(`UNKNOWN: the page reports no ${key} view`);
               atLeastOne(report.rows, `${key}'s held rows`);

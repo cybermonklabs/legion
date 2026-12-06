@@ -241,6 +241,8 @@ export async function byDeadline<T>(
         `${what}: not within ${within} ms of the change (${elapsed} ms so far); last seen: ${describe(last)}`
       );
     }
+    // A poll interval, not a wait for the change: the probe is asked again `every` ms on, 50 by
+    // default, so an answer that holds is seen at most one pause and one ask after it does.
     await delay(every);
   }
 }
@@ -263,6 +265,8 @@ export async function quietFor<T>(
       );
     }
     if (Date.now() - start >= window) return;
+    // The caller's window is the step's claim; this 100 ms is only the gap between two reads of
+    // the probe, so no break that outlasts one pause and one read falls between two of them.
     await delay(100);
   }
 }

@@ -49,6 +49,8 @@ const HEARTBEAT_MS = 90_000;
 
 async function markReading(agent: Locator): Promise<string> {
   const mark = agent.getByRole("img").first();
+  // Both callers read this inside expect.poll, which asks again until the mark says what they
+  // expect, so one instant's attribute decides nothing for good.
   return (await mark.getAttribute("title")) ?? (await mark.getAttribute("aria-label")) ?? "";
 }
 

@@ -680,9 +680,11 @@ const SHOWN_READ_HOLD_MS = 1500;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox count reads and on no replaced one's @pr", async ({
+// given away). That lane is at 350 of the 350 rows dispatch://INFRA-1407's R1 allows, so the
+// width-change regression below is this row's second phase rather than a row of its own.
+// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it,
+// then the layout loop loads and settles its control page at every original width.
+test("the settle wait waits on the shown document's Inbox count reads and on no replaced one's, and a layout width change finishes a late child read before replacing its document @pr", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -740,17 +742,19 @@ test("the settle wait waits on the shown document's Inbox count reads and on no 
   const settledAt = Date.now();
   await answer;
   expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+
+  await widthChangeFinishesLateChildRead(page);
 });
 
+// The settle row's second phase, run on its page after the first: the control page below is on
+// an origin of its own, so none of the first phase's routes or held reads answer its requests.
+//
 // A resize can start a child's hover read after the previous layout reading. Its route-ready
 // locators and Inbox number are already settled, but replacing the document now would cancel
 // that read or leave the recorder with headers and no body. Drive the real layout loop and hold
 // that read until the next width is drawn; the next document must not be requested before its
 // requestfinished event, and the browser must have consumed the answer's actual body.
-// SLOW(>=2s): the layout loop loads and settles its control page at every original width.
-test("a layout width change finishes a late child read before replacing its document @pr", async ({
-  page,
-}) => {
+async function widthChangeFinishesLateChildRead(page: Page): Promise<void> {
   const origin = "http://layout-recording-transition.test";
   const child = `${origin}/api/v1/issues/CORE-1`;
   const pending = Promise.withResolvers<Route>();
@@ -830,7 +834,7 @@ test("a layout width change finishes a late child read before replacing its docu
     if (held !== undefined && !answered) await held.abort();
     await layout;
   }
-});
+}
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
   page,
