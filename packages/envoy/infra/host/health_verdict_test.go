@@ -35,7 +35,7 @@ func healthAnswer(url string) healthResult {
 	if err != nil {
 		return healthResult{err: err}
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var body listenerwire.Health
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return healthResult{code: resp.StatusCode, err: err}
