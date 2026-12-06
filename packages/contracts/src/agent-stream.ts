@@ -117,7 +117,13 @@ export type AgentStreamPart =
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
-  /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
+  /**
+   * The message's place in the conversation order, in epoch milliseconds: the host's own timestamp
+   * for it, except for a user message the host wrote after a turn that sorts after that timestamp.
+   * Such a message takes the `at` of the newest turn written before it plus one, so it sorts after
+   * every turn the host published before it (`ConversationOrder` in pi-shared). Its `id` and
+   * `historyTie` do not change.
+   */
   readonly at: number;
   /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
    *  at the same `at`. Readers ignore absent or unrecognized ties, not the enclosing frame.

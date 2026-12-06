@@ -522,3 +522,104 @@ test.each(["clear", "handoff"])(
     }
   },
 )
+
+test("a prompt recorded after restored turns that sort after its stamp keeps the position live gave it in a page and in a restore", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const staged = join(configDir, "staged-projects")
+  const project = join(projects, "-workspace")
+  const native = join(project, `${SESSION}.jsonl`)
+  const index = join(projects, `.${SESSION}.envoy-stream.jsonl`)
+  const at = Date.parse("2026-01-01T00:00:00.000Z")
+  const row = (uuid: string, parentUuid: string | null, offset: number, content: object[]) =>
+    `${JSON.stringify({
+      isSidechain: false,
+      message: { content, role: "user" },
+      parentUuid,
+      sessionId: SESSION,
+      timestamp: new Date(at + offset).toISOString(),
+      type: "user",
+      uuid,
+    })}\n`
+  const lateText = "a prompt stamped before the turns this process restored"
+  await mkdir(project, { recursive: true })
+  // More than a replay holds, in parts small enough that a page's copy cut to its budget leaves
+  // no room for another row: each read's cut falls beside it.
+  const large = Array.from({ length: 12_000 }, () => ({ text: "x".repeat(40), type: "text" }))
+  await writeFile(
+    native,
+    `${row("older", null, 0, [{ text: "the request", type: "text" }])}${row("newer", "older", 4_000, large)}`,
+  )
+  const placed = (frames: readonly AgentStreamFrame[]) =>
+    conversationFrames(frames).map(({ message }) => ({ at: message.at, id: message.id }))
+  let now = at + 5_000
+  const options = { now: () => now, transcript: { configDir, sessionId: SESSION } }
+  const live = running(undefined, SESSION, options)
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.restored-before")
+    await waitFor(
+      async () => live.answered("_INBOX.restored-before") !== undefined,
+      "the replay of the restored turns",
+    )
+    // The host's clock stepped back: the next prompt is stamped before the turns just restored.
+    now = at + 2_000
+    live.mod.push(prompt("late", lateText))
+    await settle()
+    await appendFile(native, row("late", "newer", 2_010, [{ text: lateText, type: "text" }]))
+    expect(placed(live.frames(SESSION))).toEqual([{ at: at + 4_001, id: "u:late" }])
+    await waitFor(
+      async () => (await readFile(index, "utf8").catch(() => "")).includes('"uuid":"late"'),
+      "the late prompt's identity annotation to reach disk",
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  now = at + 6_000
+  // The first restore of the next process fails, so its pages read the late prompt from the
+  // transcript rather than from its ring.
+  await rename(projects, staged)
+  await writeFile(projects, "")
+  const restarted = running(undefined, SESSION, options)
+  const read = async (before: string | null | undefined, reply: string) => {
+    if (typeof before !== "string") throw new Error(`Expected a cursor to read ${reply} with`)
+    await restarted.control(SESSION, historyRequest(before), reply)
+    await waitFor(async () => restarted.answered(reply) !== undefined, reply)
+    const answer = restarted.answered(reply)
+    if (answer === undefined) throw new Error(`Expected an answer on ${reply}`)
+    return answer
+  }
+  try {
+    await restarted.control(SESSION, watchRequest)
+    await restarted.control(SESSION, replayRequest, "_INBOX.fallback")
+    await waitFor(
+      async () => restarted.answered("_INBOX.fallback") !== undefined,
+      "the replay after a failed restore",
+    )
+    await rename(projects, join(configDir, "blocked-projects"))
+    await rename(staged, projects)
+    const first = await read(restarted.answered("_INBOX.fallback")?.earlier, "_INBOX.first-page")
+    expect(placed(first.frames)).toEqual([{ at: at + 4_001, id: "u:late" }])
+    const second = await read(first.earlier, "_INBOX.second-page")
+    expect(placed(second.frames)).toEqual([{ at: at + 4_000, id: "u:newer" }])
+    const third = await read(second.earlier, "_INBOX.third-page")
+    expect(placed(third.frames)).toEqual([{ at, id: "u:older" }])
+    expect(third.earlier).toBeUndefined()
+
+    // The restore the next watch makes gives the prompt the same position, so the same cursor.
+    await restarted.control(SESSION, watchRequest)
+    await restarted.control(SESSION, replayRequest, "_INBOX.restored-after")
+    await waitFor(
+      async () => restarted.answered("_INBOX.restored-after") !== undefined,
+      "the replay of the restored transcript",
+    )
+    const restored = restarted.answered("_INBOX.restored-after")
+    expect(placed(restored?.frames ?? [])).toEqual([{ at: at + 4_001, id: "u:late" }])
+    expect(restored?.earlier).toBe(first.earlier)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+})

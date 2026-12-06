@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
+  type AgentStreamFrame,
   type AgentStreamHistoryPage,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -343,4 +344,141 @@ describe("envoy OMP extension", () => {
     },
     30_000
   );
+
+  test("a follow-up written after later turns keeps the position live gave it in a restore and in a page, and a cursor issued at it reads on", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-follow-up-order"
+    );
+    const session = "ses_follow_up";
+    const base = sessionContext(session);
+    const said = (text: string) => [{ text, type: "text" }];
+    const entry = (id: string, parentId: string | null, message: object) => ({
+      id,
+      message,
+      parentId,
+      type: "message",
+    });
+    const request = entry("request", null, {
+      content: said("the request"),
+      role: "user",
+      timestamp: 60,
+    });
+    const working = entry("working", request.id, {
+      content: said("working on it"),
+      role: "assistant",
+      timestamp: 100,
+    });
+    // More than a replay holds, in parts small enough that a page's copy cut to its budget leaves
+    // no room for another turn: each read's cut falls beside it.
+    const done = entry("done", working.id, {
+      content: Array.from({ length: 12_000 }, () => ({ text: "x".repeat(40), type: "text" })),
+      role: "assistant",
+      timestamp: 150,
+    });
+    // Oh My Pi stamps a follow-up when it is queued and writes it only when the run would end.
+    const followUp = entry("follow-up", done.id, {
+      content: said("a follow-up queued during the run"),
+      role: "user",
+      timestamp: 65,
+    });
+    const answer = entry("answer", followUp.id, {
+      content: said("the answer to it"),
+      role: "assistant",
+      timestamp: 200,
+    });
+    const written = [request, working, done, followUp, answer];
+    const compaction = (firstKeptEntryId: string) => ({
+      firstKeptEntryId,
+      id: `compaction-${firstKeptEntryId}`,
+      parentId: answer.id,
+      type: "compaction",
+    });
+    let branch: readonly { readonly id: string }[] = written.slice(0, 2);
+    const manager = {
+      ...base.sessionManager,
+      getBranch: () => branch,
+      getEntries: () => branch,
+      getEntry: (id: string) => branch.find((each) => each.id === id),
+      getLeafId: () => branch.at(-1)?.id ?? null,
+    };
+    const context: SessionContext = { ...base, sessionManager: manager };
+    let fixture = createPi();
+    const start = async () => {
+      fixture = createPi();
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+    };
+    const decoder = new TextDecoder();
+    const placed = (frames: readonly unknown[]) =>
+      (frames as readonly AgentStreamFrame[]).flatMap((frame) =>
+        frame.kind === "message" ? [{ at: frame.message.at, id: frame.message.id }] : []
+      );
+    const page = async (before: unknown, inbox: string): Promise<AgentStreamHistoryPage> => {
+      if (typeof before !== "string") throw new Error(`Expected a cursor to read ${inbox} with`);
+      natsState.controls
+        .get(agentStreamControlSubject(session))
+        ?.push(JSON.stringify({ before, type: "history", v: AGENT_STREAM_PROTOCOL }), inbox);
+      const answered = await until(`the history page on ${inbox}`, () =>
+        natsState.published.find(({ subject }) => subject === inbox)
+      );
+      return JSON.parse(decoder.decode(answered.data));
+    };
+
+    await start();
+    try {
+      await replayAnswer(session, "inbox-follow-up-watch");
+      for (const next of written.slice(2)) {
+        await fixture.handlers.get("message_start")?.({ message: next.message }, context);
+        branch = [...branch, next];
+        await fixture.handlers.get("message_end")?.({ message: next.message }, context);
+      }
+      const live = placed(
+        natsState.published
+          .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+          .map(({ data }) => JSON.parse(decoder.decode(data)))
+      );
+      expect(live.filter(({ id }) => id === "u65")).toEqual([
+        { at: 151, id: "u65" },
+        { at: 151, id: "u65" },
+      ]);
+      const replay = await replayAnswer(session, "inbox-follow-up-live-replay");
+      expect(placed(replay.frames)).toEqual([
+        { at: 151, id: "u65" },
+        { at: 200, id: "a200" },
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      // A restart whose live context starts before the turns the follow-up follows restores it.
+      branch = [...written, compaction(working.id)];
+      await start();
+      const restored = await replayAnswer(session, "inbox-follow-up-restored");
+      expect(placed(restored.frames)).toEqual([
+        { at: 151, id: "u65" },
+        { at: 200, id: "a200" },
+      ]);
+      const beforeRestored = await page(restored.earlier, "inbox-follow-up-restored-page");
+      expect(placed(beforeRestored.frames)).toEqual([{ at: 150, id: "a150" }]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      // A restart whose live context starts after it leaves the follow-up to pages alone.
+      branch = [...written, compaction(answer.id)];
+      await start();
+      const cut = await replayAnswer(session, "inbox-follow-up-cut");
+      expect(placed(cut.frames)).toEqual([{ at: 200, id: "a200" }]);
+      const first = await page(cut.earlier, "inbox-follow-up-first-page");
+      expect(placed(first.frames)).toEqual([{ at: 151, id: "u65" }]);
+      const second = await page(first.earlier, "inbox-follow-up-second-page");
+      expect(placed(second.frames)).toEqual([{ at: 150, id: "a150" }]);
+      const third = await page(second.earlier, "inbox-follow-up-third-page");
+      expect(placed(third.frames)).toEqual([
+        { at: 60, id: "u60" },
+        { at: 100, id: "a100" },
+      ]);
+      expect(third.earlier).toBeUndefined();
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 });

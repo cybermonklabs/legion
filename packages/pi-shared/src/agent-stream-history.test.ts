@@ -45,6 +45,23 @@ function publisher(): AgentStreamPublisher {
   return new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
 }
 
+/** A publisher that keeps every frame it puts on the wire. */
+function recordingPublisher(): { published: AgentStreamFrame[]; stream: AgentStreamPublisher } {
+  const published: AgentStreamFrame[] = [];
+  const stream = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+  });
+  return { published, stream };
+}
+
+const user = (timestamp: number, text: string) => ({ content: text, role: "user", timestamp });
+
+const messagesOf = (frames: readonly AgentStreamFrame[]) =>
+  frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+
+const tieOf = (key: string): string => createHash("sha256").update(key).digest("base64url");
+
 async function older(
   stream: AgentStreamPublisher,
   before: string | null | undefined
@@ -178,10 +195,12 @@ test("frame arrays accept exactly the byte cap, including brackets and any repla
 });
 
 test("equal timestamps cross the ring and page count cuts without missing or repeating an identity", async () => {
+  // Assistant messages with a host's own ids, which the conversation order never moves, so each
+  // keeps the shared stamp whatever order the ring records them in.
   const transcript = Array.from({ length: historyMessages * 2 + 9 }, (_, index) => ({
-    content: `input ${index}`,
-    role: "user",
-    tag: `tag-${index}`,
+    content: [{ text: `output ${index}`, type: "text" }],
+    role: "assistant",
+    streamId: `response-${index}`,
     timestamp: 10,
   }));
   const initial = publisher();
@@ -202,7 +221,7 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
   expect(first.frames).toHaveLength(9);
   expect(first.earlier).toBeUndefined();
   const all = [...ids(first.frames), ...ids(page.frames), ...ids(replay.frames)];
-  expect(all.toSorted()).toEqual(transcript.map(({ tag }) => `u10:${tag}`).toSorted());
+  expect(all.toSorted()).toEqual(transcript.map(({ streamId }) => `a:${streamId}`).toSorted());
   expect(all).not.toEqual(all.toSorted((left, right) => left.localeCompare(right)));
   const ties = [...first.frames, ...page.frames, ...replay.frames].flatMap((frame) =>
     frame.kind === "message" ? [frame.message.historyTie] : []
@@ -419,4 +438,127 @@ test("a page whose bodies are being read cannot reply after the conversation is 
   stream.attachHistory(SESSION, source, () => true);
   release.resolve();
   expect(await page).toBeUndefined();
+});
+
+/** Every frame the pages before `earlier` read, oldest first, following each page's cursor. */
+async function pagedBefore(
+  stream: AgentStreamPublisher,
+  earlier: string | null | undefined
+): Promise<AgentStreamFrame[]> {
+  const read: AgentStreamFrame[] = [];
+  for (let before = earlier; typeof before === "string"; ) {
+    const page = await older(stream, before);
+    read.unshift(...page.frames);
+    before = page.earlier;
+  }
+  return read;
+}
+
+test("a follow-up recorded after later turns takes the position after the newest turn, keeps its id, and replays after them", () => {
+  const { published, stream } = recordingPublisher();
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+  stream.noteViewer();
+  stream.record(SUBJECT, user(60, "the request"), false);
+  stream.record(SUBJECT, assistant(100, "working on it"), false);
+  stream.record(SUBJECT, assistant(150, "done"), false);
+  // Oh My Pi stamps a follow-up when it is queued and writes it only when the run would end, and
+  // the host hands it over twice, at its start and at its end.
+  const followUp = user(65, "a follow-up queued during the run");
+  stream.record(SUBJECT, followUp, true);
+  stream.record(SUBJECT, followUp, false);
+  stream.record(SUBJECT, user(66, "a second follow-up queued during the run"), false);
+  // A message stamped after every turn already published keeps its own stamp.
+  stream.record(SUBJECT, user(160, "a later message"), false);
+
+  expect(
+    messagesOf(published)
+      .slice(3)
+      .map(({ at, historyTie, id }) => ({ at, historyTie, id }))
+  ).toEqual([
+    { at: 151, historyTie: tieOf("m:u65"), id: "u65" },
+    { at: 151, historyTie: tieOf("m:u65"), id: "u65" },
+    { at: 152, historyTie: tieOf("m:u66"), id: "u66" },
+    { at: 160, historyTie: tieOf("m:u160"), id: "u160" },
+  ]);
+  const replayed = messagesOf(stream.replay(SESSION).frames);
+  expect(replayed.map(({ id }) => id)).toEqual(["u60", "a100", "a150", "u65", "u66", "u160"]);
+  expect(replayed.map(({ at }) => at)).toEqual([60, 100, 150, 151, 152, 160]);
+});
+
+test("a restore seeds the newest turn, which outlives the ring, and a page from the transcript gives a moved message the position live gave it", async () => {
+  const { published, stream } = recordingPublisher();
+  const transcript: unknown[] = [
+    user(60, "the request"),
+    assistant(100, "working on it"),
+    assistant(150, "done"),
+  ];
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+  stream.restore(transcript);
+  stream.noteViewer();
+  const write = (message: unknown) => {
+    transcript.push(message);
+    stream.record(SUBJECT, message, false);
+  };
+  write(user(65, "a follow-up queued during the run"));
+  const later = Array.from({ length: historyMessages }, (_, index) =>
+    assistant(200 + index, "a later turn")
+  );
+  for (const turn of later) write(turn);
+  write(user(70, "a follow-up queued before the ring evicted every turn it follows"));
+
+  const live = messagesOf(published);
+  expect(live.find(({ id }) => id === "u65")?.at).toBe(151);
+  expect(live.at(-1)).toMatchObject({ at: 200 + historyMessages, id: "u70" });
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).not.toContain("u65");
+  const all = messagesOf([...(await pagedBefore(stream, replay.earlier)), ...replay.frames]);
+  expect(all.map(({ id }) => id)).toEqual([
+    "u60",
+    "a100",
+    "a150",
+    "u65",
+    ...later.map(({ timestamp }) => `a${timestamp}`),
+    "u70",
+  ]);
+  expect(all.find(({ id }) => id === "u65")?.at).toBe(151);
+});
+
+test("a restore that starts after a compaction places what it reads against that part alone, and pages read the same positions", async () => {
+  const { published, stream } = recordingPublisher();
+  // Oh My Pi restores the live context, after the compaction's cut, and pages read behind it too.
+  const behindCut = [
+    user(60, "the request"),
+    assistant(100, "working on it"),
+    assistant(150, "done"),
+  ];
+  // The first message after the cut was written after a150 and stamped before it. The restore
+  // reads nothing behind the cut, so it places that message at its stamp, and every read of this
+  // process must give it the same place, or a cursor issued at it finds nothing.
+  const first = user(120, "the first message after the cut");
+  const transcript: unknown[] = [...behindCut, first];
+  stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+  stream.restore([first]);
+  stream.noteViewer();
+  const write = (message: unknown) => {
+    transcript.push(message);
+    stream.record(SUBJECT, message, false);
+  };
+  write(user(65, "a follow-up queued during the run"));
+  const later = Array.from({ length: historyMessages }, (_, index) =>
+    assistant(200 + index, "a later turn")
+  );
+  for (const turn of later) write(turn);
+
+  expect(messagesOf(published).find(({ id }) => id === "u65")?.at).toBe(121);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).not.toContain("u120");
+  const all = messagesOf([...(await pagedBefore(stream, replay.earlier)), ...replay.frames]);
+  expect(all.map(({ at, id }) => ({ at, id }))).toEqual([
+    { at: 60, id: "u60" },
+    { at: 100, id: "a100" },
+    { at: 120, id: "u120" },
+    { at: 121, id: "u65" },
+    { at: 150, id: "a150" },
+    ...later.map(({ timestamp }) => ({ at: timestamp, id: `a${timestamp}` })),
+  ]);
 });

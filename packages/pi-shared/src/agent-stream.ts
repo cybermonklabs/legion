@@ -27,6 +27,7 @@ import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   buildHistoryPage,
+  ConversationOrder,
   compareHistory,
   type HistoryBoundary,
   HistoryFrames,
@@ -35,6 +36,7 @@ import {
   JSON_ARRAY_BYTES,
   jsonBytes,
   type OrderedHistoryEntry,
+  type OrderRole,
   readHistoryCursor,
   selectHistoryPage,
   selectRestoreTail,
@@ -63,12 +65,18 @@ export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-s
  * at 1.2 s of main-thread CPU for a 100 KB call in a session nobody was even watching. Frames are
  * built where they are actually needed: at a publish the throttle allows, and at a replay.
  *
- * Ordering never depends on the host's delivery order, because there isn't one to depend on.
- * Oh My Pi 18.3.2 hands `message_update` to extensions through its own queue while
- * `message_start` and `message_end` are emitted directly, so a message's last few updates arrive
- * *after* it has already settled. A settled message is therefore final here: once a key holds
- * one, a later streaming record for it is dropped outright — no ring write, no sequence number —
- * so a finished turn can never be left looking like a running one.
+ * Which copy of a message the ring keeps never depends on the host's delivery order, because
+ * there isn't one to depend on. Oh My Pi 18.3.2 hands `message_update` to extensions through its
+ * own queue while `message_start` and `message_end` are emitted directly, so a message's last few
+ * updates arrive *after* it has already settled. A settled message is therefore final here: once a
+ * key holds one, a later streaming record for it is dropped outright — no ring write, no sequence
+ * number — so a finished turn can never be left looking like a running one.
+ *
+ * A message's place in the conversation is its own stamp unless the conversation order moves it
+ * (`ConversationOrder`), and that order does read the order the host hands messages over in: the
+ * first record of each, which `message_start`, emitted directly, gives in the order the host
+ * writes them. A transcript read walks the same order, so a page and a restore give each message
+ * the place live gave it.
  *
  * Beside the session's own turns it carries each Envoy card the session displays (an
  * `envoy-message` custom message: the brief a session launcher sends, another agent's
@@ -159,16 +167,11 @@ interface AttachedHistory {
   announcedUnwatchedThrough: number | undefined;
 }
 
-function historyEntryOf<M>(
-  raw: M,
-  priorTo = Number.POSITIVE_INFINITY,
-  held?: ReadonlyMap<string, RingEntry>
-): TranscriptEntry<M> | undefined {
-  const message = readMessage(raw);
-  if (message === null || message.timestamp >= priorTo) return undefined;
-  const key = keyFor(message);
-  if (key === null || held?.has(key)) return undefined;
-  return { at: message.timestamp, key, raw };
+/** What a message the stream carries is to the conversation order (`ConversationOrder`). A card
+ *  is drawn as a user message, and the host queues and writes one as it does a user message. */
+function orderRole(message: ReadableMessage): OrderRole {
+  if (message.role === "toolResult") return "none";
+  return message.role === "assistant" ? "turn" : "user";
 }
 
 /** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
@@ -482,7 +485,9 @@ function cardParts(content: unknown): AgentStreamPart[] {
 
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
- *  each message its bound kept (`detached`). */
+ *  each message its bound kept (`detached`). A message's frame carries the entry's position, which
+ *  the conversation order can have moved past the message's own stamp (`ConversationOrder`); a
+ *  tool result's carries its stamp, which is its position. */
 function frameFor(entry: RingEntry, hasHistory: boolean): AgentStreamFrame {
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
@@ -508,7 +513,7 @@ function frameFor(entry: RingEntry, hasHistory: boolean): AgentStreamFrame {
     return {
       kind: "message",
       message: {
-        at: message.timestamp,
+        at: entry.at,
         id: entry.key.slice(2),
         ...(hasHistory && { historyTie: historyTie(entry) }),
         parts: cardParts(message.host.content),
@@ -522,7 +527,7 @@ function frameFor(entry: RingEntry, hasHistory: boolean): AgentStreamFrame {
   return {
     kind: "message",
     message: {
-      at: message.timestamp,
+      at: entry.at,
       id: entry.key.slice(2),
       ...(hasHistory && { historyTie: historyTie(entry) }),
       parts: conversationParts(message.host.content),
@@ -547,6 +552,10 @@ export class AgentStreamPublisher {
   readonly #history = new Map<string, RingEntry>();
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
+  /** The conversation order of every record the ring has kept in this conversation, a restore's
+   *  walk of the transcript included. It outlives the ring's eviction, so a message the host
+   *  writes late is placed after turns the ring no longer holds. */
+  readonly #order = new ConversationOrder();
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
@@ -697,6 +706,7 @@ export class AgentStreamPublisher {
     this.#historySource = undefined;
     this.#historyEvicted = false;
     this.#conversation = undefined;
+    this.#order.reset();
   }
 
   /**
@@ -916,11 +926,22 @@ export class AgentStreamPublisher {
    * `streaming` is false for a settled message (`message_end`, and every user, tool-result or card
    * message) and true for an assistant message still being produced. `dispatchMessageId` is the
    * Dispatch message a user message delivered, which the caller alone can know; a later record of
-   * the same message keeps it. Returns whether the message was recorded: false for one this build
-   * does not carry, and for a late streaming update of a message the host has already settled.
+   * the same message keeps it. The message takes the place the conversation order gives it
+   * (`ConversationOrder`), which every later record of it keeps. `written` is false for a message
+   * the host never writes to its transcript, such as the report of a person's `!command` that
+   * pi-envoy records itself: no transcript read finds it, so the order neither moves it nor counts
+   * it as a turn, and a page places every other message as live did. Returns whether the message
+   * was recorded: false for one this build does not carry, and for a late streaming update of a
+   * message the host has already settled.
    */
-  record(subject: string, raw: unknown, streaming: boolean, dispatchMessageId?: string): boolean {
-    const entry = this.#keep(raw, streaming, dispatchMessageId);
+  record(
+    subject: string,
+    raw: unknown,
+    streaming: boolean,
+    dispatchMessageId?: string,
+    written = true
+  ): boolean {
+    const entry = this.#keep(raw, streaming, dispatchMessageId, undefined, written);
     if (entry === undefined) return false;
     if (!this.watched) {
       const history = this.#attachedHistory(subject);
@@ -948,7 +969,7 @@ export class AgentStreamPublisher {
    * them. A message whose slot the ring already holds stands: a restore after a turn of this
    * process adds the turns before it and replaces none of them.
    *
-   * Which messages survive is decided as the ring itself decides it: by timestamp and identity
+   * Which messages survive is decided as the ring itself decides it: by position and identity
    * when a transcript reader is attached, by insertion order otherwise. The ring's existing
    * copies take priority over copies from the transcript. Choosing them reads only the
    * slot each message takes: no body, except the text of a card that names no id of its own,
@@ -960,28 +981,36 @@ export class AgentStreamPublisher {
    * id. Nothing is published, since a viewer reads these from its replay. `dispatchMessageIdOf`
    * names the Dispatch message a user message delivered, which only the caller can know
    * (`record`'s `dispatchMessageId`).
+   *
+   * Each message takes the place the conversation order gives it over the messages passed, which
+   * are read in the order the session wrote them, a message the ring holds counted at the ring's
+   * place (`ConversationOrder`). The live order then goes on from the newest turn they hold, so a
+   * message the host writes late after a restart is placed after the restored turns. Nothing
+   * before the messages passed is read: where those start after a compaction's cut, a message
+   * whose newest earlier turn stands behind the cut is placed against the messages passed alone,
+   * and every page of this conversation gives it that same place.
    */
   restore<M>(
     messages: Iterable<M>,
     dispatchMessageIdOf?: (message: M) => string | undefined
   ): void {
-    const slots = new Map<string, M>();
+    const walk = new ConversationOrder();
+    const placed = this.#placed(messages, walk);
+    const slots = new Map<string, TranscriptEntry<M>>();
     if (this.#attachedHistory() !== undefined) {
-      const { evicted, latest } = selectRestoreTail(messages, historyEntryOf);
-      for (const { key, raw } of latest) slots.set(key, raw);
+      const { evicted, latest } = selectRestoreTail(placed);
+      for (const entry of latest) slots.set(entry.key, entry);
       this.#historyEvicted ||= evicted;
     } else {
-      for (const raw of messages) {
-        const message = readMessage(raw);
-        const key = message === null ? null : keyFor(message);
-        if (key === null) continue;
-        slots.set(key, raw);
+      for (const entry of placed) {
+        slots.set(entry.key, entry);
         if (slots.size <= AGENT_STREAM_LIMITS.historyMessages) continue;
         const oldest = slots.keys().next();
         if (oldest.done !== true) slots.delete(oldest.value);
         this.#historyEvicted = true;
       }
     }
+    this.#order.adopt(walk);
     this.#restoreSlots(slots, dispatchMessageIdOf);
   }
 
@@ -993,31 +1022,61 @@ export class AgentStreamPublisher {
   ): Promise<boolean> {
     const history = this.#attachedHistory();
     if (history === undefined || !isCurrent()) return false;
-    const { evicted, latest } = selectRestoreTail(transcript.messages, (raw) =>
-      historyEntryOf(raw, priorTo)
-    );
-    const slots = new Map<string, Body>();
+    const walk = new ConversationOrder();
+    const { evicted, latest } = selectRestoreTail(this.#placed(transcript.messages, walk, priorTo));
+    const slots = new Map<string, { readonly at: number; readonly raw: Body }>();
     const collected = await transcript.withMessageBodies(async (materialize) => {
-      for (const { key, raw } of latest) {
+      for (const { at, key, raw } of latest) {
         if (!isCurrent() || this.#attachedHistory() !== history) return false;
-        slots.set(key, await materialize(raw));
+        slots.set(key, { at, raw: await materialize(raw) });
       }
       return true;
     });
     if (collected !== true || !isCurrent() || this.#attachedHistory() !== history) return false;
     this.#historyEvicted ||= evicted;
+    this.#order.adopt(walk);
     this.#restoreSlots(slots, transcript.dispatchMessageIdOf);
     return true;
   }
 
+  /**
+   * The messages of a transcript the stream carries, in the order the session wrote them, each at
+   * the place `order` gives it (`ConversationOrder`). A message the ring holds stands at the ring's
+   * place and is counted there, since the ring's copy wins. One stamped at or after `priorTo` is
+   * passed over: the live stream records it. `restartAt` is the turn this publisher's own order
+   * began at, where a page that reads behind it starts `order` again.
+   */
+  *#placed<M>(
+    messages: Iterable<M>,
+    order: ConversationOrder,
+    priorTo = Number.POSITIVE_INFINITY,
+    restartAt?: string
+  ): Generator<TranscriptEntry<M>> {
+    for (const raw of messages) {
+      const message = readMessage(raw);
+      if (message === null || message.timestamp >= priorTo) continue;
+      const key = keyFor(message);
+      if (key === null) continue;
+      if (key === restartAt) order.reset();
+      const role = orderRole(message);
+      const held = this.#history.get(key);
+      if (held === undefined) {
+        yield order.place({ at: message.timestamp, key, raw }, role);
+        continue;
+      }
+      order.count(held, role);
+      yield { at: held.at, key, raw };
+    }
+  }
+
   #restoreSlots<M>(
-    slots: ReadonlyMap<string, M>,
+    slots: ReadonlyMap<string, { readonly at: number; readonly raw: M }>,
     dispatchMessageIdOf: ((message: M) => string | undefined) | undefined
   ): void {
     const held = new Map(this.#history);
     this.#history.clear();
-    for (const [key, raw] of slots) {
-      if (!held.has(key)) this.#keep(detached(raw), false, dispatchMessageIdOf?.(raw));
+    for (const [key, { at, raw }] of slots) {
+      if (!held.has(key)) this.#keep(detached(raw), false, dispatchMessageIdOf?.(raw), at);
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
@@ -1025,11 +1084,15 @@ export class AgentStreamPublisher {
 
   /** Puts one message into the ring, dropping the oldest past the bound, and returns its entry;
    *  undefined for a message this build does not carry, and for a late streaming update of a
-   *  message the host has already settled (see the class note). */
+   *  message the host has already settled (see the class note). The entry stands where an earlier
+   *  copy of the message stands, else at `restoredAt`, the place a restore's walk gave it, else
+   *  where the conversation order places it now (`record`'s `written`). */
   #keep(
     raw: unknown,
     streaming: boolean,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    restoredAt?: number,
+    written = true
   ): RingEntry | undefined {
     const message = readMessage(raw);
     if (message === null) return undefined;
@@ -1038,10 +1101,15 @@ export class AgentStreamPublisher {
     const stillStreaming = message.role === "assistant" && streaming;
     // The host's updates outlive its own `message_end`, so a settled message is final.
     if (stillStreaming && this.#settled.has(key)) return undefined;
+    const kept = this.#history.get(key);
+    const at =
+      kept?.at ??
+      restoredAt ??
+      this.#order.place({ at: message.timestamp, key }, written ? orderRole(message) : "none").at;
     this.#seq += 1;
     const entry: RingEntry = {
-      at: message.timestamp,
-      dispatchMessageId: dispatchMessageId ?? this.#history.get(key)?.dispatchMessageId,
+      at,
+      dispatchMessageId: dispatchMessageId ?? kept?.dispatchMessageId,
       key,
       message,
       seq: this.#seq,
@@ -1151,12 +1219,16 @@ export class AgentStreamPublisher {
     );
   }
 
+  /** The ring's messages, then the transcript's others, each at the place live or a restore gave
+   *  it: the transcript is read in the order the session wrote it, and its order starts again at
+   *  the turn this publisher's own order began at (`ConversationOrder`). */
   *#historyCandidates<M>(messages: Iterable<M>): Iterable<RingEntry | TranscriptEntry<M>> {
     // The ring wins even when the source contains a pruned copy of the same entry.
     yield* this.#history.values();
-    for (const raw of messages) {
-      const entry = historyEntryOf(raw, Number.POSITIVE_INFINITY, this.#history);
-      if (entry !== undefined) yield entry;
+    const order = new ConversationOrder();
+    const restartAt = this.#order.first;
+    for (const entry of this.#placed(messages, order, Number.POSITIVE_INFINITY, restartAt)) {
+      if (!this.#history.has(entry.key)) yield entry;
     }
   }
 

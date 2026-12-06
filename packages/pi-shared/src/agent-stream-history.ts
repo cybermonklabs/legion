@@ -66,15 +66,89 @@ export function compareHistory(
   return compareAgentStreamHistoryPosition(left, right, tieOf);
 }
 
-export function selectRestoreTail<M>(
-  messages: Iterable<M>,
-  toEntry: (raw: M) => TranscriptEntry<M> | undefined
-): { evicted: boolean; latest: TranscriptEntry<M>[] } {
-  const latest: TranscriptEntry<M>[] = [];
+/**
+ * What a record is to the conversation order (`ConversationOrder`): `user`, a user message or an
+ * Envoy card, which the order can move and which counts as a turn; `turn`, an assistant message,
+ * which counts as a turn and keeps its stamp; `none`, a tool result or a record the host never
+ * writes, which keeps its stamp and does not count.
+ */
+export type OrderRole = "user" | "turn" | "none";
+
+/**
+ * The host's conversation order: one rule, read over records in the order the session wrote them,
+ * which the live ring and every transcript read apply alike, so live frames, replays, pages and a
+ * restore give one order.
+ *
+ * A position is (at, tie), as `compareHistory` compares them. The order keeps the newest position
+ * of a turn it has counted. A user message whose own position sorts before it takes the position
+ * just after it: that turn's `at` plus one millisecond, with the message's own tie. Oh My Pi stamps
+ * a follow-up when it is queued and writes it only when the run would end, after turns stamped
+ * later, and a reader that has already shown those turns side by side never looks between them.
+ * One millisecond more than the newest turn's `at` sorts after that turn whatever the two ties are,
+ * keeps the millisecond scale every other position has, and sorts before any turn stamped after
+ * that millisecond. The tie is a digest of the message's key, and neither the key nor the frame's
+ * id changes, so only the message's place does. A moved message counts as a turn, so two late
+ * follow-ups keep the order the session wrote them in.
+ *
+ * An assistant message is never moved: the host hands it over when it starts and writes it when it
+ * ends, and another record can be written between the two, so its place in the session's order is
+ * not one place. A tool result neither moves nor counts, so a message steered in during a tool
+ * batch, stamped after every turn already published and before some of the batch's results, keeps
+ * its own stamp.
+ *
+ * `first` is the first turn the order counted. A restore can read only part of a transcript
+ * (Oh My Pi's reads what follows its last compaction's cut), so its positions, and every live
+ * position after them, rest on that part alone; a page that reads behind that part starts its own
+ * order again at that turn (the publisher's `restartAt`).
+ */
+export class ConversationOrder {
+  #newest: OrderedHistoryEntry | undefined;
+  #first: string | undefined;
+
+  get first(): string | undefined {
+    return this.#first;
+  }
+
+  /** Where a record no copy has placed yet stands, which it counts at. */
+  place<T extends OrderedHistoryEntry>(entry: T, role: OrderRole): T {
+    const newest = this.#newest;
+    const placed =
+      role === "user" && newest !== undefined && compareHistory(entry, newest) < 0
+        ? { ...entry, at: newest.at + 1 }
+        : entry;
+    this.count(placed, role);
+    return placed;
+  }
+
+  /** Count a record whose position a copy already holds, such as the ring's. */
+  count(entry: OrderedHistoryEntry, role: OrderRole): void {
+    if (role === "none") return;
+    this.#first ??= entry.key;
+    if (this.#newest === undefined || compareHistory(entry, this.#newest) > 0) this.#newest = entry;
+  }
+
+  /** Take up where a restore's walk of the transcript ended: its first turn, if it counted one,
+   *  and its newest, if that is newer. */
+  adopt(walk: ConversationOrder): void {
+    if (walk.#first !== undefined) this.#first = walk.#first;
+    if (walk.#newest !== undefined) this.count(walk.#newest, "turn");
+  }
+
+  /** Start again with nothing counted. */
+  reset(): void {
+    this.#newest = undefined;
+    this.#first = undefined;
+  }
+}
+
+/** The newest `historyMessages` of `entries` by position, oldest first, and whether any did not fit. */
+export function selectRestoreTail<T extends OrderedHistoryEntry>(
+  entries: Iterable<T>
+): { evicted: boolean; latest: T[] } {
+  const latest: T[] = [];
   let evicted = false;
-  for (const raw of messages) {
-    const entry = toEntry(raw);
-    if (entry !== undefined && keepNewestHistoryEntry(latest, entry)) evicted = true;
+  for (const entry of entries) {
+    if (keepNewestHistoryEntry(latest, entry)) evicted = true;
   }
   return { evicted, latest: latest.reverse() };
 }
