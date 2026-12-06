@@ -266,11 +266,12 @@ func (s *server) readMessageWindow(ctx context.Context, who model.Actor, rootID 
 	if err != nil {
 		return messageRead{}, nil, err
 	}
-	reads, err := s.shapeMessageThreads(ctx, who, []model.Message{root}, []string{root.ID}, map[string][]model.Message{root.ID: replies}, trees)
+	chains := map[string][]model.Message{root.ID: replies}
+	deliveries, err := s.hydrateMessageThreadParts(ctx, who, []model.Message{root}, []string{root.ID}, chains)
 	if err != nil {
 		return messageRead{}, nil, err
 	}
-	read := reads[0]
+	read := s.shapeMessageThreads(ctx, []model.Message{root}, deliveries, chains, trees)[0]
 	read.replyWindowAnswer = answer
 	return read, entries, nil
 }

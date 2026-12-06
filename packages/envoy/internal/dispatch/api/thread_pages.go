@@ -596,7 +596,6 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 type messageThreadRow struct {
 	Message shapedMessage   `json:"message"`
 	Replies []shapedMessage `json:"replies"`
-	Unread  bool            `json:"unread,omitempty"`
 	threadRowSummary
 	LastActivityAt string `json:"last_activity_at"`
 }
@@ -729,7 +728,7 @@ func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 	}
 	for i, read := range reads {
 		result.Threads = append(result.Threads, messageThreadRow{
-			Message: read.Message, Replies: read.Replies, Unread: read.Unread,
+			Message: read.Message, Replies: read.Replies,
 			threadRowSummary: summaries[read.Message.ID], LastActivityAt: selected.positions[i].activity(),
 		})
 	}
@@ -770,8 +769,11 @@ func (s *server) messageThreadRows(ctx context.Context, who model.Actor, roots [
 	for _, message := range messages {
 		chains[threadOf[message.ID]] = append(chains[threadOf[message.ID]], message)
 	}
-	reads, err := s.shapeMessageThreads(ctx, who, roots, rootIDs, chains, trees)
-	return reads, summaries, err
+	deliveries, err := s.hydrateMessageThreadParts(ctx, who, roots, rootIDs, chains)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.shapeMessageThreads(ctx, roots, deliveries, chains, trees), summaries, nil
 }
 
 // askThreadRow is the existing issue ask list row, including thread when requested, with
