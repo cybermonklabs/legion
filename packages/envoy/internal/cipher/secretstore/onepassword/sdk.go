@@ -80,9 +80,10 @@ type sdkClient struct {
 	vault  string
 }
 
-// NewSDKClient starts the 1Password SDK signed in with the service account token, on vault. The
-// SDK runs its core as WebAssembly in this process (extism on wazero), and its start may call
-// 1Password.
+// NewSDKClient starts the 1Password SDK signed in with the service account token, on vault.
+// The SDK runs its core as WebAssembly in this process (extism on wazero). With SDK v0.4.1,
+// two starts in fresh processes each spent zero account requests, measured by op 2.41.1
+// service-account ratelimit before and after each start, with no vault or item call.
 func NewSDKClient(ctx context.Context, token, vault string) (Client, error) {
 	client, err := sdk.NewClient(ctx, sdk.WithServiceAccountToken(token), sdk.WithIntegrationInfo(integrationName, sdkIntegrationVersion(buildversion.Current())))
 	if err != nil {
