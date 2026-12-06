@@ -11,4 +11,4 @@ body: |-
   page held and a later page of the same pass read asks for none.
 time: 2026-12-05T12:34:00Z
 custom:
-  Issue: INFRA-7957
+  Issue: pr7257
