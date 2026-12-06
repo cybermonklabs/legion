@@ -107,7 +107,7 @@ func TestReplayMergeGroupRepeatsPRBuildWork(t *testing.T) {
 	}
 }
 
-func TestReplayReportBuildMinutesPerMergedChange(t *testing.T) {
+func TestReplayBuildMinutesPerMergedChange(t *testing.T) {
 	for _, merged := range []bool{false, true} {
 		t.Run(fmt.Sprintf("merged=%v", merged), func(t *testing.T) {
 			rp := buildFixture(t)
@@ -116,13 +116,6 @@ func TestReplayReportBuildMinutesPerMergedChange(t *testing.T) {
 			mg.ID, mg.Start, mg.Merged = 2, pr.Start.Add(1000*time.Second), merged
 			rp.Runs = []Run{pr, mg}
 			res := replayResult(t, rp)
-			var out strings.Builder
-			res.Print(&out, rp.Graph)
-			_, table, ok := strings.Cut(out.String(), "build-action runner work per merged change in minutes (separate from test seconds):\n")
-			if !ok {
-				t.Fatal("report has no build runner-minute table")
-			}
-			table, _, _ = strings.Cut(table, "\n\n")
 			for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
 				wantExecuted, wantRepeated, wantRunner := 0.0, 0.0, 0.0
 				if merged {
@@ -135,26 +128,35 @@ func TestReplayReportBuildMinutesPerMergedChange(t *testing.T) {
 				if got := res.RunnerMinutesPerMerged(p); !near(got, wantRunner) {
 					t.Errorf("%s: total runner-minutes %v, want %v", p, got, wantRunner)
 				}
-				found := false
-				for _, line := range strings.Split(table, "\n") {
-					values, matches := strings.CutPrefix(line, "  "+pathLabel(p))
-					if !matches {
-						continue
-					}
-					var executed, repeated float64
-					if n, err := fmt.Sscanf(values, "%f %f", &executed, &repeated); err != nil || n != 2 {
-						continue // The per-run detail is not a per-merged table row.
-					}
-					found = true
-					if !near(executed, wantExecuted) || !near(repeated, wantRepeated) {
-						t.Errorf("%s: build runner-minutes %v, %v; want %v, %v", p, executed, repeated, wantExecuted, wantRepeated)
-					}
-				}
-				if !found {
-					t.Errorf("%s: no numeric build row in:\n%s", p, table)
+				executed, repeated := res.BuildMinutesPerMerged(p)
+				if !near(executed, wantExecuted) || !near(repeated, wantRepeated) {
+					t.Errorf("%s: build runner-minutes %v, %v; want %v, %v", p, executed, repeated, wantExecuted, wantRepeated)
 				}
 			}
 		})
+	}
+}
+
+func TestResultMinutesPerMergedUsesAllRunsAndOneDenominator(t *testing.T) {
+	res := &Result{Merged: 2}
+	res.Paths[pathUpload].Runs = []RunResult{
+		{Runner: 600, BuildExecuted: 180, BuildRepeatedPR: 60},
+		{Runner: 300, BuildExecuted: 120, BuildRepeatedPR: 30},
+	}
+	if got := res.RunnerMinutesPerMerged(pathUpload); got != 7.5 {
+		t.Errorf("runner minutes per merged = %v, want 7.5", got)
+	}
+	if executed, repeated := res.BuildMinutesPerMerged(pathUpload); executed != 2.5 || repeated != .75 {
+		t.Errorf("build minutes per merged = %v, %v; want 2.5, .75", executed, repeated)
+	}
+	for _, r := range []*Result{res, {}} {
+		r.Merged = 0
+		if got := r.RunnerMinutesPerMerged(pathUpload); got != 0 {
+			t.Errorf("zero merges gave %v runner minutes, want 0", got)
+		}
+		if executed, repeated := r.BuildMinutesPerMerged(pathUpload); executed != 0 || repeated != 0 {
+			t.Errorf("zero merges gave %v, %v build minutes, want 0, 0", executed, repeated)
+		}
 	}
 }
 

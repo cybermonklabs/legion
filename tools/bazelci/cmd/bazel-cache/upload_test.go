@@ -395,7 +395,7 @@ func TestUploadRejectsMissingResultsPair(t *testing.T) {
 	h.gh.addRun(runSpec{id: 241, event: "merge_group", branch: "gh-readonly-queue/main/pr-9-" + strings.Repeat("3", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 241, 1)
 	h.gh.addArtifact(241, s.job.cacheName(), t0.Add(10*time.Minute), s.job.cache)
-	h.upload(241, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
+	h.upload(241, 1, "workflow_run").requireRefused(t, source{s.job.cacheName(), ""})
 	for _, name := range h.fake.Names() {
 		if o, _ := h.fake.Object(name); o.Metadata[bucket.MetaKind] == string(bucket.KindPass) || o.Metadata[bucket.MetaKind] == string(bucket.KindBlob) {
 			t.Errorf("the orphan cache artifact wrote %s", name)
@@ -412,7 +412,7 @@ func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
 	s := stage(t, artifacts, "executed", 251, 1)
 	writeInvocationID(t, s, "00000000-0000-4000-8000-000000000000")
 	h.gh.addJob(251, s.job, t0.Add(10*time.Minute))
-	h.upload(251, 1, "workflow_run").require(t, 0, "::warning::")
+	h.upload(251, 1, "workflow_run").requireRefused(t, source{s.job.cacheName(), s.invocation})
 	pass := digestOf(t, artifacts, "executed", "//:pass_test")
 	h.absent(bucket.Shared.AC(pass))
 	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
@@ -435,7 +435,7 @@ func TestUploadPairsOnlyArtifactsOfTheSelectedAttempt(t *testing.T) {
 	s := stage(t, uploads, "browser-retry", 261, 1)
 	h.gh.addArtifact(261, s.job.resultsName(), t0.Add(10*time.Minute), s.job.results)
 	h.gh.addArtifact(261, s.job.cacheName(), t0.Add(2*time.Hour+10*time.Minute), s.job.cache)
-	h.upload(261, 1, "workflow_run").require(t, 0, "::warning::")
+	h.upload(261, 1, "workflow_run").requireRefused(t, source{s.job.cacheName(), ""})
 	browser := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(browser))
 	h.absent(bucket.Shared.AC(xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")))
@@ -457,7 +457,7 @@ func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 			s := stage(t, uploads, "flip-fail", 271, 1)
 			h.gh.addArtifact(271, s.job.resultsName(), t0.Add(10*time.Minute), s.job.results)
 			if conclusion == "success" {
-				h.upload(271, 1, "workflow_run").require(t, 0, "::warning::")
+				h.upload(271, 1, "workflow_run").requireRefused(t, source{s.job.resultsName(), ""})
 			} else {
 				h.upload(271, 1, "workflow_run").require(t, 0, "failure records complete; source cache payload missing; no pass entries uploaded")
 			}

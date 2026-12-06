@@ -144,8 +144,8 @@ func reportUnmatched(out io.Writer, kind string, group map[string]*ranSpawnKey, 
 	return nil
 }
 
-// ranParts uses the canonical encoder's decoded records, whose environment values are already
-// SHA-256 digests. Only invocations containing unmatched keys are reloaded.
+// ranParts uses the canonical key's sorted records, whose environment values are already SHA-256
+// digests. Only invocations containing unmatched keys are reloaded.
 func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, error) {
 	parts := map[string]string{}
 	if s == nil {

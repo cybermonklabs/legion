@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,8 +62,8 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 			t.Errorf("job %s: requests %+v, want %d misses", name, cost, requests)
 		}
 	}
-	if res.Builds != 1 || len(res.Untimed) != 6 {
-		t.Fatalf("build/test measurement distinction: %d builds, %d untimed", res.Builds, len(res.Untimed))
+	if res.Builds != 1 || res.Untimed != 6 {
+		t.Fatalf("build/test measurement distinction: %d builds, %d untimed", res.Builds, res.Untimed)
 	}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "labels", "test.txt"), []byte("//:pass_test\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -119,7 +120,7 @@ func TestReplayPreservesConfiguredOccurrences(t *testing.T) {
 		Sizes: Sizes{configs[0]: {{Blobs: 1, Bytes: 10}}, configs[1]: {{Blobs: 2, Bytes: 20}}, configs[2]: {{Blobs: 3, Bytes: 30}}},
 	}
 	res := replayResult(t, rp)
-	if len(res.Targets) != 4 || len(res.Untimed) != 1 || res.Targets[res.Untimed[0]].Configuration != "unmeasured" {
+	if len(res.Targets) != 4 || res.Untimed != 1 || !slices.Contains(res.Missing, "test duration: "+configs[3].String()+" in job shard-x86-64-1") {
 		t.Fatalf("configured targets or missing profile lost: %+v", res)
 	}
 	cold := res.Path(pathCold)
@@ -221,7 +222,7 @@ func TestReplayAttributesConfiguredBuildActions(t *testing.T) {
 		},
 	}
 	res := replayResult(t, rp)
-	if res.Builds != 2 || len(res.Untimed) != 0 {
+	if res.Builds != 2 || res.Untimed != 0 {
 		t.Fatalf("build measurements: %+v", res)
 	}
 	p := res.Path(pathCold)
@@ -241,5 +242,27 @@ func TestReplayAttributesConfiguredBuildActions(t *testing.T) {
 	}
 	if p.Cost.StoredObjects != objects {
 		t.Fatalf("build group wrote test entries or lost configured actions: %+v, want %d objects", p.Cost, objects)
+	}
+}
+
+func TestReplayRecordsAndPrintsAnUntimedTargetOnce(t *testing.T) {
+	rp := buildFixture(t)
+	c := ci(archX86, "//:inputs_test")
+	rp.Times[c] = []float64{math.NaN(), math.NaN()}
+	res := replayResult(t, rp)
+	gap := "test duration: " + c.String() + " in job shard-x86-64-1 shards [1 2]"
+	var durations []string
+	for _, missing := range res.Missing {
+		if strings.HasPrefix(missing, "test duration: ") {
+			durations = append(durations, missing)
+		}
+	}
+	if res.Untimed != 1 || !slices.Equal(durations, []string{gap}) || res.Estimate(time.Time{}, time.Time{}).Complete {
+		t.Fatalf("missing durations were duplicated or lost: %d untimed, %v", res.Untimed, res.Missing)
+	}
+	var out strings.Builder
+	res.Print(&out, rp.Graph)
+	if n := strings.Count(out.String(), gap); n != 1 {
+		t.Errorf("the report lists the untimed target %d times, want once", n)
 	}
 }

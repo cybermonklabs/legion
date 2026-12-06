@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -109,13 +110,17 @@ func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, e
 	return sel
 }
 
-// extraction bounds what one archive may write.
+// extraction says which members of an archive an extraction writes, and bounds what they need.
 type extraction struct {
 	// skip says whether a member is left out, with a non-empty refusal only where it must be
 	// logged; nil writes every member.
 	skip func(name string, size uint64) (skip bool, refusal string)
-	// maxBytes bounds file bytes; maxFiles bounds distinct files and directories, including dst.
-	// maxFiles also bounds archive members before their directory index is read. 0 bounds nothing.
+	// counted says whether a written member's bytes count against maxBytes; nil counts each one.
+	counted func(name string) bool
+	// maxBytes bounds the counted bytes; maxFiles bounds the distinct files and directories the
+	// written members need, the extraction's root among them. checkArchive holds both as given, 0
+	// included; extract takes 0 as no bound, and also bounds the archive's members by maxFiles
+	// before their directory index is read.
 	maxBytes uint64
 	maxFiles int
 }
@@ -147,70 +152,121 @@ func isLocal(err error) bool {
 // file or directory before its bounds hold. Callers use isLocal to distinguish environment
 // failures from content refusals.
 func extract(src, dst string, x extraction) ([]string, error) {
-	r, in, err := openArchive(src, x.maxFiles)
-	if err != nil {
-		return nil, err
+	members := x.maxFiles
+	if x.maxBytes == 0 {
+		x.maxBytes = math.MaxUint64
 	}
-	refusals, err := extractFrom(r, dst, x)
-	return refusals, errors.Join(err, in.Close())
+	if x.maxFiles == 0 {
+		x.maxFiles = math.MaxInt
+	}
+	plan, err := extractArchive(src, dst, members, x)
+	return plan.refusals, err
 }
 
-// extractFrom checks and extracts an archive whose caller owns the reader's lifetime.
-func extractFrom(r *zip.Reader, dst string, x extraction) ([]string, error) {
-	var refusals []string
-	// member is one regular file to write, and its path under dst.
-	type member struct {
-		f   *zip.File
-		rel string
+// extractArchive opens the archive src with openArchive's member bound maxMembers, checks it
+// (checkArchive) and writes it under dst, and answers its plan. An archive the check refuses
+// writes nothing.
+func extractArchive(src, dst string, maxMembers int, x extraction) (archivePlan, error) {
+	r, in, err := openArchive(src, maxMembers)
+	if err != nil {
+		return archivePlan{}, err
 	}
-	var write []member
-	var total uint64
+	plan, err := checkArchive(r, x)
+	if err == nil {
+		err = plan.write(dst)
+	}
+	return plan, errors.Join(err, in.Close())
+}
+
+// archiveUsage counts the bytes and the distinct files and directories an extraction writes.
+type archiveUsage struct {
+	bytes uint64
+	files int
+}
+
+func (u *archiveUsage) add(n archiveUsage) {
+	u.bytes += n.bytes
+	u.files += n.files
+}
+
+// archiveMember is one regular file an extraction writes, and its path under the root.
+type archiveMember struct {
+	f   *zip.File
+	rel string
+}
+
+// archivePlan is what an extraction of a checked archive writes: its regular files, the bytes and
+// paths they need, and the refusals of the members it leaves out.
+type archivePlan struct {
+	members  []archiveMember
+	usage    archiveUsage
+	refusals []string
+}
+
+// boundError refuses an archive whose written files pass a bound of its extraction.
+type boundError struct{ why string }
+
+func (e *boundError) Error() string { return e.why }
+
+// checkArchive checks the name and mode of each member of r, as extract says, and answers the
+// plan of what its extraction x writes. It refuses the archive with a *boundError at the first
+// member whose file passes a bound of x, so neither sum can wrap.
+func checkArchive(r *zip.Reader, x extraction) (archivePlan, error) {
+	var p archivePlan
 	created := make(archivePaths)
 	for _, f := range r.File {
 		name := f.Name
 		clean := path.Clean(name)
 		rel := filepath.FromSlash(clean)
 		if strings.Contains(name, `\`) || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("the archive's member %q leaves the artifact", name)
+			return archivePlan{}, fmt.Errorf("the archive's member %q leaves the artifact", name)
 		}
 		mode := f.Mode()
 		switch {
 		case mode.IsDir() || strings.HasSuffix(name, "/"):
 			continue
 		case !mode.IsRegular():
-			return nil, fmt.Errorf("the archive's member %q is no regular file (%s)", name, mode)
+			return archivePlan{}, fmt.Errorf("the archive's member %q is no regular file (%s)", name, mode)
 		}
 		size := f.UncompressedSize64
 		if x.skip != nil {
 			if skip, refusal := x.skip(clean, size); skip {
 				if refusal != "" {
-					refusals = append(refusals, refusal)
+					p.refusals = append(p.refusals, refusal)
 				}
 				continue
 			}
 		}
-		write = append(write, member{f, rel})
-		switch {
-		case x.maxFiles > 0 && created.add(clean) > x.maxFiles:
-			return nil, fmt.Errorf("the archive needs more than the %d files and directories an artifact may create", x.maxFiles)
-		// total stays within maxBytes, so maxBytes-total does not wrap, and neither does the sum.
-		case x.maxBytes > 0 && size > x.maxBytes-total:
-			return nil, fmt.Errorf("the archive's files hold more than the %d bytes an artifact may hold", x.maxBytes)
+		p.members = append(p.members, archiveMember{f, rel})
+		if p.usage.files = created.add(clean); p.usage.files > x.maxFiles {
+			return archivePlan{}, &boundError{fmt.Sprintf("the archive needs more than the %d files and directories an artifact may create", x.maxFiles)}
 		}
-		total += size
+		if x.counted != nil && !x.counted(clean) {
+			continue
+		}
+		// The sum stays within maxBytes, so maxBytes less it does not wrap, and neither does it.
+		if size > x.maxBytes-p.usage.bytes {
+			return archivePlan{}, &boundError{fmt.Sprintf("the archive's files hold more than the %d bytes an artifact may hold", x.maxBytes)}
+		}
+		p.usage.bytes += size
 	}
-	for _, m := range write {
-		// The first loop's check again, on the path the file is written at: CodeQL's zip-slip query
+	return p, nil
+}
+
+// write writes the plan's files under dst.
+func (p archivePlan) write(dst string) error {
+	for _, m := range p.members {
+		// checkArchive's check again, on the path the file is written at: CodeQL's zip-slip query
 		// loses that check where the path goes through the member slice, and takes this one as the
 		// write's guard.
 		if !filepath.IsLocal(m.rel) {
-			return nil, fmt.Errorf("the archive's member %q leaves the artifact", m.f.Name)
+			return fmt.Errorf("the archive's member %q leaves the artifact", m.f.Name)
 		}
 		if err := extractFile(m.f, filepath.Join(dst, m.rel)); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return refusals, nil
+	return nil
 }
 
 // archivePaths counts distinct files and their parent directories, including the extraction root.
@@ -313,45 +369,24 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	return false, ""
 }
 
-// payloadUsage counts extracted object bytes and distinct files and directories.
-type payloadUsage struct {
-	bytes uint64
-	files int
-}
-
-func (u *payloadUsage) add(n payloadUsage) {
-	u.bytes += n.bytes
-	u.files += n.files
-}
-
-// payloadSize bounds what extraction of one job's cache archive would write against the run's
-// remaining room. The byte total covers entries and blobs; the path count also covers each
-// invocation-id.txt and directories. It stops at the first exceeded bound, so neither sum can
-// wrap.
-func payloadSize(r *zip.Reader, room payloadUsage) (payloadUsage, bool) {
-	var used payloadUsage
-	created := make(archivePaths)
-	for _, f := range r.File {
-		name, size := path.Clean(f.Name), f.UncompressedSize64
-		if !f.Mode().IsRegular() || strings.HasSuffix(f.Name, "/") {
-			continue
-		}
-		if skip, _ := payloadSkip(name, size); skip {
-			continue
-		}
-		used.files = created.add(name)
-		if used.files > room.files {
-			return used, true
-		}
-		if payloadMember(name) {
-			// used.bytes stays within room.bytes, so the subtraction cannot wrap.
-			if size > room.bytes-used.bytes {
-				return used, true
+// payloadExtraction is the extraction of a job's cache archive within room, what the run's bounds
+// leave: it writes the members payloadSkip keeps, and counts the bytes of entries and blobs alone.
+// It records in children each invocation directory the archive names a file in, true where it
+// writes one of that directory's files: only such a directory is made on the disk, so only such a
+// name is a path the upload may remove.
+func payloadExtraction(room archiveUsage, children map[string]bool) extraction {
+	return extraction{
+		skip: func(name string, size uint64) (bool, string) {
+			skip, refusal := payloadSkip(name, size)
+			if invocation, _, ok := invocationMember(name); ok {
+				children[invocation] = children[invocation] || !skip
 			}
-			used.bytes += size
-		}
+			return skip, refusal
+		},
+		counted:  payloadMember,
+		maxBytes: room.bytes,
+		maxFiles: room.files,
 	}
-	return used, false
 }
 
 var errNoEntry = errors.New("no such entry in the cache payload")

@@ -118,9 +118,9 @@ type Result struct {
 	Merged int
 	// Skipped counts the runs with no tree, which no path replays.
 	Skipped int
-	// Untimed are test targets with missing shard times; their missing work is not measured.
+	// Untimed counts test targets with missing shard times, listed once each in Missing.
 	// Builds counts targets of build groups, which run actions but no tests.
-	Untimed []int
+	Untimed int
 	Builds  int
 	// Sizes are the jobs, in the plan's order, and where their test targets' sizes come from.
 	Sizes []JobSizes
@@ -150,7 +150,7 @@ func (p *PathResult) Run(id int64) *RunResult {
 	return nil
 }
 
-// unit is one test shard (or a build-only target) the scheduler runs.
+// unit is one test shard the scheduler runs.
 type unit struct {
 	// target is its configured target's place in Result.Targets, label its label's place in
 	// the keys, and entry its cache entry (cacheKey).
@@ -228,23 +228,17 @@ func (rp *Replay) Run() (*Result, error) {
 		src[i] = fromNothing
 		if t.Build {
 			res.Builds++
-			// Keep its place and group barrier, but no test ActionResult or index row: only
-			// the build spawns of this configured target are looked up and written.
-			units[i] = []unit{{target: int32(i), label: targetLabel[i], exclusive: exclusive}}
 			continue
 		}
-		shards, ok := rp.Times[t.Configured]
-		if !ok || len(shards) == 0 {
-			res.Untimed = append(res.Untimed, i)
-			res.Missing = append(res.Missing, "test duration: "+t.Configured.String())
-			shards = []float64{0}
+		shards := rp.Times[t.Configured]
+		noTimes := len(shards) == 0
+		if noTimes {
+			shards = []float64{math.NaN()}
 		}
+		var missingShards []int
 		for s, secs := range shards {
 			if math.IsNaN(secs) {
-				res.Missing = append(res.Missing, fmt.Sprintf("test duration: %s shard %d", t.Configured, s+1))
-				if !slices.Contains(res.Untimed, i) {
-					res.Untimed = append(res.Untimed, i)
-				}
+				missingShards = append(missingShards, s+1)
 				secs = 0
 			}
 			sp := logs.testSpawns(t.Configured, int32(s+1))
@@ -290,6 +284,14 @@ func (rp *Replay) Run() (*Result, error) {
 			}
 			units[i] = append(units[i], u)
 		}
+		if len(missingShards) > 0 {
+			res.Untimed++
+			gap := fmt.Sprintf("test duration: %s in job %s", t.Configured, t.Job)
+			if !noTimes {
+				gap += fmt.Sprintf(" shards %v", missingShards)
+			}
+			res.Missing = append(res.Missing, gap)
+		}
 		if src[i] == fromNothing {
 			res.Missing = append(res.Missing, "test output sizes: "+t.Configured.String())
 		}
@@ -318,25 +320,15 @@ func (rp *Replay) Run() (*Result, error) {
 		res.Sizes = append(res.Sizes, js)
 	}
 	seenBuilds := map[int32]bool{}
-	for _, j := range rp.Jobs {
-		later := false
-		for _, g := range j.Groups {
-			if len(g.Labels) == 0 {
-				continue
+	for ji, j := range rp.Jobs {
+		for _, g := range selectGroups(&j, groups[ji], res.Targets, nil, logs) {
+			if !logs.streams[g.profile] {
+				res.Missing = append(res.Missing, fmt.Sprintf("complete execution log: job %s group %s (%s)", j.Name, g.profile.configuration, j.Arch))
 			}
-			p := profile{j.Arch, g.Configuration}
-			if !logs.streams[p] {
-				res.Missing = append(res.Missing, fmt.Sprintf("complete execution log: job %s group %s (%s)", j.Name, g.Configuration, j.Arch))
+			if _, ok := logs.setup[g.profile]; g.later && !ok {
+				res.Missing = append(res.Missing, fmt.Sprintf("invocation setup: job %s group %s (%s)", j.Name, g.profile.configuration, j.Arch))
 			}
-			if _, ok := logs.setup[p]; later && !ok {
-				res.Missing = append(res.Missing, fmt.Sprintf("invocation setup: job %s group %s (%s)", j.Name, g.Configuration, j.Arch))
-			}
-			later = true
-			var configured []Configured
-			for _, label := range g.Labels {
-				configured = append(configured, Configured{j.Arch, g.Configuration, label})
-			}
-			for _, b := range logs.builds(configured) {
+			for _, b := range g.builds {
 				if !seenBuilds[b] && !logs.spawns[b].timed {
 					res.Missing = append(res.Missing, fmt.Sprintf("executed build duration: %s action %d", logs.spawns[b].label, b))
 				}
@@ -363,23 +355,6 @@ func (rp *Replay) Run() (*Result, error) {
 		res.Paths[p] = s.run(runs, len(res.Targets))
 	}
 	return res, nil
-}
-
-// requested returns the configured targets run r requests: a merge-group build every one, a
-// pull-request run every one but those of the held-back suites' labels.
-func (rp *Replay) requested(r *Run) []Configured {
-	var out []Configured
-	for _, j := range rp.Jobs {
-		for _, g := range j.Groups {
-			for _, l := range g.Labels {
-				if r.Event == eventPullRequest && rp.HeldBack[l] {
-					continue
-				}
-				out = append(out, Configured{j.Arch, g.Configuration, l})
-			}
-		}
-	}
-	return out
 }
 
 type sim struct {
@@ -419,15 +394,14 @@ type jobRun struct {
 	// groups are the requested invocations. next counts taken test units of this group.
 	groups      []groupUnits
 	group, next int
-	looked      bool
 	taken       []bool
 	ready       float64
 	// Cursors skip actions already taken; blocked dependencies may require a later scan.
 	firstUnit, firstBuild, buildsLeft int
 	// slot is the plan's immutable lookup from build spawn to dense per-run state.
 	slot map[int32]int32
-	// builds holds 0 for pending, 1 for running, 2 for completed or served, across groups.
-	builds []uint8
+	// builds holds each build spawn's state across groups.
+	builds []buildState
 	// busy counts the workers that run a unit, parked those that wait for them to end (for an
 	// exclusive unit's turn, or for the next group), and active those not retired.
 	busy, parked, active int
@@ -436,6 +410,14 @@ type jobRun struct {
 	served  map[int32]bool
 	fetched map[string]bool
 }
+
+type buildState uint8
+
+const (
+	buildPending buildState = iota
+	buildRunning
+	buildComplete
+)
 
 type runState struct {
 	run        *Run
@@ -458,18 +440,15 @@ type pending struct {
 }
 
 type event struct {
-	t       float64
-	done    bool
-	seq     int
-	run     *runState
-	job     *jobRun
-	unit    unit
-	ck      cacheKey
-	began   float64
-	cut     bool
-	again   bool
-	isBuild bool
-	build   int32
+	pending
+	t     float64
+	done  bool
+	seq   int
+	run   *runState
+	job   *jobRun
+	began float64
+	cut   bool
+	again bool
 }
 
 type eventQueue []*event
@@ -522,6 +501,43 @@ type jobUnits struct {
 	slot   map[int32]int32
 }
 
+// selectedGroup is a requested invocation, its profile and targets, and the builds no earlier
+// requested group of the job needs. Only later invocations add setup beyond the job's fixed cost.
+type selectedGroup struct {
+	profile profile
+	later   bool
+	targets []int32
+	builds  []int32
+}
+
+func selectGroups(job *Job, groups [][]int32, targets []Target, held map[string]bool, logs *Logs) []selectedGroup {
+	var selected []selectedGroup
+	seenBuilds := map[int32]bool{}
+	for gi, group := range groups {
+		g := selectedGroup{profile: profile{job.Arch, job.Groups[gi].Configuration}, later: len(selected) > 0}
+		var configured []Configured
+		for _, t := range group {
+			c := targets[t].Configured
+			if held[c.Label] {
+				continue
+			}
+			g.targets = append(g.targets, t)
+			configured = append(configured, c)
+		}
+		if len(g.targets) == 0 {
+			continue
+		}
+		for _, b := range logs.builds(configured) {
+			if !seenBuilds[b] {
+				seenBuilds[b] = true
+				g.builds = append(g.builds, b)
+			}
+		}
+		selected = append(selected, g)
+	}
+	return selected
+}
+
 // plan returns the jobs a run of event starts, and the seconds of the tests it requests.
 func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 	var held map[string]bool
@@ -531,15 +547,9 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 	for ji := range s.rp.Jobs {
 		var groups []groupUnits
 		slot := map[int32]int32{}
-		for gi, targets := range s.groups[ji] {
+		for _, selected := range selectGroups(&s.rp.Jobs[ji], s.groups[ji], s.targets, held, s.logs) {
 			var plain, exclusive []unit
-			var requested []Configured
-			for _, t := range targets {
-				c := s.targets[t].Configured
-				if held[c.Label] {
-					continue
-				}
-				requested = append(requested, c)
+			for _, t := range selected.targets {
 				for _, u := range s.units[t] {
 					testSeconds += u.seconds
 					if u.exclusive {
@@ -549,18 +559,12 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 					}
 				}
 			}
-			if len(requested) == 0 {
-				continue
+			g := groupUnits{units: append(plain, exclusive...), builds: selected.builds}
+			if selected.later {
+				g.setup = s.logs.setup[selected.profile]
 			}
-			g := groupUnits{units: append(plain, exclusive...)}
-			if len(groups) > 0 {
-				g.setup = s.logs.setup[profile{s.rp.Jobs[ji].Arch, s.rp.Jobs[ji].Groups[gi].Configuration}]
-			}
-			for _, b := range s.logs.builds(requested) {
-				if _, exists := slot[b]; !exists {
-					slot[b] = int32(len(slot))
-					g.builds = append(g.builds, b)
-				}
+			for _, b := range g.builds {
+				slot[b] = int32(len(slot))
 			}
 			groups = append(groups, g)
 		}
@@ -599,7 +603,8 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		rs.res.TestSeconds = p.testSeconds
 		for _, ju := range p.jobs {
 			jr := &jobRun{job: ju.job, groups: ju.groups, start: rs.start + s.rp.Changes, active: max(ju.job.Cores, 1),
-				served: map[int32]bool{}, fetched: map[string]bool{}, slot: ju.slot, builds: make([]uint8, len(ju.slot))}
+				served: map[int32]bool{}, fetched: map[string]bool{}, slot: ju.slot, builds: make([]buildState, len(ju.slot))}
+			jr.enterGroup(0)
 			rs.left++
 			for range jr.active {
 				s.push(&event{t: jr.start + ju.job.Fixed, run: rs, job: jr})
@@ -743,12 +748,6 @@ func (s *sim) pick(e *event) {
 			return
 		}
 		g := &j.groups[j.group]
-		if !j.looked {
-			j.looked = true
-			j.taken = slices.Grow(j.taken[:0], len(g.units))[:len(g.units)]
-			clear(j.taken)
-			j.firstUnit, j.firstBuild, j.buildsLeft = 0, 0, len(g.builds)
-		}
 		if s.build(e) {
 			return
 		}
@@ -762,7 +761,7 @@ func (s *sim) pick(e *event) {
 				s.retire(rs, j, t)
 				return
 			}
-			j.group, j.next, j.looked = j.group+1, 0, false
+			j.enterGroup(j.group + 1)
 			j.ready = t + j.groups[j.group].setup
 			e.t = j.ready
 			s.wake(rs, j, j.ready)
@@ -792,16 +791,13 @@ func (s *sim) pick(e *event) {
 		}
 		u := &g.units[selected]
 		j.taken[selected], j.next = true, j.next+1
-		if u.acs == 0 {
-			continue
-		}
 		ck := cacheKey{entry: u.entry, key: s.runKeys(rs)[u.label]}
 		// A fork has no remote cache.
 		if !rs.run.Fork && s.lookup(j.job.Name, ck, *u, t) {
 			continue
 		}
 		s.fetch(j, u.deps)
-		*e = event{done: true, run: rs, job: j, unit: *u, ck: ck, began: t, t: t + u.seconds}
+		*e = event{pending: pending{ck: ck, u: *u, build: -1}, done: true, run: rs, job: j, began: t, t: t + u.seconds}
 		if rs.run.Event == eventMergeGroup && s.path != pathCold {
 			first, ok := s.firstMG[ck]
 			e.again = ok && first < rs.start
@@ -814,9 +810,18 @@ func (s *sim) pick(e *event) {
 	}
 }
 
+// enterGroup initializes the group's cursors and taken units at the transition, before any pick.
+func (j *jobRun) enterGroup(group int) {
+	j.group, j.next = group, 0
+	g := &j.groups[group]
+	j.taken = slices.Grow(j.taken[:0], len(g.units))[:len(g.units)]
+	clear(j.taken)
+	j.firstUnit, j.firstBuild, j.buildsLeft = 0, 0, len(g.builds)
+}
+
 func (j *jobRun) depsReady(deps []dep) bool {
 	for _, d := range deps {
-		if slot, needed := j.slot[d.producer]; needed && j.builds[slot] != 2 {
+		if slot, needed := j.slot[d.producer]; needed && j.builds[slot] != buildComplete {
 			return false
 		}
 	}
@@ -833,14 +838,14 @@ func (s *sim) build(e *event) bool {
 	jc, c := s.out.Jobs[j.job.Name], &s.out.Cost
 	builds := j.groups[j.group].builds
 	for {
-		for j.firstBuild < len(builds) && j.builds[j.slot[builds[j.firstBuild]]] != 0 {
+		for j.firstBuild < len(builds) && j.builds[j.slot[builds[j.firstBuild]]] != buildPending {
 			j.firstBuild++
 		}
 		progress := false
 		for _, b := range builds[j.firstBuild:] {
 			slot := j.slot[b]
 			sp := &s.logs.spawns[b]
-			if j.builds[slot] != 0 || !j.depsReady(sp.deps) {
+			if j.builds[slot] != buildPending || !j.depsReady(sp.deps) {
 				continue
 			}
 			ck := cacheKey{entry: -1 - b, key: s.runKeys(rs)[s.spawnLabel[b]]}
@@ -848,7 +853,7 @@ func (s *sim) build(e *event) bool {
 				jc.Reads++
 				c.Reads++
 				if s.hit(ck, t) {
-					j.served[b], j.builds[slot] = true, 2
+					j.served[b], j.builds[slot] = true, buildComplete
 					j.buildsLeft--
 					progress = true
 					jc.Downloaded += actionResultBytes
@@ -859,8 +864,8 @@ func (s *sim) build(e *event) bool {
 				c.Misses++
 			}
 			s.fetch(j, sp.deps)
-			j.builds[slot] = 1
-			*e = event{done: true, isBuild: true, build: b, run: rs, job: j, ck: ck, began: t, t: t + sp.seconds,
+			j.builds[slot] = buildRunning
+			*e = event{pending: pending{ck: ck, build: b}, done: true, run: rs, job: j, began: t, t: t + sp.seconds,
 				again: rs.run.Event == eventMergeGroup && rs.run.PR > 0 && s.prBuilt[prBuildKey{rs.run.PR, ck}]}
 			s.start(e)
 			return true
@@ -907,29 +912,29 @@ func (s *sim) done(e *event) {
 	rs, j := e.run, e.job
 	j.busy--
 	secs := e.t - e.began
-	if e.isBuild {
+	if e.build >= 0 {
 		rs.res.BuildExecuted += secs
 		if e.again {
 			rs.res.BuildRepeatedPR += secs
 		}
 		if !e.cut {
-			j.builds[j.slot[e.build]] = 2
+			j.builds[j.slot[e.build]] = buildComplete
 			j.buildsLeft--
 			if rs.run.Event == eventPullRequest && rs.run.PR > 0 {
 				s.prBuilt[prBuildKey{rs.run.PR, e.ck}] = true
 			}
 			if !rs.run.Fork && rs.run.Event != eventPullRequest {
-				s.publish(rs, pending{ck: e.ck, build: e.build}, e.t)
+				s.publish(rs, e.pending, e.t)
 			}
 		}
 	} else {
 		rs.res.Executed += secs
-		s.out.Executed[e.unit.target] += secs
+		s.out.Executed[e.u.target] += secs
 		if e.again {
 			rs.res.RanAgain += secs
 		}
 		if !e.cut && !rs.run.Fork {
-			s.publish(rs, pending{ck: e.ck, u: e.unit, build: -1}, e.t)
+			s.publish(rs, e.pending, e.t)
 		}
 	}
 	s.wake(rs, j, e.t)

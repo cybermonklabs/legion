@@ -140,6 +140,9 @@ func (k InputKind) materialized() bool {
 type Input struct {
 	Kind InputKind
 	Path string
+	// Source is the original exec path of a materialized runfiles input. It is empty for inputs
+	// already at their exec paths and for synthetic empty files, and never enters the input key.
+	Source string
 	// Digest is a file's; nil where the log gives none (an empty file).
 	Digest *Digest
 	// Target is a symlink's target, or the exec path a runfiles mapping points at.
@@ -1045,6 +1048,15 @@ func (o *orderedInputs) put(key string, in Input) {
 	o.inputs = append(o.inputs, in)
 }
 
+// atRunfilesPath places an input at a runfiles path and keeps its original exec path.
+func (in Input) atRunfilesPath(path string) Input {
+	if in.Source == "" {
+		in.Source = in.Path
+	}
+	in.Path = path
+	return in
+}
+
 // runfilesTree reconstructs a runfiles tree as SpawnLogReconstructor.reconstructRunfilesDir does,
 // later sources overriding earlier ones: symlinks, artifacts at their canonical locations, empty
 // files, root symlinks, the repo mapping manifest, and <workspace>/.runfile where the tree would
@@ -1149,8 +1161,7 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 			}
 		}
 		for _, rel := range rels {
-			placed := a
-			placed.Path = tree.path + "/" + rel
+			placed := a.atRunfilesPath(tree.path + "/" + rel)
 			runfiles.put(placed.Path, placed)
 			mappings.put(string(InputRunfilesArtifact)+"\x00"+placed.Path, Input{Kind: InputRunfilesArtifact, Path: placed.Path, Target: a.Path})
 		}
@@ -1172,7 +1183,7 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	addSymlinks(true)
 	if tree.repoMapping != nil {
 		// SpawnLogReconstructor keys this one by the bare name "_repo_mapping", not by its path.
-		runfiles.put("_repo_mapping", Input{Kind: InputFile, Path: tree.path + "/_repo_mapping", Digest: tree.repoMapping.Digest})
+		runfiles.put("_repo_mapping", tree.repoMapping.atRunfilesPath(tree.path+"/_repo_mapping"))
 	}
 	if !tree.legacyExternal && !hasWorkspaceDir {
 		p := tree.path + "/" + ws + "/.runfile"
@@ -1243,14 +1254,12 @@ func (e entries) symlinkTarget(path string, id uint32) (string, []Input) {
 	}
 	switch v := e.input(id).(type) {
 	case fileInput:
-		f := Input(v)
-		f.Path = path
+		f := Input(v).atRunfilesPath(path)
 		return v.Path, []Input{f}
 	case dirInput:
-		files := []Input{{Kind: InputDirectory, Path: path}}
+		files := []Input{{Kind: InputDirectory, Path: path, Source: v.path}}
 		for _, f := range v.files {
-			f.Path = path + f.Path[len(v.path):]
-			files = append(files, f)
+			files = append(files, f.atRunfilesPath(path+f.Path[len(v.path):]))
 		}
 		return v.path, files
 	}
@@ -1315,63 +1324,6 @@ func (l *Log) KeyError() error {
 	return nil
 }
 
-// InputKeyBytes returns the bytes the input key hashes (legion-input-key/v1, in the package
-// documentation). A file digest that is not lower-case hex SHA-256 and an input of no kind the
-// package names are errors.
-func InputKeyBytes(p KeyParts) ([]byte, error) {
-	var b []byte
-	putString := func(s string) {
-		b = binary.BigEndian.AppendUint64(b, uint64(len(s)))
-		b = append(b, s...)
-	}
-	putCount := func(n int) { b = binary.BigEndian.AppendUint64(b, uint64(n)) }
-	putString(KeyTag)
-	putCount(len(p.Args))
-	for _, a := range p.Args {
-		putString(a)
-	}
-	// The environment's values enter the key as the hex SHA-256 of their bytes.
-	env := make([]Property, 0, len(p.Env))
-	for _, e := range p.Env {
-		sum := sha256.Sum256([]byte(e.Value))
-		env = append(env, Property{Name: e.Name, Value: hex.EncodeToString(sum[:])})
-	}
-	for _, section := range [][]Property{env, slices.Clone(p.Platform)} {
-		slices.SortFunc(section, func(a, b Property) int {
-			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Value, b.Value))
-		})
-		putCount(len(section))
-		for _, prop := range section {
-			putString(prop.Name)
-			putString(prop.Value)
-		}
-	}
-	type record struct{ kind, path, value string }
-	records := make([]record, 0, len(p.Inputs))
-	for _, in := range p.Inputs {
-		switch in.Kind {
-		case InputFile:
-			if v := in.value(); !IsSHA256Hex(v) {
-				return nil, fmt.Errorf("input %q: digest %q is not lower-case hex SHA-256", in.Path, v)
-			}
-		case InputDirectory, InputSymlink, InputRunfilesTree, InputRunfilesArtifact, InputRunfilesSymlink, InputRunfilesRootSymlink:
-		default:
-			return nil, fmt.Errorf("input %q: the kind %q is none the input key names", in.Path, in.Kind)
-		}
-		records = append(records, record{string(in.Kind), in.Path, in.value()})
-	}
-	slices.SortFunc(records, func(a, b record) int {
-		return cmp.Or(cmp.Compare(a.path, b.path), cmp.Compare(a.kind, b.kind), cmp.Compare(a.value, b.value))
-	})
-	putCount(len(records))
-	for _, r := range records {
-		putString(r.kind)
-		putString(r.path)
-		putString(r.value)
-	}
-	return b, nil
-}
-
 // KeyRecords holds the canonical key's records in encoded order. Env values are SHA-256
 // digests, not raw environment values. Input records hold kind, path and value.
 type KeyRecords struct {
@@ -1380,38 +1332,77 @@ type KeyRecords struct {
 	Inputs        [][3]string
 }
 
-// Records decodes only bytes from InputKeyBytes, so diagnostics use the key's exact values and
-// ordering without receiving raw environment values.
+// Records builds the sorted records shared by key encoding and diagnostics. It hashes environment
+// values before returning them. Args retains the spawn's order and shares its slice.
 func (p KeyParts) Records() (KeyRecords, error) {
-	data, err := InputKeyBytes(p)
+	r := KeyRecords{
+		Args: p.Args, Env: make([][2]string, 0, len(p.Env)),
+		Platform: make([][2]string, 0, len(p.Platform)), Inputs: make([][3]string, 0, len(p.Inputs)),
+	}
+	for _, e := range p.Env {
+		sum := sha256.Sum256([]byte(e.Value))
+		r.Env = append(r.Env, [2]string{e.Name, hex.EncodeToString(sum[:])})
+	}
+	for _, prop := range p.Platform {
+		r.Platform = append(r.Platform, [2]string{prop.Name, prop.Value})
+	}
+	for _, section := range [][][2]string{r.Env, r.Platform} {
+		slices.SortFunc(section, func(a, b [2]string) int {
+			return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+		})
+	}
+	for _, in := range p.Inputs {
+		value := in.value()
+		switch in.Kind {
+		case InputFile:
+			if !IsSHA256Hex(value) {
+				return KeyRecords{}, fmt.Errorf("input %q: digest %q is not lower-case hex SHA-256", in.Path, value)
+			}
+		case InputDirectory, InputSymlink, InputRunfilesTree, InputRunfilesArtifact, InputRunfilesSymlink, InputRunfilesRootSymlink:
+		default:
+			return KeyRecords{}, fmt.Errorf("input %q: the kind %q is none the input key names", in.Path, in.Kind)
+		}
+		r.Inputs = append(r.Inputs, [3]string{string(in.Kind), in.Path, value})
+	}
+	slices.SortFunc(r.Inputs, func(a, b [3]string) int {
+		return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0]), cmp.Compare(a[2], b[2]))
+	})
+	return r, nil
+}
+
+// InputKeyBytes returns the bytes the input key hashes (legion-input-key/v1, in the package
+// documentation). A file digest that is not lower-case hex SHA-256 and an input of no kind the
+// package names are errors.
+func InputKeyBytes(p KeyParts) ([]byte, error) {
+	r, err := p.Records()
 	if err != nil {
-		return KeyRecords{}, err
+		return nil, err
 	}
-	count := func() uint64 {
-		n := binary.BigEndian.Uint64(data)
-		data = data[8:]
-		return n
+	var b []byte
+	putString := func(s string) {
+		b = binary.BigEndian.AppendUint64(b, uint64(len(s)))
+		b = append(b, s...)
 	}
-	str := func() string {
-		n := count()
-		v := string(data[:n])
-		data = data[n:]
-		return v
+	putCount := func(n int) { b = binary.BigEndian.AppendUint64(b, uint64(n)) }
+	putString(KeyTag)
+	putCount(len(r.Args))
+	for _, arg := range r.Args {
+		putString(arg)
 	}
-	str() // KeyTag.
-	var records KeyRecords
-	for n := count(); n > 0; n-- {
-		records.Args = append(records.Args, str())
-	}
-	for _, section := range []*[][2]string{&records.Env, &records.Platform} {
-		for n := count(); n > 0; n-- {
-			*section = append(*section, [2]string{str(), str()})
+	for _, section := range [][][2]string{r.Env, r.Platform} {
+		putCount(len(section))
+		for _, prop := range section {
+			putString(prop[0])
+			putString(prop[1])
 		}
 	}
-	for n := count(); n > 0; n-- {
-		records.Inputs = append(records.Inputs, [3]string{str(), str(), str()})
+	putCount(len(r.Inputs))
+	for _, in := range r.Inputs {
+		for _, value := range in {
+			putString(value)
+		}
 	}
-	return records, nil
+	return b, nil
 }
 
 // InputKey is the lower-case hex SHA-256 of InputKeyBytes.

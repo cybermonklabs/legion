@@ -10,6 +10,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -281,6 +282,7 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 		"ci-0000/invocation-id.txt/x":          11,
 		"ci-0001/bazel-new/cas/ab/" + hash:     11,
 		"ci-0001/invocation-id.txt":            11,
+		"ci-0002/README":                       11,
 	}
 	src := filepath.Join(t.TempDir(), "archive.zip")
 	if err := os.WriteFile(src, zipWith(t, t.TempDir(), claims), 0o644); err != nil {
@@ -292,21 +294,23 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	}
 	defer in.Close()
 	// The archive's root counts once. The first invocation needs nine paths and the second six:
-	// their own invocation directories, cache directories, objects and invocation-id files.
-	want := payloadUsage{bytes: 33, files: 16}
-	got, over := payloadSize(r, want)
-	if over || got != want {
-		t.Fatalf("payloadSize = %+v, %v; want %+v within its exact bounds", got, over, want)
+	// their own invocation directories, cache directories, objects and invocation-id files. The
+	// third holds one skipped member, so it needs none.
+	want := archiveUsage{bytes: 33, files: 16}
+	children := map[string]bool{}
+	plan, err := checkArchive(r, payloadExtraction(want, children))
+	if err != nil || plan.usage != want || len(plan.refusals) != 0 {
+		t.Fatalf("checkArchive = %+v, %q, %v; want %+v within its exact bounds", plan.usage, plan.refusals, err, want)
 	}
-	for _, room := range []payloadUsage{{bytes: 32, files: 16}, {bytes: 33, files: 15}} {
-		if _, over := payloadSize(r, room); !over {
-			t.Errorf("payloadSize with room %+v returned over %v", room, over)
+	for _, room := range []archiveUsage{{bytes: 32, files: 16}, {bytes: 33, files: 15}} {
+		var over *boundError
+		if _, err := checkArchive(r, payloadExtraction(room, map[string]bool{})); !errors.As(err, &over) {
+			t.Errorf("checkArchive with room %+v returned %v, want a refusal at its bound", room, err)
 		}
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	refusals, err := extract(src, dst, extraction{skip: payloadSkip, maxFiles: want.files})
-	if err != nil || len(refusals) != 0 {
-		t.Fatalf("extract returned %q, %v", refusals, err)
+	if err := plan.write(dst); err != nil {
+		t.Fatal(err)
 	}
 	var paths int
 	if err := filepath.WalkDir(dst, func(name string, _ fs.DirEntry, err error) error {
@@ -317,6 +321,16 @@ func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
 	}
 	if paths != want.files {
 		t.Errorf("extraction created %d files and directories, want %d", paths, want.files)
+	}
+	// Each invocation directory the archive names is marked, true only where a file of it was
+	// written, and so only where the directory is on the disk.
+	if marked := map[string]bool{"ci-0000": true, "ci-0001": true, "ci-0002": false}; !maps.Equal(children, marked) {
+		t.Errorf("the extraction marked the invocation directories %v, want %v", children, marked)
+	}
+	for name, made := range children {
+		if _, err := os.Lstat(filepath.Join(dst, name)); (err == nil) != made {
+			t.Errorf("the invocation directory %s is on the disk %v (%v), and the extraction marked it %v", name, err == nil, err, made)
+		}
 	}
 	for _, name := range []string{"ci-0000/bazel-new/ac/ab/" + hash, "ci-0000/bazel-new/cas/ab/" + hash, "ci-0000/invocation-id.txt", "ci-0001/bazel-new/cas/ab/" + hash, "ci-0001/invocation-id.txt"} {
 		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != "a few bytes" {

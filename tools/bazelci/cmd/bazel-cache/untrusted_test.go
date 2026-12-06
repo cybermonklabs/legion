@@ -316,7 +316,7 @@ func TestUploadRefusesAnInvocationIDOverItsBound(t *testing.T) {
 	}
 	h.gh.addJob(824, s.job, t0.Add(10*time.Minute))
 	r := h.upload(824, 1, "workflow_run")
-	r.require(t, 0, "::warning::")
+	r.requireRefused(t, source{s.job.cacheName(), s.invocation})
 	if strings.Contains(r.out, padding[:64]) {
 		t.Errorf("the upload printed the text of an invocation-id.txt over its bound")
 	}

@@ -653,6 +653,51 @@ func (r result) require(t *testing.T, status int, texts ...string) {
 	}
 }
 
+// source is one source the upload refuses: an artifact, and the invocation directory or root file
+// of it that the refusal names, where it names one.
+type source struct{ artifact, member string }
+
+// requireRefused fails unless the program exited 0 with one ::warning:: line for each source given
+// and no other, each naming its source's artifact and member, and its summary counted them.
+func (r result) requireRefused(t *testing.T, sources ...source) {
+	t.Helper()
+	r.require(t, 0, fmt.Sprintf("; %d sources refused", len(sources)))
+	var warnings []string
+	for _, line := range strings.Split(r.out, "\n") {
+		if strings.HasPrefix(line, "::warning::") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != len(sources) {
+		t.Fatalf("the upload printed %d warnings, want one for each of %d refused sources:\n%s", len(warnings), len(sources), strings.Join(warnings, "\n"))
+	}
+	// Each source takes a warning of its own; a warning that names two sources goes to the one no
+	// other warning names (an augmenting path), whatever order the warnings print in.
+	owner := make([]int, len(warnings))
+	for w := range owner {
+		owner[w] = -1
+	}
+	var take func(s int, seen []bool) bool
+	take = func(s int, seen []bool) bool {
+		for w, line := range warnings {
+			if seen[w] || !strings.Contains(line, sources[s].artifact) || !strings.Contains(line, sources[s].member) {
+				continue
+			}
+			seen[w] = true
+			if owner[w] < 0 || take(owner[w], seen) {
+				owner[w] = s
+				return true
+			}
+		}
+		return false
+	}
+	for s, src := range sources {
+		if !take(s, make([]bool, len(warnings))) {
+			t.Errorf("no warning of its own names the refused source %s %s:\n%s", src.artifact, src.member, strings.Join(warnings, "\n"))
+		}
+	}
+}
+
 // fixture reads a fixture pair's results artifact.
 func fixture(t *testing.T, set, name string) *bep.Artifact {
 	t.Helper()

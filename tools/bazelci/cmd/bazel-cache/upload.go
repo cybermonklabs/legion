@@ -648,9 +648,9 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 // removed, so the runner's disk holds the payloads taken so far and one archive. It refuses every
 // blob and pass of the run where its cache archives, as GitHub lists them, each counted once,
 // pass maxRunBlobBytes, before it downloads any, and where the entries and blobs their headers
-// give (payloadSize, once for each archive) pass it, as soon as they do. The run's extracted files
-// and directories also share maxRunPayloadFiles. It writes and reads no invocation-id.txt over
-// maxInvocationIDBytes (payloadSkip).
+// give (checkArchive, once for each archive) pass it, as soon as they do. The run's extracted
+// files and directories also share maxRunPayloadFiles. It writes and reads no invocation-id.txt
+// over maxInvocationIDBytes (payloadSkip).
 func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 	var cached []*job
 	var listed int64
@@ -661,35 +661,36 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 		case j.pair.cache != nil:
 			cached = append(cached, j)
 			listed += j.pair.cache.SizeInBytes
-		case u.attemptFailed():
-			for _, inv := range j.invocations {
-				u.missing = append(u.missing, github.CachePrefix+j.pair.results.Suffix+"/"+inv.name)
-			}
 		default:
-			u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", j.pair.results.Name, github.CachePrefix+j.pair.results.Suffix, u.o.attempt, u.att.Conclusion)
+			if !u.payloadMissing(j, j.invocations...) {
+				u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", j.pair.results.Name, github.CachePrefix+j.pair.results.Suffix, u.o.attempt, u.att.Conclusion)
+			}
 		}
 	}
 	if listed > maxRunBlobBytes {
 		u.problem("the run's %d cache artifacts are archives of %d bytes, over the %d a run's blobs may hold: no blob or pass of the run is uploaded", len(cached), listed, int64(maxRunBlobBytes))
 		return nil
 	}
-	var total payloadUsage
+	var total archiveUsage
 	for i, j := range cached {
 		c := j.pair.cache
 		archive := filepath.Join(u.work, c.Name+".zip")
 		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
 		}
-		r, in, err := openArchive(archive, maxRunPayloadFiles)
-		var n payloadUsage
-		var over bool
-		if err == nil {
-			n, over = payloadSize(r, payloadUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files})
+		dir := filepath.Join(u.work, c.Name)
+		children := map[string]bool{}
+		room := archiveUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files}
+		plan, err := extractArchive(archive, dir, maxRunPayloadFiles, payloadExtraction(room, children))
+		if rerr := os.Remove(archive); rerr != nil {
+			return errors.Join(err, rerr)
 		}
-		if over {
-			if err := in.Close(); err != nil {
-				return errors.Join(err, os.Remove(archive))
-			}
+		total.add(plan.usage)
+		var over *boundError
+		switch {
+		case isLocal(err):
+			return err
+		case errors.As(err, &over):
 			u.problem("the run's cache artifacts exceed their extraction bounds (%d bytes of entries and blobs or %d files and directories), %s passing them: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), maxRunPayloadFiles, c.Name)
 			for _, taken := range cached[:i] {
 				if err := os.RemoveAll(taken.dir); err != nil {
@@ -700,33 +701,8 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 					inv.payload = payload{}
 				}
 			}
-			return os.Remove(archive)
-		}
-		dir := filepath.Join(u.work, c.Name)
-		var refusals []string
-		// children are the invocation directories the archive names a file in, whether or not
-		// the extraction keeps one of their files.
-		children := map[string]bool{}
-		if err == nil {
-			total.add(n)
-			skip := func(name string, size uint64) (bool, string) {
-				if invocation, _, ok := invocationMember(name); ok {
-					children[invocation] = true
-				}
-				return payloadSkip(name, size)
-			}
-			refusals, err = extractFrom(r, dir, extraction{skip: skip, maxFiles: maxRunPayloadFiles})
-		}
-		if in != nil {
-			err = errors.Join(err, in.Close())
-		}
-		if rerr := os.Remove(archive); rerr != nil {
-			return errors.Join(err, rerr)
-		}
-		if err != nil {
-			if isLocal(err) {
-				return err
-			}
+			return nil
+		case err != nil:
 			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
 			if err := os.RemoveAll(dir); err != nil {
 				return err
@@ -734,7 +710,7 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 			continue
 		}
 		j.dir = dir
-		for _, why := range refusals {
+		for _, why := range plan.refusals {
 			u.logf("%s in %s", why, c.Name)
 		}
 		if err := u.takeInvocations(j, children); err != nil {
@@ -744,16 +720,26 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 	return nil
 }
 
-func (u *uploader) attemptFailed() bool {
-	return u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
+// payloadMissing records each invocation of job j in invs, which has no cache payload, as missing
+// where the attempt failed, was cancelled or timed out, and says whether it did: after any other
+// end the caller names the lack as a refused source.
+func (u *uploader) payloadMissing(j *job, invs ...*invocationFacts) bool {
+	if c := u.att.Conclusion; c != "failure" && c != "cancelled" && c != "timed_out" {
+		return false
+	}
+	for _, inv := range invs {
+		u.missing = append(u.missing, github.CachePrefix+j.pair.results.Suffix+"/"+inv.name)
+	}
+	return true
 }
 
-// takeInvocations pairs the invocation directories of a job's extracted cache artifact, children,
-// with the invocations of its results that validated, by name. It takes each one whose
-// invocation-id.txt is its partner's Bazel UUID, and removes from the disk each other one: one
-// whose invocation-id.txt is not, one whose results partner was refused, and one the results do
-// not hold, which it names. An invocation of the results with no directory in the cache artifact
-// has no payload, as one of a job with no cache artifact.
+// takeInvocations pairs the invocation directories of a job's extracted cache artifact, children
+// (payloadExtraction), with the invocations of its results that validated, by name. It takes each
+// one whose invocation-id.txt is its partner's Bazel UUID, and removes from the disk each other
+// one the extraction made: one whose invocation-id.txt is not, one whose results partner was
+// refused, and one the results do not hold, which it names whether or not the extraction made it.
+// An invocation of the results with no directory in the cache artifact has no payload, as one of
+// a job with no cache artifact.
 func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
 	c := j.pair.cache
 	byName := map[string]*invocationFacts{}
@@ -776,16 +762,17 @@ func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
 		case !j.named[name]:
 			u.problem("the cache artifact %s (%d) holds the invocation %s, and its results artifact %s holds none: no entry of it is uploaded", c.Name, c.ID, name, j.pair.results.Name)
 		}
+		// A name the archive gives only skipped members is no directory of the disk, and may be
+		// no name the runner's filesystem takes at all.
+		if !children[name] {
+			continue
+		}
 		if err := os.RemoveAll(child); err != nil {
 			return err
 		}
 	}
 	for _, inv := range j.invocations {
-		switch {
-		case children[inv.name]:
-		case u.attemptFailed():
-			u.missing = append(u.missing, c.Name+"/"+inv.name)
-		default:
+		if _, ok := children[inv.name]; !ok && !u.payloadMissing(j, inv) {
 			u.problem("the results artifact %s holds the invocation %s, and its cache artifact %s holds none, and attempt %d ended %s: no pass of that invocation is uploaded", j.pair.results.Name, inv.name, c.Name, u.o.attempt, u.att.Conclusion)
 		}
 	}

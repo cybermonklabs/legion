@@ -148,30 +148,39 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 		spoil      func(t *testing.T, j jobArtifacts, executed, browser staged)
 		// executedPass says which invocation's own passes are written.
 		executedPass bool
+		refused      func(j jobArtifacts, executed, browser staged) []source
 	}{
 		{"browser directory absent", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.RemoveAll(browser.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, true, func(j jobArtifacts, _, browser staged) []source {
+			return []source{{j.resultsName(), browser.invocation}}
+		}},
 		{"browser directory absent from a failed attempt", "failure", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.RemoveAll(browser.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, true, nil},
 		{"executed directory absent", "success", func(t *testing.T, j jobArtifacts, executed, _ staged) {
 			if err := os.RemoveAll(executed.cache); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, false, func(j jobArtifacts, executed, _ staged) []source {
+			return []source{{j.resultsName(), executed.invocation}}
+		}},
 		{"browser directory names the executed invocation", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			writeInvocationID(t, browser, executedUUID)
-		}, true},
+		}, true, func(j jobArtifacts, _, browser staged) []source {
+			return []source{{j.cacheName(), browser.invocation}}
+		}},
 		{"browser directory under another name", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.Rename(browser.cache, filepath.Join(j.cache, "ghost-0000")); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, true, func(j jobArtifacts, _, browser staged) []source {
+			return []source{{j.cacheName(), "ghost-0000"}, {j.resultsName(), browser.invocation}}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -181,7 +190,7 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 			h.gh.addJob(902, j, t0.Add(10*time.Minute))
 			r := h.upload(902, 1, "workflow_run")
 			if c.conclusion == "success" {
-				r.require(t, 0, "::warning::")
+				r.requireRefused(t, c.refused(j, executed, browser)...)
 			} else {
 				r.require(t, 0, "failure records complete; source cache payload missing")
 			}
@@ -215,7 +224,8 @@ func TestUploadPairsNoCacheDirectoryAcrossInvocations(t *testing.T) {
 	writeInvocationID(t, executed, browserUUID)
 	writeInvocationID(t, browser, executedUUID)
 	h.gh.addJob(903, j, t0.Add(10*time.Minute))
-	h.upload(903, 1, "workflow_run").require(t, 0, "::warning::", "2 sources refused")
+	h.upload(903, 1, "workflow_run").requireRefused(t,
+		source{j.cacheName(), executed.invocation}, source{j.cacheName(), browser.invocation})
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(failed))
@@ -256,7 +266,11 @@ func TestUploadHoldsEachInvocationToItsDirectoryAndJob(t *testing.T) {
 			j, executed, browser := twoInvocationJob(t, 904)
 			c.spoil(t, j, executed)
 			h.gh.addJob(904, j, t0.Add(10*time.Minute))
-			h.upload(904, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
+			member := executed.invocation
+			if c.name == "another directory" {
+				member = "other-0000"
+			}
+			h.upload(904, 1, "workflow_run").requireRefused(t, source{j.resultsName(), member})
 			h.requireFailuresFirst(bucket.Shared.AC(failed))
 			h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
 			h.absent(bucket.Shared.AC(pass))
@@ -277,7 +291,7 @@ func TestUploadKeepsANeighborsFailureBesideMalformedResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addJob(911, j, t0.Add(10*time.Minute))
-	h.upload(911, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
+	h.upload(911, 1, "workflow_run").requireRefused(t, source{j.resultsName(), executed.invocation})
 	failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(failed))
 	h.requireFailuresFirst(bucket.Shared.AC(failed))
@@ -344,7 +358,9 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 		s := stage(t, uploads, "flip-fail", 907, 1)
 		h.gh.addArtifact(907, s.job.resultsName(), t0.Add(10*time.Minute), s.results)
 		h.gh.addArtifact(907, s.job.cacheName(), t0.Add(10*time.Minute), s.cache)
-		h.upload(907, 1, "workflow_run").require(t, 0, "::warning::")
+		h.upload(907, 1, "workflow_run").requireRefused(t,
+			source{s.job.resultsName(), "bep.json"}, source{s.job.resultsName(), "execution-log.binpb.zst"},
+			source{s.job.resultsName(), "manifest.json"}, source{s.job.resultsName(), "testlogs"})
 		h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
 		h.object(bucket.Shared.Marker(907, 1))
 		if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
@@ -359,7 +375,7 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.gh.addJob(908, s.job, t0.Add(10*time.Minute))
-		h.upload(908, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
+		h.upload(908, 1, "workflow_run").requireRefused(t, source{s.job.resultsName(), "stray.txt"})
 		h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 	})
 }
@@ -415,8 +431,7 @@ func TestUploadRefusesMalformedArtifactNames(t *testing.T) {
 	}
 }
 
-// The upload must write the bucket contract's literal marker key, not the namespace's display
-// name followed by uploads/. Both namespaces write their marker last, with no compatibility key.
+// Both namespaces write their marker last at the bucket contract's literal key.
 func TestUploadWritesTheDocumentedMarkerKeys(t *testing.T) {
 	for _, c := range []struct {
 		name, event, branch, key, other string
@@ -438,7 +453,52 @@ func TestUploadWritesTheDocumentedMarkerKeys(t *testing.T) {
 				t.Errorf("the last write is %+v, want marker %s", last, c.key)
 			}
 			h.absent(c.other)
-			h.absent("shareduploads/909-1")
+		})
+	}
+}
+
+// Skipped cache members name refused invocations but never become filesystem cleanup targets.
+// A valid neighbor still supplies failures before passes, both invocations' rows, and the marker.
+func TestUploadKeepsValidPayloadsBesideSkippedMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		invocations []string
+	}{
+		{"ordinary", []string{"other"}},
+		{"long component", []string{strings.Repeat("a", 300)}},
+		{"nul", []string{"bad\x00name"}},
+		{"both malformed extras", []string{strings.Repeat("a", 300), "bad\x00name"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.addRun(runSpec{id: 912, event: "merge_group", branch: "gh-readonly-queue/main/pr-61-" + strings.Repeat("6", 40), attempts: oneAttempt("success")})
+			j, executed, browser := twoInvocationJob(t, 912)
+			h.gh.addArtifact(912, j.resultsName(), t0.Add(10*time.Minute), j.results)
+			claims := map[string]uint64{}
+			var refused []source
+			for _, name := range tc.invocations {
+				claims[name+"/junk"] = 11
+				refused = append(refused, source{j.cacheName(), plain(name)})
+			}
+			h.gh.addArchive(912, j.cacheName(), t0.Add(10*time.Minute), zipWith(t, j.cache, claims))
+			h.upload(912, 1, "workflow_run").requireRefused(t, refused...)
+			failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+			h.requireFailure(bucket.Shared.AC(failed))
+			h.requireFailuresFirst(bucket.Shared.AC(failed))
+			pass := digestOf(t, artifacts, "executed", "//:pass_test")
+			h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, executed.cache, "ac", pass))
+			xml := xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+			h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
+			for _, d := range []string{failed, pass} {
+				if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 {
+					t.Errorf("the valid invocation wrote %d index rows for %s, want one", len(rows), d)
+				}
+			}
+			h.object(bucket.Shared.Marker(912, 1))
+			writes := h.fake.Writes()
+			if last := writes[len(writes)-1]; last.Name != bucket.Shared.Marker(912, 1) || last.Kind != bucket.KindMarker {
+				t.Errorf("the last write is %+v, want the completion marker", last)
+			}
 		})
 	}
 }
