@@ -19,11 +19,13 @@
 // counts fill - and none of them writes a document_search or search table row.
 //
 // With --counts <file> it seeds one named shape in place of that data set (shape.go,
-// write_shape.go): the resolved counts a measure of the web app's work runs on, written as JSON by
-// `bun run shapes:counts` in packages/dispatch and read strictly. The shape's rows go through the
-// writers and indexers above, and its subject issue's spec through the document service, so it
-// reads back whole. --subjects <file> writes the rows the shape names (ShapeSubjects), for the
-// measure to open its pages.
+// write_shape.go, write_shape_parts.go): the resolved counts a measure of the web app's work runs
+// on, written as JSON by `bun run shapes:counts` in packages/dispatch and read strictly. Every
+// kind of the shape - its projects, the INFRA-3862-shaped and INFRA-1196-shaped issues, the three
+// copies, the open asks, the priorities, every other issue and the events of its day - goes
+// through the writers and indexers above, and the subject issues' documents through the document
+// service, so they read back whole. --subjects <file> writes the rows the shape names
+// (ShapeSubjects), for the measure to open its pages.
 //
 // Usage:
 //

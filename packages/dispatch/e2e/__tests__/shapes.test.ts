@@ -337,6 +337,15 @@ test("ci holds the subject issue's fixed counts and one hundredth of every other
       "largest_issue.asks",
       ci.largest_issue.answered_asks + ci.largest_issue.resolved_asks + ci.largest_issue.open_asks,
     ],
+    // The paragraphs its requirements and question blocks hold, one each (the standing rule for
+    // `ci`, dispatch://INFRA-7740/comment/da6b0674-eea9-4ba6-9130-bcc9f3c41d60).
+    [
+      "largest_issue.paragraphs",
+      Math.max(
+        hundredth(production.largest_issue.paragraphs),
+        ci.largest_issue.requirements + ci.largest_issue.questions
+      ),
+    ],
     ...COPY_NAMES.flatMap((copy): [string, number][] => {
       const { comments, documents } = production.copies[copy];
       const { document_blocks, largest_document_blocks, replies } = ci.copies[copy];
@@ -466,6 +475,29 @@ test("the INFRA-1196-shaped issue's questions are among its answered asks", () =
   ).toThrow(
     `largest_issue holds ${answered + 1} questions and ${answered} answered_asks: its ` +
       "questions are among its answered asks"
+  );
+});
+
+test("the INFRA-1196-shaped issue's paragraphs hold its requirements and questions", () => {
+  // Each requirement block holds its words as a paragraph (its content is `paragraph+`) and each
+  // question block its question, each a paragraph block of the spec.
+  const wrong = shapeNames
+    .map((name) => ({ name, ...shapeNamed(name).largest_issue }))
+    .filter(({ paragraphs, questions, requirements }) => paragraphs < requirements + questions)
+    .map(
+      ({ name, paragraphs, questions, requirements }) =>
+        `${name}: ${paragraphs} paragraphs < ${requirements} requirements + ${questions} questions`
+    );
+  expect(wrong).toEqual([]);
+  const census = committedCensus();
+  const requirements = censusCount(census, "largest_issue.requirements");
+  const questions = censusCount(census, "largest_issue.questions");
+  const paragraphs = requirements + questions - 1;
+  expect(() =>
+    shapesFromCensus(withCount(census, "largest_issue.paragraphs", paragraphs))
+  ).toThrow(
+    `largest_issue holds ${paragraphs} paragraphs, ${requirements} requirements and ` +
+      `${questions} questions`
   );
 });
 

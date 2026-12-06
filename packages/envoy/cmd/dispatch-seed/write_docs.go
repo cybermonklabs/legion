@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,11 +20,15 @@ import (
 
 // writeDocuments writes every document with its versions and indexes the latest version of each,
 // the only version a block index records (refs.PlanBlocks) and the only one search, the
-// related-item check and every anchor read look at.
+// related-item check and every anchor read look at. A document the document service writes
+// (documentPlan.LiveSpec), which only a --counts shape holds, is writeLiveSpec's.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
 	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
+				if r.plan.documents[index].LiveSpec != nil {
+					continue
+				}
 				if err := r.writeDocument(ctx, tx, index); err != nil {
 					return fmt.Errorf("document %s: %w", r.plan.documents[index].RefKey, err)
 				}
@@ -35,7 +41,8 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 // latest version's markdown is the markdown the renderer wrote (RenderWithBlockOffsets), not the
 // markdown the renderer was given, because refs.PlanBlocks indexes `markdown[block.From:block.To]`
 // and those offsets are into that render: a row holding anything else would index the wrong
-// bytes.
+// bytes. A small document (documentPlan.Small) is one version of smallDocumentParagraphs
+// paragraphs at versionBandMin (smallDocumentMarkdown, renderSmallDocument).
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -45,7 +52,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		owner = *issueKey
 	}
 	projectKey := r.plan.projects[document.Project].Key
-	created := timeAt(index, len(r.plan.documents))
+	created := r.plan.rowTime(index, len(r.plan.documents))
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
 	// states carries the sentinel.
@@ -65,6 +72,20 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var blocks []model.ArtifactBlock
 	rows := make([][]any, 0, document.Versions)
 	for number := 1; number <= document.Versions; number++ {
+		if document.Small {
+			r.bands[band1To5KB]++
+			rendered, offsets, err := renderSmallDocument(r.plan.smallDocumentMarkdown(r.random))
+			if err != nil {
+				return err
+			}
+			latest, blocks = rendered, offsets
+			rows = append(rows, []any{
+				uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
+				document.ID, number, rendered, "[]", number%7 == 0,
+				created.Add(time.Duration(number-1) * versionStep),
+			})
+			continue
+		}
 		bytes, band := r.versionBytes(document, number)
 		r.bands[band]++
 		markdown := r.plan.documentMarkdown(index, number, r.random, bytes)
@@ -159,11 +180,12 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	return nil
 }
 
-// writeLiveSpec writes document index, a --counts shape's subject spec (documentPlan.LiveSpec),
-// in a transaction of its own, through the run's document service as an issue's create writes a
-// spec: the artifact's node and row, then the service's ledger joined to the transaction, which
-// seeds the text, queues its first version, records its task progress, indexes its references
-// and commits the transaction once the block index's queued writes land.
+// writeLiveSpec writes document index, one of a --counts shape's documents of its subject issues
+// (documentPlan.LiveSpec), in a transaction of its own, through the run's document service as an
+// issue's create writes a spec and an upload a new document: the artifact's node and row, under
+// the document's name and with the role it plays, then the service's ledger joined to the
+// transaction, which seeds the text, queues its first version, records its task progress, indexes
+// its references and commits the transaction once the block index's queued writes land.
 func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -174,10 +196,10 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		owner = *issueKey
 	}
 	projectKey := r.plan.projects[document.Project].Key
-	created := timeAt(index, len(r.plan.documents))
+	created := r.plan.rowTime(index, len(r.plan.documents))
 	actorJSON, err := r.actorJSON(live.Actor)
 	if err != nil {
-		return fmt.Errorf("the spec's author: %w", err)
+		return fmt.Errorf("the document's author: %w", err)
 	}
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
@@ -189,9 +211,9 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 		return fmt.Errorf("artifact node: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-		values ($1, $2, $3, $4, 'spec.md', 'doc', $5, $6::jsonb, $7, 0)
-	`, document.ID, issueKey, projectKey, document.Slug, document.Primary, actorJSON, created); err != nil {
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at, last_seq)
+		values ($1, $2, $3, $4, $5, 'doc', $6, nullif($7, ''), $8::jsonb, $9, 0)
+	`, document.ID, issueKey, projectKey, document.Slug, live.Name, document.Primary, live.Role, actorJSON, created); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
 	documentCtx, ledger := r.documents.Join(ctx, tx)
@@ -307,6 +329,54 @@ func renderVersion(markdown string) (string, []model.ArtifactBlock, string, erro
 		return "", nil, "", fmt.Errorf("the first table of the latest version has no body row")
 	}
 	return rendered, blocks, rows[firstTable][1].ID, nil
+}
+
+// smallDocumentParagraphs is the paragraphs a small document holds (documentPlan.Small), the
+// SMALL_DOCUMENT_BLOCKS of e2e/scale-seed.ts.
+const smallDocumentParagraphs = 3
+
+// smallDocumentMarkdown is the one version of a small document: smallDocumentParagraphs
+// paragraphs drawn from random, versionBandMin bytes together, the floor of the ordinary band.
+func (p *seedPlan) smallDocumentMarkdown(random *rand.Rand) string {
+	var builder strings.Builder
+	builder.Grow(versionBandMin + 256)
+	for paragraph := range smallDocumentParagraphs {
+		if paragraph > 0 {
+			builder.WriteString("\n\n")
+		}
+		p.vocabulary.paragraph(&builder, random, versionBandMin/smallDocumentParagraphs)
+	}
+	builder.WriteString("\n")
+	return builder.String()
+}
+
+// renderSmallDocument is renderVersion for a small document: its markdown parsed with the ids b1,
+// b2, b3 and rendered back with its blocks' offsets. It refuses a render that is not
+// smallDocumentParagraphs paragraphs.
+func renderSmallDocument(markdown string) (string, []model.ArtifactBlock, error) {
+	block := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		block++
+		return fmt.Sprintf("b%d", block)
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("parse the small document's markdown: %w", err)
+	}
+	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return "", nil, fmt.Errorf("render the small document's markdown: %w", err)
+	}
+	blocks := make([]model.ArtifactBlock, len(offsets))
+	for index, offset := range offsets {
+		if offset.Type != "paragraph" {
+			return "", nil, fmt.Errorf("the small document's block %s is of type %s, not a paragraph", offset.ID, offset.Type)
+		}
+		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+	}
+	if len(blocks) != smallDocumentParagraphs {
+		return "", nil, fmt.Errorf("the small document rendered %d blocks, not the %d paragraphs the seed lays out", len(blocks), smallDocumentParagraphs)
+	}
+	return rendered, blocks, nil
 }
 
 // The markdown size bands versionBytes draws a version's size in, by the names the report counts

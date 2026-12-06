@@ -43,6 +43,19 @@ type seedPlan struct {
 	chainHead int
 	anchored  int
 	deepest   int
+
+	// shapeDates is whether the rows a --counts shape adds are dated over the shape's span rather
+	// than over seedSpan (rowTime); false for the default data set.
+	shapeDates bool
+}
+
+// rowTime is the instant row n of total rows a writer dates is written at: timeAt for the
+// default data set, and for a --counts shape shapeTimeAt, which ends before the day of its events.
+func (p *seedPlan) rowTime(n, total int) time.Time {
+	if p.shapeDates {
+		return shapeTimeAt(n, total)
+	}
+	return timeAt(n, total)
 }
 
 // projectPlan is one project with its default repository and the second repository the issues
@@ -70,6 +83,9 @@ type issuePlan struct {
 	OwnRepo   bool
 	CreatedAt time.Time
 	Primary   int // index into documents
+	// ClosedAt, when set, is when a done issue was closed, which a --counts shape sets; nil for
+	// the default data set, whose done issues close seedSpan/10 after they open (writeIssues).
+	ClosedAt *time.Time
 }
 
 // documentPlan is one `doc` artifact: its uuid, the owner it hangs under (an issue, or a project
@@ -88,16 +104,26 @@ type documentPlan struct {
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
 	// LiveSpec, when non-nil, is written through docs.Service so it carries live ygo state
-	// (writeLiveSpec), and never by writeDocument; only a --counts shape's subject spec sets it.
+	// (writeLiveSpec), and never by writeDocument; only a --counts shape's documents of its
+	// subject issues set it.
 	LiveSpec *liveSpecPlan
+	// Small, which a --counts shape sets on the primary document of each other issue, is a
+	// document of one version at the floor of the ordinary band, versionBandMin, in
+	// smallDocumentParagraphs paragraphs (writeDocument).
+	Small bool
 }
 
-// liveSpecPlan carries what writeLiveSpec writes a spec through the run's document service with
-// (seedRun.documents): the author the issue-create steps credit, and the markdown seeded as the
-// document.
+// liveSpecPlan carries what writeLiveSpec writes a document through the run's document service
+// with (seedRun.documents): the author the issue-create steps credit, the markdown seeded as the
+// document, its name and the role it plays (model.ArtifactRoleVerification or
+// model.ArtifactRolePlan, "" for none), and the blocks it holds, which bound the wait for its
+// settlement.
 type liveSpecPlan struct {
 	Actor    model.Actor
 	Markdown string
+	Name     string
+	Role     string
+	Blocks   int
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
@@ -117,13 +143,15 @@ type askPlan struct {
 	CreatedAt time.Time
 	Follower  string
 	// Optional overrides a --counts shape sets; every one is zero for the default data set, which
-	// then writes the rows it always wrote.
+	// then writes the rows it always wrote. Closer is who answered or resolved an ask that is not
+	// open, where it is not the seed's person.
 	Author    *model.Actor
 	Question  string
 	AskedOf   string
 	AskedOfBy string
 	EventID   int64
 	EventSeq  int
+	Closer    *model.Actor
 }
 
 // commentPlan is one comment. Exactly one of Issue and Document owns it; the rest of the fields
@@ -147,10 +175,20 @@ type commentPlan struct {
 	CreatedAt  time.Time
 	MentionTo  int // the mention kind this comment writes, or -1 for none
 	MentionNth int
-	// Optional overrides a --counts shape sets; zero for the default data set.
+	// Optional overrides a --counts shape sets; zero for the default data set. AnchorAt anchors a
+	// comment its issue owns on a block of a document, as a comment on an issue's spec is
+	// anchored: owned by the issue, its anchor naming the document.
 	Author          *model.Actor
 	Body            string
 	ResolveMentions bool
+	AnchorAt        *commentAnchor
+}
+
+// commentAnchor is the document (an index into documents) and the block of it an issue's comment
+// is anchored on.
+type commentAnchor struct {
+	Document int
+	Block    string
 }
 
 // messagePlan is one message of an issue thread: a root, or a reply to a root, and for some a
@@ -165,6 +203,9 @@ type messagePlan struct {
 	CreatedAt  time.Time
 	MentionTo  int
 	MentionNth int
+	// Author, when set, is who wrote the message, which a --counts shape sets; nil for the
+	// default data set, whose messages are the seed's person's.
+	Author *model.Actor
 }
 
 // componentPlan is one component of a project's architecture snapshot, with its parent and the

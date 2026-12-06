@@ -13,26 +13,43 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settleBound is how long the seed waits for the document service to settle the subject spec and
-// for the block index to drain what that settlement leaves owed.
-const settleBound = 2 * time.Minute
+// settleBound is how long the seed waits for the document service to settle documents of blocks
+// blocks together and for the block index to drain what that settlement leaves owed: two minutes,
+// and a second more for every 100 blocks, since the INFRA-1196-shaped spec holds about 2,300
+// blocks at production-10x and the copies' documents far more.
+func settleBound(blocks int) time.Duration {
+	return 2*time.Minute + time.Duration(blocks/100)*time.Second
+}
 
 // seedCounts fills an open, migrated, empty database with the shape counts names (shape.go), through
 // the writers of the default data set where a row of the shape is one of theirs, settles the work
 // the writes owe, and writes the --subjects file when subjectsPath is not empty. At the `empty`
-// shape nothing is written to the database and the subjects file says so.
+// shape it writes the harness's people alone, and the subjects file says the shape is empty.
+//
+// The steps run in the order the rows need. The issues come before every row that names one, the
+// documents written as rows and the other issues' own events before the document service writes
+// anything, so its events take ids and seqs past theirs. The document service writes A's spec,
+// the INFRA-1196-shaped issue's role documents and every document of the copies, settles each and
+// drains the block index; the seed then answers the INFRA-1196-shaped spec's question-block asks
+// in the document service's ledger and settles and drains again, and only then shuts the service
+// down. The asks, comments, messages, files and priorities follow, then the day's events, which
+// take the newest ids, and last the event publication, the counters and the owed work.
 func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, subjectsPath string, out io.Writer) error {
 	if err := counts.validate(); err != nil {
 		return err
 	}
 	if counts.isEmpty() {
-		fmt.Fprintln(out, "dispatch-seed: the empty shape writes no row")
+		run := &seedRun{database: database, out: out, started: time.Now(), plan: &seedPlan{}}
+		if err := run.inTransaction(ctx, run.writeShapePeople); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "dispatch-seed: the empty shape writes the harness's people, alice and bob, and no other row")
 		return writeSubjectsFile(subjectsPath, emptySubjects())
 	}
 
-	// The document service the subject spec is written through: no server, as cmd/dispatch's
-	// document subcommands hold one (gatedDocumentService), over the seed's origins so the spec's
-	// links are read as the seed's text is.
+	// The document service the subject issues' documents are written through: no server, as
+	// cmd/dispatch's document subcommands hold one (gatedDocumentService), over the seed's origins
+	// so the documents' links are read as the seed's text is.
 	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: seedOrigins})
 	shutDown := false
 	defer func() {
@@ -45,10 +62,11 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "dispatch-seed: shape of %d issues in %s, a subject issue of %d comments (%d with a # candidate), %d asks and %d block asks, a spec of %d bytes, %d other open asks (%d on the reader), random seed %d, base time %s\n",
-		counts.ProjectIssues, shapeProjectKey, counts.SubjectIssue.Comments, counts.SubjectIssue.Candidates,
-		counts.SubjectIssue.Asks, counts.SubjectIssue.BlockAsks, counts.SubjectIssue.SpecBytes,
-		counts.OtherOpenAsks, counts.ReaderWaitingAsks, randomSeed, baseTime.Format(time.RFC3339))
+	fmt.Fprintf(out, "dispatch-seed: shape of %d projects and %d issues (%d in %s, %d open), a subject issue of %d comments (%d with a # candidate), %d asks and %d block asks, a spec of %d bytes, %d other open asks (%d on the reader), %d documents written through the document service, %d priorities, %d events on %s, random seed %d, base time %s\n",
+		len(shape.plan.projects), len(shape.plan.issues), counts.ProjectIssues, shapeProjectKey, counts.ProjectOpenIssues,
+		counts.SubjectIssue.Comments, counts.SubjectIssue.Candidates, counts.SubjectIssue.Asks, counts.SubjectIssue.BlockAsks,
+		counts.SubjectIssue.SpecBytes, counts.OtherOpenAsks, counts.ReaderWaitingAsks, len(shape.liveDocuments)+1,
+		counts.Priorities, counts.DayEvents, shapeEventsDay, randomSeed, baseTime.Format(time.RFC3339))
 
 	run := &seedRun{
 		database:  database,
@@ -59,6 +77,9 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		random:    newRunRandom(),
 		documents: documents,
 	}
+	// The priorities are the default data set's (writePriorities), at the count of the shape and
+	// with no member: the advances relations are the plan's sizes, which the shape leaves at 0.
+	run.sizes.Priorities = counts.Priorities
 	if err := run.readSchemaTables(ctx); err != nil {
 		return err
 	}
@@ -66,8 +87,12 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		{"people and projects", run.writeShapeProjects},
 		{"issues", run.writeIssues},
 		{"pull request link", func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) }},
-		{"subject spec", func(ctx context.Context) error {
-			if err := run.writeShapeSpec(ctx, shape); err != nil {
+		{"documents", run.writeDocuments},
+		{"issue events", func(ctx context.Context) error { return run.writeShapeIssueEvents(ctx, shape) }},
+		{"subject spec", func(ctx context.Context) error { return run.writeShapeSpec(ctx, shape) }},
+		{"subject issues' documents", func(ctx context.Context) error { return run.writeShapeDocuments(ctx, shape) }},
+		{"question answers", func(ctx context.Context) error {
+			if err := run.answerShapeQuestions(ctx, shape); err != nil {
 				return err
 			}
 			shutDown = true
@@ -80,6 +105,10 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 			return run.writeAsks(ctx)
 		}},
 		{"comments", run.writeComments},
+		{"messages", run.writeMessages},
+		{"files", func(ctx context.Context) error { return run.writeShapeFiles(ctx, shape) }},
+		{"priorities", run.writePriorities},
+		{"day's events", func(ctx context.Context) error { return run.writeShapeDayEvents(ctx, shape) }},
 		{"event publication", run.publishShapeEvents},
 		{"event counters", run.settleShapeEventCounters},
 		{"owed work", run.settleOwedWork},
@@ -95,17 +124,27 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 	return nil
 }
 
-// writeShapeProjects writes the two people of the shape, alice and bob, as people who have signed
-// in (so a write naming one is not refused, api/issue_assignee.go's allowedLogin), then project P
-// and the marker project M, each with bob as its default assignee.
+// writeShapePeople writes the harness's people, alice (the reader) and bob (the other person,
+// resetLogins of e2e/api.ts), as people who have signed in, so a write naming one is not refused
+// (api/issue_assignee.go's allowedLogin). Every shape writes them, the empty one included.
+func (r *seedRun) writeShapePeople(ctx context.Context, tx pgx.Tx) error {
+	for _, login := range []string{shapeReaderLogin, shapeOtherLogin} {
+		if _, err := tx.Exec(ctx, `
+			insert into people (email, signed_in_at) values ($1, $2) on conflict (email) do nothing
+		`, login, baseTime); err != nil {
+			return fmt.Errorf("person %s: %w", login, err)
+		}
+	}
+	return nil
+}
+
+// writeShapeProjects writes the two people of the shape (writeShapePeople), then each project of
+// the plan - P, the other projects and the marker project M - each with bob as its default
+// assignee.
 func (r *seedRun) writeShapeProjects(ctx context.Context) error {
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		for _, login := range []string{shapeReaderLogin, shapeOtherLogin} {
-			if _, err := tx.Exec(ctx, `
-				insert into people (email, signed_in_at) values ($1, $2) on conflict (email) do nothing
-			`, login, baseTime); err != nil {
-				return fmt.Errorf("person %s: %w", login, err)
-			}
+		if err := r.writeShapePeople(ctx, tx); err != nil {
+			return err
 		}
 		for index, project := range r.plan.projects {
 			if _, err := tx.Exec(ctx, `
@@ -139,52 +178,61 @@ func (r *seedRun) writeShapeSpec(ctx context.Context, shape *shapePlan) error {
 		return err
 	}
 	specID := shape.subjects.SpecArtifactID
-	if err := r.settleShapeSpec(ctx, specID); err != nil {
+	bound := settleBound(shape.counts.SubjectIssue.SpecBytes / 64)
+	if err := r.settleShapeSpec(ctx, bound, specID); err != nil {
 		return err
 	}
-	if err := r.drainBlockIndex(ctx); err != nil {
+	if err := r.drainBlockIndex(ctx, bound); err != nil {
 		return err
 	}
+	return r.checkBlockAsks(ctx, specID, shape.subjects.SubjectIssue, shape.counts.SubjectIssue.BlockAsks)
+}
+
+// checkBlockAsks refuses a settlement that opened another number of block asks on the document
+// artifactID of issue than want, its question blocks.
+func (r *seedRun) checkBlockAsks(ctx context.Context, artifactID, issue string, want int) error {
 	var blockAsks int
 	if err := r.database.Pool.QueryRow(ctx, `
 		select count(*) from asks where block_artifact_id = $1::uuid and state = 'open'
-	`, specID).Scan(&blockAsks); err != nil {
-		return fmt.Errorf("count the spec's block asks: %w", err)
+	`, artifactID).Scan(&blockAsks); err != nil {
+		return fmt.Errorf("count the block asks of %s's spec: %w", issue, err)
 	}
-	if blockAsks != shape.counts.SubjectIssue.BlockAsks {
-		return fmt.Errorf("settlement opened %d block asks on %s, not the %d the counts name",
-			blockAsks, shape.subjects.SubjectIssue, shape.counts.SubjectIssue.BlockAsks)
+	if blockAsks != want {
+		return fmt.Errorf("settlement opened %d block asks on %s, not the %d the counts name", blockAsks, issue, want)
 	}
 	return nil
 }
 
-// settleShapeSpec has the document service settle the spec at once (docs.Service.SettleNow, which
-// the server's own tests use for the same wait) and waits until the pending-settlement row the
-// seeded update wrote is gone.
-func (r *seedRun) settleShapeSpec(ctx context.Context, artifactID string) error {
-	const pending = `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`
-	var owed bool
-	if err := r.database.Pool.QueryRow(ctx, pending, artifactID).Scan(&owed); err != nil {
-		return fmt.Errorf("read whether the spec owes a settlement: %w", err)
+// settleShapeSpec has the document service settle each document of artifactIDs that owes a
+// settlement at once (docs.Service.SettleNow, which the server's own tests use for the same wait)
+// and waits, at most bound, until the pending-settlement row each seeded update wrote is gone.
+func (r *seedRun) settleShapeSpec(ctx context.Context, bound time.Duration, artifactIDs ...string) error {
+	const pending = `select array(select artifact_id::text from doc_settlements_pending where artifact_id = any($1::uuid[]))`
+	var owed []string
+	if err := r.database.Pool.QueryRow(ctx, pending, artifactIDs).Scan(&owed); err != nil {
+		return fmt.Errorf("read which documents owe a settlement: %w", err)
 	}
-	if !owed {
+	if len(owed) == 0 {
 		return nil
 	}
-	r.documents.SettleNow(artifactID)
-	return waitFor(ctx, "the spec's settlement", func() (bool, error) {
-		if err := r.database.Pool.QueryRow(ctx, pending, artifactID).Scan(&owed); err != nil {
-			return false, fmt.Errorf("read whether the spec still owes a settlement: %w", err)
+	for _, artifactID := range owed {
+		r.documents.SettleNow(artifactID)
+	}
+	return waitFor(ctx, fmt.Sprintf("the settlement of %d documents", len(owed)), bound, func() (bool, error) {
+		if err := r.database.Pool.QueryRow(ctx, pending, owed).Scan(&owed); err != nil {
+			return false, fmt.Errorf("read which documents still owe a settlement: %w", err)
 		}
-		return !owed, nil
+		return len(owed) == 0, nil
 	})
 }
 
 // drainBlockIndex runs the block index tick (docs.Service.ReconcileBlockIndex), the server's own
-// pass over what a version write and a settlement leave owed, until a tick finds nothing to do:
-// the spec's blocks, its block asks' parts, and the windows of both.
-func (r *seedRun) drainBlockIndex(ctx context.Context) error {
+// pass over what a version write and a settlement leave owed, until a tick finds nothing to do,
+// for at most bound: the documents' blocks, their block asks' parts, and the windows of both. A
+// document above deferBlockIndexBlocks blocks leaves its whole index to this tick.
+func (r *seedRun) drainBlockIndex(ctx context.Context, bound time.Duration) error {
 	var cursors docs.BlockIndexCursors
-	return waitFor(ctx, "the block index to drain", func() (bool, error) {
+	return waitFor(ctx, "the block index to drain", bound, func() (bool, error) {
 		tick, err := r.documents.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			return false, fmt.Errorf("run the block index tick: %w", err)
@@ -204,9 +252,9 @@ func (r *seedRun) drainBlockIndex(ctx context.Context) error {
 }
 
 // waitFor runs done until it answers true, or fails with its error, or with what it waited on once
-// settleBound has passed.
-func waitFor(ctx context.Context, what string, done func() (bool, error)) error {
-	deadline := time.Now().Add(settleBound)
+// bound has passed.
+func waitFor(ctx context.Context, what string, bound time.Duration, done func() (bool, error)) error {
+	deadline := time.Now().Add(bound)
 	for {
 		finished, err := done()
 		if err != nil {
@@ -216,7 +264,7 @@ func waitFor(ctx context.Context, what string, done func() (bool, error)) error 
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for %s", settleBound, what)
+			return fmt.Errorf("timed out after %s waiting for %s", bound, what)
 		}
 		select {
 		case <-ctx.Done():
@@ -227,28 +275,18 @@ func waitFor(ctx context.Context, what string, done func() (bool, error)) error 
 }
 
 // numberShapeAskEvents gives each ask of the plan the id and the seq of its opening event, past
-// the events the settlement of the spec appended, which took ids from the events sequence and seqs
-// from their owners: the opening events are then numbered as the broker would number them, an
-// owner's seqs running in id order.
+// the events the steps before it wrote - the other issues' own events, the settlements' and the
+// answers to the question blocks - which took ids from the events sequence and seqs from their
+// owners: the opening events are then numbered as the broker would number them, an owner's seqs
+// running in id order.
 func (r *seedRun) numberShapeAskEvents(ctx context.Context) error {
 	var lastID int64
 	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&lastID); err != nil {
 		return fmt.Errorf("read the newest event id: %w", err)
 	}
-	rows, err := r.database.Pool.Query(ctx, `
-		select issue_key, max(seq) from events where issue_key is not null group by issue_key
-	`)
+	seqs, err := r.issueSeqs(ctx)
 	if err != nil {
-		return fmt.Errorf("read the issues' newest seqs: %w", err)
-	}
-	seqs := map[string]int{}
-	var issue string
-	var newest int
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &newest}, func() error {
-		seqs[issue] = newest
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the issues' newest seqs: %w", err)
+		return err
 	}
 	for index := range r.plan.asks {
 		key := r.plan.issues[r.plan.asks[index].Issue].Key
@@ -259,7 +297,28 @@ func (r *seedRun) numberShapeAskEvents(ctx context.Context) error {
 	return nil
 }
 
-// publishShapeEvents marks every event the settlement of the spec appended as published, as every
+// issueSeqs is the highest seq each issue's events carry, by key, for a writer that numbers more
+// events of the issues past them.
+func (r *seedRun) issueSeqs(ctx context.Context) (map[string]int, error) {
+	rows, err := r.database.Pool.Query(ctx, `
+		select issue_key, max(seq) from events where issue_key is not null group by issue_key
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues' newest seqs: %w", err)
+	}
+	seqs := map[string]int{}
+	var issue string
+	var newest int
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &newest}, func() error {
+		seqs[issue] = newest
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the issues' newest seqs: %w", err)
+	}
+	return seqs, nil
+}
+
+// publishShapeEvents marks every event the document service appended as published, as every
 // event the seed writes is (`notify` false, `published_at` set), so a server started on the
 // database finds no backlog for its outbox.
 func (r *seedRun) publishShapeEvents(ctx context.Context) error {
@@ -272,12 +331,19 @@ func (r *seedRun) publishShapeEvents(ctx context.Context) error {
 }
 
 // settleShapeEventCounters is settleEventCounters, then the events sequence set past the newest
-// event whoever wrote it: the settlement's events drew their ids from it, the asks' were numbered
-// past them (numberShapeAskEvents).
+// event whoever wrote it: the settlements' events drew their ids from it, the asks' and the day's
+// were numbered past them.
 func (r *seedRun) settleShapeEventCounters(ctx context.Context) error {
 	if err := r.settleEventCounters(ctx); err != nil {
 		return err
 	}
+	return r.setEventsSequencePastNewest(ctx)
+}
+
+// setEventsSequencePastNewest sets the events sequence to the newest event's id, so the next id
+// it gives, to the document service or to a server started on the database, is past every event
+// the seed wrote with an id of its own.
+func (r *seedRun) setEventsSequencePastNewest(ctx context.Context) error {
 	var lastID int64
 	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&lastID); err != nil {
 		return fmt.Errorf("read the newest event id: %w", err)

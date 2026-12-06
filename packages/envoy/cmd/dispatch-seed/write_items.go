@@ -142,7 +142,11 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				given := r.askAnswer(ask, options)
 				answer = &given
 			case "resolved":
-				resolution = fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), seedActor)
+				closer, err := r.askCloser(ask)
+				if err != nil {
+					return fmt.Errorf("ask %s: who resolved it: %w", ask.ID, err)
+				}
+				resolution = fmt.Sprintf(`{"reason":%q,"by":%s}`, r.plan.vocabulary.phrase(r.random, 4), closer)
 			}
 			optionsJSON, err := json.Marshal(options)
 			if err != nil {
@@ -370,14 +374,28 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 // it was given and its time. The part index reads the stored answer as a model.AskAnswer, takes
 // it as a part of its own and records its answerer as that part's maker (refs.askPartMakers), so
 // an answer of another shape would index as a part no answer of the server's ever is. Its time is
-// the ask's own, the one time every row and event of a seeded ask carries.
+// the ask's own, the one time every row and event of a seeded ask carries. The answerer is the
+// person a --counts shape names (askPlan.Closer), or the seed's.
 func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAnswer {
 	selected := []string{}
 	if len(options) > 0 {
 		selected = []string{options[0].Label}
 	}
 	given := r.plan.vocabulary.phrase(r.random, 6)
-	return model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &given, At: ask.CreatedAt}
+	user := seedAuthor.ID
+	if ask.Closer != nil {
+		user = ask.Closer.ID
+	}
+	return model.AskAnswer{User: user, Selected: selected, Text: &given, At: ask.CreatedAt}
+}
+
+// askCloser is who resolved ask, as a resolution's `by` holds the actor: the actor a --counts
+// shape names (askPlan.Closer), or the seed's, seedActor.
+func (r *seedRun) askCloser(ask askPlan) (string, error) {
+	if ask.Closer == nil {
+		return seedActor, nil
+	}
+	return r.actorJSON(*ask.Closer)
 }
 
 // writeComments writes the comments, indexes each one's blocks with the server's own indexer
@@ -464,6 +482,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 					block = r.tableRow
 				}
 				value := anchorJSON(document.ID, block, document.Versions, r.plan.vocabulary.phrase(r.random, 4))
+				anchor = &value
+			} else if comment.AnchorAt != nil {
+				document := r.plan.documents[comment.AnchorAt.Document]
+				value := anchorJSON(document.ID, comment.AnchorAt.Block, document.Versions, r.plan.vocabulary.phrase(r.random, 4))
 				anchor = &value
 			}
 			if comment.RepliesTo >= 0 {
@@ -587,6 +609,9 @@ func (r *seedRun) commentStoreWrite(from, to int) ([]graphstore.Node, []graphsto
 				anchor = owner
 			}
 		}
+		if comment.AnchorAt != nil {
+			anchor = r.plan.documents[comment.AnchorAt.Document].RefKey
+		}
 		var node graphstore.Node
 		node, tuples = graphstore.CommentFacts(tuples, comment.ID, actor, comment.CreatedAt, graphstore.NoEvent, anchor, owner,
 			r.itemProject(comment.Issue, comment.Document), nil)
@@ -628,7 +653,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		owners := make([]store.Owner, 0, to-from)
 		for index := from; index < to; index++ {
 			message := r.plan.messages[index]
-			nodes = append(nodes, graphstore.MessageNode(message.ID, r.itemProject(message.Issue, -1), nil, seedAuthor, message.CreatedAt))
+			nodes = append(nodes, graphstore.MessageNode(message.ID, r.itemProject(message.Issue, -1), nil, messageAuthor(message), message.CreatedAt))
 			owners = append(owners, store.IssueOwner(r.plan.issues[message.Issue].Key))
 		}
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
@@ -652,10 +677,14 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "message/" + r.plan.messages[message.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
+			author, err := r.messageAuthorJSON(message)
+			if err != nil {
+				return fmt.Errorf("message %s: its author: %w", message.ID, err)
+			}
 			if _, err := tx.Exec(ctx, `
 				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
 				values ($1, $2, $3::jsonb, $4, $5, $6, $7)
-			`, message.ID, r.plan.issues[message.Issue].Key, seedActor, body, message.CreatedAt,
+			`, message.ID, r.plan.issues[message.Issue].Key, author, body, message.CreatedAt,
 				inReplyTo, repliesTo); err != nil {
 				return fmt.Errorf("message %s: %w", message.ID, err)
 			}
@@ -681,6 +710,24 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		}
 		return r.writeSessionMention(ctx, tx, from, to)
 	})
+}
+
+// messageAuthor is who wrote message, as its node holds it: the actor a --counts shape names
+// (messagePlan.Author), or the seed's.
+func messageAuthor(message messagePlan) model.Actor {
+	if message.Author != nil {
+		return *message.Author
+	}
+	return seedAuthor
+}
+
+// messageAuthorJSON is who wrote message, as its row holds it: the actor a --counts shape names,
+// as the model encodes it, or seedActor, which the default data set's rows hold.
+func (r *seedRun) messageAuthorJSON(message messagePlan) (string, error) {
+	if message.Author == nil {
+		return seedActor, nil
+	}
+	return r.actorJSON(*message.Author)
 }
 
 // writeSessionMention writes the one mention whose target is a session. `session` is a node kind

@@ -11,7 +11,9 @@
  *   `question-map-load.e2e.ts` held before this module, and one hundredth of each other count of
  *   `production`, the floors included, at least 1, with the census's number of projects. A
  *   copy's comments are then raised to its replies plus one, its documents to the fewest that hold
- *   its blocks with none above its largest document, and the reader's waiting asks to the copies'.
+ *   its blocks with none above its largest document, the reader's waiting asks to the copies', and
+ *   the INFRA-1196-shaped issue's paragraphs to its requirements and questions together, which
+ *   each hold one.
  * - `empty`: no row, so a measure that reads nothing prints UNKNOWN rather than passing.
  *
  * The resolved counts of a shape are what `bun run shapes:counts` (`shapes/counts.ts`) writes as
@@ -209,7 +211,9 @@ function productionCopy(census: unknown, copy: CopyName): CopyCounts {
 /** The INFRA-1196-shaped issue of `production` but its asks: each census kind, and its open asks,
  *  its asks less its answered and resolved asks, at least 0. A census whose questions are more
  *  than its answered asks is refused, naming both: its questions are among its answered asks, as
- *  #4259 counts them. */
+ *  #4259 counts them. So is one whose paragraphs are fewer than its requirements and questions
+ *  together, naming the three: a requirement block holds its words as a paragraph and a question
+ *  block its question, each a paragraph block the census counts. */
 function productionLargestIssue(census: unknown): ShapeParts["largest_issue"] {
   const counted = inOrder(
     LARGEST_CENSUS_KINDS.filter(
@@ -221,6 +225,13 @@ function productionLargestIssue(census: unknown): ShapeParts["largest_issue"] {
     throw new Error(
       `shapes/census.json's largest_issue holds ${counted.questions} questions and ` +
         `${counted.answered_asks} answered_asks: its questions are among its answered asks`
+    );
+  }
+  if (counted.paragraphs < counted.requirements + counted.questions) {
+    throw new Error(
+      `shapes/census.json's largest_issue holds ${counted.paragraphs} paragraphs, ` +
+        `${counted.requirements} requirements and ${counted.questions} questions: each ` +
+        "requirement and each question block holds a paragraph of its spec"
     );
   }
   const asks = censusCount(census, "largest_issue.asks");
@@ -347,6 +358,17 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
       subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
       // The copies' waiting asks wait on the reader.
       reader_waiting_asks: Math.max(hundredth.reader_waiting_asks, copiesWaiting(hundredth.copies)),
+      // The paragraphs its requirements and question blocks hold: a requirement block holds its
+      // words as a paragraph (its content is `paragraph+`) and a question block its question, so
+      // no spec holds fewer paragraphs than both together. The standing rule for `ci`, ruled on
+      // dispatch://INFRA-7740/comment/da6b0674-eea9-4ba6-9130-bcc9f3c41d60.
+      largest_issue: {
+        ...hundredth.largest_issue,
+        paragraphs: Math.max(
+          hundredth.largest_issue.paragraphs,
+          hundredth.largest_issue.requirements + hundredth.largest_issue.questions
+        ),
+      },
       copies: copiesBy((copy) => {
         const counts = hundredth.copies[copy];
         return {
