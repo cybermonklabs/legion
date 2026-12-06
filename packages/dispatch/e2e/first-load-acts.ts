@@ -15,7 +15,7 @@ import {
   viewControl,
   viewPath,
 } from "./first-load-fixture";
-import { asPlanner, recorderActor } from "./issue-layout-seed-support";
+import { asPlanner } from "./issue-layout-seed-support";
 import { gotoIssue, marginShell } from "./issue-page";
 import { blockNode, nodeRow, rowAct } from "./issue-page-g";
 import { statementBlock } from "./issue-page-j";
@@ -251,9 +251,11 @@ function transitionNames(
     "r-cites",
   ].map((id) => `${root}/spec#b-${id}`);
   const cited = `${root}/artifact/${seed.documents.cited}`;
+  // addDocumentBlocks keeps the summary callout at /artifact/<slug>, unlike requirements.
+  const summary = `${root}/artifact/${seed.specSlug}#b-summary`;
   const decisions = seed.decisions.map((id) => `${root}/artifact/decisions-md#b-${id}`);
   const asks = [`${root}/ask/${seed.answeredAskId}`, `${root}/ask/${seed.openQuestion.askId}`];
-  if (to === "spec") return namesPath([root, `${root}/spec#b-summary`, ...statements, cited]);
+  if (to === "spec") return namesPath([root, summary, ...statements, cited]);
   if (to === "verification")
     return namesPath([
       root,
@@ -272,13 +274,17 @@ function transitionNames(
     ]);
   return namesPath([
     root,
-    `${root}/spec#b-summary`,
+    summary,
     ...statements,
     cited,
-    ...decisions,
+    // The second seeded decision sits inside the answered ask's folded branch.
+    ...decisions.filter((_, index) => index !== 1),
     ...asks,
     ...["c2", "c3", "c4", "c5"].map((id) => `${root}/artifact/${seed.verificationSlug}#b-${id}`),
-    ...["t2", "t3", "t4", "t5", "t9"].map((id) => `${root}/artifact/${seed.planSlug}#b-${id}`),
+    // Task 2's needs chip names task 1, even though task 1's own row is folded away.
+    ...["t1", "t2", "t3", "t4", "t5", "t9"].map(
+      (id) => `${root}/artifact/${seed.planSlug}#b-${id}`
+    ),
     ...seed.comments.threads.map((id) => `${root}/comment/${id}`),
     `${root}/comment/${seed.comments.anchored}`,
     `${root}/message/${seed.messages.root}`,
@@ -318,10 +324,9 @@ function viewAct(
             ...(to === "conversation"
               ? issueReads(seed.key, ["events?limit=1&order=desc&fields=marks"])
               : []),
-            ...(to === "conversation" || to === "decisions"
-              ? [`/api/v1/me/replies?issue=${seed.key}&limit=200`]
-              : []),
-            ...(to === "verification" ? [`/api/v1/agents?id=${recorderActor.id}`] : []),
+            // Conversation's newest writes stay folded, so only Decisions mounts ThreadReadMark.
+            ...(to === "decisions" ? [`/api/v1/me/replies?issue=${seed.key}&limit=200`] : []),
+            // Verification's Author reads cached titles through useAgentText, never AgentName.
           ];
           const text =
             to === "conversation"

@@ -1,11 +1,10 @@
 /** @stack real inventories the routed app, its shell and real server answers. Deferred reads and
  * replies are consequences of real seeded writes, not mocked query answers. */
 import type { Preset } from "../web/src/features/issue-page/page-words";
-import { getArtifact, getIssue } from "./api";
+import { getArtifact } from "./api";
 import { FIRST_LOAD_ACTS, runFirstLoadAct } from "./first-load-acts";
 import { expectCanonicalView, namesPath, VIEWS, viewPath } from "./first-load-fixture";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { recorderActor } from "./issue-layout-seed-support";
 import { gotoIssue } from "./issue-page";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -14,15 +13,17 @@ import { expectLoadSettled, watchApiRequests } from "./traffic";
  * must change this inventory, even when another consumer already asks for the same route.
  * Read-mark PUTs are recorded alongside the inventory but are writes, not first-load reads. */
 async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<string[]> {
-  const [plan, verification, decisions, issue] = await Promise.all([
+  const [spec, plan, verification, decisions] = await Promise.all([
+    getArtifact(seed.specArtifactId),
     getArtifact(seed.planArtifactId),
     getArtifact(seed.verificationArtifactId),
     getArtifact(seed.decisionsArtifactId),
-    getIssue(seed.key),
   ]);
   const key = seed.key;
   const root = `dispatch://${key}`;
   const statement = (id: string) => `${root}/spec#b-${id}`;
+  // addDocumentBlocks keeps the summary callout's artifact address; only requirements use /spec.
+  const summary = `${root}/artifact/${spec.slug}#b-summary`;
   const task = (id: string) => `${root}/artifact/${plan.slug}#b-${id}`;
   const check = (id: string) => `${root}/artifact/${verification.slug}#b-${id}`;
   const decision = (id: string) => `${root}/artifact/${decisions.slug}#b-${id}`;
@@ -49,18 +50,20 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
   const names: Record<Preset, readonly string[]> = {
     conversation: [
       root,
-      statement("summary"),
+      summary,
       ...requirements,
       cited,
       ...["c2", "c3", "c4", "c5"].map(check),
-      ...["t2", "t3", "t4", "t5", "t9"].map(task),
-      ...allDecisions,
+      // Task 2 is drawn under requirement 2's open branch; its needs chip names task 1 as well.
+      ...["t1", "t2", "t3", "t4", "t5", "t9"].map(task),
+      // seededDecisions' second decision is under the answered ask, whose branch stays folded.
+      ...allDecisions.filter((_, index) => index !== 1),
       ...asks,
       ...seed.comments.threads.map((id) => `${root}/comment/${id}`),
       `${root}/comment/${seed.comments.anchored}`,
       `${root}/message/${seed.messages.root}`,
     ],
-    spec: [root, statement("summary"), ...requirements, cited],
+    spec: [root, summary, ...requirements, cited],
     verification: [root, ...requirements, ...allChecks, cited],
     plan: [root, ...allTasks, ...["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"].map(statement)],
     decisions: [
@@ -72,6 +75,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     dashboard: [],
     threads: [],
   };
+  // IssueMarginPanel mounts GitHubLink only with Details and Development open, never here.
   const common = [
     "GET /api/v1/credential-requests?approver=me",
     "GET /api/v1/inbox",
@@ -92,7 +96,6 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
     `GET /api/v1/artifacts/${seed.verificationArtifactId}/blocks`,
     `GET /api/v1/artifacts/${seed.decisionsArtifactId}/blocks`,
     "GET /api/v1/agents?id=issue-layout-planner",
-    `GET /api/github/rest/repos/${issue.repo}/pulls/11`,
   ];
   const byView: Record<Preset, readonly string[]> = {
     conversation: [
@@ -102,7 +105,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/comments`,
       `GET /api/v1/issues/${key}/messages?outline=true`,
       `GET /api/v1/issues/${key}/events?limit=1&order=desc&fields=marks`,
-      `GET /api/v1/me/replies?issue=${key}&limit=200`,
+      // No newest thread write is drawn: NodeRow's folded one-line rows mount no ThreadReadMark.
     ],
     spec: [
       `GET /api/v1/issues/${key}/results?check_words=none&results=standing`,
@@ -113,7 +116,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/results?results=drawn`,
       `GET /api/v1/issues/${key}/asks?state=all&words=none`,
       `GET /api/v1/issues/${key}/coverage`,
-      `GET /api/v1/agents?id=${recorderActor.id}`,
+      // Verification's Author uses useAgentText's cached titles, not AgentName's registry read.
     ],
     plan: [
       `GET /api/v1/issues/${key}/results?check_words=none&results=standing`,
@@ -131,7 +134,7 @@ async function expectedInventory(seed: WholeIssueSeed, view: Preset): Promise<st
       `GET /api/v1/issues/${key}/asks?state=all&words=none`,
       `GET /api/v1/issues/${key}/coverage?words=none`,
       `GET /api/v1/issues/${key}/handoffs`,
-      `GET /api/v1/issues/${key}/legion`,
+      // Dashboard's legionIssueQuery subscribes /ws/live; it sends no /legion GET.
       `GET ${namesPath([statement("r1"), statement("r2"), statement("r4"), statement("r5")])}`,
     ],
     threads: [

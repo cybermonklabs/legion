@@ -30,7 +30,7 @@ import {
 import { namesPath } from "./first-load-fixture";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
-import { HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
+import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase } from "./issue-page";
 import {
@@ -793,7 +793,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
 
 // Row 4. From the issue's own address `t k` turns the view on with the focus on the issue's row
 // and the view's top on screen, reading only Verification's drawn results, counts-sized asks
-// and drawn names, including their agents, beyond the first load. Tab alone then reaches the
+// and drawn names beyond the first load. Tab alone then reaches the
 // chips, a check's words, the copy control its facts draw and its line of
 // earlier results, in reading order, and Enter works each one; the tree answers the outline's
 // keys, and a press on a result's cell or on a statement's words opens a check's facts; axe finds
@@ -822,7 +822,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
 
     // From Conversation, `t k` turns the view on and leaves the focus on the issue's row
     // inside it with the view's top on screen under the header's band. Only the drawn results,
-    // counts-sized asks and Verification's own names and agents are new reads.
+    // counts-sized asks and Verification's own names are new reads.
     const traffic = watchApiRequests(page);
     await gotoIssue(page, presetPath(seeded.key, "conversation"));
     await expectLoadSettled(traffic);
@@ -863,12 +863,12 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         .filter((request) => !loaded.has(request.path))
         .map((request) => `${request.method} ${request.path}`)
         .sort(),
-      "t k sent other new reads than Verification's drawn results, counts-sized asks, names and agents"
+      "t k sent other new reads than Verification's drawn results, counts-sized asks and names"
     ).toEqual(
       [
         `GET /api/v1/issues/${seeded.key}/results?results=drawn`,
         `GET /api/v1/issues/${seeded.key}/asks?state=all&words=none`,
-        `GET /api/v1/agents?id=${recorderActor.id}`,
+        // LatestResult's Author uses useAgentText's cached titles; it mounts no AgentName read.
         `GET ${namesPath([
           `dispatch://${seeded.key}`,
           ...statements.map((statement) => statement.ref),
