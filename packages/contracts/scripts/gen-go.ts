@@ -108,6 +108,10 @@ import {
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+  DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
 } from "../src/dispatch-api-limits";
 import {
@@ -927,6 +931,32 @@ const DispatchWebTabHeader = ${JSON.stringify(DISPATCH_WEB_TAB_HEADER)}
 const DispatchWebReadHeader = ${JSON.stringify(DISPATCH_WEB_READ_HEADER)}
 const WebSocketBrowserParam = ${JSON.stringify(WEB_SOCKET_BROWSER_PARAM)}
 const WebSocketTabParam = ${JSON.stringify(WEB_SOCKET_TAB_PARAM)}
+
+// DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
+// returns the fresh ID the request's access-log line names as request_id.
+const DispatchTimingHeader = ${JSON.stringify(DISPATCH_TIMING_HEADER)}
+const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
+
+// AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
+func AllowsDispatchTiming(method, route string) bool {
+	switch method {
+	case "GET":
+		switch route {
+		case ${Object.values(DISPATCH_TIMING_GET_ROUTES)
+      .map((route) => JSON.stringify(route))
+      .join(", ")}:
+			return true
+		}
+	case "POST":
+		switch route {
+		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
+      .map((route) => JSON.stringify(route))
+      .join(", ")}:
+			return true
+		}
+	}
+	return false
+}
 
 // The direct session message header and the v1 session upload field are optional source
 // markers. These are generated from packages/contracts so the dashboard and server use
