@@ -373,11 +373,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// The file defines one role of the deployment and one type of its own, so the body carries
-		// every field of `settings.roles` and `settings.role_types`. The loader reads no role's
-		// prompt file (boot does, config.ReadRolePrompt), so none is written.
-		Settings: SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n")),
+		// This fixture carries both kinds of configured role prompts. Only the built-in step
+		// roles' prompt files need to exist at load.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
+			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
 	}
 }
 
