@@ -79,18 +79,19 @@ func TestARunOnTheOldDefaultStepsKeepsTheTesterBeforeTheReviewer(t *testing.T) {
 	r.retro()
 	r.merge()
 
+	// merge returns once the issue has left merging, into verifying or done, and an issue whose
+	// close waits for nothing closes at the read of its checks after its merge, so each issue is
+	// waited for until it stands in done, within the rig's bound (waitPhaseOf).
 	keys := []string{tested.key, implemented.key}
+	for _, key := range keys {
+		r.waitPhaseOf(key, phase.Done)
+	}
 	var joined int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_steps where issue = any($1) and together`, keys).Scan(&joined); err != nil {
 		t.Fatal(err)
 	}
 	if joined != 0 {
 		t.Fatalf("%d steps of the runs the release before left read as run together at done, want none: each keeps the steps it stored", joined)
-	}
-	for _, key := range keys {
-		if got := string(r.d.state().Issues[key].Phase); got != string(phase.Done) {
-			t.Fatalf("%s, on the default steps of the release before, stands in %s after its walk, want done", key, got)
-		}
 	}
 
 	// The issue admitted after the boot: its implementer's pass starts its tester and its reviewer

@@ -462,11 +462,18 @@ func (r *stepRecordsRig) test() {
 	r.work(claim.RoleTester, "test", testCompletion, next)
 }
 
-// runsTogether says whether the stored steps of the walk's issue join a step to the one before it
-// (plan_steps.together): the tester and the reviewer of this release's default steps. A store
-// rolled back below the mark, or below the plan's tables, holds no join: each step's row is read
-// as a whole, so a store without the column answers false, and so does one without the table.
+// runsTogether is runsTogetherOf the walk's issue.
 func (r *stepRecordsRig) runsTogether() bool {
+	r.t.Helper()
+	return r.runsTogetherOf(r.key)
+}
+
+// runsTogetherOf says whether the stored steps of issue, an issue of the run, join a step to the
+// one before it (plan_steps.together): the tester and the reviewer of this release's default
+// steps. A store rolled back below the mark, or below the plan's tables, holds no join: each step's
+// row is read as a whole, so a store without the column answers false, and so does one without the
+// table.
+func (r *stepRecordsRig) runsTogetherOf(issue string) bool {
 	r.t.Helper()
 	ctx := context.Background()
 	var stored, joined bool
@@ -477,8 +484,8 @@ func (r *stepRecordsRig) runsTogether() bool {
 		return false
 	}
 	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from plan_steps s where s.issue = $1 and to_jsonb(s)->>'together' = 'true')`,
-		r.key).Scan(&joined); err != nil {
-		r.t.Fatalf("read whether the steps of %s run together: %v", r.key, err)
+		issue).Scan(&joined); err != nil {
+		r.t.Fatalf("read whether the steps of %s run together: %v", issue, err)
 	}
 	return joined
 }

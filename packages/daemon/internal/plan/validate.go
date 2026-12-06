@@ -691,3 +691,12 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 // implementer, the planner or acceptance, or of a role the deployment defines, waits for a later
 // release that says what such steps read and what their return is.
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}
+
+// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
+// runs together with another step, so the starts of a join are exactly the starts of two of them
+// at one phase of one task, which the write of a start leaves side by side (record's
+// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
+// answer whole.
+func RolesThatRunTogether() []string {
+	return slices.Sorted(maps.Keys(runsTogether))
+}
