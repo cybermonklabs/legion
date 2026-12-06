@@ -252,8 +252,8 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	want := func(what string, got Process) {
 		t.Helper()
 		if got.SchemaVersion != 3 || got.SchemaCreatable != 2 || got.EmbedderIdentity != "azure:example.openai.azure.com/embed" ||
-			!got.FileStore || !got.ExcerptsOwedByDocument || got.PredatesFleetColumns() {
-			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store and excerpts owed by document", what, got)
+			!got.FileStore || !got.ExcerptsOwedByDocument || got.KeywordSpecVectors != KeywordSpecVectors || got.PredatesFleetColumns() {
+			t.Errorf("%s = %+v, want schema version 3, creatable 2, the Azure identity, a file store, excerpts owed by document and keyword spec vectors %d", what, got, KeywordSpecVectors)
 		}
 	}
 	want("the registered row", liveProcess(t, database, registration.ID))
@@ -416,7 +416,7 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
 	}
-	if processestest.RegistrationRowExists(t, database, registration.ID) {
+	if processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
 	}
 	if got := liveIDs(t, database); len(got) != 0 {
@@ -456,19 +456,19 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if processestest.RegistrationRowExists(t, database, old.ID) {
+	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
 	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
-	if !processestest.RegistrationRowExists(t, database, recent.ID) {
+	if !processestest.ExcerptRegistrationExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
 	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
 	}
-	if !processestest.RegistrationRowExists(t, database, live.ID) {
+	if !processestest.ExcerptRegistrationExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's registration row")
 	}
 }
@@ -753,9 +753,9 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes both rows of id with Deregister's statement, as the prune loop does once its
-// heartbeat is PruneAge old. The statement's outer delete is of the registration row, through the
-// server_processes row the inner one deleted, so it deletes one row only where both were there.
+// prunedRow deletes all three rows of id with Deregister's statement, as prune does once its
+// heartbeat is PruneAge old. The outer delete is of the excerpt registration through the removed
+// server_processes row, so it affects one row where that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
 	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
@@ -1141,7 +1141,7 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 
 // A process registers at this build's reading of the keyword table's issue versions
 // (KeywordSpecVectors), which no Instance carries, so a fleet of this build alone holds no earlier
-// one. A row of a build before it names no keyword_spec_vectors and reads the column's default, 0:
+// one. A process of an earlier build writes no keyword registration row, so its reading is 0:
 // EarlierKeywordSpecVectors counts it while its heartbeat is within store.OwnerLockLegacyWindow of
 // the database's now(), the window the owner lock counts an earlier build's row in, and not once
 // its heartbeat is older.
@@ -1157,20 +1157,15 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 		}
 		return found
 	}
-	var vectors int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select keyword_spec_vectors from server_processes where instance = $1`, registration.ID).Scan(&vectors); err != nil {
-		t.Fatalf("read the registered row's keyword_spec_vectors: %v", err)
-	}
-	if vectors != KeywordSpecVectors {
-		t.Errorf("the registered row's keyword_spec_vectors is %d, want this build's %d", vectors, KeywordSpecVectors)
+	if exists, vectors := processestest.KeywordRegistration(t, database, registration.ID); !exists || vectors != KeywordSpecVectors {
+		t.Fatalf("the registered process's keyword registration = (%t, %d), want (true, %d)", exists, vectors, KeywordSpecVectors)
 	}
 	if earlier("a fleet of this build alone") {
 		t.Error("a fleet of this build alone holds a build that reads no narrowed keyword version, want none")
 	}
 
 	// A process of the build before this one: it writes the owner lock protocol and the Legion
-	// state intake, and no keyword_spec_vectors.
+	// state intake, and no keyword registration row.
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
@@ -1191,10 +1186,10 @@ func TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned(t *t
 	}
 }
 
-// Live reads each row's keyword_spec_vectors: KeywordSpecVectors for a process this build
-// registered, and 0, the column's default, for a row of a build before it. NarrowingKeywordVersions
-// names the live processes at KeywordSpecVectors alone: neither the live row of the earlier build
-// nor a row at KeywordSpecVectors whose heartbeat is older than LiveWindow.
+// Live reads each process's keyword registration: KeywordSpecVectors for this build, and 0
+// for a registered row at 0. NarrowingKeywordVersions names the live processes at
+// KeywordSpecVectors alone: neither the live earlier process nor a registered process whose
+// heartbeat is older than LiveWindow.
 func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1204,9 +1199,15 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, keyword_spec_vectors)
-			values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1, $2)
-			returning instance::text`, fingerprints(t, "K0"), vectors).Scan(&id); err != nil {
+			with registered as (
+				insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
+				values (gen_random_uuid(), 'c0', 'build-c0', $1, 1, 1)
+				returning instance
+			), keywords as (
+				insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
+				select instance, $2::integer from registered
+			)
+			select instance::text from registered`, fingerprints(t, "K0"), vectors).Scan(&id); err != nil {
 			t.Fatalf("insert %s: %v", what, err)
 		}
 		return id
@@ -1219,7 +1220,7 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 		t.Errorf("the registered process reads keyword_spec_vectors %d, want this build's %d", got, KeywordSpecVectors)
 	}
 	if got := liveProcess(t, database, earlier).KeywordSpecVectors; got != 0 {
-		t.Errorf("the row of the earlier build reads keyword_spec_vectors %d, want the default 0", got)
+		t.Errorf("the row of the earlier build reads keyword_spec_vectors %d, want its registration's 0", got)
 	}
 	narrowing, err := NarrowingKeywordVersions(ctx, database.Pool)
 	if err != nil {

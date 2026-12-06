@@ -598,7 +598,7 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 			name: "upgraded from original 20261205112557",
 			open: func(t testing.TB) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromOriginalKey, processestest.MigrateUpgradedFromOriginal)
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
 			},
 			sides: []*largeVersionSide{
 				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {

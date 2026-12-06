@@ -758,7 +758,7 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		}
 	})
 	testcleanup.Add(t, deregister)
-	if !processestest.RegistrationRowExists(t, database, registration.ID) {
+	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
 	}
 	return deregister

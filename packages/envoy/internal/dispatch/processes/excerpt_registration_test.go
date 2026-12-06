@@ -1,6 +1,6 @@
 package processes
 
-//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, upgraded-from-original, pre-owed and original-owed-migration test databases
+//ci:reads packages/envoy/scripts/excerpt-writes.sh TestExcerptWritesRegistrationCheckScript runs bash ../../../scripts/excerpt-writes.sh --registration-check against fresh head, both upgraded-from-main (8684184e, 8e961beb), pre-owed and original-owed-migration test databases
 
 import (
 	"context"
@@ -19,14 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-type excerptSchemaCase struct {
-	name     string
-	upgraded bool
-	open     func(t *testing.T) *store.Store
+// registrationSchemaCase is one database shape the registration tests run on: a fresh head
+// database, or one that ran main's original column-adding text of the excerpt registration
+// (upgraded) and, where keywordColumn is set, of the keyword registration too.
+type registrationSchemaCase struct {
+	name          string
+	upgraded      bool
+	keywordColumn bool
+	open          func(t *testing.T) *store.Store
 }
 
-func excerptSchemaCases() []excerptSchemaCase {
-	return []excerptSchemaCase{
+func registrationSchemaCases() []registrationSchemaCase {
+	return []registrationSchemaCase{
 		{
 			name:     "fresh head schema",
 			upgraded: false,
@@ -36,54 +40,83 @@ func excerptSchemaCases() []excerptSchemaCase {
 			},
 		},
 		{
-			name:     "upgraded from original 20261205112557",
+			name:     "upgraded from main 8684184e",
 			upgraded: true,
 			open: func(t *testing.T) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromOriginalKey, processestest.MigrateUpgradedFromOriginal)
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+			},
+		},
+		{
+			name:          "upgraded from main 8e961beb",
+			upgraded:      true,
+			keywordColumn: true,
+			open: func(t *testing.T) *store.Store {
+				t.Helper()
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
 			},
 		},
 	}
 }
 
-// assertSchemaInvariants verifies the expected column presence and, on an upgraded database, the
-// preserved original 20261205112557 identity, the applied carry migration, and the unbackfilled
-// main-registered process row.
-func assertSchemaInvariants(t *testing.T, database *store.Store, upgraded bool) {
+// assertSchemaInvariants checks which old columns exist, the original identities where their text
+// ran, the carry's identity, and main's unchanged column values without backfilled registrations.
+func assertSchemaInvariants(t *testing.T, database *store.Store, sc registrationSchemaCase) {
 	t.Helper()
-	hasCol := processestest.HasColumnExcerptsOwedByDocument(t, database)
-	if hasCol != upgraded {
-		t.Fatalf("server_processes.excerpts_owed_by_document present = %t, want %t", hasCol, upgraded)
-	}
-	if !upgraded {
-		return
-	}
-	name, checksum, applied := processestest.RecordedMigration(t, database, processestest.OriginalMigrationVersion)
-	if name != processestest.OriginalMigrationName || checksum != processestest.OriginalMigrationChecksum || applied != processestest.OriginalMigrationChecksum {
-		t.Fatalf("recorded 20261205112557 = (%q, %q, %q), want (%q, %q, %q)",
-			name, checksum, applied,
-			processestest.OriginalMigrationName, processestest.OriginalMigrationChecksum, processestest.OriginalMigrationChecksum)
+	for column, want := range map[string]bool{
+		"excerpts_owed_by_document": sc.upgraded,
+		"keyword_spec_vectors":      sc.keywordColumn,
+	} {
+		if got := processestest.HasColumn(t, database, column); got != want {
+			t.Fatalf("server_processes.%s present = %t, want %t", column, got, want)
+		}
 	}
 	carryName, _, _ := processestest.RecordedMigration(t, database, processestest.CarryMigrationVersion)
-	if carryName == "" {
-		t.Fatalf("carry migration %d not recorded in schema_migrations", processestest.CarryMigrationVersion)
+	if carryName != processestest.CarryMigrationName {
+		t.Fatalf("carry migration recorded as %q, want %s", carryName, processestest.CarryMigrationName)
 	}
-	var oldCol *bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select excerpts_owed_by_document from server_processes where instance = $1`,
-		processestest.MainProcessID).Scan(&oldCol); err != nil {
-		t.Fatalf("read main process %s excerpts_owed_by_document: %v", processestest.MainProcessID, err)
+	if !sc.upgraded {
+		return
 	}
-	if oldCol == nil || !*oldCol {
-		t.Fatalf("main process %s excerpts_owed_by_document = %v, want true", processestest.MainProcessID, oldCol)
+	requireOriginal := func(version int, wantName, wantChecksum string) {
+		t.Helper()
+		name, checksum, applied := processestest.RecordedMigration(t, database, version)
+		if name != wantName || checksum != wantChecksum || applied != wantChecksum {
+			t.Fatalf("recorded %d = (%q, %q, %q), want (%q, %q, %q)",
+				version, name, checksum, applied, wantName, wantChecksum, wantChecksum)
+		}
 	}
-	if processestest.RegistrationRowExists(t, database, processestest.MainProcessID) {
-		t.Fatalf("carry migration backfilled server_process_excerpts_owed_by_document for main process %s, want empty", processestest.MainProcessID)
+	requireOriginal(processestest.OriginalExcerptMigrationVersion, processestest.OriginalExcerptMigrationName, processestest.OriginalExcerptMigrationChecksum)
+	if sc.keywordColumn {
+		requireOriginal(processestest.OriginalKeywordMigrationVersion, processestest.OriginalKeywordMigrationName, processestest.OriginalKeywordMigrationChecksum)
+	}
+	// Inspect old values through the row's JSON so this check also runs where the keyword column
+	// does not exist. No serving reader uses either old column.
+	var oldExcerpt *bool
+	var oldKeyword *int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
+			(to_jsonb(p)->>'keyword_spec_vectors')::integer
+		from server_processes p where instance = $1`,
+		processestest.MainProcessID).Scan(&oldExcerpt, &oldKeyword); err != nil {
+		t.Fatalf("read main process %s's old column values: %v", processestest.MainProcessID, err)
+	}
+	if oldExcerpt == nil || !*oldExcerpt {
+		t.Fatalf("main process %s excerpts_owed_by_document = %v, want true", processestest.MainProcessID, oldExcerpt)
+	}
+	if sc.keywordColumn && (oldKeyword == nil || *oldKeyword != 1) {
+		t.Fatalf("main process %s keyword_spec_vectors = %v, want 1", processestest.MainProcessID, oldKeyword)
+	}
+	if processestest.ExcerptRegistrationExists(t, database, processestest.MainProcessID) {
+		t.Fatalf("carry backfilled excerpt registration for main process %s, want empty", processestest.MainProcessID)
+	}
+	if exists, _ := processestest.KeywordRegistration(t, database, processestest.MainProcessID); exists {
+		t.Fatalf("carry backfilled keyword registration for main process %s, want empty", processestest.MainProcessID)
 	}
 }
 
 // insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in server_process_excerpts_owed_by_document), with heartbeat_at aged by age before now().
+// in either registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -99,17 +132,17 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports, in one read through q, whether server_processes and
-// server_process_excerpts_owed_by_document each hold a row for id.
-func registryRows(t *testing.T, q RowQuerier, id string) (process, registration bool) {
+// registryRows reports in one read whether the process and both registration tables hold id.
+func registryRows(t *testing.T, q RowQuerier, id string) (process, excerpt, keyword bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
-			exists (select from server_process_excerpts_owed_by_document where instance = $1)`,
-		id).Scan(&process, &registration); err != nil {
+			exists (select from server_process_excerpts_owed_by_document where instance = $1),
+			exists (select from server_process_keyword_spec_vectors where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, registration
+	return process, excerpt, keyword
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -130,18 +163,17 @@ func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 }
 
 // TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas checks Live and
-// ExcerptsOwedByRow across both a fresh head database (no excerpts_owed_by_document column) and a
-// database upgraded from main 8684184e's original 20261205112557 migration where main's code
-// registered a process before the carry migration ran.
+// ExcerptsOwedByRow on a fresh head database and databases upgraded from main 8684184e and
+// 8e961beb, where main registered a process before the carry migration ran.
 func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	for _, sc := range excerptSchemaCases() {
+	for _, sc := range registrationSchemaCases() {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc.upgraded)
+			assertSchemaInvariants(t, database, sc)
 
 			requireByRow := func(what string, want bool) {
 				t.Helper()
@@ -161,7 +193,7 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 			head1 := mustRegister(t, database, "head-1", processestest.MainProcessSigningKey)
 			head2 := mustRegister(t, database, "head-2", processestest.MainProcessSigningKey)
 			for _, id := range []string{head1.ID, head2.ID} {
-				if !processestest.RegistrationRowExists(t, database, id) {
+				if !processestest.ExcerptRegistrationExists(t, database, id) {
 					t.Fatalf("head process %s has no row in server_process_excerpts_owed_by_document", id)
 				}
 			}
@@ -224,21 +256,28 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestExcerptRegistrationRollbackKeepsBothRowsAndCommitWritesOrDeletesBoth checks, on both fresh
-// and upgraded schemas, that a rolled-back admission, deregistration or prune leaves both of a
-// process's rows (server_processes and server_process_excerpts_owed_by_document) as they were, and
-// that a committed one writes or deletes both.
-func TestExcerptRegistrationRollbackKeepsBothRowsAndCommitWritesOrDeletesBoth(t *testing.T) {
+// TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll checks, on fresh and
+// upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
+// server_processes, excerpt and keyword rows as they were, and a committed change writes or
+// deletes all three.
+func TestRegistrationRollbackKeepsAllThreeRowsAndCommitWritesOrDeletesAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	for _, sc := range excerptSchemaCases() {
+	for _, sc := range registrationSchemaCases() {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc.upgraded)
+			assertSchemaInvariants(t, database, sc)
 			if sc.upgraded {
 				processestest.DeregisterMainProcess(t, database)
+			}
+			requireRows := func(q RowQuerier, id, what string, want bool) {
+				t.Helper()
+				process, excerpt, keyword := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t, want all %t", what, process, excerpt, keyword, want)
+				}
 			}
 
 			rolledBackID := uuid.NewString()
@@ -250,82 +289,52 @@ func TestExcerptRegistrationRollbackKeepsBothRowsAndCommitWritesOrDeletesBoth(t 
 				if refusal != nil || err != nil {
 					t.Fatalf("admit in rollback tx: refusal=%v err=%v", refusal, err)
 				}
-				if process, registration := registryRows(t, tx, rolledBackID); !process || !registration {
-					t.Fatalf("admit inside uncommitted tx wrote process=%t registration=%t, want both", process, registration)
-				}
+				requireRows(tx, rolledBackID, "admit inside uncommitted tx", true)
 			})
-			if process, registration := registryRows(t, database.Pool, rolledBackID); process || registration {
-				t.Fatalf("rolled-back admit left rows for %s: process=%t registration=%t", rolledBackID, process, registration)
-			}
+			requireRows(database.Pool, rolledBackID, "rolled-back admit", false)
 
-			// Register two head processes on a held fake clock so heartbeats do not race aging.
+			// A held clock keeps heartbeats from racing the aged row below.
 			heldClock := clocktest.New(time.Now())
 			procA := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, heldClock)
 			procB := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, heldClock)
 			for _, id := range []string{procA.ID, procB.ID} {
-				if process, registration := registryRows(t, database.Pool, id); !process || !registration {
-					t.Fatalf("registered process %s missing row: process=%t registration=%t", id, process, registration)
-				}
+				requireRows(database.Pool, id, "committed Register", true)
 			}
 
 			rolledBack(t, database, func(tx pgx.Tx) {
 				if err := deregister(ctx, tx, procA.ID); err != nil {
 					t.Fatalf("deregister in rollback tx: %v", err)
 				}
-				if process, registration := registryRows(t, tx, procA.ID); process || registration {
-					t.Fatalf("deregister inside uncommitted tx left process=%t registration=%t, want neither", process, registration)
-				}
+				requireRows(tx, procA.ID, "deregister inside uncommitted tx", false)
 			})
-			if process, registration := registryRows(t, database.Pool, procA.ID); !process || !registration {
-				t.Fatalf("deregister rollback lost rows for %s: process=%t registration=%t", procA.ID, process, registration)
-			}
-
+			requireRows(database.Pool, procA.ID, "deregister rollback", true)
 			if err := procA.Deregister(ctx); err != nil {
 				t.Fatalf("Deregister procA: %v", err)
 			}
-			if process, registration := registryRows(t, database.Pool, procA.ID); process || registration {
-				t.Fatalf("Deregister left rows for %s: process=%t registration=%t", procA.ID, process, registration)
-			}
-			if process, registration := registryRows(t, database.Pool, procB.ID); !process || !registration {
-				t.Fatalf("Deregister of procA affected procB %s: process=%t registration=%t", procB.ID, process, registration)
-			}
+			requireRows(database.Pool, procA.ID, "committed Deregister", false)
+			requireRows(database.Pool, procB.ID, "Deregister of procA leaves procB", true)
 
 			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
-
 			rolledBack(t, database, func(tx pgx.Tx) {
 				prunedCount, err := prune(ctx, tx)
-				if err != nil {
-					t.Fatalf("prune in rollback tx: %v", err)
+				if err != nil || prunedCount != 1 {
+					t.Fatalf("prune in rollback tx = %d, %v; want 1, nil", prunedCount, err)
 				}
-				if prunedCount != 1 {
-					t.Fatalf("prune in rollback tx pruned %d processes, want 1", prunedCount)
-				}
-				if process, registration := registryRows(t, tx, procB.ID); process || registration {
-					t.Fatalf("prune inside uncommitted tx left process=%t registration=%t, want neither", process, registration)
-				}
+				requireRows(tx, procB.ID, "prune inside uncommitted tx", false)
 			})
-			if process, registration := registryRows(t, database.Pool, procB.ID); !process || !registration {
-				t.Fatalf("prune rollback lost rows for %s: process=%t registration=%t", procB.ID, process, registration)
-			}
-
+			requireRows(database.Pool, procB.ID, "prune rollback", true)
 			prunedCount, err := prune(ctx, database.Pool)
-			if err != nil {
-				t.Fatalf("prune procB: %v", err)
+			if err != nil || prunedCount != 1 {
+				t.Fatalf("prune procB = %d, %v; want 1, nil", prunedCount, err)
 			}
-			if prunedCount != 1 {
-				t.Fatalf("prune procB pruned %d processes, want 1", prunedCount)
-			}
-			if process, registration := registryRows(t, database.Pool, procB.ID); process || registration {
-				t.Fatalf("prune left rows for %s: process=%t registration=%t", procB.ID, process, registration)
-			}
+			requireRows(database.Pool, procB.ID, "committed prune", false)
 		})
 	}
 }
 
-// TestExcerptWritesRegistrationCheckScript runs the real scripts/excerpt-writes.sh
-// --registration-check mode against real Postgres databases: fresh head schema (no old column),
-// upgraded original-20261205112557 schema (with main's pre-upgrade registered process), and
-// base schemas that predate the registration table (skip).
+// TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
+// against fresh head, both upgraded main schemas with their pre-upgrade process, and base
+// schemas that predate the registration table (skip).
 func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -354,11 +363,11 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 		}
 	}
 
-	for _, sc := range excerptSchemaCases() {
+	for _, sc := range registrationSchemaCases() {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
 			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc.upgraded)
+			assertSchemaInvariants(t, database, sc)
 
 			if sc.upgraded {
 				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
