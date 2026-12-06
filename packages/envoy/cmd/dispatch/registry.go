@@ -100,7 +100,8 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 	ctx, cancel := context.WithTimeout(ctx, schemaRefreshTimeout)
 	defer cancel()
 	if err := registration.RefreshSchema(ctx, func() (int, int) {
-		return pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+		// PLANTED FAULT R22: the refresh writes the schema version this process reads into its row's schema_creatable too, in place of the highest since it may create.
+		return pmdoc.SchemaVersion(), pmdoc.SchemaVersion()
 	}); err != nil {
 		slog.Warn("dispatch: refresh this server process's schema numbers in the registry", "instance", registration.ID, "error", err)
 	}
