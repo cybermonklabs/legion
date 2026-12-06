@@ -59,8 +59,10 @@ until the coming server-side hold lands: it checks only the Kubernetes contexts,
 machine (`--this-machine`) it is given, by process name, and holds nothing once it has checked.
 Before each step below, stop every listener of the deployment (and every envoy-dispatch, for
 `envoy_ci_state`) and confirm on each host that it has ended ([`envoy-infra buckets`](#envoy-infra-buckets)).
-A `create` that finds every bucket it names already there changes nothing and takes no proof, so it
-needs nothing stopped.
+Two runs need no listener stopped: a `create` that finds every bucket it names already there, which
+changes nothing and takes no proof, and the break-glass create below, which creates only buckets the
+hub reports missing. Neither replaces `check` before a restore, and neither makes a restore safe
+while a writer runs.
 
 - **A first deployment:** once the NATS server is up and before any listener or envoy-dispatch
   starts, run `envoy-infra buckets create --first-deployment` with the inventory of every place a
@@ -75,15 +77,30 @@ needs nothing stopped.
   `envoy-infra buckets recreate --bucket <name>` with the inventory, then start them again. Never
   delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
-  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket: stop every
+  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket. With the seed of a
+  user that hub grants `buckets.Grant` ([`envoy-infra buckets`](#envoy-infra-buckets)): stop every
   listener and envoy-dispatch that reaches it before its clients reconnect, stop the new VM's own
-  `envoy-listener.service`, run `envoy-infra buckets create` with the inventory (the VM included),
-  then start them all.
-- **A clustered hub restored from a backup** (`nats stream restore`) recreates each bucket from
-  its snapshot: scale every listener and envoy-dispatch to zero, run `envoy-infra buckets check`
-  with the inventory, restore, run `envoy-infra buckets create` for any bucket the restore did not
-  bring while they are still at zero, then start them. Nothing holds the checked state through the
-  restore; that is the "unheld restore" the command warns of.
+  `envoy-listener.service`, run `envoy-infra buckets create` as that user with the inventory (the
+  VM included, through `--host`), then start them all. Without such a seed, create each missing
+  bucket on the same hub with the break-glass create below, which needs no listener stopped.
+- **A clustered hub's copied buckets restored from a backup** (`nats stream restore` of their
+  `KV_<bucket>` streams) come back as buckets created again from their snapshots. This procedure
+  requires a valid credential the destination hub accepts with `buckets.Grant` permissions, and a
+  complete inventory of every place a writer runs ([`envoy-infra buckets`](#envoy-infra-buckets)).
+  Do not start without both.
+  That grant restores only the copied buckets' streams: a restore of another stream, such as
+  `ENVOY_NOTIFICATIONS`, needs a credential granted that stream's restore subjects
+  ([docs/nats-hub.md](docs/nats-hub.md#the-same-users)).
+  Scale every listener and envoy-dispatch to zero.
+  Run `envoy-infra buckets check` against that hub with that credential and the complete inventory.
+  Continue only if the check passes.
+  Restore each copied bucket's stream as the same user, with `--inbox-prefix=_INBOX_envoy_buckets`.
+  While every writer is still at zero, run `envoy-infra buckets create` with the same credential
+  and inventory for any bucket the restore did not bring.
+  Start the writers after the command succeeds.
+  Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
+  Nothing holds the checked state through the restore.
+  That is the "unheld restore" the command warns of.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
@@ -103,13 +120,13 @@ needs nothing stopped.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
-Until the auth service's cutover gives the operator an identity the auth service admits, no
-hub has the buckets user's key, and a missing bucket is created with `envoy-infra buckets create
---break-glass` instead, as the in-cluster `gke` listener's NATS user, whose seed
-`envoy-nats-seed-gke` is read for that run alone and never written to disk
-([the runbook line](#until-the-cutover-create---break-glass)). It creates only a missing bucket,
-and needs no listener stopped. The pull request that removes the listener users' create grant at
-the cutover deletes the flag.
+If the operator holds no buckets-user credential for the hub, use `envoy-infra buckets create
+--break-glass` for a missing bucket until the auth service's cutover admits an operator identity.
+Run it as a listener's NATS user of that same hub.
+Read that listener's seed, such as from its secret `<listener-seed-secret>`, for that run alone and
+never write it to disk ([the runbook line](#until-the-cutover-create---break-glass)).
+It creates only a missing bucket and needs no listener stopped.
+The pull request that removes the listener users' create grant at the cutover deletes the flag.
 
 A test or a dev rig that starts a listener on a NATS server of its own provisions that server
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
@@ -4136,14 +4153,15 @@ seed is refused the same way, naming the flag, before anything reads it.
 
 ### Until the cutover: `create --break-glass`
 
-No hub has the buckets user's key until the auth service's cutover, after which the operator
-connects through the auth service as an operator identity it admits. Until then, make a missing
-copied bucket with `--break-glass`, as the in-cluster `gke` listener's NATS user. Read its seed,
-`envoy-nats-seed-gke`, from Secret Manager for that run alone, through a pipe, and never write it to
-disk:
+Until the auth service's cutover admits an operator identity, an operator without a buckets-user
+credential can create a missing copied bucket with `--break-glass`.
+It needs the NATS credential of a listener of that same hub, with the bucket's create grant.
+Read the seed of that hub's listener `<listener>` from its secret, `<listener-seed-secret>`, for
+that run alone, through a pipe, and never write it to disk.
+Use that hub's address for `<hub>` below:
 
 ```sh
-NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=envoy-nats-seed-gke \
+NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
     --project=<the deployment's project>) \
   envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
   --nats nats://<hub>:4222
@@ -4158,8 +4176,8 @@ on a clustered hub), and does nothing else:
 - it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
 - it takes no writer proof, prints no best-effort warning, and needs no listener stopped: a missing
   bucket only gains a create, since the writes its deleted stream acknowledged were lost with it and
-  every listener has answered its writes 503 since, so a create while listeners run loses nothing
-  more. The proof cannot reach the production VM hub's processes either;
+  no further write can land while the bucket is missing, so a create while listeners run loses
+  nothing more;
 - it logs one line to standard error for each bucket, naming the operator (`--operator`, required),
   the hub, the bucket and `break-glass`;
 - it is refused with `recreate` or `check`, beside a proof flag (`--kube-context`, `--host`,

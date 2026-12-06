@@ -23,9 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Until the auth service's cutover no hub has the buckets user's key, so `create --break-glass` runs as a
-// listener's NATS user: here one holding exactly the grant the hub renders for the in-cluster gke
-// listener (core.ListenerHostPermissions), which receives its replies on the default _INBOX.
+// Until the auth service's cutover, an operator who holds no key of the buckets user runs
+// `create --break-glass` as a listener's NATS user: here one holding exactly the grant the hub
+// renders for the in-cluster gke listener (core.ListenerHostPermissions), which receives its
+// replies on the default _INBOX.
 // prefix. It creates the missing session bucket with the stream configuration the normal path
 // creates, sends the bucket's stream reads and one create and no update or delete, takes no writer
 // proof (no kubectl or ssh call), prints no best-effort warning, and logs one line naming the

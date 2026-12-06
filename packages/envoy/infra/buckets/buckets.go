@@ -40,12 +40,12 @@
 // bucket missing takes the whole proof. --first-deployment says the server holds no bucket, so a
 // create with it always takes its proof, which then refuses a server that holds one.
 //
-// Until the auth service's cutover lets the operator connect through the auth service, no hub
-// has the buckets user's key (the deployment repository declares that user with none), so
-// `create --break-glass` is how a missing copied bucket is made: it runs as a listener's NATS user,
-// which may create these buckets, takes no writer proof, and creates only a bucket the server
-// reports missing (breakGlassCreate). The pull request that removes the create grant from the
-// listener users at the cutover deletes the flag with it.
+// Until the auth service's cutover lets the operator connect through the auth service, an operator
+// who holds no key of the buckets user - the deployment repository declares that user with none -
+// makes a missing copied bucket with `create --break-glass`: it runs as the NATS user of a listener
+// of the same hub, which may create these buckets, takes no writer proof, and creates only a bucket
+// the server reports missing (breakGlassCreate). The pull request that removes the create grant
+// from the listener users at the cutover deletes the flag with it.
 package buckets
 
 import (
@@ -453,9 +453,8 @@ func breakGlassUsage(flags *flag.FlagSet, action string, breakGlass bool, operat
 // not.
 //
 // It takes no writer proof. A missing bucket only gains a create: the writes its deleted stream
-// acknowledged were lost when it was deleted, and every listener has answered its writes 503 since,
-// so a create while listeners run loses nothing more. And the proof cannot reach the production VM
-// hub's processes, so with it this path could not run there.
+// acknowledged were lost when it was deleted, and no further write can land while the bucket is
+// missing, so a create while listeners run loses nothing more.
 //
 // It only creates: each create is bus.CreateMissingCopiedBucket's, which sends the normal path's
 // create (bus.CreateCopiedBucket) with its resend of an unanswered request and its wait for the
