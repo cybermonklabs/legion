@@ -756,6 +756,16 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
+    // The `legion` tool is in the session's tools from its first request (C4 of
+    // `infra-6536-prefix-causes-omp.test.ts`), and it stays there. The claim's boot below can
+    // outlast Oh My Pi's 30-second budget for a `session_start` handler, since `register` has no
+    // deadline and `ready` is retried for about a minute, and the cards the session holds then
+    // start its first run: a tool turned on or off after that run would change the tools and the
+    // Tool Inventory at a later request, and the provider would write the whole prompt cache
+    // again. Until the claim registers, and after a boot that failed, the tool answers each call
+    // with its refusal (`registerLegionTool`).
+    registerLegionTool();
+    await activateLegionTool();
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
     // sweep has a managed interval of its own, a quarter of the ladder's step gap and never more
     // than 5 s apart, which bounds how late a stuck call or a due step is found against a gap
@@ -803,8 +813,8 @@ export default function legionExtension(pi: PiApi): void {
        * already makes.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
-       * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
-       * so the rows see the tool surface `session_start` exposes.
+       * a handler and throw at factory time. The `legion` tool was turned on at the top of this
+       * handler, so the rows see the tool surface `session_start` exposes.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       let capabilitySchedule: CapabilitySchedule | undefined;
@@ -852,18 +862,21 @@ export default function legionExtension(pi: PiApi): void {
         void capabilitySchedule?.tick();
       }, SESSION_ACTIVITY_PERIOD_MS);
     }
-    registerLegionTool();
-    await activateLegionTool();
   });
 
-  // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
-  // delivers as a user turn) first recovers a failed last turn, and Oh My Pi recovers an empty
-  // `length` stop by moving the branch back to that turn's parent, which takes the copy saved
-  // after it off the branch. before_agent_start runs after that recovery, so it puts the notice
-  // back into the run's messages when the branch no longer holds this process's copy, a notice an
-  // earlier recreation saved not counting, and the run saves it on the branch. An Envoy card,
-  // sent with triggerTurn, starts its turn with neither the recovery nor before_agent_start, so
-  // its branch keeps the saved copy.
+  // A prompt (the daemon's task as an RPC `prompt`, a person's direct message pi-envoy delivers
+  // as a user turn, or any visible custom message attributed to the user, which Oh My Pi starts as
+  // a prompt and not as a wake) runs its first `before_agent_start` preparation before Oh My Pi
+  // checks the session's historical failed turn. Where that check discards an empty `length`
+  // stop, it takes the stopped turn off the branch and the live context and keeps every later
+  // message on both, in order, so the copy `session_start` saved stays where it was saved. The
+  // handler sends the notice again only when the branch holds no copy with this process's id, a
+  // notice an earlier recreation saved not counting, and the run then saves it on the branch. An
+  // Envoy card attributed to an agent starts its run with a wake: Oh My Pi calls
+  // `before_agent_start` with reason "wake" and an empty prompt, ignores a `message` the handler
+  // returns, and runs no recovery of a historical failed turn, which only the prompt route runs.
+  // On a card's run, the handler finds the copy `session_start` saved on the branch and returns
+  // nothing.
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;

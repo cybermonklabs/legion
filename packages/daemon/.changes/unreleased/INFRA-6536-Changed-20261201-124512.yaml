@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `provider-errors` notice for a sixth turn that ended in HTTP 429 now ends `A compaction does not clear a rate limit. Do not compact this agent.`, after the words that say what the daemon does about that turn (dispatch://INFRA-6536).
+  The controller's rule for a `provider-errors` wake is the few lines of that section of `skills/legion-controller/references/wakes.md`: it does not compact or restart an agent for a rate limit, an outage or a provider's refusal, and it asks a stuck agent on Envoy before `compact` and `fresh_session`.
+time: 2026-12-01T12:45:12Z
+custom:
+  Issue: INFRA-6536

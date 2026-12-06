@@ -1,0 +1,53 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261206-183432` (`fb36a4fc`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261205-220237`. The releases since the
+  previous pin carry these member changes:
+
+  - `20261206-053824`: adds INFRA-6536's cache-prefix member (`9c9325c3`). A session on a Claude
+    model now reads its prompt from the cache at places where a request used to differ from the
+    one before it, which made the provider write the prompt to the cache again: a run that a card
+    or a wake starts sends the extensions' `before_agent_start` system prompt; a prune of an old
+    tool result keeps the turns that failed with no output, so the effort changes recorded after
+    them keep their place; a resumed session sends the failed turns, tool definitions and effort
+    changes that its requests sent before the restart; a forced tool choice on a model that takes
+    none sends no `tool_choice`, where it sent `auto`; side turns, handoffs and compactions send
+    the main loop's system prompt and thinking settings; a card, wake or job result that arrives
+    during a handoff runs on the compacted conversation; and a context or rule file edited in the
+    middle of a session reaches the model as a note at the end of the request, while the system
+    prompt stays as sent. A turn that takes no tool call (the turn after `/force`, a subagent's
+    wrap-up) sends no `tool_choice`, keeps the request's tools, and says in a hidden note that
+    tools are off; a tool call its reply makes anyway does not run, and the turn asks once more
+    with `tool_choice: none`. A run that a message starts whose `before_agent_start` handlers
+    return no system prompt now sends the base system prompt, where it kept the last prompt's.
+  - `20261206-053824`: adds INFRA-6536's R7 member (`23243a34`). The usage check of a run that a
+    prompt starts, or a custom message that asks for a turn, now runs after the
+    `before_agent_start` handlers, on the model the run's first request goes to: under the
+    `fail-closed` reserve policy, a handler that switches from an account in reserve to a healthy
+    model is no longer refused on the model it switched away from.
+  - `20261206-144246`: adds INFRA-7960's test fixture repair (`7e97ccff`), which changes no
+    behaviour.
+  - `20261206-172929`: adds INFRA-6452's session-stop member (`e909a0ce`). A `session_stop` pass
+    that runs late keeps its place in the stop queue, reports the turn id of its own loop and reads
+    its own run's history; a newer run's stop and end no longer come before an older loop's, and a
+    stop that a newer run overtook no longer continues that newer run. A prompt admitted while a
+    `session_stop` handler runs drops that handler's continuation. A compaction's own continuation
+    counts as no newer prompt, so when it is dropped before its run starts, or the cost cap refuses
+    it, the run still gets its stop pass and its terminal `agent_end`.
+  - `20261206-183432`: advances INFRA-6536's cache-prefix member to `01b96b62` and its R7 member to
+    `fb36a4fc`. A reopened session keeps the rows saved after a turn that a recovery drops (an
+    empty `length` stop the next prompt retries, a turn a context promotion or a recovery
+    compaction replaces), such as a notice an extension saved at `session_start`: a relaunch now
+    sends the request prefix the live requests sent, where it left those rows out and the provider
+    wrote the prompt to the cache again. Recovered, restored and rewound model calls count once in
+    the session's usage and in `omp stats`. Hidden `nextTurn` messages return ahead of newer queued
+    messages when a prompt aborts or fails before its run starts, and a new session, branch,
+    session switch or reset clears them.
+
+  The SQL session store's files are unchanged from the previous pin, so a deployment already on
+  `18.18.6-sami.20261205-220237` needs no owner run before this one. A move back to an older pin
+  reads the copies that a recovery writes as calls of their own, so its usage totals count those
+  calls twice.
+time: 2026-12-06T19:27:15Z
+custom:
+  Issue: INFRA-6536
