@@ -9,7 +9,6 @@ import { gfm } from "micromark-extension-gfm";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The root guide, the contributing guide, the e2e README, the Kubernetes doc and the testing index. */
 const GUIDES = [
   "AGENTS.md",
   "CONTRIBUTING.md",
