@@ -952,7 +952,12 @@ It is the input of one build: the commit the image build stamps (`buildversion.C
 While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
-A pull request waits only while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry that a queue read found in the queue at its head and that lands on the default branch, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
+The window asks the worker that question, at any rank, of each queue entry and of each pull request whose queue place it has not read, where that pull request may land on the default branch: its trunk is the default branch or was not read.
+The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
+A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
+An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
 If ready pull requests tie at the top, the head is held only when every tied pull request is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
@@ -977,7 +982,7 @@ Every verdict is `completed`:
 | Held | failure | `Held by #<q>[, #<q2>...]` |
 | Not judged | failure | `Not judged: <the first fact not read>` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 
@@ -3495,7 +3500,7 @@ It keeps the pairs of a priority that has gone, which the reads leave out as the
 `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
 `priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
 It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row, so two writes that each change what the other's recompute reads are recomputed one after the other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see a write committed while it waited for that lock.
-An event append's update of `issues` sets no `parent_key`, so it fires no trigger.
+An event append's update of `issues` sets no `parent_key`, so it fires neither trigger; it fires `issues_priority_members_pair` (below).
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
 The two tables' triggers are two migrations because a priority write locks `priority_tuples` and then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held the lock of one table while it waited for the other would wait for a write that waits for it, until its `lock_timeout` ended the attempt (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`).
 `20261203101734` creates `priority_members_fill`, the fill's one progress row: its cursor, `done`, and `migration_xid`, the migration's own transaction id, later than the commits of both trigger migrations.
@@ -3525,7 +3530,7 @@ Its `issue_key` references `issues` with `on delete cascade`, so an issue's dele
 `issue_resolved_recompute` is the table's one writer, called by the triggers at the commit of the write that fired them and by the boot fill below; it climbs each issue's chain with the walks' own rules and their 32-link cap, and writes only the rows it changes.
 It takes `priority_members_lock`, the advisory transaction lock `priority_members_recompute` takes, before it reads a source row: the two tables' triggers fire on the same writes in orders that differ between transactions, and two locks taken in two orders would let two writers deadlock where one lock cannot.
 It refuses to run under REPEATABLE READ or SERIALIZABLE, for the reason `priority_members_recompute` refuses.
-An event append's update of `issues` sets none of the four columns, so it fires no trigger.
+An event append's update of `issues` sets none of the four columns, so it fires none of the table's triggers.
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table; the two are apart so that no migration holds the lock of one table while it waits for the other's (`TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables` in `internal/dispatch/store`).
 `20261205103102` creates `issue_resolved_fill`, the fill's one progress row, with `migration_xid` later than the commits of both trigger migrations.
 Each census answers `0`.
@@ -3541,6 +3546,75 @@ A process reads the record at its first such listing, again at most once a secon
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
+Migration `20261206010000_priority_tuples_priority_members_exclusive` creates `priority_members_mark_exclusive`, the function of every twin of a trigger that takes the lock of `priority_members` exclusive, and `priority_tuples_priority_members_exclusive`, the immediate twin of `priority_tuples_priority_members` (`20261203101733`); the paragraphs of the lock below say why.
+It takes `SHARE ROW EXCLUSIVE` on `priority_tuples` alone, under a 500 ms `lock_timeout`, and its census answers `0`.
+It sorts before the stored fields' migrations so that every twin exists by the commit of `20261206010101`, which creates the first triggers that take the lock shared.
+
+Migration `20261206010001_issue_components_priority_members_exclusive` creates `issue_components_issue_resolved_exclusive` and `issue_components_issue_resolved_moved_exclusive`, the immediate twins of the two triggers `20261205103101` puts on `issue_components`, whose `issue_resolved_recompute` takes the lock of `priority_members` exclusive.
+It takes `SHARE ROW EXCLUSIVE` on `issue_components` alone, under a 500 ms `lock_timeout`, and its census answers `0`; it is a migration of its own, apart from the twins on `priority_tuples` and on `issues`, for the reason `20261205103101` is apart from `20261205103100`.
+It sorts after `20261206010000`, which creates `priority_members_mark_exclusive`, and before the stored fields' migrations, for that migration's reason.
+
+Migrations `20261206010100_priority_members_fields`, `20261206010101_priority_members_fields_trigger` and `20261206010102_priority_members_fields_fill` store on each row of `priority_members` the values of its issue that the priorities read counts, narrows and dates by:
+`project_key`, `status`, `closed_at`, `claimed` (whether `claimed_by` is set), `last_seq`, and the newest-event pair `last_event_at` and `last_event_at_seq`, the same on every row of one issue.
+`20261206010100` adds the seven as nullable columns, which writes the catalog alone and holds `priority_members` `ACCESS EXCLUSIVE` for that write under a 500 ms `lock_timeout`, and replaces `priority_members_recompute` so every row it writes takes the seven from its issue.
+`20261206010101` creates three deferred constraint triggers on `issues`, under `SHARE ROW EXCLUSIVE` on `issues` alone:
+after an update that changes the project, the status, the close or whether the issue is claimed, it writes the four onto that issue's own rows in place;
+after an update that changes `last_seq` or the pair, which every event append makes whichever build appends, it writes the three onto that issue's rows;
+and after a delete of an issue, it deletes that issue's rows, since the table declares no foreign key to `issues` (`TestADeletedIssueLeavesNoRowOfPriorityMembers`).
+None inserts a row: `priority_members_recompute` stays the one writer that inserts rows.
+Each firing runs at the commit of the write, in the order of the writes, so the last one writes what the transaction leaves.
+The same migration creates the immediate twins of the four triggers `20261203101732` and `20261205103100` put on `issues`, and replaces `events_session_title` (`20261117100015`) by the same function that first takes `priority_members_lock` as its three triggers take it; `create or replace function` locks no table, so the migration still locks `issues` alone.
+The paragraphs of the lock below explain both.
+`20261206010102` creates `priority_members_fields_fill`, the fill's one progress row, with its own `migration_xid`.
+The fill, `store.FillPriorityMembersFields`, run from boot in the background by `api.RunPriorityMembersFieldsFill` with no lease, is the membership's fill (above) over its own record:
+it waits past `migration_xid`, then updates every issue's rows in place, in batches of 500 that take the lock exclusive, where they hold other values than the issue's, which writes the seven onto the rows stored before.
+Its last batch, in the transaction that records it done, deletes every row whose issue is gone: a row of an issue deleted before `20261206010101` created the delete trigger holds its values null, and the read over the stored values, which reads the table with no join to `issues`, would count it under no status (`TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers`, `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
+It logs `dispatch: the priority_members fields fill began`, `… is filling`, `… finished`, `… is waiting for transactions older than the migration` and `… has nothing to do: every row stored before this release has its issue's fields`.
+Once both fills' records read `done`, the full read and the summary take the seven from the table (`priorityReadQuery`, `prioritySummaryQuery`), probing `events_issue_key_seq_key` for an issue whose stored pair does not name its event of `last_seq`, as the read over `issues` does;
+until the fields' fill is done they send the read over `issues` that this release's predecessor sends (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`), and the three paths answer the same bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`, `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
+`graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too, printing `census: priority_members fields_differing=N` and each row that differs.
+Each census answers `0`; a rollback leaves the columns, the functions and the triggers, which keep the rows right whichever build writes.
+
+Migration `20261206010103_issues_in_flight` creates `issues_in_flight` on `issues (key)`, partial on the open issues in flight (`closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')`, `model.IssueStatusesInFlight` in its order), which the first fault of the priorities read and its summary read through it in place of a scan of `issues` (`TestTheInFlightIndexHoldsTheStatusesInFlight` holds the two to one list).
+An issue enters and leaves it as its status or close changes; an event append changes neither its key nor a column of its predicate.
+It is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and its census answers `0`.
+
+The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
+`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
+So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
+The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
+`events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
+Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
+So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
+An event of a person, or of a session whose origin carries no title, takes the lock only where it is an issue's, through `issues_priority_members_pair`.
+
+A transaction waits for the lock once, at the first of its triggers that takes it, and in the strongest mode any of them takes.
+Each write that queues a deferred trigger whose function takes the lock exclusive also fires an immediate twin, on the same table and columns with the same `WHEN` condition, which sets the transaction-local setting `dispatch.priority_members_exclusive` (`set_config(…, true)`): `issues_priority_members_insert_exclusive`, `issues_priority_members_parent_exclusive`, `issues_issue_resolved_insert_exclusive` and `issues_issue_resolved_update_exclusive` (`20261206010101`), `priority_tuples_priority_members_exclusive` (`20261206010000`), and `issue_components_issue_resolved_exclusive` and `issue_components_issue_resolved_moved_exclusive` (`20261206010001`).
+`priority_members_lock_shared` takes the lock exclusive in a transaction that set it, so a transaction whose first trigger takes it shared and a later one exclusive (a status move or an append, then a child made, a reparent or an assert) never asks to raise a shared hold to exclusive, which two such transactions, each waiting for the other's shared hold to end, would deadlock on (`TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst`).
+`TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin` reads the catalog and fails on a deferred trigger whose function takes the lock exclusive with no twin, and on a twin of no such trigger.
+The setting ends with its transaction and leaves nothing set on the connection (`TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone`).
+
+Why no deadlock forms: a transaction waits for the lock once, so a cycle needs a transaction that holds the lock and waits for a row that another transaction locked before it asked for the lock.
+At its commit a holder locks rows of `priority_members`, which only holders write;
+rows of `issue_resolved` (`20261205103100`), which only holders write but for an issue's delete (below), and, through its foreign key (`issue_key … references issues (key) on delete cascade`), a `FOR KEY SHARE` lock on the `issues` row that each `issue_resolved` row it inserts names;
+rows of `issue_sessions` (`20261204124951`), each of one issue, whose events every writer appends holding the issue's row (`events/broker.go`, `lockEventOwner`), so two transactions never commit events of one issue at once;
+counter rows of `comment_watermarks` (`20261106020619`), each of one issue's or one document's comments: a write of comments that takes the lock appends an event of that issue or document and so holds its row too, and one that appends none (a delivery's claim) never asks for the lock;
+and the row of `session_titles` (`20261117100015`) of the session whose event it appends, which two writes of one session on two issues reach at once.
+So `events_session_title` takes the lock before that row (`20261206010101`), and no transaction holds a session's title row while it waits for the lock.
+That closes the two forms the row made: a status, claim or close patch whose trigger took the lock, beside an append of the same session on another issue that had locked the title row and then asked for the lock (`TestAStatusPatchAndACommentOfOneSessionCommitAtOnce`); and a transaction whose recompute took the lock exclusive (a child made under a parent, a reparent, an assert) before its own title row, beside such an append (`TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce`).
+The rows of `issue_resolved` and that lock make one cycle, which needs a delete of an issue: the delete removes the issue's `issue_resolved` row by the cascade inside its own statement, and only at its commit asks for the lock (`issues_priority_members_delete`), while a holder that recomputes that issue waits for that row, or for the issue's row under `FOR KEY SHARE`, until the delete ends, so one of the two fails with 40P01.
+No server path deletes an issue: no statement of this module runs `delete from issues` (`20261205103100_issue_resolved.up.sql`, lines 36-44).
+`projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at the commit of a project's move to private, a write that queues no recompute, so its transaction never holds the lock exclusive: a shared request never waits for a shared hold, and one queued behind a waiting recompute is let ahead of it by Postgres's deadlock check, which reorders a wait queue to break such a cycle once `deadlock_timeout` has passed.
+
+Every stop of the deploy keeps that order.
+The runner commits each migration in its own transaction while the release before serves, so writes run on the schema after each of `20261206010000` to `20261206010103`, the concurrent build of `issues_in_flight` included.
+Before `20261206010101` commits, no trigger takes the lock shared and `events_session_title` takes no lock, as before this release; the triggers of `issue_resolved` (`20261205103100`, `20261205103101`), which the release before deploys, take it exclusive at every stop.
+That commit creates, at once, the triggers that take the lock shared, the twins on `issues` and the title that takes the lock before the session's row; the twins on `priority_tuples` and on `issue_components` exist already (`20261206010000`, `20261206010001`).
+Shared triggers beside the title of `20261117100015` would let a commit hold the session's title row while it waits for the lock, beside a holder of the lock that waits for that row.
+A shared trigger, or the new title, before the twin of a trigger that takes the lock exclusive would let a commit raise a shared hold to exclusive: a status move that asserts a priority, a status move and then an attachment (an insert of an `issue_components` row), or an append and then a child made under a member.
+`TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates a database through each stop in turn and commits two transactions of one session at once there, in five forms: a child made under a member beside a comment, two status moves that each assert a priority, a status move that asserts beside a status patch, an append and then a child made under a member beside a comment, and two status moves that each then attach another issue (an insert of its `issue_components` row).
 
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
@@ -4510,6 +4584,29 @@ The four censuses answer `0`: an index build and an index drop each refuse and r
 A failed concurrent build leaves an INVALID index of the new name on `embeddings`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot;
 while it is invalid, the probe reads that half's rows another way and answers the same age, more slowly.
 
+Migration `20261203165018_question_map_revisions` keeps the revisions a question-map poll answers `304` from (`GET /api/v1/references/questions`, Routes below), in four new tables with no foreign key, each row a key, a `weight bigint` and the `xid` of the transaction that wrote it, indexed on the key and `xid`:
+`question_document_revisions` by `artifact_id`, a document;
+`question_owner_revisions` by `issue_key` or `artifact_id`, exactly one of the two, the owner of a source, an issue or a document no issue owns;
+`question_project_revisions` by `project_key`, a project's access rule;
+and `question_version_revisions` by `artifact_id` and `number`, the stamp of one stored version, which no tag names and the parsed question-blocks cache reads (`refs.QuestionBlocksCache`).
+A key's revision is the sum of its rows' weights, 0 where it has none, so the migration writes no row, and a key taken again, an issue key a new issue reuses, keeps rising from where it stood, since no row is deleted but by a fold.
+Its four bump functions wait on no lock: each first probes the key's index for a row of its own transaction's `xid` and ends there, so a write of many rows of one document bumps it once;
+otherwise one statement takes the key's first 16 rows in index order, locks those it can lock without waiting (`for update skip locked`), deletes them and inserts one row whose weight is 1 plus theirs.
+So a bump reads at most 17 rows and writes at most 17, never waits on another bump, and the sum rises by exactly one for each bump that commits.
+Each bump runs with sequential and bitmap scans off, a setting of the function's call alone, so its plan is the ordered index scan that stops at its limit.
+A busy key leaves dead rows fast, so each table is created with `autovacuum_vacuum_scale_factor = 0`, `autovacuum_vacuum_threshold = 1000`, `autovacuum_vacuum_insert_threshold = 1000` and `autovacuum_vacuum_cost_delay = 0`: a vacuum follows each thousand dead rows, whatever the table's size.
+Twenty-three plain `after … for each row` triggers, none deferred, move the keys each write of an input of a map names, on `artifact_versions`, `artifacts`, `asks`, `comments`, `document_blocks`, `graph_nodes`, `graph_tuples`, `messages`, `project_access` and `projects`;
+seventeen of them carry a `WHEN` clause, so a write that changes no input of a map runs no function, and the six with none are the inserts and deletes of `artifact_versions`, `asks` and `project_access` and the deletes of `artifacts`, `comments` and `messages`.
+A trigger moves the keys its own row's old and new values name, and where it must read another row it reads by an index alone: the `graph_nodes` trigger reads the node's artifact through `artifacts_ref_key_key` and its ask, comment or message through `asks_id_text`, `comments_id_text` or `messages_id_text`, and the `graph_tuples` trigger, which runs for a `copied_from` tuple to an ask, reads the `document_blocks` rows that hold the tuple's from node through `document_blocks_node_address`, the join the map's copy statement makes.
+An ask's anchor whose `artifact_id` is no uuid names no document there (`pg_input_is_valid`), and the write goes on.
+The tables and functions, which lock no existing table, come first, and the triggers then table by table in the alphabetical order of their tables, so the migration takes its locks in one order;
+it sets its own `lock_timeout` of 500 ms, as `20261101182522` does, for the same reason and at the same cost.
+Every statement is a `set`, a `create table`, a `create index` on a table it creates, a `create function` in plpgsql or a `create trigger`, which exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of the ten tables;
+its census is `select 0`, since it reads, alters and refuses no stored row.
+Its three `graph_nodes` triggers are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of `graph_nodes` is still admitted.
+The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes move the revisions too;
+`20261203165018_question_map_revisions.down.sql` drops what the migration made, for an operator to run by hand once no build that reads the revisions serves.
+
 Migration `20261130120654_search_records` creates the two tables of the search record ([Search](#search)).
 `search_records` holds one row for each search `runSearch` handles, which the search inserts once it has answered, in one statement on the server's background work, and which the maintenance sweep deletes 90 days after its `searched_at`;
 its results are two parallel arrays of each result's kind and id in rank order, and `search_records_searched_at` on `(searched_at, id)` serves the read route's pages and the sweep's oldest-first delete.
@@ -4930,7 +5027,7 @@ It refuses:
     The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
     An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
     A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
-    The list holds `graph_nodes`' two triggers, `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`): each runs `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes.
+    The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165018`), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
 
@@ -5813,7 +5910,7 @@ its body is read off the connection and discarded, hashed on the way, and once i
 The first still running is `KEY_IN_FLIGHT`;
 a different body is `KEY_REUSED`, whether the first has answered or not;
 a first that answered meanwhile is replayed;
-one that committed and lost its answer is `KEY_COMMITTED`;
+one that committed and lost its answer is `KEY_COMMITTED` unless the route kept a recovery point, as the upload routes do;
 and one that gave the key up meanwhile is `KEY_IN_FLIGHT` with `Retry-After: 1`, whose retry runs the request.
 An `Expect: 100-continue` repeat is `KEY_IN_FLIGHT` at once, with nothing read.
 The key is claimed, and its answer recorded, on a context the client's leaving does not end, bounded at 10 s.
@@ -5873,11 +5970,17 @@ Each item below names a status and code, then its meaning.
   The client did not finish sending the body the layer reads before the handler; nothing ran and the key was not claimed, so the same key may be sent again.
 
 A 5xx, a 401, a 408 and a 429 are not stored:
-the key is released and the next attempt runs the request again, unless the request had already committed a write, which makes that next attempt `409 KEY_COMMITTED` at once.
-Four kinds of write keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
+the key is released and the next attempt runs the request again, unless the request had already committed a write.
+A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.
+Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
 A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
 Neither send route takes a body `idempotency_key` any more.
+
+The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.
+A repeat answers `201` with `Idempotency-Replayed: ?1` and the kept body byte for byte, or reads the stored artifact and version without write advice if the answer is unavailable.
+A key committed before these routes kept recovery points still answers `409 KEY_COMMITTED` if its answer was lost and the key is within its 24-hour window.
+
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
 A repeat that claims the key of one that stopped before it marked the point finished runs only the writes that the point does not hold, and its `changed` lists the point's entries first.
@@ -6095,7 +6198,7 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
+The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
@@ -6729,6 +6832,7 @@ Each item below names a path with its method and identity, then its purpose.
   `envoy_dispatch_document_replacements_unguarded_total`, with no label, counts the whole-document uploads that replaced a document naming no token for the version they replace, which Dispatch takes unchecked until every deployed `dispatch` client sends one (INFRA-4980); each also logs one INFO line naming the artifact and the document (`api.noteUnguardedReplacement`), and no caller: the access log's line for the same upload names the caller and its User-Agent, so the two are joined on the upload's path and time.
   `envoy_dispatch_file_replacements_unguarded_total`, with no label, counts the same for files and pictures: the uploads that replaced one naming no token for the version they replace, which Dispatch takes unchecked until every client, the dashboard's upload included, sends one; each also logs one INFO line naming the artifact and the file (`api.noteUnguardedFileReplacement`), and no caller.
   `envoy_dispatch_search_record_failures_total`, with no label, counts the search records that could not be stored, each of whose searches answered as it would have; each also logs one WARN line naming the record's id and its source (`api.storeSearchRecord`), and never its words, caller or client ([Search](#search)).
+  `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes`, with no label, are the process's cache of parsed question blocks: the document versions it holds and an estimate of their bytes (`refs.QuestionBlocksCache.Stats`, read at each scrape).
   It is answered above the router, so it is never the dashboard's shell, and whoever reaches the HTTP port can read it.
   Nothing scrapes it yet.
 
@@ -7438,6 +7542,19 @@ Each item below names a path with its method and identity, then its purpose.
     Never take a `since` from `max(events.id)` read straight from the database:
     event ids are not commit order, and an id taken that way can stand above an edge that commits later.
     An empty answer is not proof that nothing is new, so the caller reads again with the id it holds.
+
+- `/api/v1/references/questions?kind=&id=` (GET; cookie, trusted header, or bearer)
+
+  The question map of one reference source's document, `{document, questions}`: `kind` is `artifact`, `ask`, `comment` or `message`, `id` that source's whole uuid or a unique prefix of 8 characters or more, and each question is an `:::ask{#id}` block the document's latest version declares, with the ask settlement made for it and that ask's `dispatch://` address.
+  A `200` read by a whole id carries a sealed `ETag`, `"qm3.<base64url>"`: an AES-256-GCM seal, under a key derived from `DISPATCH_SIGNING_KEY`, of the revision of each key the map is made of, which the database's triggers move at every write of it (`20261203165018`, Database migrations above).
+  An `If-None-Match` that holds that tag, alone or in a comma-separated list of at most 8 entity tags compared weakly (RFC 9110 §13.1.2, `*` read as no field), answers `304` with the tag and no body, from one statement of the revision tables, until a write of the map's document, of a document its copies are read from, of the owner's reply chains, primary spec, copies, removals or node visibility, or of the project's access;
+  a longer list reads the map, which answers `200` with a fresh tag.
+  A tag opens only for the reader, the source, the build and the `Dispatch-Trees` variant it was sealed for, and two reads of one state give two tags.
+  No `ETag` goes on a read by an id prefix, a read of `kind=artifact` by a whole id of a document that is not stored or that the reader may not see (it answers `200` with `[]`, as a document declaring none does), a map that holds a copy whose source only its opening line names, a map that holds a copy whose source ask is missing or on no document, a comment whose scope walk read a comment or an ask of another owner, or a refusal.
+  The map of an ask, a comment or a message carries `Cache-Control: private, max-age=60` and `Vary: Cookie` on a `200` and on a `304`, and a document's map, which an event refreshes, carries no cache header.
+  `GET /api/v2/asks?source=<kind>:<id>`, its `/api/v2` successor, reads the same map and answers no `ETag` and no `304`.
+  A source whose text belongs to no document (a direct message, an `ask`, `comment` or `message` id nothing holds, or a `kind=artifact` id prefix nothing holds) and an `ask`, `comment` or `message` source whose document the reader may not see are `404 NOT_FOUND` with no `ETag`;
+  a `kind` none of the four is `400 INVALID_KIND`, a missing `id` `400 INVALID_QUERY`, and a prefix two sources carry `409 ID_AMBIGUOUS`.
 
 - `/api/v1/block-links?from=&to=` (GET; cookie, trusted header, or bearer)
 
