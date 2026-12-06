@@ -15,6 +15,10 @@
  *
  * It runs in two-process mode (`bun run e2e:multiprocess`), as every `*.multiprocess.e2e.ts`
  * does (e2e/playwright.config.ts).
+ *
+ * @stack real two Dispatch processes, one stopped with SIGSTOP while the other deletes and
+ * restores the document, and the stopped one's held appends (`/_test/hold-persistence`), so a room
+ * that outlived the delete and the restore serves its readers there
  */
 import { setTimeout as sleep } from "node:timers/promises";
 

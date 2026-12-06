@@ -1,3 +1,6 @@
+/** @stack real a correction and two deletes written and then re-read on the open page, the issue's
+ *  list and its Activity; the deleted page reads the server's mark of the delete, who made it and
+ *  when */
 import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, listIssueArtifacts } from "./api";

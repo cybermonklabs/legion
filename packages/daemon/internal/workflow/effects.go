@@ -24,22 +24,32 @@ import (
 // request of the task that merges being merged, the issue's merge (a merged pull request of
 // another task of its plan finishes no merging), which it reads by the one statement of that rule
 // (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
-// merges, the daemon merges nothing, and a merged root then stands in merging until the rest of its
-// tree leaves the workflow (closeMerged), which can be days. Accepting's is the architect's
-// sign-off, which moves the issue on in the transaction that records it, so an issue standing in
-// accepting is always still waiting for it; every other phase ends with its worker's completion,
-// which moves the issue too. A recorded completion answers nothing here: the merger's is recorded
-// and moves no issue. The pull request's state is all it reads, so it reads the row alone
+// merges, the daemon merges nothing, and the merge then moves the issue on to verifying
+// (closeMerged), where its close waits for its checks and for the issues beneath it, except a merge
+// into another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and
+// still leaves the merger nothing to merge. Accepting's is the architect's sign-off, which moves
+// the issue on in the transaction that records it, so an issue standing in accepting is always
+// still waiting for it; every other phase ends with its worker's completion, which moves the issue
+// too. A recorded completion answers nothing here: the merger's is recorded and moves no issue. The
+// pull request's state is all it reads, so it reads the row alone
 // (record.Store.MergePullRequestRow).
 func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
+	pr, err := phaseFinishedBy(ctx, store, tx, issue)
+	return pr != nil, err
+}
+
+// phaseFinishedBy is the pull request whose merge finished issue's phase by PhaseFinished's rule,
+// read once, nil where its phase is not finished: for a reader that needs the row as well as the
+// answer, as a carried root's start reads where that merge went (ArchitectStartOf).
+func phaseFinishedBy(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
 	if issue.Phase != phase.Merging {
-		return false, nil
+		return nil, nil
 	}
 	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
+	if err != nil || !record.MergedInMerging(pr, issue.Phase) {
+		return nil, err
 	}
-	return record.MergedInMerging(pr, issue.Phase), nil
+	return pr, nil
 }
 
 // RoleFor is phase.RoleFor, which is where the role that works a phase is decided
@@ -768,7 +778,7 @@ func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return record.RoleRun{}, false, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
 	return run, err == nil, err
 }
 
@@ -793,7 +803,7 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's
 // owed and held work reaches a tree's root alone (ArchitectAtWork).
 func childArchitectStart(issue record.Issue) record.SuperviseRequest {
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.Generation}
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect)}
 }
 
 // restart starts the phase worker of a phase entry the issue never left: the architect's or the
@@ -816,16 +826,6 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (supervise.Machine.queue). Its task is told as start's is, from the standing it reads only for
 // a worker it starts.
 //
-// It is marked decided as well (record.SuperviseRequest.Decided), the one phase worker's start
-// that is: every road into it is a person's or the issue's architect's own request — the
-// architect's retry_or_escalate, the operator's `legion claims retry` of a phase worker
-// (intake.RestartPhase or the held phase's retry), a person's todo on a held root
-// (releaseHeldRoot). So it is the one start of a phase worker that launches again the agent of a
-// claim held for OpenAI's cyber-policy refusal, which it starts in a new session whether or not
-// freshSession asks for one (supervise's freshSession), since the recorded session would send the
-// refused content to OpenAI again. The other start so marked is a promoted root's architect's
-// (StartPromotedArchitect).
-//
 // The retry's task is written on that row first, as the task the role was given for that entry in
 // the issue's generation, as it was composed (record.PhaseRow.Given, record.GivenTask), beside the
 // text the entry was raised with, which it leaves as the transition wrote it, or empty where a
@@ -838,6 +838,9 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // sends it decorated: with the base-merge sentence where the issue is a parent in testing
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
+//
+// Where the start begins its worker's working copy is started's one rule, as for every start of a
+// phase worker: the branch of a next change until the start there has run in the generation.
 //
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
 // standing's text (standingText, which a step's text reads them for) and the role's row, since
@@ -865,7 +868,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, row.Entry, startMarks{resend: true, decided: true, freshSession: freshSession})
+	return e.started(ctx, tx, s, role, sent, row.Entry, startMarks{resend: true, freshSession: freshSession})
 }
 
 // SendOwedEntry sends role the work the entry of its phases row names, at that entry, for a claim
@@ -920,6 +923,9 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // sweep alone would otherwise reset a stuck tree's quiet time sixty times an hour, and the
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
+//
+// Where the start begins its worker's working copy is started's one rule, which no door names:
+// the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
 	workers *stepWorkers, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""
@@ -1029,16 +1035,8 @@ type startMarks struct {
 	// (record.SuperviseRequest.ResendEntry). The held phase's retry sets it (restart), because
 	// the claim it reaches may hold that very entry as its given one; sendOwedEntry sends the
 	// entry its row names too and sets it not, because the claim it reaches is behind that entry
-	// and the entry test passes the task on its own. It is the entry fence's mark alone, and says
-	// nothing of who asked for the start (decided).
+	// and the entry test passes the task on its own. It is the entry fence's mark alone.
 	resend bool
-	// decided says a person or the issue's architect asked for the start
-	// (record.SuperviseRequest.Decided), which makes it a start that launches again the agent of a
-	// claim held for OpenAI's cyber-policy refusal (supervise.RequestRetry.Decided). Of the phase
-	// workers' starts, restart alone sets it, the held phase's retry, which every such request
-	// comes through; no start the daemon makes by itself may, or it would send the refused content
-	// to OpenAI again.
-	decided bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
@@ -1104,6 +1102,23 @@ type startMarks struct {
 // start is news of its issue is marks.reasserts, handed on as the movement startOrOwe marks or
 // leaves unmarked.
 //
+// It is also the one rule of where a start of a phase worker begins its working copy
+// (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
+// door it came through. A start of an issue on a next change, on the issue's own working copy,
+// names the issue's branch, which the change's merge moved (nextChangeStartAt), until the issue's
+// mark says the start at that branch has run in the issue's generation
+// (record.Issue.BranchStartedGeneration), and names none from then on.
+// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
+// writes it once the shim has started the working copy at the branch and before the task reaches
+// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
+// start, a retry or an owed send of an entry whose start never ran, the return out of
+// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
+// start written after it — a later entry of any role, on a working copy that holds the change's
+// work — names none. A copy of the issue read before the mark names the branch once more, which
+// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
+// has run, and the shim changes nothing where the working copy already stands at the branch's
+// commit (workspace.StartAtBranch).
+//
 // One of the six is called from outside the engine's own transitions: sendOwedEntry, which
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
@@ -1119,7 +1134,31 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
+	start := startRequest(s, role, task, entry, marks)
+	start.StartAt = startAtOf(s)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, start, e.now(), move, s.plan)
+}
+
+// startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
+// issue's branch, which the merge of the issue moved (nextChangeStartAt), for a start of an issue
+// on a next change whose start there has not run in its generation
+// (record.Issue.BranchStartedGeneration), and none otherwise. The branch is legion/<KEY>, the
+// issue's own, and the merge is the issue's, the pull request of its task that merges, which its
+// merge snapshot names (record.Issue.Merge). So only a start on the issue's own working copy names
+// it: a run with no plan rows, which every next change is until a plan of its generation is
+// registered, and a task of a plan that holds the issue's branch (Walk.Branch). The start of a task
+// on a branch of its own starts that branch from its needs' work (record.TaskBranch), in a working
+// copy of its own, and names none, so the start at the branch, the mark it raises and the head it
+// fills (record.Store.FillMergeHead) are the issue's working copy's alone.
+//
+// The merge snapshot, record.Issue.Merge, is the merge of the task that merges: merged says which
+// writers write it and why each writes only that task's merge.
+func startAtOf(s TaskScope) *record.StartAt {
+	issue := s.issue
+	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+		return nil
+	}
+	return nextChangeStartAt(issue)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -1127,11 +1166,12 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // ready of a claim level with its entry enqueues as it is (readyWorkerTask). It names the plan task
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
-// Store.EnqueueStart matches a pending start by.
+// Store.EnqueueStart matches a pending start by, and the generation its start serves
+// (record.Issue.GenerationOf), as every writer of a start reads it.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
-		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
+		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}
 }
@@ -1582,10 +1622,12 @@ const (
 // a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
 // the record holds.
 //
-// The retro of an issue whose pull request merged before its retro sends its findings as the
+// The retro of an issue whose own pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
 // already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A record key that makes no claim token, which only a test writes, names no architect.
+// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
+// of the issue and adds no such clause. A record key that makes no claim token, which only a test
+// writes, names no architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1640,7 +1682,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
-	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged {
+	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
 		if topic, err := rootArchitectTopic(issue); err == nil {
 			text += findingsClause(topic)
 		}

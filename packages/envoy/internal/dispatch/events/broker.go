@@ -244,10 +244,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
+	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
+	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
@@ -395,6 +398,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.MessageAcceptedEventPayload:
 		target = payload.Target
+	case model.MessageWithdrawnEventPayload:
+		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	}
@@ -478,7 +483,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
 // none of it.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" {
+	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {

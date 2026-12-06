@@ -160,6 +160,8 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// clears a deleted document's mark and reopens asks its delete withdrew, creating no row of a
 	// project-owned kind, so it gets the empty body as postCalls' non-creating writes do.
 	"POST /api/v2/artifacts/{id}/restores": {postCall: noObject},
+	// Stop can mark existing delivery attempts, but does not create a project-owned object.
+	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
 	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
 	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
 	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
