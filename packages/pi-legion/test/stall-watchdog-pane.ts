@@ -58,52 +58,29 @@ const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
  * `roleToken` builds (`packages/contracts/src/legion-roles.ts`). */
 export const ARCHITECT_TOPIC = `notifications.role.legion-${PROJECT}-${TREE.toLowerCase()}-architect`;
 
-/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): four seconds, so a
- * wedged cell is overdue seconds after it starts rather than four hours later. It holds what a
- * case needs done inside a call before the watch may judge it: the wedging cell's 1.5-second wait
- * past its gate and its child's start (`wedgeCell`), the warming cell's kernel start (about
- * 1.4 s, measurement 2 in `extensions/legion-stall-watchdog-omp.test.ts`'s header), and the
- * control case's cell, which starts the kernel and returns. */
-export const BOUND_MS = 4_000;
+/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): six seconds, so a
+ * wedged cell is overdue one sweep after it starts rather than four hours later. */
+export const BOUND_MS = 6_000;
 
-/** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`) on a pane that names no `stepMs`
- * of its own: five seconds, which is the gap the steps had when they landed on the plugin's old
- * 5-second sweep, and longer than the host's own `abort()` takes to end a turn (about five
- * seconds, the measurements in `extensions/legion-stall-watchdog-omp.test.ts`'s header), so the
- * step after the abort never runs while the abort is still landing. */
+/** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`): five seconds, which is the gap
+ * the steps had when they landed on the plugin's old 5-second sweep, and longer than the host's
+ * own `abort()` takes to end a turn (about five seconds, the measurements in
+ * `extensions/legion-stall-watchdog-omp.test.ts`'s header), so the step after the abort never
+ * runs while the abort is still landing. */
 export const STEP_MS = 5_000;
 
-/** The gap between the ladder's steps on a pane whose host has no `abort()` (`denyAbort`): two
- * and a half seconds. `STEP_MS` is as long as it is to outlast an abort that is still landing,
- * and on that host the abort fails at once, so no abort is landing when the step after it runs.
- * The plugin then sweeps every second, `stallSweepMs`'s floor. */
-export const NO_ABORT_STEP_MS = 2_500;
-
-/** How often the plugin sweeps its book on the `STEP_MS` gap (`stallSweepMs`): a quarter of it,
- * 1.25 s. A pane given a `stepMs` of its own sweeps every `stallSweepMs({ stepMs })` instead. */
+/** How often the plugin sweeps its book on that gap (`stallSweepMs`): a quarter of it, 1.25 s. */
 export const SWEEP_MS = stallSweepMs({ stepMs: STEP_MS });
-
-/** The grace the watch gives a call past the deadline its own arguments declare
- * (`LEGION_STALL_CALL_GRACE_MS`): one second. */
-export const GRACE_MS = 1_000;
 
 /** The deadline the backgrounded-call case's shell command declares, which is the rule that
  * would judge that call were its record still open, and also when the host kills the job it
- * backgrounded: ten seconds. The steer backgrounds the call the moment it begins (measurement 5
- * in `@legion/pi-shared/stall-watchdog`'s header), so the background lands well inside it, and
- * the rule comes due well within the case. */
-export const SHELL_DEADLINE_MS = 10_000;
-
-/** How long a case watches for something that must not happen once a moment `dueMs` passes,
- * when a record due then would be written by the next sweep: past `dueMs` by two of the
- * plugin's sweeps (`SWEEP_MS`) and a margin of two seconds. */
-export function quietPast(dueMs: number): number {
-  return dueMs + 2 * SWEEP_MS + 2_000;
-}
+ * backgrounded: twenty seconds, long enough that the steer's background always lands inside it
+ * and short enough that the rule comes due well within the case. */
+export const SHELL_DEADLINE_MS = 20_000;
 
 /** How long a case watches for something that must not happen: the bound, two of the plugin's
- * sweeps, and a margin (`quietPast`). */
-export const QUIET_MS = quietPast(BOUND_MS);
+ * sweeps, and a margin. */
+export const QUIET_MS = BOUND_MS + 2 * SWEEP_MS + 2_000;
 
 export const cleanup: Cleanup = [];
 
@@ -158,31 +135,17 @@ export function exitsFile(stateDir: string): string {
   return stallExitsFile(stateDir, { kind: "phase-worker", role: ROLE, tree: TREE, issue: ISSUE });
 }
 
-/** The file the gate extension below writes as the call whose cell writes `pidFile` begins, and
- * which that cell waits for before it starts its child. */
-function gateFile(pidFile: string): string {
-  return `${pidFile}.started`;
-}
-
 /**
- * The cell a case wedges its turn with. It waits for its gate (`gateExtension`, which the case's
- * pane loads with `PaneOptions.gate`), which is written once the host's `tool_execution_start`
- * for this call, the event the plugin starts the call's clock at, has reached the extensions
- * (measurement 2). It then waits 1.5 s more before it starts its child, because rule 2 of
- * `src/stall-recovery.ts` compares the call's start with the child's, and the evidence reads the
- * child's start in ticks after `/proc/stat`'s whole-second `btime` (`bootTimeMs` in
- * `src/stall-evidence.ts`): a child started at the gate could read as up to a second older than
- * the call, which rule 2 cannot see. With `goOn` it keeps running after that child has died,
- * which is what carries the ladder to its second step, and without it the cell is waiting on the
- * child and returns the moment the first step ends it.
+ * The cell a case wedges its turn with. It waits three seconds before it starts its child, so the
+ * host's `tool_execution_start` has reached the plugin and the child is a process rule 2 can see
+ * (measurement 2); with `goOn` it keeps running after that child has died, which is what carries
+ * the ladder to its second step, and without it the cell is waiting on the child and returns the
+ * moment the first step ends it.
  */
 function wedgeCell(pidFile: string, options: { readonly goOn: boolean }) {
   return [
     "import pathlib, subprocess, time",
-    `gate = pathlib.Path(${JSON.stringify(gateFile(pidFile))})`,
-    "while not gate.exists():",
-    "    time.sleep(0.05)",
-    "time.sleep(1.5)",
+    "time.sleep(3)",
     'p = subprocess.Popen(["/bin/sleep", "3000"])',
     `pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(p.pid))`,
     "print('the child is', p.pid)",
@@ -202,8 +165,7 @@ export const WARM_CELL = call("eval", {
 
 /**
  * The turns of a case whose kernel must outlive the call that wedges: the warming cell, then the
- * wedging cell, then `then` for every turn after. The case's pane loads that cell's gate, given
- * the same `pidFile` as `PaneOptions.gate`. The warming cell is what keeps the first step
+ * wedging cell, then `then` for every turn after. The warming cell is what keeps the first step
  * about the cell's own child. A kernel the wedged call itself started is a descendant of the agent
  * that started inside that call, so rule 2 of `src/stall-recovery.ts` is right to take it — and on
  * a host slower than this one to start `python3`, takes it, ending the cell with it (measurement
@@ -222,24 +184,6 @@ export function warmedWedge(
     return [{ type: "text", text: then }];
   };
 }
-
-/**
- * The one-handler extension a case that wedges its turn loads beside the plugin
- * (`PaneOptions.gate`). As the call whose arguments carry `pidFile` begins — the wedging cell,
- * which writes its child's pid there — it writes that cell's gate (`gateFile`). It is handed the
- * same `tool_execution_start` the plugin starts the call's clock at (`extensions/legion.ts`), so
- * the cell that waits for the file starts its child once the host has begun the call, rather than
- * a fixed time after the cell began; the 1.5 s the cell waits after the gate covers the reading
- * of the child's start (`wedgeCell`). Nothing of the plugin is replaced.
- */
-const gateExtension = (pidFile: string): string => `import { writeFileSync } from "node:fs";
-export default function gate(pi) {
-  pi.on("tool_execution_start", (event) => {
-    if (!JSON.stringify(event.args ?? {}).includes(${JSON.stringify(pidFile)})) return;
-    writeFileSync(${JSON.stringify(gateFile(pidFile))}, "");
-  });
-}
-`;
 
 /**
  * The one-handler extension the last step's cases load beside the plugin. `abort` is not an own
@@ -326,20 +270,12 @@ export interface PaneOptions {
    * proposition is about the deadline rule raises it, so the bound judges nothing of its own
    * while it waits. */
   readonly boundMs?: number;
-  /** `LEGION_STALL_STEP_MS` for this pane, `STEP_MS` by default, and with it how often the
-   * plugin sweeps this pane's book, `stallSweepMs({ stepMs })`. A pane whose host has no
-   * `abort()` takes `NO_ABORT_STEP_MS`. */
-  readonly stepMs?: number;
-  /** Loads the no-abort extension above (`NO_ABORT_EXTENSION`), so the host has no `abort()` and
-   * the ladder reaches its last step. A pane that loads it may end its own process, which
-   * `until` then expects. */
+  /** Loads the extension above, so the host has no `abort()` and the ladder reaches its last
+   * step. A pane that loads it may end its own process, which `until` then expects. */
   readonly denyAbort?: boolean;
   /** Loads the steering extension above: `text` is delivered as the call whose arguments carry
    * `when` begins. */
   readonly steer?: { readonly text: string; readonly when: string };
-  /** The pid file of the case's wedging cell (`warmedWedge`): loads the gate extension above
-   * (`gateExtension`), whose file the cell waits for before it starts its child. */
-  readonly gate?: string;
 }
 
 /** One running pane, and what a case may ask of it. */
@@ -504,11 +440,6 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
     await writeFile(file, steerExtension(options.steer.text, options.steer.when, endsFile));
     extensions.push(file);
   }
-  if (options.gate !== undefined) {
-    const file = path.join(root, "gate.ts");
-    await writeFile(file, gateExtension(options.gate));
-    extensions.push(file);
-  }
   // The `eval` kernel is written under this pane's own TMPDIR, as it is under a pod's, rather than
   // into the machine's shared /tmp.
   const temporary = path.join(root, "tmp");
@@ -535,9 +466,9 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
         LEGION_BOOT_TOKEN: BOOT_TOKEN,
         LEGION_STATE_DIR: options.stateDir,
         LEGION_WORKSPACE: workspace,
-        LEGION_STALL_CALL_GRACE_MS: String(GRACE_MS),
+        LEGION_STALL_CALL_GRACE_MS: "1000",
         LEGION_STALL_CALL_BOUND_MS: String(options.boundMs ?? BOUND_MS),
-        LEGION_STALL_STEP_MS: String(options.stepMs ?? STEP_MS),
+        LEGION_STALL_STEP_MS: String(STEP_MS),
       },
       onFrame: (frame) => frames.push(frame as Record<string, unknown>),
     },

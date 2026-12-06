@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readFile, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { roleTopic } from "@legion/contracts";
@@ -16,7 +16,6 @@ import {
   type Cleanup,
   call,
   deleteRelayCapturingStreams,
-  isSelfCheck,
   type LegionPane,
   type LegionPaneOptions,
   type LegionPaneProgress,
@@ -357,26 +356,15 @@ function refuseNotCurrentPhase(record: StallRecord): Response {
 }
 
 /**
- * How long the stand-in takes to answer a read of STALL-2's record
- * (`GET /legion/v1/issues/STALL-2/record`) that the pane's own `legion` calls do not explain
- * (`stallPane`): past the owed read's bound, as INFRA's daemon answered the whole state the
- * `legion` tool read before dispatch://INFRA-2694 in 9.2 s to 9.6 s (the measurement under
- * `OWED_READ_BOUND_MS` in packages/pi-shared/src/phase-reminder.ts). Only the `legion` tool's own
- * calls read it (`recordReadingCalls`), and the both-sides rows assert that nothing else did: a
- * reminder that read the daemon's record of the issue, the whole state then, is what reminded
- * every finished role on INFRA (D6 of dispatch://INFRA-2746/artifact/plan-md). A read those calls
- * explain is answered at once: only the row that shows `handoff_complete` completing on a record
- * answered past that bound needs its own read answered late, and that row asks for it
- * (`PaneOptions.slowRecord`).
- *
- * A quarter second past the bound keeps the answer outside it as the pane measures it. The pane's
- * clock on a read starts before its request leaves, and the stand-in's hold starts only once the
- * request has arrived, so the pane has waited at least the whole hold, 250 ms past
- * `OWED_READ_BOUND_MS`, before the answer can reach it: a read bounded there has given up by then,
- * unless its own timer fired a quarter second late. No row reads the hold's length otherwise: the
- * both-sides rows count the reads (`recordReadingCalls`), and none times them.
+ * How long the stand-in takes to answer STALL-2's record (`GET /legion/v1/issues/STALL-2/record`):
+ * past the owed read's bound, as INFRA's daemon answered the whole state the `legion` tool read
+ * before dispatch://INFRA-2694 in 9.2 s to 9.6 s (the measurement under `OWED_READ_BOUND_MS` in
+ * packages/pi-shared/src/phase-reminder.ts). Only the `legion` tool's own calls read it
+ * (`recordReadingCalls`), and the both-sides rows assert that nothing else did: a reminder that
+ * read the daemon's record of the issue, the whole state then, is what reminded every finished
+ * role on INFRA (D6 of dispatch://INFRA-2746/artifact/plan-md).
  */
-const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 250;
+const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
 
 /** What a step of a stall pane's life (`StallStep`) is handed. */
 interface StallScene {
@@ -460,15 +448,11 @@ function legionToolDescription(request: Request): string {
 }
 
 /** How one pane differs from the implementer pane the phase-stall cases run: the runner's
- * `legion`, `settledWhen`, `selfCheck`, `onFrame` and environment, what the stand-in answers ahead
- * of this file's own routes, the stand-in's open-ask snapshot, the claim's role, the stand-in
- * daemon's record, its completion answer and its pace on the pane's own record reads, and the
- * prompts and steps of the pane's first life. */
+ * `legion`, `settledWhen`, `selfCheck` and environment, what the stand-in answers ahead of this
+ * file's own routes, the stand-in's open-ask snapshot, the claim's role, the stand-in daemon's
+ * record and completion answer, and the prompts and steps of the pane's first life. */
 interface PaneOptions
-  extends Pick<
-    LegionPaneOptions,
-    "legion" | "settledWhen" | "selfCheck" | "onFrame" | "env" | "answer"
-  > {
+  extends Pick<LegionPaneOptions, "legion" | "settledWhen" | "selfCheck" | "env" | "answer"> {
   /** The count the stand-in Dispatch's open-ask snapshot answers with. */
   readonly openAsks?: number;
   /** The held ask questions the stand-in returns in the session's open-ask snapshot. */
@@ -484,10 +468,6 @@ interface PaneOptions
   /** What the stand-in answers a completion (`POST /legion/v1/handoff/complete`), given its
    * record; `takeCompletion` by default. */
   readonly complete?: (record: StallRecord) => Response;
-  /** Whether the stand-in answers the pane's own reads of STALL-2's record after
-   * `RECORD_ANSWER_MS` too, as it answers every read those calls do not explain: for a case that
-   * shows a `legion` call reads the record with no bound as short as the owed read's. */
-  readonly slowRecord?: boolean;
   /** The daemon's prompts and the case's steps of the pane's first life, in order
    * (`LegionPaneOptions.prompt`); the implementer's assignment by default. */
   readonly prompt?: string | readonly (string | StallStep)[];
@@ -530,11 +510,7 @@ const ARM_TIMER_LINE = (() => {
  * the implementer while the issue stands in implementing, and nothing once a completion has
  * moved it on, as the daemon's own record does once the workflow takes a completion (`owedBy` in
  * `packages/daemon/internal/api/owed.go`); a case that answers `claims/owed` itself decides
- * otherwise. Its record route for STALL-2 answers at once a read the pane's own `legion` calls
- * explain: one that brings the reads so far to no more than the `handoff_complete` and
- * `read_record` calls in the replies the gateway has served so far, `resume`'s among them. A
- * reply given as a function counts as no call, so a read it may explain waits. Every other read,
- * and every read of a pane given `slowRecord`, is answered after `RECORD_ANSWER_MS`. A
+ * otherwise. Its record route for STALL-2 answers after `RECORD_ANSWER_MS`. A
  * `request_backward_move` moves the record to the phase it names.
  *
  * The pane's workspace is a jj repository whose change is committed and pushed to a bare
@@ -556,13 +532,6 @@ async function stallPane(
   /** The stand-in Dispatch's handoff records of STALL-2, oldest first. */
   const records: HandoffRecord[] = [];
   const owedAnswers: LegionOwed[] = [];
-  /** Every reply the gateway answers the pane's turns from, in order: the first life's, then each
-   * `resume`'s. */
-  const script: Reply[] = [...replies];
-  /** How many of them the gateway has served so far. */
-  let served = 0;
-  /** How many times the pane has read STALL-2's record so far. */
-  let reads = 0;
   /** The connection the case's role messages are relayed on, opened by the first of them. */
   let connection: RelayConnection | undefined;
   /** The stream sequence of the last frame relayed: one stream for the whole case. */
@@ -619,7 +588,6 @@ async function stallPane(
       legion: options.legion,
       settledWhen: options.settledWhen,
       selfCheck: options.selfCheck,
-      onFrame: options.onFrame,
       // The record's module first, so it holds every timer the plugins arm.
       extensions:
         options.timerRecord === undefined
@@ -675,22 +643,11 @@ async function stallPane(
       answer: (url, body) => {
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
-        // A turn takes the gateway's next reply, and a side turn (the self-check) takes none
-        // (`runLegionPane`).
-        if (url.pathname === "/anthropic/v1/messages") {
-          if (!isSelfCheck({ path: url.pathname, body })) served += 1;
-          return undefined;
-        }
         // `handoff_complete` and `read_record` read one issue's record (dispatch://INFRA-2694), here
         // STALL-2's as the stand-in's record holds it now; nothing of this pane asks for the whole
         // project body.
         if (url.pathname === "/legion/v1/issues/STALL-2/record") {
-          reads += 1;
           const issue = { ...STALL_STATE.issues["STALL-2"], phase: record.phase };
-          const explained = script
-            .slice(0, served)
-            .reduce((sum, reply) => sum + recordReadsOf(reply), 0);
-          if (options.slowRecord !== true && reads <= explained) return Response.json(issue);
           // A real clock, deliberately: the reader is a real Oh My Pi process, whose own clock
           // decides whether an answer this late is inside any bound it reads with.
           return Bun.sleep(RECORD_ANSWER_MS).then(() => Response.json(issue));
@@ -792,20 +749,15 @@ async function stallPane(
     owedAnswers: () => [...owedAnswers],
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
-    resume: (more, prompt) => {
-      script.push(...more);
-      return pane.resume(more, stepsOf(prompt));
-    },
+    resume: (more, prompt) => pane.resume(more, stepsOf(prompt)),
   };
 }
 
-/** The `legion` ops that read the issue's record, once each (`executePhaseOp`,
- * packages/pi-shared/src/legion-phase-ops.ts): nothing else a pane runs reads it. */
-const RECORD_READING_OPS: readonly unknown[] = ["handoff_complete", "read_record"];
-
 /**
- * How many `legion` calls the pane's conversation holds that read the issue's record
- * (`RECORD_READING_OPS`). A pane that read it more often than this read it for something else.
+ * How many `legion` calls the pane's conversation holds that read the issue's record:
+ * `handoff_complete` and `read_record` read it once each (`executePhaseOp`,
+ * packages/pi-shared/src/legion-phase-ops.ts), and nothing else a pane runs reads it. A pane that
+ * read it more often than this read it for something else.
  */
 function recordReadingCalls(pane: StallPane): number {
   // Every turn carries the whole conversation so far, the lives before a resume included, so a
@@ -822,24 +774,11 @@ function recordReadingCalls(pane: StallPane): number {
         if (!("name" in block) || block.name !== "legion" || !("id" in block)) continue;
         const input = "input" in block ? block.input : undefined;
         const op = typeof input === "object" && input !== null && "op" in input ? input.op : "";
-        if (RECORD_READING_OPS.includes(op)) calls.add(String(block.id));
+        if (op === "handoff_complete" || op === "read_record") calls.add(String(block.id));
       }
     }
   }
   return calls.size;
-}
-
-/** How many reads of the issue's record the `legion` calls of one scripted reply explain
- * (`RECORD_READING_OPS`). A reply given as a function counts none: what it calls is known only
- * once it is served. */
-function recordReadsOf(reply: Reply): number {
-  if (typeof reply === "function") return 0;
-  return reply.filter(
-    (block) =>
-      block.type === "tool_use" &&
-      block.name === "legion" &&
-      RECORD_READING_OPS.includes(block.input.op)
-  ).length;
 }
 
 /**
@@ -865,29 +804,22 @@ test.skipIf(skip)(
   "a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
+    const pane = await stallPane(setup(), [
       [
-        [
-          {
-            type: "text",
-            text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
-          },
-        ],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "handoff_complete", summary: "Stall proof done." },
-          },
-        ],
-        [{ type: "text", text: "Reported." }],
+        {
+          type: "text",
+          text: 'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Stall proof done.</parameter>\n</invoke>',
+        },
       ],
-      // The stand-in answers this pane's own read of the record late too, past the owed read's
-      // bound (`RECORD_ANSWER_MS`), so the completion below shows that `handoff_complete` reads
-      // the record with no bound that short.
-      { slowRecord: true }
-    );
+      [
+        {
+          type: "tool_use",
+          name: "legion",
+          input: { op: "handoff_complete", summary: "Stall proof done." },
+        },
+      ],
+      [{ type: "text", text: "Reported." }],
+    ]);
 
     // The worker registered through the daemon's routes; the reminder asked the daemon what the
     // claim owes before it was sent, and the handoff_complete read the issue's record, read the
@@ -1030,7 +962,7 @@ test.skipIf(skip)(
     // reminder it armed and the order of what it did then show.
     const seen: { readonly path: string; readonly body: Record<string, unknown> }[] = [];
     // The quiet wait a WAITING line buys.
-    const waitMs = 500;
+    const waitMs = 1_500;
     const timerRecord = path.join(timerRecordDirectory(), "timer-record.jsonl");
     const pane = await stallPane(
       run,
@@ -1457,8 +1389,8 @@ test.skipIf(skip)(
 // which INFRA's finished roles were reminded at every turn end, while the control above, a role
 // whose phase is current and whose work is undone, is still reminded. In every row the stand-in
 // daemon answers what the claim owes from its record (`owedOf`), which the row sets and moves as
-// the daemon would, and it answers late a read of the issue's record that the pane's own calls do
-// not explain (`RECORD_ANSWER_MS`), so a reminder that read the record would show as such a read.
+// the daemon would, and it answers the issue's record late (`RECORD_ANSWER_MS`), so a reminder that
+// read the record would show as a record read that the pane's own calls do not explain.
 
 /** The limits the both-sides rows run on: the reminder after a reminder and the wait a WAITING
  * reply buys each last half a second, and the architect is told at the second reminder of a run,
@@ -2266,59 +2198,28 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-/** Where a case keeps the file whose existence ends its pane's background job. */
-const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
-
 // Background work is on for every role, so a worker can end its turn with a job of its own
 // still running. The pinned Oh My Pi holds `session_stop` back until its agent-owned async jobs
 // are idle (omp://extensions.md: it "defers until agent-owned background jobs are fully idle"),
 // so the phase reminder — which rides that hook — never fires into such a wait, and the job's own
 // result wakes the session into the next turn. Nothing in the plugin decides this, which is
 // exactly why only the real binary can say it: a pin that stopped deferring would remind a
-// working worker that it has done nothing, with every unit test still green. The job here ends
-// only once the case makes a file, which it does at the end the host parks on the job, so the
-// job is still running at that end however long the host takes to reach it.
+// working worker that it has done nothing, with every unit test still green.
 test.skipIf(skip)(
   "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = setup();
-    /** The file whose existence ends the background job. The job also ends once its directory
-     * is gone, which the row's `afterEach` removes, so a row that fails before the release
-     * leaves no job polling after it: the harness ends Oh My Pi, not the job it started. */
-    const releaseDir = releaseDirectory();
-    const release = path.join(releaseDir, "release");
-    let released = false;
     const pane = await stallPane(
       run,
       [
-        [
-          call("bash", {
-            command: `until [ -e '${release}' ] || [ ! -d '${releaseDir}' ]; do sleep 0.2; done; echo background-done`,
-            async: true,
-          }),
-        ],
+        [call("bash", { command: "sleep 4; echo background-done", async: true })],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
         [{ type: "text", text: "WAITING: nothing more." }],
       ],
       // The job's end wakes the third turn after the second run has settled: the run ends on
       // that turn, whose WAITING line arms the next reminder the default fifteen minutes ahead.
       {
-        // The second run ends with the job still running, and the host publishes that end as an
-        // `agent_end` that is not terminal and waits on the job (`awaitingAsyncWork`), with no
-        // `session_stop` pass. The case releases the job at the first such end, so its result can
-        // only wake the next run; a non-terminal end without the mark, such as a retry's,
-        // releases nothing.
-        onFrame: (frame) => {
-          const parked =
-            "type" in frame &&
-            frame.type === "agent_end" &&
-            "awaitingAsyncWork" in frame &&
-            frame.awaitingAsyncWork === true;
-          if (!parked || released) return;
-          released = true;
-          writeFileSync(release, "");
-        },
         settledWhen: {
           what: "the turn the background job's result wakes",
           done: (progress) =>

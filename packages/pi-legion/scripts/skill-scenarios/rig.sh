@@ -256,10 +256,6 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
-#   SKILL_SCENARIOS_JUDGE_PULL_PAUSE  seconds between two pulls of the judge's image when the first
-#                             failed within its bound, a whole number of 0 or more (default 2): 0
-#                             asks again at once, and three attempts are the most either way
-#                             (judge_image_present, for judge-omp and judge-image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
@@ -340,12 +336,6 @@
 #                                 its own to another role
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
-#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS  a whole number of milliseconds of 1 or more, which the
-#                                 controller's pane gets as ENVOY_STARTUP_TURN_CAP_MS
-#                                 (controller_session): pi-envoy's cap on its sent start-turn mark,
-#                                 30 s unset, which the kept tick's turn waits out, since the daemon
-#                                 stand-in sends no start. Production never sets this:
-#                                 controller-p0-run.test.ts's T36 sets 3000
 # For both scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -2210,11 +2200,8 @@ judge_keys() {
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
-  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
-    fail "judge-image: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-image: docker is not on PATH; each judge runs in a container"
   judge_image_present judge-image
 }
@@ -2222,9 +2209,8 @@ cmd_judge_image() {
 # judge_image_present NAME pulls judge_image unless Docker already holds it, quietly, each Docker
 # call within its caller's docker_timeout (judge_docker), and refuses as NAME. The registry answers
 # one request of a batch badly now and then (a token it refuses to mint, a manifest GET it drops)
-# and serves the next, so a failed pull is asked again, three times in all, its caller's pull_pause
-# seconds apart (SKILL_SCENARIOS_JUDGE_PULL_PAUSE, default 2; at 0 the next attempt follows at
-# once), before the rig refuses. Only the last attempt's own words are kept, and only for the
+# and serves the next, so a failed pull is asked again, three times in all a couple of seconds
+# apart, before the rig refuses. Only the last attempt's own words are kept, and only for the
 # refusal: an attempt the next one makes good says nothing. A pull the daemon does not answer within
 # its bound is not asked again: it refuses at once, naming the call, as an inspect the daemon does
 # not answer does, which is no missing image.
@@ -2246,7 +2232,7 @@ judge_image_present() {
     [ "$pull" != 0 ] || break
     [ "$pull" != 2 ] ||
       fail "$name: docker pull $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-    [ "$attempt" -eq 3 ] || [ "$pull_pause" = 0 ] || sleep "$pull_pause"
+    [ "$attempt" -eq 3 ] || sleep 2
   done
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
@@ -2306,7 +2292,6 @@ cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
@@ -2317,8 +2302,6 @@ cmd_judge_omp() {
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
-    fail "judge-omp: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-omp: docker is not on PATH; each judge runs in a container"
   judge_profiles
@@ -2960,14 +2943,6 @@ controller_session() {
   standins controller
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
-  # A test's own cap on the controller's sent start-turn mark (SKILL_SCENARIOS_STARTUP_TURN_CAP_MS,
-  # the header). Unset, as in every scored run, the pane gets no line for it. cmd_batch_scored
-  # checks it once before its services start; this check is for a direct `rig.sh run`.
-  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
-    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
-      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
-    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
-  fi
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
   (
@@ -3859,13 +3834,6 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
-  # SKILL_SCENARIOS_STARTUP_TURN_CAP_MS (the header), checked once here so a bad value fails the
-  # batch before its services start, not each launch of the cell (controller_session checks it
-  # again for a direct `rig.sh run`).
-  if [ "$scenario" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
-    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
-      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
-  fi
   if [ "$scenario" = owner-walk ]; then
     case=$(owner_walk_case) || exit 1
   else

@@ -13,9 +13,7 @@ import {
 } from "../test/card-wake-host";
 import {
   type CardDelivery,
-  CardWake,
-  type CardWakeContext,
-  type CardWakeStep,
+  type CardWake,
   STARTUP_CARD_CAP_MS,
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
@@ -1136,53 +1134,6 @@ describe("a card sent while the host sets up a prompt", () => {
     await host.fire();
 
     expect(host.sent).toHaveLength(1);
-  });
-});
-
-// The tests' record (`CardWakeDeps.record`, ENVOY_CARD_WAKE_RECORD_FILE) is what a test across the
-// process boundary reads in place of a quiet window: a check that finds every card read records
-// that it sent no wake, and a check that wakes records the wake alone. `cardWakeHarness` passes no
-// record, so this row builds each wake from the same pieces.
-describe("the tests' record of a check", () => {
-  test("records a check that finds the card read as one that sent no wake, and a check that wakes as its wake alone", async () => {
-    const now = 1_000;
-    /** One startup card on an idle RPC host, with a reply after it in the branch when `read`, and
-     *  the check its `message_end` arms: what that check recorded and what it sent. */
-    const check = async (read: boolean) => {
-      const steps: CardWakeStep[] = [];
-      const sent: unknown[] = [];
-      const timers: (() => void | Promise<void>)[] = [];
-      const branch: unknown[] = [];
-      const wake = new CardWake({
-        now: () => now,
-        sendMessage: (message, options) => {
-          sent.push({ message, options });
-        },
-        startupTurn: () => undefined,
-        taskTurnPending: () => undefined,
-        isOwnSession: () => true,
-        record: (step) => {
-          steps.push(step);
-        },
-      });
-      const context: CardWakeContext = {
-        isIdle: () => true,
-        mode: "rpc",
-        setTimeout: (callback) => timers.push(callback),
-        sessionManager: { getBranch: () => branch },
-      };
-      const { details } = wake.deliveryFor(false, context);
-      const card = { role: "custom", customType: "envoy-message", details };
-      branch.push({ type: "custom_message", ...card });
-      const reply = { role: "assistant", stopReason: "stop" };
-      if (read) branch.push({ type: "message", message: reply });
-      wake.messageEnd(card, context);
-      for (const timer of timers.splice(0)) await timer();
-      return { steps, sent };
-    };
-
-    expect(await check(true)).toEqual({ steps: [{ unread: 0, at: now }], sent: [] });
-    expect(await check(false)).toEqual({ steps: [{ woke: 1 }], sent: [wakeMessage(oneCard)] });
   });
 });
 

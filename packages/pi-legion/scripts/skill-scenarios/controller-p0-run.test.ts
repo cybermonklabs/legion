@@ -3,7 +3,6 @@ import { copyFileSync, existsSync, readdirSync, readFileSync, realpathSync } fro
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -117,23 +116,15 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-/** T36's cap on its controller's sent start-turn mark (rig.sh's
- *  SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, which the pane gets as ENVOY_STARTUP_TURN_CAP_MS): the
- *  daemon stand-in sends no start, so the kept tick's turn waits out pi-envoy's cap from the
- *  mark's send, 30 s unset. T37 and every scored run keep the 30 s. */
-const T36_STARTUP_TURN_CAP_MS = "3000";
-
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
     const work = path.join(workRoot, "kept-tick");
-    const restore = captureEnvironment(["SKILL_SCENARIOS_STARTUP_TURN_CAP_MS"]);
     try {
       runShell(work, [rig, "profile", "tick", root]);
       const skill = "skills/legion-controller/references/backlog-stewardship.md";
       const packed = path.join(work, "maps/profiles/tick/pi-legion/dist", skill);
       expect(readFileSync(packed)).toEqual(readFileSync(path.join(root, skill)));
-      process.env.SKILL_SCENARIOS_STARTUP_TURN_CAP_MS = T36_STARTUP_TURN_CAP_MS;
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
@@ -165,12 +156,10 @@ test.skipIf(skip)(
       ]);
       expect(launch.env).toMatchObject({ LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" });
       expect(launch.env).not.toHaveProperty("LEGION_ISSUE");
-      const paneEnv = read("pane.env");
-      expect(paneEnv).toContain(
+      expect(read("pane.env")).toContain(
         `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
       );
-      expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
+      expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
       expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
       const controllerRoot = path.join(
         root,
@@ -220,7 +209,6 @@ test.skipIf(skip)(
       expect(reply.i).toBeGreaterThan(card);
       expect(JSON.stringify(reply.content)).toContain(MODEL_STANDIN_MESSAGE);
     } finally {
-      restore();
       dropRunDatabases(work);
     }
   },

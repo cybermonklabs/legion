@@ -86,13 +86,8 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects, and pi-legion, whose controller-p0-run.test.ts, and rig.test.ts's
-row "a kept notice" in each of its two batches, build the Envoy listener and the Dispatch server
-and run the connection sizing program, all of the envoy module, and which restores this family
-after its go-daemon restore;
-.github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), go-browser-binaries
-(the binaries job of
+out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
+read its modules and objects), go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
 os/user build other files without cgo, so they and every package above them have other keys, and
@@ -346,9 +341,8 @@ its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since it
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
 about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140490649374, the
 download 7. Two
-restores into one module cache do not both land unless a step between them makes it writable
-(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names;
-pi-legion's has one, .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon).
+restores into one module cache do not both land
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
 The job's own entry, built from nothing with its three go commands, is 592 MB: 1,095 MB of modules
 and 3,088 MB of build cache.
 

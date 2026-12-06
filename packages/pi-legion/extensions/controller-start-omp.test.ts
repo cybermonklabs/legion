@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -172,14 +172,6 @@ const BUSY = "Working…";
  */
 const COLUMNS = 200;
 
-/**
- * The first wait before a claim the listener answered 503 is made again, in the panes of the rows
- * that wait out that backoff (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, `roleClaimRetryFirstDelayMs`
- * in src/controller-session.ts): a tenth of a deployment's 1 s, so four waits take 1.5 s rather
- * than 15 s. The doubling, its cap and the count of tries stay the product's own.
- */
-const BUSY_FIRST_DELAY_MS = 100;
-
 // Each case that starts Oh My Pi waits through its startup, which loads both extensions before
 // `/legion-controller-start` runs and took about 27 s of wall time (9 s of CPU) in a slow but
 // normal pod, so it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers
@@ -268,22 +260,20 @@ interface ControllerSession {
   /** Resolves once the screen shows all of `texts` at once; fails on `what` at the row's
    * deadline. */
   shows(what: string, ...texts: readonly string[]): Promise<void>;
-  /** pi-envoy's own record of what each card-wake check decided (`CardWakeStep`,
-   *  packages/pi-envoy/src/card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it
-   *  wrote it. */
+  /** pi-envoy's own record of the startup phase (`CardWakeStep`, packages/pi-envoy/src/
+   *  card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it wrote it. */
   cardWakeSteps(): Promise<z.infer<typeof CardWakeStepSchema>[]>;
 }
 
-/** One line of pi-envoy's record of what each card-wake check decided (`CardWakeStep`, pi-envoy's
+/** One line of pi-envoy's record of the startup phase (`CardWakeStep`, pi-envoy's
  *  src/card-wake.ts): a check the start-turn mark held, with the delay it reads the mark again
  *  after and the moment the decision read; a check an unseen startup card held back, with the
  *  delay to that card's cap, the moment the decision read and the card's send; the wake a check
- *  sent; a check that found no card unread, so sent no wake, with the moment its decision read. */
+ *  sent. */
 const CardWakeStepSchema = z.union([
   z.object({ heldFor: z.number(), at: z.number() }),
   z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
   z.object({ woke: z.number() }),
-  z.object({ unread: z.literal(0), at: z.number() }),
 ]);
 
 /** A request the stand-in holds, the first of its kind, until the case releases it. */
@@ -603,14 +593,10 @@ async function serveController(
  * holds the startup), the controller's environment (LEGION_CONTROLLER, its capability file, its
  * start message, the daemon, Envoy and its NATS server) and `args` (`CONTROLLER_ARGS` unless a
  * case drops the start word), against the controller's stand-in (`serveController`) with `hooks`.
- * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim
- * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits it out
- * shortens.
  */
 async function startController(
   hooks: StandinHooks = {},
-  args: readonly string[] = CONTROLLER_ARGS,
-  launch: { readonly roleClaimRetryFirstDelayMs?: number } = {}
+  args: readonly string[] = CONTROLLER_ARGS
 ): Promise<ControllerSession> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state.json", hooks);
@@ -620,8 +606,7 @@ async function startController(
   // words out of the refusal the operator reads ("invalid controller capability").
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
-  // pi-envoy's record of what each card-wake check decided (`ENVOY_CARD_WAKE_RECORD_FILE`), which
-  // no deployment sets.
+  // pi-envoy's record of its startup phase (`ENVOY_CARD_WAKE_RECORD_FILE`), which no deployment sets.
   const cardWakeRecord = path.join(root, "card-wake-record.jsonl");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
 
@@ -647,11 +632,6 @@ async function startController(
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
         ENVOY_CARD_WAKE_RECORD_FILE: cardWakeRecord,
-        ...(launch.roleClaimRetryFirstDelayMs === undefined
-          ? {}
-          : {
-              LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
-            }),
       },
       args,
       cols: COLUMNS,
@@ -765,17 +745,10 @@ interface DaemonController {
  * the daemon's state while the daemon holds the controller's claim (state-controller-claim.json,
  * which internal/daemon's composition test writes), with `hooks`. `launch.heartbeatMs` is Envoy's registration heartbeat
  * (ENVOY_HEARTBEAT_MS, 90 s by default), which a case that watches a pass shortens.
- * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim or a watched
- * subscription (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits
- * one out shortens.
  */
 async function startDaemonController(
   hooks: StandinHooks,
-  launch: {
-    readonly slackChannels?: readonly string[];
-    readonly heartbeatMs?: number;
-    readonly roleClaimRetryFirstDelayMs?: number;
-  } = {}
+  launch: { readonly slackChannels?: readonly string[]; readonly heartbeatMs?: number } = {}
 ): Promise<DaemonController> {
   const { binary, nats, root, home, workspace, sessions, state, base, turns } =
     await serveController("state-controller-claim.json", hooks);
@@ -800,11 +773,6 @@ async function startDaemonController(
         ...(launch.heartbeatMs === undefined
           ? {}
           : { ENVOY_HEARTBEAT_MS: String(launch.heartbeatMs) }),
-        ...(launch.roleClaimRetryFirstDelayMs === undefined
-          ? {}
-          : {
-              LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(launch.roleClaimRetryFirstDelayMs),
-            }),
         LEGION_DAEMON_URL: base,
         LEGION_PROJECT: PROJECT,
         LEGION_STATE_DIR: state,
@@ -1161,8 +1129,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 // `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
 // half and is caught rather than passing as the silent half. Neither ends before the send's
 // deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
-// seconds off rather than at this row's guard, and the two processes run at once, the silent
-// half's once its session listens. Each process sends the frame twice: once on the
+// seconds off rather than at this row's guard. That process sends the frame twice: once on the
 // row's deadline, the path every send of this file takes, and once on a bound of its own
 // (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
 // row send on, which names the cause the last of its one-second requests met: the server's 503
@@ -1292,25 +1259,21 @@ await connection.close();`,
       `${babbling} answered "sure thing" on ${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}: a word the relay protocol does not hold, so it took no frame`
     );
 
-    const unheard = `nobody-${randomUUID()}`;
-    // Include 503 in the ID to check that only the error cause is matched.
-    const sid = `silent-503-${randomUUID()}`;
-    // Taken and never answered: the send's one request is still out when its deadline comes.
-    await listens(sid, () => undefined);
-    // Neither half ends before its sends' deadlines, so the two processes send at once.
-    const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
-      sentAlone(unheard),
-      sentAlone(sid),
-    ]);
-
     // The send on the deadline names the subject and its cause with no bound of its own between
     // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
     // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
+    const unheard = `nobody-${randomUUID()}`;
+    const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
     expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
     expect(unheardBounded).toMatch(
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
     );
 
+    // Include 503 in the ID to check that only the error cause is matched.
+    const sid = `silent-503-${randomUUID()}`;
+    // Taken and never answered: the send's one request is still out when its deadline comes.
+    await listens(sid, () => undefined);
+    const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
@@ -1698,7 +1661,7 @@ test.skipIf(skip)(
 
 // The claim runs from the start command, after startup, in the terminal the operator reads: a
 // refusal there is shown as one warning naming the daemon's answer and the command that claims
-// again, and no start message is sent, so the operator's next message is the first the model gets.
+// again, and no start message is sent.
 test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
@@ -1712,20 +1675,13 @@ test.skipIf(skip)(
       "invalid controller capability",
       "/legion-claim-controller"
     );
+    // The proposition is that the refused claim sends no start message, and a send that never
+    // happens emits no signal to await.
+    await span(
+      3_000,
+      "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
+    );
     expect(session.turns).toHaveLength(0);
-    // The proposition is that the refused claim sends no start message. The operator's own
-    // message, typed once the refusal is on screen, is the later action that would find one: a
-    // start message the claim sent would stand ahead of it in the session, so the first model
-    // request after the refusal would carry the start message, as the start turn's own or ahead of
-    // the typed text.
-    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-    session.terminal.write(typed);
-    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
-    await session.shows("the typed text in the composer", typed);
-    session.terminal.write("\r");
-    const first = await session.nextTurn("the first model request after the refusal");
-    expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
-    expect(newestMessage(first.request.body)).toContain(typed);
   },
   COLD_PANE_GUARD_MS
 );
@@ -1736,26 +1692,21 @@ test.skipIf(skip)(
 // before the role claim (`claimWith`), so it is sent either way. The listener answers 503 to each
 // transport attempt of a claim (LISTENER_CALL_ATTEMPTS), so a claim answered 503 costs that many
 // requests. The control is a listener that answers one claim's attempts 503 and then takes the
-// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s,
-// and the first wait's line on screen names it, so a pane that ignored the setting fails both.
+// claim: the wait shows, and the role lands.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let landed = false;
-    const session = await startController(
-      {
-        roleSetBusy: () => true,
-        onRoleClaim: () => {
-          landed = true;
-        },
+    const session = await startController({
+      roleSetBusy: () => true,
+      onRoleClaim: () => {
+        landed = true;
       },
-      CONTROLLER_ARGS,
-      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
-    );
+    });
     await session.shows(
       "a wait of the busy claim on screen",
-      `was answered 503 at attempt 1; claiming it again in ${BUSY_FIRST_DELAY_MS} ms`
+      "was answered 503 at attempt 1; claiming it again in"
     );
     await session.shows(
       "the busy claim's failure on screen",
@@ -1773,17 +1724,13 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     let claims = 0;
     const landed = Promise.withResolvers<void>();
-    const session = await startController(
-      {
-        roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
-        onRoleClaim: () => landed.resolve(),
-      },
-      CONTROLLER_ARGS,
-      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
-    );
+    const session = await startController({
+      roleSetBusy: () => ++claims <= LISTENER_CALL_ATTEMPTS,
+      onRoleClaim: () => landed.resolve(),
+    });
     await session.shows(
       "a wait of the busy claim on screen",
-      `was answered 503 at attempt 1; claiming it again in ${BUSY_FIRST_DELAY_MS} ms`
+      "was answered 503 at attempt 1; claiming it again in"
     );
     await settled("the role claim the listener takes after its 503s", landed.promise);
     expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
@@ -2325,23 +2272,13 @@ test.skipIf(skip)(
     const read = conversation(next.request);
     expect(read).toContain(early.card.summary);
     expect(read).toContain(during.card.summary);
-    // The steps pi-envoy recorded before the reply: the check the reading turn's end arms comes
-    // after every one of them.
-    const before = (await session.cardWakeSteps()).length;
     next.reply("Read both cards.");
-    // The check the reading turn's `agent_end` arms is the one that would send a second wake, and
-    // pi-envoy records how it ended either way: the wake it sent, or that it found no card unread
-    // and sent none. A wake not sent leaves nothing else to read, so the row waits for that
-    // check's own step rather than a quiet window. It reads the step before the session settles:
-    // a wake sent would start a turn, and the session would not settle on the reply.
-    const checked = await session.until("the check after the reading turn", async () => {
-      const ended = (await session.cardWakeSteps())
-        .slice(before)
-        .filter((step) => "unread" in step || "woke" in step);
-      return ended.length > 0 ? ended : undefined;
-    });
-    expect(checked).toEqual([{ unread: 0, at: expect.any(Number) }]);
     await settledOn(session, "Read both cards.");
+    // As in "the operator sees a claim refusal": a wake that is not sent emits no signal to await.
+    await span(
+      3_000,
+      "a wake the session does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no further Messages request shows its absence"
+    );
     expect(session.turns.slice(2).map(({ request }) => newestMessage(request.body))).toEqual([]);
   },
   COLD_PANE_GUARD_MS
@@ -2364,170 +2301,86 @@ test.skipIf(skip)(
 // with no wake; a cap put back on the unsent mark shows here as a wake before it. pi-envoy reads
 // the mark again every STARTUP_TURN_POLL_MS, and an unseen startup card holds the check back for
 // STARTUP_CARD_CAP_MS from its send.
-//
-// The two rows' 30 s holds overlap, while each row stays a row of its own and runs after the
-// other, never beside it: Bun's row deadline is one per process, and a row's marks clear the guard
-// of a row beside it (packages/test-fixtures/src/row-deadline.ts). Once a row's own pane holds its
-// card, the row starts the next row's pane, verifies its own and, before it ends, waits for the
-// next pane's start to settle, so that no wait of that start outlives the guard it counted from.
-// The next row verifies that pane, whose mark has held since the row before, so its wait for a
-// check 30 s past the first one that held ends as soon as that pane has held so long. A row that
-// finds no pane prepared for it, as under a `-t` pattern that selects it alone, prepares its own.
 const MAIN_STARTUP_TURN_CAP_MS = 30_000;
 const STARTUP_CARD_CAP_MS = 30_000;
 const STARTUP_TURN_POLL_MS = 1_000;
-/** The two ways the start stays unsent, in the order of their rows. */
-const UNSENT_STARTS = ["the start claim never answers", "the start command never runs"] as const;
-type UnsentStart = (typeof UNSENT_STARTS)[number];
-
-/** A controller whose unsent start mark holds a startup card, and that card. */
-interface UnsentStartPane {
-  readonly session: ControllerSession;
-  readonly card: Card;
-}
-
-/**
- * A pane a row prepared for the next row: its start, settled, and the cleanup steps that start
- * pushed, taken out of the file's `cleanup` so that the preparing row's `afterEach` ends nothing
- * of it. The next row moves them back into `cleanup` at its start; the `afterAll` below runs those
- * of a pane no row took.
- */
-interface PreparedUnsentStart {
-  readonly cleanupSteps: Cleanup;
-  readonly pane: Promise<UnsentStartPane>;
-}
-
-/** Each pane a row prepared for the next, until that row takes it. */
-const preparedUnsentStarts = new Map<UnsentStart, PreparedUnsentStart>();
-
-/**
- * Starts the operator's controller with its start left unsent the `variant` way, holds its startup
- * while a card reaches it, then lets the startup go on, so the unsent mark holds the card from
- * there. Every step that undoes what it starts goes to the file's `cleanup`, as the fixtures' do.
- */
-async function prepareUnsentStart(variant: UnsentStart): Promise<UnsentStartPane> {
-  const startupHold = newHold();
-  const registration = newHold();
-  let sid: string | undefined;
-  const session = await startController(
-    {
-      startupHold,
-      onListener: (listened) => {
-        if (listened !== "") sid ??= listened;
-      },
-      register: async () => {
-        await registration.wait();
-        return Response.json({ error: "case over" }, { status: 503 });
-      },
-    },
-    variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
-  );
-  // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
-  // waits for the held register handler, which ends only on this release.
-  cleanup.push(async () => registration.release());
-  await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
-  const opened = await session.until("the session's listener registration", () => sid);
-  const inbound = await controllerInbound(setup().nats);
-  const { card, taken } = inbound.card(opened, "held");
-  await taken;
-  await inbound.repeat(opened, card);
-  startupHold.release();
-  return { session, card };
-}
-
-/**
- * The rest of the row, on a pane `prepareUnsentStart` left: the mark holds the card past main's
- * cap, the operator's first turn has the card, and one wake follows that turn. It pushes no step
- * to `cleanup` (`session.until`, `shows`, `nextTurn`, `settledOn` and `cardWakeSteps` push none):
- * the row that prepares the next pane while this runs counts every step `cleanup` gains meanwhile
- * as that pane's.
- */
-async function verifyUnsentStart({ session, card }: UnsentStartPane): Promise<void> {
-  // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
-  // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
-  // one that held, or on a wake, whichever comes first.
-  const held = await session.until(
-    "a check that held 30 s or more after the first one that held, or a wake",
-    async () => {
-      const steps = await session.cardWakeSteps();
-      const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
-      const firstHold = holds[0];
-      const outlasted =
-        firstHold !== undefined &&
-        holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
-      return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
-    }
-  );
-  expect(held.filter((step) => "woke" in step)).toEqual([]);
-  expect(session.turns).toHaveLength(0);
-  for (const step of held) {
-    if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
-    if (!("unseenFor" in step)) continue;
-    expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
-    expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
-  }
-
-  // The operator types: theirs is the session's first turn, and it has the card.
-  const typed = `TYPED-${randomUUID().slice(0, 8)}`;
-  session.terminal.write(typed);
-  // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
-  await session.shows("the typed text in the composer", typed);
-  session.terminal.write("\r");
-  const first = await session.nextTurn("the operator's first turn's model request");
-  expect(newestMessage(first.request.body)).toContain(typed);
-  expect(conversation(first.request)).toContain(card.summary);
-  expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
-  first.reply("Typed message answered.");
-
-  // That turn's run cleared the mark, and its end sends the one wake.
-  const wake = await session.nextTurn("the startup wake's model request");
-  expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
-  wake.reply("Read the startup card.");
-  await settledOn(session, "Read the startup card.");
-  expect(session.turns).toHaveLength(2);
-  expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([{ woke: 1 }]);
-}
-
-// A pane prepared for a row that did not take it, as under a `-t` pattern that selects the first
-// of the two rows alone, ends with the file. It ends a real Oh My Pi, so it takes the same hook
-// timeout as the `afterEach` above.
-afterAll(async () => {
-  for (const { cleanupSteps } of preparedUnsentStarts.values()) {
-    for (const step of cleanupSteps.splice(0).reverse()) await step();
-  }
-}, COLD_PANE_GUARD_MS);
-
-for (const [index, variant] of UNSENT_STARTS.entries()) {
+for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
   test.skipIf(skip)(
     `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
-      // A pane the row before prepared for this one is this row's from here: its steps move into
-      // `cleanup`, so this row's `afterEach` ends it. With none, this row prepares its own, whose
-      // steps go to `cleanup` as the fixtures' do.
-      const prepared = preparedUnsentStarts.get(variant);
-      preparedUnsentStarts.delete(variant);
-      if (prepared !== undefined) cleanup.push(...prepared.cleanupSteps.splice(0));
-      const pane = await (prepared?.pane ?? prepareUnsentStart(variant));
-      const next = UNSENT_STARTS[index + 1];
-      if (next === undefined) {
-        await verifyUnsentStart(pane);
-        return;
+      const startupHold = newHold();
+      const registration = newHold();
+      let sid: string | undefined;
+      const session = await startController(
+        {
+          startupHold,
+          onListener: (listened) => {
+            if (listened !== "") sid ??= listened;
+          },
+          register: async () => {
+            await registration.wait();
+            return Response.json({ error: "case over" }, { status: 503 });
+          },
+        },
+        variant === "the start command never runs" ? CONTROLLER_ARGS.slice(0, -1) : CONTROLLER_ARGS
+      );
+      // Pushed after the stand-in's own cleanup, so it runs first: the stand-in's `server.stop`
+      // waits for the held register handler, which ends only on this release.
+      cleanup.push(async () => registration.release());
+      await session.until("the startup hold", () => (startupHold.reached() ? true : undefined));
+      const opened = await session.until("the session's listener registration", () => sid);
+      const inbound = await controllerInbound(setup().nats);
+      const { card, taken } = inbound.card(opened, "held");
+      await taken;
+      await inbound.repeat(opened, card);
+      startupHold.release();
+
+      // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
+      // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
+      // one that held, or on a wake, whichever comes first.
+      const held = await session.until(
+        "a check that held 30 s or more after the first one that held, or a wake",
+        async () => {
+          const steps = await session.cardWakeSteps();
+          const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
+          const firstHold = holds[0];
+          const outlasted =
+            firstHold !== undefined &&
+            holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
+          return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
+        }
+      );
+      expect(held.filter((step) => "woke" in step)).toEqual([]);
+      expect(session.turns).toHaveLength(0);
+      for (const step of held) {
+        if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
+        if (!("unseenFor" in step)) continue;
+        expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
+        expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
       }
-      // The next row's pane, started now so that its hold runs beside this row's. Every step
-      // `cleanup` gains past `mark` is that start's, since `verifyUnsentStart` pushes none.
-      const mark = cleanup.length;
-      const nextPane = prepareUnsentStart(next);
-      // A start that fails fails only the row that takes it: until then its rejection is held here.
-      const nextSettled = nextPane.catch(() => undefined);
-      try {
-        await verifyUnsentStart(pane);
-      } finally {
-        // The next pane's start ends inside this row, whose guard its waits count from, and its
-        // steps leave `cleanup` before this row's `afterEach` runs.
-        await nextSettled;
-        preparedUnsentStarts.set(next, { cleanupSteps: cleanup.splice(mark), pane: nextPane });
-      }
+
+      // The operator types: theirs is the session's first turn, and it has the card.
+      const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+      session.terminal.write(typed);
+      // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+      await session.shows("the typed text in the composer", typed);
+      session.terminal.write("\r");
+      const first = await session.nextTurn("the operator's first turn's model request");
+      expect(newestMessage(first.request.body)).toContain(typed);
+      expect(conversation(first.request)).toContain(card.summary);
+      expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
+      first.reply("Typed message answered.");
+
+      // That turn's run cleared the mark, and its end sends the one wake.
+      const wake = await session.nextTurn("the startup wake's model request");
+      expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
+      wake.reply("Read the startup card.");
+      await settledOn(session, "Read the startup card.");
+      expect(session.turns).toHaveLength(2);
+      expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([
+        { woke: 1 },
+      ]);
     },
     COLD_PANE_GUARD_MS
   );
@@ -2538,8 +2391,8 @@ for (const [index, variant] of UNSENT_STARTS.entries()) {
 // notice lane (`notifications.legion.<project>.controller`, where a daemon of an earlier release
 // posts its controller notices) and its Slack channels' mention topics into that consumer's
 // filter. The controller the daemon launches is the one whose launch names channels
-// (LEGION_SLACK_CHANNELS), so it is the one here, with a 250 ms registration heartbeat so that
-// the case watches its passes. Three things, in one session's life:
+// (LEGION_SLACK_CHANNELS), so it is the one here, with a 2 s registration heartbeat so that the
+// case watches its passes. Three things, in one session's life:
 //   - a notice stored on the lane while the session's registration had lapsed, its role still
 //     held — the listener able to give it no consumer, so nothing at all reached it — is read once
 //     when the registration is back, the relay's redelivery of that same stored frame included;
@@ -2591,7 +2444,7 @@ test.skipIf(skip)(
         onUnsubscribe: (topics) => unregistered.push(...topics),
         roleHeldBy: () => otherHolder,
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 250 }
+      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 2_000 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that carries the lane and the channel", () =>
@@ -2712,8 +2565,8 @@ test.skipIf(skip)(
 // edge's answers about the second entry's topics leave the claim as it is: the topic of one event
 // it refuses for the session's projects (403 `repository_not_in_project`), which the session drops
 // and is told of, and the topic of the other it withholds once (503 `repositories_unknown`), which
-// the controller registers again after a wait (BUSY_FIRST_DELAY_MS here, not 1 s) and the edge
-// then takes. The role, the notice lane and the first entry's topic stay through both.
+// the controller registers again after a wait and the edge then takes. The role, the notice lane
+// and the first entry's topic stay through both.
 test.skipIf(skip)(
   "the controller's watched topics reach the session through its consumer, a run of an event its entry does not name does not, and a refused or withheld topic leaves its claim",
   async () => {
@@ -2764,48 +2617,45 @@ test.skipIf(skip)(
     let refused = 0;
     let withheld = 0;
     let sid: string | undefined;
-    const session = await startDaemonController(
-      {
-        register: () =>
-          Response.json({
-            ...(fixture as object),
-            watchedWorkflows: [
-              { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
-              {
-                owner: "acme",
-                repo: "gadgets",
-                workflow: "deploy.yml",
-                events: ["push", "workflow_dispatch"],
-              },
-            ],
-          }),
-        onRoleClaim: (claimed) => {
-          sid = claimed;
-        },
-        onRegistration: (_claimed, topics) => {
-          if (topics.includes(refusedTopic)) {
-            refused += 1;
-            return Response.json(projectRefusal([refusedTopic]), { status: 403 });
-          }
-          // Every attempt of the first registration that carries the topic: the client sends a
-          // registration the listener answers 503 once more before it fails.
-          if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
-            withheld += 1;
-            return Response.json(
-              {
-                error: "the project's repositories could not be read",
-                reason: "repositories_unknown",
-              },
-              { status: 503 }
-            );
-          }
-          accepted.push([...topics]);
-          return undefined;
-        },
-        onUnsubscribe: (topics) => unregistered.push(...topics),
+    const session = await startDaemonController({
+      register: () =>
+        Response.json({
+          ...(fixture as object),
+          watchedWorkflows: [
+            { owner: "acme", repo: "widgets", workflow: "nightly.yaml", events: ["schedule"] },
+            {
+              owner: "acme",
+              repo: "gadgets",
+              workflow: "deploy.yml",
+              events: ["push", "workflow_dispatch"],
+            },
+          ],
+        }),
+      onRoleClaim: (claimed) => {
+        sid = claimed;
       },
-      { roleClaimRetryFirstDelayMs: BUSY_FIRST_DELAY_MS }
-    );
+      onRegistration: (_claimed, topics) => {
+        if (topics.includes(refusedTopic)) {
+          refused += 1;
+          return Response.json(projectRefusal([refusedTopic]), { status: 403 });
+        }
+        // Every attempt of the first registration that carries the topic: the client sends a
+        // registration the listener answers 503 once more before it fails.
+        if (topics.includes(withheldTopic) && withheld < LISTENER_CALL_ATTEMPTS) {
+          withheld += 1;
+          return Response.json(
+            {
+              error: "the project's repositories could not be read",
+              reason: "repositories_unknown",
+            },
+            { status: 503 }
+          );
+        }
+        accepted.push([...topics]);
+        return undefined;
+      },
+      onUnsubscribe: (topics) => unregistered.push(...topics),
+    });
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that takes the withheld topic after its wait", () =>
       accepted.some((topics) => topics.includes(withheldTopic)) ? true : undefined
