@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -669,6 +671,11 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		paragraphs := ciCounts
 		paragraphs.LargestIssue.Paragraphs = ciCounts.LargestIssue.Requirements + ciCounts.LargestIssue.Questions - 1
 		refused("paragraphs", paragraphs, "largest_issue.paragraphs", "largest_issue.requirements", "largest_issue.questions")
+		// A copy's largest document cannot exceed what the document service stores.
+		document := ciCounts
+		document.Copies.MostParts.LargestDocumentBlocks = copyDocumentBlockCap + 1
+		document.Copies.MostParts.DocumentBlocks = copyDocumentBlockCap + 1
+		refused("document-cap", document, "copies.most_parts.largest_document_blocks", strconv.Itoa(copyDocumentBlockCap))
 
 		// A database that already holds rows is refused before migrating or writing.
 		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, first), CountsPath: ciPath, Migrate: true, Out: io.Discard})
@@ -719,6 +726,80 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 		want(t, "asks of the spec", len(got.Asks), variant.SubjectIssue.BlockAsks)
 		want(t, "bytes of the spec's markdown", len(got.Markdown), variant.SubjectIssue.SpecBytes)
 	})
+}
+
+// The cap is tight for the seed's own paragraph writer and the service it writes through:
+// exactly the cap is stored, and one block more is refused without leaving an artifact.
+func TestCountsCapDocumentIsStoredAndOneBlockMoreIsRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newSeedLockFixture(t)
+	f.withDocumentService(t)
+	for _, blocks := range []int{copyDocumentBlockCap, copyDocumentBlockCap + 1} {
+		index := f.nextLiveDocument()
+		document := &f.run.plan.documents[index]
+		document.LiveSpec.Markdown = copyDocumentMarkdown(1037, blocks)
+		document.LiveSpec.Blocks = blocks
+		err := f.run.writeLiveSpec(ctx, index)
+		if blocks == copyDocumentBlockCap {
+			if err != nil {
+				t.Fatalf("store a copy document of exactly %d blocks: %v", blocks, err)
+			}
+			// Large documents defer their block index, so read the stored document itself.
+			got, err := f.run.documents.TextWithAsks(ctx, document.ID, false)
+			if err != nil {
+				t.Fatalf("read the stored %d-block document: %v", blocks, err)
+			}
+			if got.Markdown != document.LiveSpec.Markdown {
+				t.Errorf("the stored %d-block document did not read back whole", blocks)
+			}
+			var updates int
+			if err := f.database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1::uuid`, document.ID).Scan(&updates); err != nil {
+				t.Fatal(err)
+			}
+			if updates == 0 {
+				t.Errorf("the %d-block document left no stored update", blocks)
+			}
+			t.Logf("stored a copy document of %d blocks", blocks)
+			continue
+		}
+		if !errors.Is(err, pmdoc.ErrTooManyElements) {
+			t.Fatalf("store %d blocks: %v, want pmdoc.ErrTooManyElements", blocks, err)
+		}
+		var artifacts int
+		if err := f.database.Pool.QueryRow(ctx, `select count(*) from artifacts where id = $1::uuid`, document.ID).Scan(&artifacts); err != nil {
+			t.Fatal(err)
+		}
+		if artifacts != 0 {
+			t.Errorf("the refused %d-block document left %d artifacts", blocks, artifacts)
+		}
+		t.Logf("refused a copy document of %d blocks: %v", blocks, err)
+	}
+}
+
+// Capping the largest document redistributes blocks, without dropping any or putting a document
+// past the cap. copyDocumentBlocks already shares all but the largest's evenly among the others.
+func TestCountsCopyDocumentsKeepTheirTotalsAndStayWithinTheCap(t *testing.T) {
+	for _, name := range []string{"ci", "production", "production-10x", "empty"} {
+		counts, err := readShapeCounts(filepath.Join("testdata", "counts-"+name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, copy := range counts.Copies.each() {
+			total, largest := 0, 0
+			blocks := copyDocumentBlocks(copy.counts)
+			for _, count := range blocks {
+				total += count
+				largest = max(largest, count)
+				if count > copyDocumentBlockCap {
+					t.Errorf("%s copies.%s holds a document of %d blocks, above the cap %d", name, copy.name, count, copyDocumentBlockCap)
+				}
+			}
+			if len(blocks) != copy.counts.Documents || total != copy.counts.DocumentBlocks || largest != copy.counts.LargestDocumentBlocks {
+				t.Errorf("%s copies.%s lays out %d documents, %d blocks, largest %d; want %d, %d, %d",
+					name, copy.name, len(blocks), total, largest, copy.counts.Documents, copy.counts.DocumentBlocks, copy.counts.LargestDocumentBlocks)
+			}
+		}
+	}
 }
 
 // TestShapePlanPutsEachParentBeforeItsChildren holds the plans of the large shapes, which this pod

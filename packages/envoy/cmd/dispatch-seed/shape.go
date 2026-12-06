@@ -12,10 +12,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+// copyDocumentBlockElements is the weight of each paragraph copyDocumentMarkdown writes:
+// three for its paragraph and one for each of its two text nodes (pmdoc.elementWeight).
+// e2e/shapes.ts derives the same cap with this weight.
+const copyDocumentBlockElements = 5
+
+// copyDocumentBlockCap is the most blocks the document service can seed in a new copy document.
+// Its document node weighs zero beyond the blocks, leaving the whole element budget for them.
+const copyDocumentBlockCap = contracts.MarkdownDocumentMaxElements / copyDocumentBlockElements
 
 // SubjectIssueCounts are the counts of the subject issue A in a resolved shape.
 type SubjectIssueCounts struct {
@@ -300,6 +310,9 @@ func (c ShapeCounts) validate() error {
 		}
 		if counts.Asks < counts.WaitingAsks {
 			return fmt.Errorf("%s.asks is %d and %s.waiting_asks %d: the waiting asks are among its asks", name, counts.Asks, name, counts.WaitingAsks)
+		}
+		if counts.LargestDocumentBlocks > copyDocumentBlockCap {
+			return fmt.Errorf("%s.largest_document_blocks is %d, above the document cap of %d blocks", name, counts.LargestDocumentBlocks, copyDocumentBlockCap)
 		}
 		if counts.LargestDocumentBlocks > counts.DocumentBlocks || counts.DocumentBlocks > counts.Documents*counts.LargestDocumentBlocks {
 			return fmt.Errorf("%s holds %d documents, %d document_blocks and %d largest_document_blocks: its largest document holds at most its blocks, and its documents hold them with none above its largest",

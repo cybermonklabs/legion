@@ -1476,6 +1476,10 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 `--counts <file>` seeds one named shape in place of the default data set, the shape a measure of the web app's work runs on (`packages/dispatch/e2e/shapes.ts`).
 `<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
 The command decodes it strictly, and refuses a field it does not name.
+At `production-10x`, the project count stays fixed and a copy's `largest_document_blocks` takes the lesser of ten times its production count and the new-document cap.
+That cap is 13,107 blocks: the shared 65,536-element limit divided by the five elements each `copyDocumentMarkdown` paragraph weighs, rounded down.
+Every other count stays tenfold, including `document_blocks`.
+The copy's other documents share the remaining blocks without exceeding the cap.
 `--counts` takes no `--scale`, and it refuses a database that already holds a row, as the default data set does.
 A `--counts` seed never migrates, whatever `--no-migrate` says, since a measure's data set takes no migration of a seed's own.
 Before any write it refuses a database the migrations of its build have not reached (`refuseUnmigratedDatabase`): one that records no migration, one whose newest applied migration is not the build's newest, naming both, and one where some of the build's migrations below that newest are not applied, naming how many.

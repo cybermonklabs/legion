@@ -3,6 +3,10 @@ body: |-
   `dispatch-seed --counts <file>` seeds every kind of a named shape of the web app's measures
   (`ci`, `production`, `production-10x` and `empty`, from a dated census of production), runs no
   migration, and refuses a database the migrations of its build have not reached (INFRA-7740).
+  At `production-10x`, a copy's `largest_document_blocks` is capped at 13,107: the server's
+  shared 65,536-element limit divided by the seed paragraph's five elements, rounded down.
+  The project count stays fixed. Every other count stays tenfold, including the total
+  `document_blocks`, and `--counts` refuses a largest document above this cap before writing.
   `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
   on that server, a seeded clone of the server's migrated template named from the counts, the
   build and the migrations, writes its name to `--template-out <file>`, and drops the shape's

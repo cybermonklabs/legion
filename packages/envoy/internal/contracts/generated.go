@@ -491,6 +491,12 @@ const JSONRequestMaxBytes = 1048576
 const MarkdownDocumentMaxBytes = 1048576
 const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type"
 
+// MarkdownDocumentMaxElements is the most elements one document's markdown may make, and the
+// markdown one caller write may send, weighed by pmdoc.nodeWeight. Generated from
+// MARKDOWN_DOCUMENT_MAX_ELEMENTS in packages/contracts so clients that derive a document's
+// capacity use the same bound as the server's refusal (pmdoc.MaxDocumentElements).
+const MarkdownDocumentMaxElements = 65536
+
 // TextRefusalHeader is the response header the markdown round trips put on their refusal of a
 // text for the text alone, whatever the refusal's status: a mark, with one value, that says the
 // answer is the refusal of the text (writeTextRefusal), so a client reads only that it is there.

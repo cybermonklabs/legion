@@ -159,6 +159,14 @@ export const MAX_ISSUE_COMPONENTS = 50;
 export const MARKDOWN_DOCUMENT_MAX_BYTES = 1 << 20;
 
 /**
+ * The most elements one document's markdown may make, and the markdown one caller write may
+ * send, weighed by the server's `pmdoc.nodeWeight`. Generated into Go as
+ * `contracts.MarkdownDocumentMaxElements`, which is the server's `pmdoc.MaxDocumentElements`,
+ * so clients that derive a document's capacity use the same bound as the server's refusal.
+ */
+export const MARKDOWN_DOCUMENT_MAX_ELEMENTS = 65_536;
+
+/**
  * What the `413 CAP_EXCEEDED` of an upload whose markdown is past MARKDOWN_DOCUMENT_MAX_BYTES says.
  * Generated into Go as `contracts.MarkdownDocumentTooLarge`, which the upload route answers, and
  * `dispatch artifact` prints it after `CAP_EXCEEDED: ` for a text past that bound, however it is

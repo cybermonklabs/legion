@@ -72,6 +72,7 @@ import {
   LIVE_SOCKET_MIN_AGE_MS,
   LIVE_SOCKET_WEB_BUILD_PARAM,
   MARKDOWN_DOCUMENT_MAX_BYTES,
+  MARKDOWN_DOCUMENT_MAX_ELEMENTS,
   MARKDOWN_DOCUMENT_TOO_LARGE,
   MAX_BROADCAST_RECIPIENTS,
   MAX_ISSUE_ADVANCES,
@@ -734,6 +735,12 @@ const JSONRequestMaxBytes = ${JSON_REQUEST_MAX_BYTES}
 // server's refusal and the one \`dispatch artifact\` makes before it sends cannot drift apart.
 const MarkdownDocumentMaxBytes = ${MARKDOWN_DOCUMENT_MAX_BYTES}
 const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
+
+// MarkdownDocumentMaxElements is the most elements one document's markdown may make, and the
+// markdown one caller write may send, weighed by pmdoc.nodeWeight. Generated from
+// MARKDOWN_DOCUMENT_MAX_ELEMENTS in packages/contracts so clients that derive a document's
+// capacity use the same bound as the server's refusal (pmdoc.MaxDocumentElements).
+const MarkdownDocumentMaxElements = ${MARKDOWN_DOCUMENT_MAX_ELEMENTS}
 
 // TextRefusalHeader is the response header the markdown round trips put on their refusal of a
 // text for the text alone, whatever the refusal's status: a mark, with one value, that says the
