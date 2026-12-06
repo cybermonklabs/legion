@@ -307,12 +307,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 // ReviewerTask is task as the reviewer of issue is given it now: task followed by the daemon's two
 // sentences of its review round (namingTheReviewRound), read from the phase the issue stands in and
 // the reviewer's phases row of the plan task planTask the start names, as tx holds them: its latest
-// row in that task (record.TaskRowOf), and for a start that names no plan task, of a run with no
-// plan rows or a release before starts named one, the reviewer's row such a start reads
-// (record.RowNamingNoTask). The queue names each reviewer's start it queues through it (queuedRow),
-// and the daemon's start executor names a start of the reviewer queued for news alone through it,
-// which carries no task for the queue to name and is composed only when it runs (the daemon's
-// newsForStart).
+// row in that task (record.TaskRowOf).
 func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, planTask record.TaskID, task string) (string, error) {
 	standing, rows, err := reviewRoundRows(ctx, tx, store, issue)
 	if err != nil {
@@ -592,17 +587,16 @@ const testerVerdictLabel = "Tester's verdict"
 // scope of the started task as its caller read it, after any move of its task (moveTask), which the
 // standing and the entry read in place of a read of their own: a transition reads its walk once.
 //
-// It is the one place a phase worker's step starts, and a claim does one act at a time: where an
-// act of another task runs on the claim the step's agent runs on (record.ActClaim: the role's own
-// claim for the agent named for its role and for an agent of that role with no name alike), or a
-// step of another task has waited for that claim since earlier, the step waits for its agent
-// instead (waitForAgent), and nothing of it starts: no entry is raised, no start is counted, no
-// start is queued and no record of the step is written. The task stands at the step, and its row
-// keeps begun whole (record.Store.KeepWaitedStart), so the start after the wait, which the settle
-// makes once the claim is free (handOnAgents), raises the entry and tells the task this start would
-// have, through this function again. A plan of one task never waits: no other task holds its
-// claim. The owner's acceptance, the architect's, starts above before any wait, and a run with no
-// plan rows names no claim for the rule and passes its check.
+// A claim does one act at a time: where an act of another task runs on the claim the step's agent
+// runs on (record.ActClaim: the role's own claim for the agent named for its role and for an agent
+// of that role with no name alike), or a step of another task has waited for that claim since
+// earlier, the step waits for its agent instead (waitForAgent), and nothing of it starts: no entry
+// is raised, no start is counted, no start is queued and no record of the step is written. The
+// task stands at the step, and its row keeps begun whole (record.Store.KeepWaitedStart), so the
+// start after the wait, which the settle makes once the claim is free (handOnAgents), raises the
+// entry and tells the task this start would have, through this function again. A plan of one task
+// never waits: no other task holds its claim. The owner's acceptance, the architect's, starts above
+// before any wait, and a run with no plan rows names no claim for the rule and passes its check.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	if role == "" {
 		return nil
@@ -784,9 +778,6 @@ func claimBusyIn(running []record.RunningStep, issue record.Issue, plan *record.
 		runs, ok := step.Claim()
 		if !ok || runs != act || step.Task == task.String() {
 			return false
-		}
-		if plan == nil {
-			return !record.StartHeldByChildrenNoPlanRows(issue, step.Phase)
 		}
 		if step.Phase == phase.Retro {
 			held, ok := plan.TaskOf(step.TaskID())

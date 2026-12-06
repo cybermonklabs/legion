@@ -122,17 +122,9 @@ func TestStartHeldByChildren(t *testing.T) {
 			issue: waiting, stored: one, task: "a", at: phase.Implementing, want: false},
 		{name: "plan with no task-held starts, held task is not running",
 			issue: waiting, stored: one, task: "h", at: phase.Reviewing, want: false},
-		{name: "nil plan at ChildrenWait.Start",
-			issue: waiting, stored: nil, task: "default", at: phase.Reviewing, want: true},
-		{name: "nil plan at another phase",
-			issue: waiting, stored: nil, task: "default", at: phase.Implementing, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := StartHeldByChildrenNoPlanRows(tc.issue, tc.at)
-			if tc.stored != nil {
-				got = StartHeldByChildren(tc.issue, tc.stored, TaskID{id: tc.task}, tc.at)
-			}
-			if got != tc.want {
+			if got := StartHeldByChildren(tc.issue, tc.stored, TaskID{id: tc.task}, tc.at); got != tc.want {
 				t.Fatalf("StartHeldByChildren(%s, task %q, %q) = %t, want %t", tc.issue.Phase, tc.task, tc.at, got, tc.want)
 			}
 		})

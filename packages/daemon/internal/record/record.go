@@ -865,9 +865,8 @@ func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
 // held by issue's wait on its open Dispatch children: issue waits in awaiting_children holding a
 // wait (the gate issueStandsAt uses), and the phase of the start that wait holds of task
-// (heldStartOf) is at. Where stored is non-nil, only a running task of stored holds a start, as
-// StandingOfTask reads it; a task the plan does not hold, a task that is not running and the empty
-// phase are never held. A run with no plan rows reads StartHeldByChildrenNoPlanRows.
+// (heldStartOf) is at. Only a running task of stored holds a start, as StandingOfTask reads it; a
+// task the plan does not hold, a task that is not running and the empty phase are never held.
 func StartHeldByChildren(issue Issue, stored *StoredPlan, task TaskID, at phase.Phase) bool {
 	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || at == "" {
 		return false
@@ -877,11 +876,6 @@ func StartHeldByChildren(issue Issue, stored *StoredPlan, task TaskID, at phase.
 		return false
 	}
 	return heldStartOf(issue, row, stored) == at
-}
-
-// StartHeldByChildrenNoPlanRows reads the start held on an issue with no plan rows.
-func StartHeldByChildrenNoPlanRows(issue Issue, at phase.Phase) bool {
-	return issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil && at != "" && issue.ChildrenWait.Start == at
 }
 
 // otherTaskStarted says whether a task of stored other than task has left its wait: running,

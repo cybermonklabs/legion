@@ -172,14 +172,8 @@ func ArchitectRowOf(rows []PhaseRow) PhaseRow {
 
 // RowNamingNoTask is role's row among rows, an issue's phases rows, for work of role that names no
 // plan task: the role's latest row, the row the role's last entry raised (latestRowOf), whatever
-// step it runs; the zero row stamped with role where rows hold none. Its readers each hold work that
-// names no task: the outbox's entry fence and the first phase's gate of a start with no plan task
-// (the daemon outbox's startRow, firstPhaseStart), the round sentences of a reviewer's start with
-// no plan task (workflow.ReviewerTask), and the per-issue read of a pull request that names no task
-// (the daemon's issueRecord, for the merge-state ladder), whose task judgedTask reads off the row's
-// step, the reviewer's row a conflicting head's read weighs for a pull request of no task (the
-// daemon's conflictingReviewNeedsRollup), and the owed answer of a claim whose work names no task of
-// its plan (api's completionPosition.roleRow, noStep). That is right for each writer of such work:
+// step it runs; the zero row stamped with role where rows hold none. That is right for each writer
+// of work that names no task:
 //   - a start of a run with no plan rows (workflow's startRequest, whose TaskScope.pullRequestTask
 //     is "" for such a run), and every read of such an issue, whose role keeps one row
 //     (NoPlanRowsRowOf);

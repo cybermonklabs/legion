@@ -61,10 +61,6 @@ func TestTheRouteReadsTheTaskOfACompletionByTheHandoffsRule(t *testing.T) {
 			if got := task.Task; ok != (tc.want != "") || got != tc.want {
 				t.Fatalf("the completion of %s's claim completes task %q (%t), want %q", tc.agent, got, ok, tc.want)
 			}
-			want, named := record.CompletionTaskOf(issue, tc.stored, nil, record.ClaimWork{Role: claim.RoleImplementer, Token: token(tc.agent)})
-			if named != ok || want.String() != task.Task {
-				t.Fatalf("the route completes task %q (%t) and the handoff's rule names %q (%t), want one answer", task.Task, ok, want, named)
-			}
 		})
 	}
 }

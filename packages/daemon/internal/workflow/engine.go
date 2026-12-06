@@ -3683,8 +3683,7 @@ func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 }
 
 // signOffRefusal judges the sign-off on issue as the caller read it. When it refuses nothing,
-// it returns the scope of the named task or the one task at accepting (actScope). It refuses
-// TASK_REQUIRED when several tasks at accepting match an unnamed request, and TASK_NOT_AT_PHASE
+// it returns the scope of the named task at accepting (actScope). It refuses TASK_NOT_AT_PHASE
 // for a named task elsewhere or any named task of a run with no plan rows. An issue waiting on
 // children is refused with the wait's code (waitingRefusal), which names where the return takes
 // it on the walk of the task that stands at the wait (standingScope), or on today's line where
