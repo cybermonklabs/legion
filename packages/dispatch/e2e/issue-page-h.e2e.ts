@@ -2367,9 +2367,8 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
     /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
-     *  once every frame the page sent before it has reached `live` (`routeSocketRoundTrips`). It
-     *  starts once every read of the window has ended, so a subscribe frame that a read's answer
-     *  caused is seen too. */
+     *  once every frame the page sent before the round-trip socket opened has reached `live`
+     *  (`routeSocketRoundTrips`). */
     const spendAbsenceWindow = async (): Promise<void> => {
       await spendPageClock(
         page,

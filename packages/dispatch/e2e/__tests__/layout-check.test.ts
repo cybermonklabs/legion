@@ -115,10 +115,6 @@ describe("the layout rows' budget and required groups", () => {
   });
 });
 
-// A state that continues another (`after`) acts on the page the state just before it in its
-// route's list has just read, so its `after` has to name that state: one that names any other
-// would act on a page the state it names never drew. `checkLayout` refuses such a route before
-// its first load, naming the route and the state.
 describe("the layout rows' continuing states", () => {
   const act = async () => undefined;
   const opened = { act, name: "opened" };
