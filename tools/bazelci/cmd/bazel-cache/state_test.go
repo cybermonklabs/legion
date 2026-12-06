@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
 // The state of D's entry (dispatch://INFRA-7803 plan, "The state of D's entry"): each row of the
@@ -113,7 +114,7 @@ func rowObjects(h *harness, ns bucket.Namespace, digest string) []bucketfake.Obj
 }
 
 // pass, the lifecycle rule deletes it at 30 days: absent, and its index row stays until 45. The
-// rules are the spec's lifecycle JSON (bucket.SpecRules), which count days from an object's
+// rules are the spec's lifecycle JSON (bytehours.SpecRules), which count days from an object's
 // creation for an object that carries legion-expire=yes.
 func TestStateLifecycleLeavesTheRow(t *testing.T) {
 	h := newHarness(t)
@@ -123,7 +124,7 @@ func TestStateLifecycleLeavesTheRow(t *testing.T) {
 	if len(rows) != 1 || rows[0].Tags[bucket.ExpireTag] != "yes" {
 		t.Fatalf("the pass's index rows are %+v, want one that carries %s=yes", rows, bucket.ExpireTag)
 	}
-	rules := bucket.SpecRules()
+	rules := bytehours.SpecRules()
 	entryGone, rowGone := midnightAfter(entry.Created, 30), midnightAfter(rows[0].Created, 45)
 	if deleted := h.fake.Lifecycle(rules, entryGone.Add(-time.Second)); len(deleted) != 0 {
 		t.Errorf("before 30 days the rules deleted %v", deleted)
@@ -207,7 +208,7 @@ func TestStateFailureHasNoExpireTag(t *testing.T) {
 	}
 	// Ten years on, the rules have deleted the run's passes (its test.xml generation's entry and
 	// its blobs) and left the failure and its row.
-	h.fake.Lifecycle(bucket.SpecRules(), time.Now().AddDate(10, 0, 0))
+	h.fake.Lifecycle(bytehours.SpecRules(), time.Now().AddDate(10, 0, 0))
 	h.requireFailure(bucket.Shared.AC(flipDigest(t)))
 	if rows := rowsOf(t, h, bucket.Shared, flipDigest(t)); len(rows) != 1 || rows[0].Status != statusFailure {
 		t.Errorf("after the rules the failure's rows are %+v, want its one row", rows)

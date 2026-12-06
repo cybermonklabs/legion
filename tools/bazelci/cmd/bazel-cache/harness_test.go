@@ -412,12 +412,13 @@ func (g *githubFake) addPair(run int64, s staged, created time.Time) {
 	g.addArtifact(run, s.cacheName(), created, s.cache)
 }
 
-// harness is one case's bucket and GitHub.
+// harness is one case's bucket and GitHub, and the directory the program's request records go in.
 type harness struct {
 	t        *testing.T
 	gh       *githubFake
 	fake     *bucketfake.Server
 	endpoint string
+	record   string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -432,7 +433,7 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv("AWS_REGION", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-	return &harness{t: t, gh: newGitHub(t), fake: fake, endpoint: srv.URL}
+	return &harness{t: t, gh: newGitHub(t), fake: fake, endpoint: srv.URL, record: filepath.Join(t.TempDir(), "s3-requests")}
 }
 
 // roleSignature is the start of a SigV4 Authorization header by the role's credentials for S3 in
@@ -463,7 +464,8 @@ func (h *harness) upload(run int64, attempt int, trigger string, extra ...string
 	h.t.Helper()
 	args := []string{
 		"upload", "--run", strconv.FormatInt(run, 10), "--attempt", strconv.Itoa(attempt), "--trigger", trigger,
-		"--bucket", testBucket, "--region", testRegion, "--endpoint", h.endpoint, "--repository", testRepo, "--github-api", h.gh.srv.URL,
+		"--bucket", testBucket, "--region", testRegion, "--endpoint", h.endpoint, "--request-record", h.record,
+		"--repository", testRepo, "--github-api", h.gh.srv.URL,
 		"--deadline", "1m", "--retry-initial", "20ms", "--retry-max", "100ms", "--try-timeout", "30s",
 	}
 	var out bytes.Buffer

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/sjawhar/legion/tools/bazelci/s3record"
 )
 
 // ciYAML is the one workflow whose runs the upload takes.
@@ -56,9 +57,7 @@ type uploadOptions struct {
 	run              int64
 	attempt          int
 	trigger          string
-	bucketName       string
-	region           string
-	endpoint         string
+	bucket           bucketFlags
 	deadline         time.Duration
 	repository       string
 	githubAPI        string
@@ -74,7 +73,7 @@ func newUpload(stdout io.Writer) *cobra.Command {
 		Use:   "upload",
 		Short: "Write one attempt of a ci.yaml run into the remote cache's bucket from its invocation artifacts",
 		Long: "Write one attempt of a ci.yaml run into the bucket: its failure records first, then on a first attempt its blobs and pass entries, its index rows and its marker.\n" +
-			"GITHUB_TOKEN reads the run, its attempts and its artifacts; AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the writer role, sign the writes.",
+			"GITHUB_TOKEN reads the run, its attempts and its artifacts; AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the writer role, sign the writes, and each request to the bucket is recorded into --request-record.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			switch {
@@ -82,8 +81,8 @@ func newUpload(stdout io.Writer) *cobra.Command {
 				return usageError{fmt.Errorf("--run %d and --attempt %d: both start at 1", o.run, o.attempt)}
 			case o.trigger != "workflow_run" && o.trigger != "workflow_dispatch":
 				return usageError{fmt.Errorf("--trigger %q is neither workflow_run nor workflow_dispatch", o.trigger)}
-			case o.bucketName == "" || o.region == "" || o.repository == "":
-				return usageError{errors.New("--bucket, --region and --repository are required")}
+			case o.bucket.missing() || o.repository == "":
+				return usageError{errors.New("--bucket, --region, --request-record and --repository are required")}
 			case o.writers < 1:
 				return usageError{fmt.Errorf("--writers %d: at least 1", o.writers)}
 			}
@@ -99,9 +98,7 @@ func newUpload(stdout io.Writer) *cobra.Command {
 	// upload) and a refusal under workflow_dispatch (a dispatch names a run, and a fork's is no run
 	// the sweep would name), as the plan's "The upload job" gives the two routes.
 	f.StringVar(&o.trigger, "trigger", "", "the upload workflow's event: workflow_run (a fork's run is skipped) or workflow_dispatch (a fork's run is refused)")
-	f.StringVar(&o.bucketName, "bucket", "", "the bucket")
-	f.StringVar(&o.region, "region", os.Getenv("AWS_REGION"), "the bucket's AWS region")
-	f.StringVar(&o.endpoint, "endpoint", "", "the base URL of a stand-in of S3 to write instead of AWS's endpoint of --region")
+	o.bucket.register(cmd, "bazel-cache-upload")
 	f.DurationVar(&o.deadline, "deadline", 15*time.Minute, "the upload's own time limit: at it the upload fails and names the run")
 	f.StringVar(&o.repository, "repository", os.Getenv("GITHUB_REPOSITORY"), "the repository of the run (owner/name)")
 	f.StringVar(&o.githubAPI, "github-api", github.DefaultAPI(), "GitHub's REST API")
@@ -118,7 +115,7 @@ func newUpload(stdout io.Writer) *cobra.Command {
 	// prefix, and the job's runner has 4 cores. The downloads of a run's artifacts take the same
 	// bound.
 	f.IntVar(&o.writers, "writers", 16, "the requests the upload sends the bucket at once, and the artifacts it downloads at once")
-	for _, hidden := range []string{"endpoint", "retry-initial", "retry-max", "try-timeout", "writers"} {
+	for _, hidden := range []string{"retry-initial", "retry-max", "try-timeout", "writers"} {
 		_ = f.MarkHidden(hidden)
 	}
 	return cmd
@@ -139,10 +136,20 @@ func classify(run *github.Run) scope {
 		return scope{bucket.Shared, true, "a merge group's run"}
 	case run.HeadBranch == "main" && (run.Event == "schedule" || run.Event == "workflow_dispatch" || run.Event == "push"):
 		return scope{bucket.Shared, true, "a run on main"}
-	case run.Event == "workflow_dispatch" && strings.HasPrefix(run.HeadBranch, "scratch/"):
+	case namespaceOf(run.Event, run.HeadBranch) == bucket.Scratch:
 		return scope{bucket.Scratch, true, "a drill's dispatched run of a scratch/ branch"}
 	}
 	return scope{bucket.Shared, false, "a run of a branch's own code"}
+}
+
+// namespaceOf is the namespace a run of the event on the branch reads and writes (R3): a drill's
+// dispatched run of a scratch/ branch has the scratch/ one, every other run the shared one. The
+// upload reads the two from GitHub's record of the run, the daily comparison from its own job.
+func namespaceOf(event, branch string) bucket.Namespace {
+	if event == "workflow_dispatch" && strings.HasPrefix(branch, "scratch/") {
+		return bucket.Scratch
+	}
+	return bucket.Shared
 }
 
 // fork says the run's head repository is another than the repository's own.
@@ -188,6 +195,57 @@ type bucketError struct{ err error }
 func (e bucketError) Error() string { return e.err.Error() }
 
 func (e bucketError) Unwrap() error { return e.err }
+
+// bucketFlags say which bucket a command reaches, and where it records each request it sends
+// there: the upload's and the daily comparison's flags alike.
+type bucketFlags struct {
+	name, region, endpoint string
+	// record is the directory of the request record, and recordName its file's name there.
+	record, recordName string
+}
+
+// register adds the flags to cmd; recordName names the command's record file, apart from the
+// record of bazel-remote's requests (bazel-s3proxy's) that a job keeps in the same directory.
+func (b *bucketFlags) register(cmd *cobra.Command, recordName string) {
+	b.recordName = recordName
+	f := cmd.Flags()
+	f.StringVar(&b.name, "bucket", "", "the bucket")
+	f.StringVar(&b.region, "region", os.Getenv("AWS_REGION"), "the bucket's AWS region")
+	f.StringVar(&b.endpoint, "endpoint", "", "the base URL of a stand-in of S3 to reach instead of AWS's endpoint of --region")
+	f.StringVar(&b.record, "request-record", "", "the directory that keeps the record of every request sent to the bucket, in "+recordName+s3record.FileSuffix+" (tools/bazelci/s3record), made where absent")
+	_ = f.MarkHidden("endpoint")
+}
+
+// missing says a flag the bucket needs is empty.
+func (b *bucketFlags) missing() bool {
+	return b.name == "" || b.region == "" || b.record == ""
+}
+
+// openBucket is the S3 client of the bucket b names, signed with the credentials
+// aws-actions/configure-aws-credentials leaves in the environment for the job's role (the
+// writer's for the upload, the reader's for the daily comparison), and the close of its request
+// record. The client sends each request through s3record's Transport, which records it where it
+// leaves the job, with its method and the bytes of its answer, for the cost reading
+// (dispatch://INFRA-7803 spec, R10). It is the one place that builds the bucket's client: the
+// upload and the daily comparison reach the bucket through the bucket.Bucket it answers alone.
+func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
+	creds, err := bucket.EnvironmentCredentials()
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := s3record.Open(b.record, b.recordName)
+	if err != nil {
+		return nil, nil, err
+	}
+	// s3record's own upstream: it uses no proxy, so a request leaves the job here and is recorded
+	// once, beside bazel-remote's requests that bazel-s3proxy records, and it asks for no
+	// compression, so an answer's bytes are the ones S3 sent.
+	client := bucket.NewS3(bucket.S3Options{
+		Bucket: b.name, Region: b.region, Endpoint: b.endpoint, Credentials: creds,
+		HTTPClient: &http.Client{Transport: s3record.Transport(s3record.DefaultUpstream(), rec)},
+	})
+	return client, rec.Close, nil
+}
 
 func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, o.deadline)
@@ -257,21 +315,18 @@ func (o uploadOptions) upload(ctx context.Context, out io.Writer) error {
 	}
 	u.printCredentials(ctx)
 
-	creds, err := bucket.EnvironmentCredentials()
+	b, closeRecord, err := openBucket(o.bucket)
 	if err != nil {
 		return refuse("%v", err)
 	}
 	retry := o.retry
 	retry.Log = u.logf
-	u.b = bucket.WithRetry(bucket.NewS3(bucket.S3Options{
-		Bucket: o.bucketName, Region: o.region, Endpoint: o.endpoint, Credentials: creds,
-		HTTPClient: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()},
-	}), retry)
+	u.b = bucket.WithRetry(b, retry)
 	if u.work, err = os.MkdirTemp("", "bazel-cache-upload-"); err != nil {
-		return err
+		return errors.Join(err, closeRecord())
 	}
 	err = u.write(ctx, sel.pairs)
-	err = errors.Join(err, os.RemoveAll(u.work))
+	err = errors.Join(err, os.RemoveAll(u.work), closeRecord())
 	var unanswered bucketError
 	if errors.As(err, &unanswered) {
 		return fmt.Errorf("upload of run %d attempt %d did not reach the bucket: %w", o.run, o.attempt, err)

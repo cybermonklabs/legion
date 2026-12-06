@@ -276,7 +276,7 @@ func Compute(start, end time.Time, rules []Rule, startListing []Object, writes [
 				stop = vs[i+1].created
 			}
 			expired := false
-			if exp, ok := Expiry(rules, key, v.tags, v.created); ok && exp.Before(stop) {
+			if exp, ok := Expiry(rules, key, v.size, v.tags, v.created); ok && exp.Before(stop) {
 				stop, expired = exp, true
 				if exp.After(start) {
 					r.Expired++

@@ -7,11 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/sjawhar/legion/tools/bazelci/s3record"
 )
 
 // The fixture pairs the cases read, by their set and name.
@@ -547,9 +550,9 @@ func TestUploadCopiesAnExistingBlobOntoItself(t *testing.T) {
 		t.Errorf("the upload wrote the blob it found %d times, want one copy", copies)
 	}
 	entry := h.requirePass(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass))
-	rules := bucket.SpecRules()
-	blobGone, _ := bucket.Expiry(rules, blob.Name, blob.Tags, blob.Created)
-	entryGone, _ := bucket.Expiry(rules, entry.Name, entry.Tags, entry.Created)
+	rules := bytehours.SpecRules()
+	blobGone, _ := bytehours.Expiry(rules, blob.Name, int64(len(blob.Data)), blob.Tags, blob.Created)
+	entryGone, _ := bytehours.Expiry(rules, entry.Name, int64(len(entry.Data)), entry.Tags, entry.Created)
 	if blobGone.Before(entryGone) {
 		t.Errorf("the blob expires at %s, before the entry that names it at %s", blobGone, entryGone)
 	}
@@ -738,6 +741,59 @@ func TestUploadOfARunWithNoInvocationArtifactsWritesNothing(t *testing.T) {
 	h.gh.addArtifact(351, "go-test-events-1", t0.Add(10*time.Minute), testdata("github"))
 	h.upload(351, 1, "workflow_run").require(t, 0, "no invocation artifacts")
 	h.requireNoRequest()
+}
+
+// The program's record of every request it sent the bucket, made where each request leaves the
+// program (s3record's Transport under the S3 client), is the stand-in's own log of what it
+// received, request by request: the method, the key, the query's names, the status, the bytes
+// each way and an error's code. The case's upload sends each kind of request it has: a HEAD that
+// misses a blob and one that finds it, the copy of that blob onto itself, whose answer has a body,
+// writes, and a pass's conditional create, which the stand-in refuses with 412.
+func TestUploadRecordsEveryBucketRequest(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 361, event: "merge_group", branch: "gh-readonly-queue/main/pr-20-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
+	s := stage(t, artifacts, "executed", 361, 1)
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	a, err := bucket.ParseActionResult(cacheEntry(t, s.cache, "ac", pass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := a.StdoutDigest.Hash
+	h.fake.Put(bucket.Shared.CAS(stdout), cacheEntry(t, s.cache, "cas", stdout), bucket.Meta{Kind: bucket.KindBlob, Run: 1, Attempt: 1}.Metadata(), expireTags, time.Now().Add(-20*24*time.Hour))
+	h.fake.Put(bucket.Shared.AC(pass), cacheEntry(t, s.cache, "ac", pass), bucket.Meta{Kind: bucket.KindPass, Run: 1, Attempt: 1}.Metadata(), expireTags, time.Time{})
+	h.gh.addPair(361, s, t0.Add(10*time.Minute))
+	h.gh.addPair(361, stage(t, uploads, "flip-fail", 361, 1), t0.Add(11*time.Minute))
+	// One request at a time, so the record and the stand-in's log hold them in one order.
+	h.upload(361, 1, "workflow_run", "--writers", "1").require(t, 0, "entry exists at "+bucket.Shared.AC(pass))
+	records, files, err := s3record.ReadDir(h.record)
+	if err != nil || files != 1 {
+		t.Fatalf("the record directory holds %d record files (%v), want the upload's one", files, err)
+	}
+	served := h.fake.Requests()
+	if len(records) != len(served) {
+		t.Fatalf("the program recorded %d requests and the stand-in served %d", len(records), len(served))
+	}
+	seen := map[string]int{}
+	for i, r := range records {
+		want := served[i]
+		if r.Time.IsZero() || r.Time.After(want.Time.Add(time.Second)) {
+			t.Errorf("request %d left at %s, and the stand-in got it at %s", i, r.Time, want.Time)
+		}
+		if r.Method != want.Method || r.Key != want.Key || !slices.Equal(r.Query, want.Query) || r.Status != want.Status ||
+			r.RequestBytes != want.RequestBytes || r.ResponseBytes != want.ResponseBytes || r.ErrorCode != want.ErrorCode || r.Error != "" {
+			t.Errorf("request %d: recorded %+v, served %+v", i, r, want)
+		}
+		kind := r.Method + " " + strconv.Itoa(r.Status)
+		if r.CopySource != "" && r.ResponseBytes > 0 {
+			kind = "copy with a body"
+		}
+		seen[kind]++
+	}
+	for _, kind := range []string{"HEAD 404", "HEAD 200", "copy with a body", "PUT 200", "PUT 412"} {
+		if seen[kind] == 0 {
+			t.Errorf("the record holds no %s, and the case sends one: %v", kind, seen)
+		}
+	}
 }
 
 // The program prints the GitHub ID token's issuer, audience and expiry, for the audience the

@@ -102,3 +102,14 @@ jobs:
           "$RUNNER_TEMP/bazel-cache" upload --run "$RUN_ID" --attempt "$ATTEMPT" --trigger "$TRIGGER"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION" --deadline 15m
           --credential-expiry "$CREDENTIAL_EXPIRY"
+          --request-record "$RUNNER_TEMP/results/s3-requests"
+
+      # why: .github/ci-notes/cache-upload.md#the-uploads-request-record
+      - name: Keep the upload's results, the record of its bucket requests
+        if: ${{ always() && steps.writer.outputs.set == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cache-upload-results-${{ env.RUN_ID }}-${{ env.ATTEMPT }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: ignore
+          retention-days: 30

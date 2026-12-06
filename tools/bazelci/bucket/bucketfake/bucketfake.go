@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/sjawhar/legion/tools/bazelci/bytehours"
 )
 
 // Object is one object the stand-in holds.
@@ -93,7 +94,7 @@ type Request struct {
 	Status        int
 	RequestBytes  int64
 	ResponseBytes int64
-	// ErrorCode is the code of an S3 error answer.
+	// ErrorCode is the code of an S3 error answer's body; a HEAD's answer has no body, so none.
 	ErrorCode string
 	// Error says why no answer was sent.
 	Error string
@@ -209,14 +210,15 @@ func (s *Server) Requests() []Request {
 }
 
 // Lifecycle applies the rules as of now, as S3 applies a bucket's lifecycle configuration: it
-// deletes each object whose expiry under the rules, by its name, its tags and its creation, is not
-// after now, and answers their names.
-func (s *Server) Lifecycle(rules []bucket.Rule, now time.Time) []string {
+// deletes each object whose expiry under the rules (bytehours.Expiry, the one reading of them the
+// cost reading shares), by its name, its size, its tags and its creation, is not after now, and
+// answers their names.
+func (s *Server) Lifecycle(rules []bytehours.Rule, now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var deleted []string
 	for name, o := range s.objects {
-		if at, ok := bucket.Expiry(rules, name, o.Tags, o.Created); ok && !now.Before(at) {
+		if at, ok := bytehours.Expiry(rules, name, int64(len(o.Data)), o.Tags, o.Created); ok && !now.Before(at) {
 			delete(s.objects, name)
 			deleted = append(deleted, name)
 		}
@@ -426,12 +428,14 @@ func (s *Server) writeError(w *recorder, r *http.Request, status int, code, mess
 }
 
 func (s *Server) writeErrorBody(w *recorder, r *http.Request, status int, e s3Error) {
-	w.code = e.Code
 	e.RequestID = w.Header().Get("x-amz-request-id")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
 		return
 	}
+	// The log keeps the code of a body that carried one, as a recorder of the client's requests
+	// reads it from that body.
+	w.code = e.Code
 	writeXML(w, status, e)
 }
 

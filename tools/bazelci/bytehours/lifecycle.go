@@ -17,14 +17,16 @@ import (
 //go:embed lifecycle.json
 var SpecLifecycle []byte
 
-// Rule is an enabled lifecycle rule that expires objects: an object whose key starts with Prefix
-// and whose tags hold each of Tags expires Days after its creation, rounded up to the next
-// midnight UTC (Expiry).
+// Rule is an enabled lifecycle rule that expires objects: an object whose key starts with Prefix,
+// whose tags hold each of Tags and whose size is above SizeGreaterThan, where that is set, expires
+// Days after its creation, rounded up to the next midnight UTC (Expiry).
 type Rule struct {
 	ID     string
 	Prefix string
 	Tags   map[string]string
-	Days   int
+	// SizeGreaterThan is the filter's ObjectSizeGreaterThan in bytes; nil where it has none.
+	SizeGreaterThan *int64
+	Days            int
 }
 
 // specRules is SpecLifecycle parsed once; TestTheSpecLifecycleParses holds that it parses.
@@ -75,6 +77,13 @@ type lifecycleRule struct {
 	} `json:"AbortIncompleteMultipartUpload"`
 }
 
+// lifecycleFilter is a rule's Filter. Of its size keys, the reader models ObjectSizeGreaterThan
+// and refuses ObjectSizeLessThan: the bucket's applied rules carry "ObjectSizeGreaterThan": 0
+// inside each Filter.And, which the AWS provider of the owner's stack adds to the spec's rules
+// (dispatch://INFRA-7803 spec, "The bucket in the owner's AWS account"), and
+// get-bucket-lifecycle-configuration answers them so. That key keeps a rule from expiring an
+// object of 0 bytes, so refusing it would refuse the bucket's own configuration, and dropping it
+// would expire what S3 keeps; no rule here limits an object's largest size.
 type lifecycleFilter struct {
 	Prefix *string `json:"Prefix"`
 	Tag    *tag    `json:"Tag"`
@@ -94,8 +103,9 @@ type tag struct {
 }
 
 // ParseLifecycle reads a lifecycle configuration and returns its enabled expiration rules. It
-// refuses what it does not meter: a size filter, an expiration by date or of delete markers, and
-// any field it does not know (a transition, a noncurrent version's expiration).
+// refuses what it does not meter: a filter by an object's largest size (ObjectSizeLessThan), an
+// expiration by date or of delete markers, and any field it does not know (a transition, a
+// noncurrent version's expiration).
 func ParseLifecycle(data []byte) ([]Rule, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -140,14 +150,11 @@ func (lr lifecycleRule) rule() (r Rule, expires bool, err error) {
 		if lr.Prefix != nil {
 			r.Prefix = *lr.Prefix
 		}
-	case f.ObjectSizeGreaterThan != nil || f.ObjectSizeLessThan != nil:
-		return r, false, errors.New("a filter by object size, which the meter does not implement")
+	case f.ObjectSizeLessThan != nil || (f.And != nil && f.And.ObjectSizeLessThan != nil):
+		return r, false, errors.New("a filter by an object's largest size, which the meter does not implement")
 	case f.And != nil:
-		if f.Prefix != nil || f.Tag != nil {
-			return r, false, errors.New("a filter with And beside Prefix or Tag")
-		}
-		if f.And.ObjectSizeGreaterThan != nil || f.And.ObjectSizeLessThan != nil {
-			return r, false, errors.New("a filter by object size, which the meter does not implement")
+		if f.Prefix != nil || f.Tag != nil || f.ObjectSizeGreaterThan != nil {
+			return r, false, errors.New("a filter with And beside Prefix, Tag or ObjectSizeGreaterThan")
 		}
 		if f.And.Prefix != nil {
 			r.Prefix = *f.And.Prefix
@@ -155,12 +162,18 @@ func (lr lifecycleRule) rule() (r Rule, expires bool, err error) {
 		for _, t := range f.And.Tags {
 			r.addTag(t)
 		}
-	case f.Prefix != nil && f.Tag != nil:
-		return r, false, errors.New("a filter with both Prefix and Tag outside And")
+		r.SizeGreaterThan = f.And.ObjectSizeGreaterThan
+	case f.Prefix != nil && f.Tag != nil, f.ObjectSizeGreaterThan != nil && (f.Prefix != nil || f.Tag != nil):
+		return r, false, errors.New("a filter with more than one of Prefix, Tag and ObjectSizeGreaterThan outside And")
 	case f.Prefix != nil:
 		r.Prefix = *f.Prefix
 	case f.Tag != nil:
 		r.addTag(*f.Tag)
+	case f.ObjectSizeGreaterThan != nil:
+		r.SizeGreaterThan = f.ObjectSizeGreaterThan
+	}
+	if r.SizeGreaterThan != nil && *r.SizeGreaterThan < 0 {
+		return r, false, fmt.Errorf("ObjectSizeGreaterThan %d, below 0", *r.SizeGreaterThan)
 	}
 	e := lr.Expiration
 	switch {
@@ -184,9 +197,9 @@ func (r *Rule) addTag(t tag) {
 	r.Tags[t.Key] = t.Value
 }
 
-// matches says whether the rule's filter holds an object with this key and these tags.
-func (r Rule) matches(key string, tags map[string]string) bool {
-	if !strings.HasPrefix(key, r.Prefix) {
+// matches says whether the rule's filter holds an object with this key, size and tags.
+func (r Rule) matches(key string, size int64, tags map[string]string) bool {
+	if !strings.HasPrefix(key, r.Prefix) || (r.SizeGreaterThan != nil && size <= *r.SizeGreaterThan) {
 		return false
 	}
 	for k, v := range r.Tags {
@@ -197,17 +210,18 @@ func (r Rule) matches(key string, tags map[string]string) bool {
 	return true
 }
 
-// Expiry is when the rules expire an object with this key and these tags, created at created:
-// its creation plus a matching rule's days, rounded up to the next midnight UTC, as S3 computes
-// it (https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html, "Days");
-// a time that is already midnight stays. Where several rules match, the earliest expiration
-// wins, since S3 applies the least costly action. It answers false where no rule matches: an
-// object with no tag, such as a failure entry, matches none of the spec's rules.
-func Expiry(rules []Rule, key string, tags map[string]string, created time.Time) (time.Time, bool) {
+// Expiry is when the rules expire an object with this key, this size in bytes and these tags,
+// created at created: its creation plus a matching rule's days, rounded up to the next midnight
+// UTC, as S3 computes it (https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html,
+// "Days"); a time that is already midnight stays. Where several rules match, the earliest
+// expiration wins, since S3 applies the least costly action. It answers false where no rule
+// matches: an object with no tag, such as a failure entry, matches none of the spec's rules, and
+// an object of 0 bytes none of the applied rules, whose filters hold ObjectSizeGreaterThan 0.
+func Expiry(rules []Rule, key string, size int64, tags map[string]string, created time.Time) (time.Time, bool) {
 	var at time.Time
 	found := false
 	for _, r := range rules {
-		if !r.matches(key, tags) {
+		if !r.matches(key, size, tags) {
 			continue
 		}
 		t := nextMidnight(created.UTC().AddDate(0, 0, r.Days))

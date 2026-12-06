@@ -5,9 +5,12 @@
 //     checkout (upload.go says what it writes and in which order);
 //   - ran prints, for each target an invocation requested, whether it ran or a cache served it,
 //     and compares the targets that ran with a list (ran.go);
-//   - bundle collects one invocation into its two artifacts with bep.Bundle (bundle.go).
+//   - bundle collects one invocation into its two artifacts with bep.Bundle (bundle.go);
+//   - daily compares each test spawn of a daily audit-mode run with the entry the cache holds for
+//     its inputs, as the last step of each of the run's jobs that runs Bazel (daily.go).
 //
-// Exit codes: 0 done, 1 a failure (for ran --compare, a difference), 2 a usage error.
+// Exit codes: 0 done, 1 a failure (for ran --compare, a difference; for daily, a difference or a
+// missing comparison), 2 a usage error.
 package main
 
 import (
@@ -63,7 +66,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Write a CI run's cache entries into the bucket, read which targets ran, and collect an invocation's artifacts",
+		Short:         "Write a CI run's cache entries into the bucket, read which targets ran, collect an invocation's artifacts, and compare a daily run with the cache",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -75,6 +78,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newUpload(stdout), newRan(stdout), newBundle(stdout))
+	root.AddCommand(newUpload(stdout), newRan(stdout), newBundle(stdout), newDaily(stdout))
 	return root
 }

@@ -32,7 +32,7 @@ A merge group's run and a run on main take every entry; a pull request's run and
 
 It writes bazel-remote's S3 names in its `uncompressed` mode, `ac/<2 hex>/<hash>` and `cas/<2 hex>/<hash>`, so the build and test jobs' bazel-remote reads what it writes.
 Each object carries the metadata `legion-kind`, `legion-run` and `legion-attempt`, which `HeadObject` reads: with the object listing, which carries no metadata, that is the bucket's write log.
-Each pass entry, each blob and each index row of a pass carries the tag `legion-expire=yes`, and no failure entry, row of a failure or marker does, because the bucket's lifecycle rules, `tools/bazelci/bucket/lifecycle.json` (the spec's file), delete an object only when it carries that tag.
+Each pass entry, each blob and each index row of a pass carries the tag `legion-expire=yes`, and no failure entry, row of a failure or marker does, because the bucket's lifecycle rules, `tools/bazelci/bytehours/lifecycle.json` (the spec's file), delete an object only when it carries that tag.
 Those rules count days from an object's creation, so a blob that a new pass entry names and that the bucket already holds is copied onto itself, its metadata and tags kept, and outlives the entry; S3 refuses a copy of an object onto itself that changes nothing, so the copy replaces the metadata with its own.
 
 It tries each write again, waiting 1 s doubling to 30 s, until its own deadline of 15 minutes, and then fails naming the run; the job's 20 minutes cover that deadline, the build and the sign-in.
@@ -57,3 +57,14 @@ Where one is empty, the first step finds it, one line says that no writer signs 
 The job reads the three names in one place, its `env:` block, and every step reads them from there, so moving them between Environment secrets, repository secrets and variables is an edit of that block alone.
 `.github/scripts/check-workflow-secrets.py` refuses these reads today: it holds that no repository secret exists, that each secret lives in an Environment that admits main alone, and that no job `workflow_run` starts reads one.
 Where the names live is a person's choice, open while this is written.
+
+## The upload's request record
+
+The program records every request it sends the bucket, each try included, where the request leaves the program: its S3 client sends through `tools/bazelci/s3record`'s transport, which writes one JSON line per request with its method, its key, the names of its query's parameters, its status and the bytes each way.
+The cost reading after the cut-over (`bazel-replay costs`, dispatch://INFRA-7803 R10) sums these records of every job that reached the bucket, the upload jobs among them.
+A record names the object's key and never the bucket, and keeps no header value but a write's tags and its copy's source, so the public artifact names no private name and holds no credential.
+
+The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days, as long as the run's own results artifacts.
+The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
+The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
+An upload that sent the bucket nothing, the upload of a run with no invocation artifacts or one refused before its first request, leaves no record and keeps no artifact.

@@ -1,8 +1,8 @@
 // Package bucket is the Bazel remote cache's bucket as the upload job writes it and the daily
 // comparison reads it: the layout of its objects, the interface the upload writes through, the
-// retries of R20 around each call, its lifecycle rules (lifecycle.go), and Amazon S3's
-// implementation of that interface (s3.go). bucketfake is the stand-in every test of the upload
-// runs against.
+// retries of R20 around each call, and Amazon S3's implementation of that interface (s3.go). The
+// bucket's lifecycle rules, and the one reading of when they expire an object, are
+// tools/bazelci/bytehours'. bucketfake is the stand-in every test of the upload runs against.
 //
 // # The layout
 //
