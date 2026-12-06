@@ -128,6 +128,47 @@ test.skip(
 );
 
 const DESKTOP = { height: 900, width: 1440 };
+
+/** INFRA-4741 diagnostic, never merged: where the selected words, the editor's bar and every
+ *  ancestor of the words stand, with the heights of each ancestor's earlier siblings, the page's
+ *  scroll and its running animations. */
+async function barLayout(page: Page, when: string): Promise<void> {
+  const read = await page.evaluate(() => {
+    const describe = (el: Element) =>
+      `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${[...el.attributes]
+        .filter((a) => a.name.startsWith("data-"))
+        .map((a) => `[${a.name}=${a.value.slice(0, 30)}]`)
+        .join("")}.${String(el.getAttribute("class") ?? "").slice(0, 50)}`;
+    const selection = window.getSelection();
+    const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    const words = range ? range.getBoundingClientRect() : null;
+    const bars = [...document.querySelectorAll(".dispatch-action-bar")].map((bar) => {
+      const r = bar.getBoundingClientRect();
+      return { display: (bar as HTMLElement).style.display, top: r.top, bottom: r.bottom, left: (bar as HTMLElement).style.left, styleTop: (bar as HTMLElement).style.top };
+    });
+    const chain: unknown[] = [];
+    let el = range?.startContainer.parentElement ?? null;
+    while (el && el !== document.documentElement) {
+      const r = el.getBoundingClientRect();
+      const siblings: string[] = [];
+      for (let s = el.previousElementSibling; s; s = s.previousElementSibling) {
+        siblings.push(`${describe(s)}:${Math.round(s.getBoundingClientRect().height)}`);
+      }
+      chain.push({ el: describe(el), top: Math.round(r.top), h: Math.round(r.height), scrollTop: el.scrollTop, siblings });
+      el = el.parentElement;
+    }
+    const animations = document.getAnimations().map((a) => ({
+      kind: a.constructor.name,
+      state: a.playState,
+      time: a.currentTime,
+      name: (a as CSSAnimation).animationName ?? (a as CSSTransition).transitionProperty,
+      target: a.effect instanceof KeyframeEffect && a.effect.target ? describe(a.effect.target) : null,
+    }));
+    return { words: words && { top: words.top, bottom: words.bottom, left: words.left }, bars, scrollY: window.scrollY, chain, animations };
+  });
+  console.log(`INFRA-4741-BAR ${when} ${JSON.stringify(read)}`);
+}
+
 const PHONE = { height: 844, width: 390 };
 
 /** What the seeding made, by what the pictures name. */
@@ -699,8 +740,10 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         await expect(references.filter({ hasText: "Referenced by" })).toHaveCount(
           await references.count()
         );
+        if (name === "ask-card-11-define-document-edit-bar") await barLayout(page, "before-select");
         await selectTextIn(page, documentEditor(page), "Flip audit");
         if (name === "ask-card-11-define-document-edit-bar") {
+          await barLayout(page, "after-select");
           const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
           await expect(bar.getByRole("button", { exact: true, name: "Define" })).toBeVisible();
           // The bar stands just above the selected words: its bottom above their top, and no
@@ -716,7 +759,11 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
             expect(gap).toBeGreaterThanOrEqual(0);
             expect(gap).toBeLessThanOrEqual(40);
           }).toPass();
+          await barLayout(page, "after-assert");
+          await page.waitForTimeout(2000);
+          await barLayout(page, "after-2s");
           await shoot(name);
+          await barLayout(page, "after-shoot");
           return;
         }
         // The editor's own key for Define: Ctrl+Alt+Y, Cmd+Alt+Y on a Mac.
