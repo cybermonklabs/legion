@@ -1157,6 +1157,84 @@ check "and keeps its own ETag with its own body, the one file of the state direc
     "1|$(tag v2 "$queued")|{\"title\":\"u\"}")"
 rm -rf "$work/mvbin" "$work/race.sh" "$work/first.out" "$work/first.err" "$work/second.out" "$work/second.err"
 
+echo "case: a held 304 uses its request's ETag/body snapshot after another read installs a 200"
+# The weak seed and normalized strong 304 exercise the rename path; a repeated or omitted ETag
+# exercises the path with no rename. In each case A's 304 is held until B's 200 has been kept.
+# A missing snapshot is still a refusal, even though B installs a cache entry before A's answer.
+cat > "$work/snapshot-race.sh" <<'SH'
+(
+  source "$GH_READ"
+  code=0
+  gh_read_conditional "$PWD/etags" "$ROUTE" > first.out 2> first.err || code=$?
+  echo "$code" > first.status
+) &
+first=$!
+for _ in $(seq 600); do
+  [ ! -s state/304-held ] || break
+  sleep 0.05
+done
+[ -s state/304-held ] || { kill "$first"; wait "$first"; exit 1; }
+echo v2 > state/etag
+echo '{"version":2}' > state/body
+rm -f state/reply
+code=0
+bash -c 'source "$GH_READ" && gh_read_conditional "$PWD/etags" "$ROUTE"' > second.out 2> second.err || code=$?
+echo "second $code"
+if [ ! -e first.status ]; then echo first-held; fi
+cat state/hold-304 > state/release-304
+wait "$first"
+echo "first $(cat first.status)"
+SH
+for response in normalized unchanged omitted missing; do
+  github never
+  echo v1 > "$work/state/etag"
+  echo '{"version":1}' > "$work/state/body"
+  rm -rf "$work/etags"
+  key=$(printf '%s' "$queued" | sha256sum)
+  kept=$work/etags/${key%% *}
+  seed=$(tag v1 "$queued")
+  if [ "$response" != missing ]; then
+    conditional "$queued"
+    if [ "$response" = normalized ]; then
+      seed=W/$seed
+      printf '%s\n%s\n' "$seed" '{"version":1}' > "$kept"
+    fi
+  else
+    seed=''
+    reply 304 "Not Modified"
+  fi
+  [ "$response" != omitted ] || : > "$work/state/etag-on-304"
+  printf '%s\n' "$response-$RANDOM$RANDOM" > "$work/state/hold-304"
+  : > "$work/state/log"
+  rm -f "$work/first.status"
+  drive --no-worker ROUTE="$queued" -- 'timeout --kill-after=1 40 bash snapshot-race.sh'
+  check "$response: B finishes its 200 while A's 304 is still held, with no network lock" \
+    "$(is "$status|$(contains "$out" '^first-held$')|$(contains "$out" '^second 0$')|$(<"$work/second.out")" '0|true|true|{"version":2}')"
+  check "$response: two requests, each with the ETag snapshotted before it, and no rate-limit read" \
+    "$(is "$(calls "$runs")|$(inm_of "$runs" 1)|$(inm_of "$runs" 2)|$(calls /rate_limit)" "2|$seed|$seed|0")"
+  if [ "$response" = missing ]; then
+    check "missing: A refuses its 304 with no snapshot rather than printing B's new body" \
+      "$(is "$(contains "$out" '^first 1$')|$(<"$work/first.out")|$(contains "$(<"$work/first.err")" 'keeps no answer of it to print')" 'true||true')"
+  else
+    check "$response: A returns the version-1 body its If-None-Match validated" \
+      "$(is "$(contains "$out" '^first 0$')|$(<"$work/first.out")|$(<"$work/first.err")" 'true|{"version":1}|')"
+  fi
+  if [ "$response" = normalized ]; then
+    version=v1 body='{"version":1}'
+  else
+    version=v2 body='{"version":2}'
+  fi
+  check "$response: the cache keeps a whole ETag/body pair, not A's ETag beside B's body" \
+    "$(is "$(head -n 1 "$kept")|$(tail -n +2 "$kept")|$(find "$work/etags" -type f | wc -l | tr -d ' ')" "$(tag "$version" "$queued")|$body|1")"
+  rm "$work/state/hold-304"
+  echo "$version" > "$work/state/etag"
+  printf '%s\n' "$body" > "$work/state/body"
+  conditional "$queued"
+  check "$response: a later valid 304 returns the body belonging to its validator, in one request" \
+    "$(is "$status|$out|$(calls "$runs")|$(inm_of "$runs" 3)" "0|$body|3|$(tag "$version" "$queued")")"
+done
+rm -f "$work/snapshot-race.sh" "$work/first.status" "$work/first.out" "$work/first.err" "$work/second.out" "$work/second.err"
+
 echo "case G7: a GH_READ_DEADLINE earlier than the job's and the step's limits refuses a wait past it at once"
 # The budget is spent for 2 minutes, the job's limit is an hour and the step's 30 minutes, which
 # would let the helper wait; the run's deadline is a minute off.

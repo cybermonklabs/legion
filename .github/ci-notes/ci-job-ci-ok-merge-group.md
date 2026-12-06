@@ -125,9 +125,13 @@ The reconcile step's refused read warns and leaves the verdict as it is, as it a
 `gh api` exits 1 on a 304 answer to a request that carries `If-None-Match`, and gh_read has no path for that answer and tries every failure three times.
 So each poll goes through `.github/scripts/gh-read.sh#gh_read_conditional`:
 one curl request, never `gh api`, which follows a redirect with a second request;
-`If-None-Match` with the ETag it kept for the route;
-a 304 read as the route's unchanged answer, the body kept from the last 200;
+`If-None-Match` with the ETag from a per-request snapshot of the route's kept ETag and body;
+a 304 read as that snapshot's unchanged answer, never the body another request may have installed meanwhile;
 and any other answer a failure after that one request, with no retry, no redirect and no wait for a spent budget, the kept ETag and body left as they were.
+When a 304 carries a normalized or new ETag, the helper keeps it with that same snapshot's body through one atomic rename.
+A 304 that repeats or omits the ETag returns the snapshot's body without rewriting the cache.
+A 304 with no snapshot is refused, even if another request has since installed an answer.
+No lock serializes the requests, and each call writes through files of its own.
 GitHub does not count a 304 answer to a conditional request against the primary rate limit
 (https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate).
 
@@ -197,6 +201,13 @@ The `ci-filters` artifact is no such source:
 `changes` uploads it, in its step "Keep the filters this run computed", before the `dorny/paths-filter` step that sets the outputs.
 The wait reads the artifact once, at the first full read that finds `changes` ended `success`:
 of that run's `changes-outputs` artifacts, the one created while that `changes` ran at the run's attempt 1, downloaded by its id.
+Preparation, download and extraction form one attempt of `.github/scripts/ci-ok-merge-group.sh#changes_artifact`, retried together by gh_read.
+Either a failed download or a failed unzip retries from an empty directory, including another download, up to three attempts with the same 10- and 20-second pauses and spent-budget handling within the run's bound.
+Exhaustion or a refused budget wait leaves `changes` unread and fails the verdict; a deadline cut fails the verdict on the bound.
+The helper keeps `timeout --foreground --kill-after=1`, so the artifact shell forwards TERM, INT and HUP to gh and waits for it to be reaped.
+The helper's gh forwards those signals to the real download process, so the request's socket closes before the deadline refusal returns.
+After a successful download the shell execs unzip, so the same timeout monitors extraction directly.
+ZIP bytes stay in the attempt's file, never gh_read's command-substitution stdout.
 It keeps the outputs, so no read of them falls between the last judged job's end and the verdict.
 Where `changes` itself was cancelled from outside and replaced, the outputs are the replacement run's, read the same way once its `changes` ends `success`.
 A `changes` that succeeded and left no such file, or one that is not a JSON object of strings holding every output ci-ok's classes name,

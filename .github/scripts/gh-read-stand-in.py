@@ -57,10 +57,13 @@ the files a case writes to <state dir>, read at each request:
                follows, before any refusal, with the text of redirect-body as its body.
   etag         a version (`v1`, say): a route answered from `body` carries the quoted SHA-256 of
                `<version>@<path>[?<query>]`, its own for each route and each version, and a
-               request whose If-None-Match is that ETag is answered 304 Not Modified, with no body,
-               carrying that ETag, or the text of etag-on-304 while that file is present (an ETag
-               that changed while the answer did not). A case changes the version and the body
-               together, as GitHub's answer changes. No request-target bytes become header bytes.
+               request whose If-None-Match weakly matches that ETag is answered 304 Not Modified,
+               with no body, carrying that ETag, or the text of etag-on-304 while that file is
+               present (empty: no ETag header). A case changes the version and the body together,
+               as GitHub's answer changes. No request-target bytes become header bytes.
+  hold-304     a token: a 304 captures its ETag, writes the token to 304-held, then waits for
+               release-304 to hold that token before sending its answer (30 s at most).
+               Other requests still run, so a case can install a 200 before releasing that 304.
   close        present: every route but rate_limit is answered by nothing, after route-delay: the
                stand-in closes the connection with no status line and no header, as a connection
                dropped in flight ends.
@@ -175,6 +178,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def not_modified(self, etag):
+        token = read("hold-304")
+        if token:
+            write("304-held", token)
+            end = time.monotonic() + 30
+            while read("release-304") != token:
+                if time.monotonic() >= end:
+                    raise TimeoutError("the held 304 was not released in 30 seconds")
+                time.sleep(0.01)
+        self.send_response(304)
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+
     def hang(self, path):
         # Nothing is written: the connection is read to its end, the client's close, which a
         # process that is killed makes as well.
@@ -274,9 +291,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif read("reply"):
             status, message = read("reply").split(" ", 1)
-            self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
-                                      "status": status},
-                        [tuple(line.split(": ", 1)) for line in read("reply-headers").splitlines() if line])
+            if status == "304":
+                self.not_modified(read("etag-on-304"))
+            else:
+                self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",
+                                          "status": status},
+                            [tuple(line.split(": ", 1)) for line in read("reply-headers").splitlines() if line])
         elif secondary:
             status, retry_after = read("secondary").split()
             self.answer(int(status), {
@@ -327,10 +347,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             target_key = path + ("?" + target.query if target.query else "")
             digest = hashlib.sha256(f'{read("etag")}@{target_key}'.encode()).hexdigest()
             tag = f'"{digest}"'
-            if if_none_match == tag:
-                self.send_response(304)
-                self.send_header("ETag", read("etag-on-304", tag))
-                self.end_headers()
+            if if_none_match in (tag, f"W/{tag}"):
+                self.not_modified(read("etag-on-304", tag))
             else:
                 self.answer(200, json.loads(read("body", "{}")), [("ETag", tag)])
         else:

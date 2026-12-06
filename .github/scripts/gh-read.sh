@@ -160,14 +160,17 @@
 # "If-None-Match: <ETag>"] $GITHUB_API_URL/<route>`, never gh api, which follows a redirect with a
 # second request. <state dir> keeps the last 200 answer of each route in one file named by the
 # route's sha256, its ETag on the first line and its body after it, so polling two routes keeps
-# two; the request carries If-None-Match where the route's ETag is kept. A 200 replaces the
-# route's file and prints its body; a 304 prints the kept body, after keeping the ETag the 304
-# carried, if any; both return 0. GitHub spends no rate-limit budget on a 304 (REST API, "Best
-# practices for using the REST API", "Use conditional requests if appropriate"). Any other answer
+# two; each call snapshots the whole file before its request and carries that snapshot's ETag as
+# If-None-Match. A 200 replaces the route's file and prints its body; a 304 prints the snapshot's
+# body, after keeping the ETag the 304 carried, if any, with that same body; both return 0. A 304
+# with no snapshot is refused even if another call has since kept an answer. GitHub spends no
+# rate-limit budget on a 304 (REST API, "Best practices for using the REST API", "Use conditional
+# requests if appropriate"). Any other answer
 # (a 3xx, which it does not follow, a 4xx, a 5xx, a rate limit) and a request that got no answer
 # (a refused or dropped connection) leave the kept file as it was, write one line naming it to
 # stderr and return non-zero: curl's own status where curl got no answer, 1 otherwise, and 2
-# where no request was made (other arguments, or no GH_TOKEN). It reads no rate_limit route,
+# where no request was made (other arguments, no GH_TOKEN, or a snapshot that could not be read).
+# It reads no rate_limit route,
 # waits for no rate limit and sleeps nothing, so polling two routes sends two requests a poll,
 # refusals included. The token, GH_TOKEN, reaches curl on its standard input (-H @-), written by
 # printf, a shell builtin: never on the command line, which every process of the runner can read
@@ -176,8 +179,9 @@
 # (https://api.github.com where it is not set). A caller bounds the request by running it under
 # `timeout`, as ci-ok-merge-group.sh's poll does with the time left to its next full read or to
 # the run's deadline. A route's file is replaced with one rename of a file the call made for
-# itself, so a call a signal ends never leaves an ETag beside another answer's body, and two calls
-# of one route at once never write into one file.
+# itself, and its snapshot reads that file through one open, so concurrent calls cannot pair an
+# ETag with another answer's body, even when one replaces the cache while another awaits a 304.
+# No lock holds up another call's request.
 #
 # The helpers a caller that keeps time by the same clock, or reads the same headers, calls, as
 # ci-ok-merge-group.sh does:
@@ -365,7 +369,14 @@ gh_read_conditional() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    [ ! -f "$kept" ] || etag=$(head -n 1 "$kept")
+    # One open of the atomically replaced file keeps this request's ETag and body together.
+    if [ -f "$kept" ]; then
+      if ! cat "$kept" > "$work/snapshot"; then
+        echo "gh-read.sh: the conditional read of $route could not snapshot the kept answer in $state, so it makes no request" >&2
+        exit 2
+      fi
+      etag=$(head -n 1 "$work/snapshot")
+    fi
     if_none_match=()
     [ -z "$etag" ] || if_none_match=(-H "If-None-Match: $etag")
     # curl writes no file for an answer with no body (a 304).
@@ -390,19 +401,19 @@ gh_read_conditional() {
         cat "$work/body"
         ;;
       304)
-        if [ ! -f "$kept" ]; then
+        if [ ! -f "$work/snapshot" ]; then
           echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified, and $state keeps no answer of it to print" >&2
           exit 1
         fi
         fresh=$(gh_read_header etag "$work/headers")
         if [ -n "$fresh" ] && [ "$fresh" != "$etag" ]; then
-          if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$fresh" && tail -n +2 "$kept"; } > "$new" ||
+          if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$fresh" && tail -n +2 "$work/snapshot"; } > "$new" ||
             ! mv "$new" "$kept"; then
             echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified with a new ETag, which could not be kept in $state" >&2
             exit 1
           fi
         fi
-        tail -n +2 "$kept"
+        tail -n +2 "$work/snapshot"
         ;;
       3*)
         echo "gh-read.sh: the conditional read of $route was answered HTTP $code, a redirect to $(gh_read_header location "$work/headers"), which it does not follow; the kept answer stays as it was, and the read is not retried" >&2

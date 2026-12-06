@@ -2114,6 +2114,10 @@ check "R18b: refused names the artifact read, changes is unread, and the other j
   "$([ "$(<"$mg/refused")" = "the changes-outputs artifact 900001 of run 47066326538" ] \
     && needs_is '.changes.result == "unread" and .lint.result == "success" and .["envoy-go"].result == "success"' | grep -q true \
     && [ "$(requests '/zip$' | wc -l)" = 3 ] && echo true || echo false)"
+run_step --dir "$chain" r18b verdict
+check "R18b: the consumer verdict fails on the exhausted download before ci-ok.sh can report success" \
+  "$([ "$step_status" = 1 ] && [ ! -s "$srv/ci-ok-calls" ] \
+    && contains "$step_out" '^::error::this verdict fails without judging the jobs.*the changes-outputs artifact 900001 of run 47066326538')"
 fi
 
 if case_; then
@@ -2259,6 +2263,93 @@ run_job --dir "$(chain_copy "${bound_needs_alone[@]}")" r44-nc
 check "R44 NC: a case 6 that writes needs alone lets ci-ok.sh pass the skipped typecheck, which the missing outputs selected, and the job concludes success" \
   "$([ "$(fails_there "$(r44_held)")" = true ] && [ "$(spied ci-ok 'length == 1')" = true ] && [ "$verdict_status" = 0 ] \
     && [ "$job_conclusion" = success ] && echo true || echo false)"
+fi
+
+if case_; then
+echo "case R44-real: the actual artifact caller's foreground deadline reaps the real gh and closes its held HTTP connection"
+# The fake timeout kills whole groups and cannot expose a shell orphaning gh. This row uses the
+# same HTTP server with no simulated deadline registered, but the real clock, timeout and gh.
+# The copy adds only an observer immediately after mg_read's gh_read returns: it records 79 and
+# reads the download pid at that point, with no grace period or group cleanup before the reading.
+artifact_read_line='  gh_read "${counted[@]}" "$tmp/runs" "$@" > "$out" || status=$?'
+artifact_caller=$(mutant_copy ci-ok-merge-group.sh "$artifact_read_line" "$artifact_read_line"$'\n  if [ "$status" -eq "$GH_READ_DEADLINE_STATUS" ]; then bash "$ARTIFACT_OBSERVER" "$status" > "$ARTIFACT_OBSERVATIONS"; fi')
+artifact_spy=$artifact_caller/bin
+mkdir "$artifact_spy" "$artifact_caller/temp" "$artifact_caller/runner"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$artifact_caller/replace"
+{
+  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P gh)"
+  cat <<'SH'
+if [[ $* == *"/actions/artifacts/"*"/zip"* ]]; then
+  printf '%s %s\n' "$$" "$*" >> "$ARTIFACT_PIDS"
+fi
+exec "$real" "$@"
+SH
+} > "$artifact_spy/gh"
+{
+  printf '#!/usr/bin/env bash\nreal=%q\n' "$(type -P timeout)"
+  cat <<'SH'
+printf '%s\n' "$*" >> "$ARTIFACT_TIMEOUTS"
+exec "$real" "$@"
+SH
+} > "$artifact_spy/timeout"
+cat > "$artifact_caller/observe" <<'SH'
+printf 'return %s\n' "$1"
+while read -r pid arguments; do
+  state=gone sockets=0
+  if read -r stat 2> /dev/null < "/proc/$pid/stat"; then
+    stat=${stat##*) }
+    state=${stat%% *}
+    for fd in "/proc/$pid/fd/"*; do
+      [ ! -S "$fd" ] || sockets=$((sockets + 1))
+    done
+  fi
+  printf 'pid %s %s %s %s\n' "$pid" "$state" "$sockets" "$arguments"
+done < "$ARTIFACT_PIDS"
+SH
+chmod +x "$artifact_spy/gh" "$artifact_spy/timeout" "$artifact_caller/replace"
+: > "$artifact_caller/pids"
+: > "$artifact_caller/timeouts"
+artifact_now=$("$real_date" +%s)
+gh_row r44-real "$artifact_now"
+serve_run 'last(-10; -5)' $((artifact_now - bound + 10))
+rules '[{route: "/zip$", answer: "hold", until: null}]'
+artifact_status=0
+env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u GH_READ_DEADLINE -u GH_READ_NO_BUDGET_WAIT \
+  -u GITHUB_TOKEN -u GH_READ_GH -u CI_OK_FAKE_SCOPE \
+  PATH="$artifact_spy:$PATH" GH_HOST=github.localhost GH_TOKEN=t GITHUB_API_URL=http://api.github.localhost \
+  GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_RETRY_SECONDS=0 \
+  HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
+  GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_RUN_ID="$run_id" GITHUB_EVENT_PATH="$work/event.json" \
+  CI_OK_WORKFLOW="$wf/ci.yaml" CI_OK_REPLACE_SCRIPT="$artifact_caller/replace" CI_OK_WAIT_AGE_SECONDS="$bound" \
+  RUNNER_TEMP="$artifact_caller/runner" TMPDIR="$artifact_caller/temp" \
+  ARTIFACT_PIDS="$artifact_caller/pids" ARTIFACT_TIMEOUTS="$artifact_caller/timeouts" \
+  ARTIFACT_OBSERVER="$artifact_caller/observe" ARTIFACT_OBSERVATIONS="$artifact_caller/observed" \
+  timeout --kill-after=1 30 "$artifact_caller/ci-ok-merge-group.sh" wait > "$artifact_caller/out" 2>&1 || artifact_status=$?
+check "R44-real: the actual changes_outputs download reaches gh_read's 79, not the outer guard" \
+  "$([ "$artifact_status" = 0 ] && [ "$(head -n 1 "$artifact_caller/observed")" = 'return 79' ] \
+    && [ "$(requests '/zip$' | wc -l)" = 1 ] && echo true || echo false)"
+check "R44-real: exactly one real download pid was observed on return, gone or a socket-free zombie" \
+  "$(awk '$1 == "pid" { n++; if (($3 != "gone" && $3 != "Z") || $4 != 0) bad++ }
+    END { print (n == 1 && !bad) ? "true" : "false" }' "$artifact_caller/observed")"
+check "R44-real: the helper kept --foreground --kill-after=1 for the shell-wrapped artifact" \
+  "$(grep -q '^--foreground --kill-after=1 [0-9.]* bash -c ' "$artifact_caller/timeouts" && echo true || echo false)"
+# Only the server's acknowledgement is awaited; the process/socket observation above was taken
+# at return. Save this before killing any process a broken caller might have left behind.
+artifact_closed=false
+for _ in $(seq 100); do
+  if [ "$(answered '/zip$' | awk '$2 == "-" { n++ } END { print n+0 }')" = 1 ]; then
+    artifact_closed=true
+    break
+  fi
+  "$real_sleep" 0.02
+done
+check "R44-real: the held server observed the client close its connection" "$artifact_closed"
+check "R44-real: the wait records the artifact deadline as a verdict refusal" \
+  "$(contains "$(cat "$artifact_caller/runner/ci-ok-merge-group/refused" 2> /dev/null || true)" 'the changes-outputs artifact 900001 of run 47066326538 was cut')"
+while read -r pid _; do
+  kill -KILL "$pid" 2> /dev/null || true
+done < "$artifact_caller/pids"
+clock_op drain || exit 1
 fi
 
 sleeps_past_bound=(ci-ok-merge-group.sh '  [ "$target" -le "$deadline_ms" ] || target=$deadline_ms' '  :')
@@ -2776,6 +2867,63 @@ zip_of changes-outputs.json "$(jq -c 'del(.typecheck)' "$changes_outputs_47066")
 run_wait n3-key
 check "N3: a changes-outputs.json missing an output SELECTED_BY reads: changes fails and refused names the output" \
   "$(outputs_refused 'changes-outputs.json of the changes-outputs artifact 900001 of run 47066326538 lacks the outputs typecheck,')"
+fi
+
+if case_; then
+echo "case R18c: a transient artifact-download failure retries the whole attempt and keeps the outputs"
+outputs_case r18c
+rules '[{route: "/zip$", attempts: [1], answer: "502"}]'
+run_wait r18c
+check "R18c: the second download succeeds, and NEEDS has the real artifact's outputs with no refusal" \
+  "$([ "$(requests '/zip$' | wc -l)" = 2 ] && [ "$(no_refused)" = true ] \
+    && needs_is ".changes.result == \"success\" and .changes.outputs == $(jq -c . "$changes_outputs_47066")")"
+run_step --dir "$chain" r18c verdict
+check "R18c: the consumer verdict still passes a valid artifact downloaded before the deadline" \
+  "$([ "$step_status" = 0 ] && [ "$(spied ci-ok 'length == 1')" = true ] && echo true || echo false)"
+fi
+
+if case_; then
+echo "case R18d: an extraction failure retries preparation and download too, then the consumer can pass"
+outputs_case r18d
+mkdir "$work/unzip-retry"
+{
+  printf '#!/usr/bin/env bash\nreal=%q\nstate=%q\n' "$(type -P unzip)" "$work/unzip-retry"
+  cat <<'SH'
+if [ ! -e "$state/failed" ]; then
+  touch "$state/failed"
+  "$real" "$@" || exit $?
+  # Even a failed extraction that left a valid file must not bypass the retry.
+  echo stale > "$4/stale"
+  exit 9
+fi
+[ ! -e "$4/stale" ] || exit 42
+exec "$real" "$@"
+SH
+} > "$work/unzip-retry/unzip"
+chmod +x "$work/unzip-retry/unzip"
+run_wait r18d PATH="$work/unzip-retry:$fake:$PATH"
+check "R18d: failed unzip caused a second download into a fresh directory, not a stale-file success" \
+  "$([ -e "$work/unzip-retry/failed" ] && [ "$(requests '/zip$' | wc -l)" = 2 ] && [ "$(no_refused)" = true ] \
+    && needs_is ".changes.result == \"success\" and .changes.outputs == $(jq -c . "$changes_outputs_47066")")"
+run_step --dir "$chain" r18d verdict
+check "R18d: the consumer verdict passes only after the whole retry succeeded" \
+  "$([ "$step_status" = 0 ] && [ "$(spied ci-ok 'length == 1')" = true ] && echo true || echo false)"
+fi
+
+if case_; then
+echo "case R18e: an invalid ZIP fails extraction on all three downloads and the consumer verdict fails"
+outputs_case r18e
+printf 'not a ZIP archive\n' > "$srv/zip-900001.zip"
+run_wait r18e
+check "R18e: three successful HTTP downloads with refused extraction leave changes unread, not passed" \
+  "$([ "$wait_status" = 0 ] && [ "$(requests '/zip$' | wc -l)" = 3 ] \
+    && [ "$(answered '/zip$' | awk '$2 == 200 { n++ } END { print n+0 }')" = 3 ] \
+    && [ "$(<"$mg/refused")" = "the changes-outputs artifact 900001 of run 47066326538" ] \
+    && needs_is '.changes.result == "unread" and .changes.outputs == {} and .lint.result == "success"')"
+run_step --dir "$chain" r18e verdict
+check "R18e: the consumer verdict fails on the artifact refusal before ci-ok.sh can report success" \
+  "$([ "$step_status" = 1 ] && [ ! -s "$srv/ci-ok-calls" ] \
+    && contains "$step_out" '^::error::this verdict fails without judging the jobs.*the changes-outputs artifact 900001 of run 47066326538')"
 fi
 if case_; then
 echo "case S15c, N3: changes failed: no artifact read, and NEEDS carries its failure and no outputs"

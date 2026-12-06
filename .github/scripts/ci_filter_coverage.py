@@ -2873,16 +2873,10 @@ def dispatch_name(job_id: str) -> str:
     return DISPATCH_NAMES[job_id]
 
 
-def quoted_names(named: str) -> set:
-    """The single-quoted strings of a `name:` that is an expression, which are the names it can
-    evaluate to, and nothing for a plain name."""
-    return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
-
-
 def carried_names(named: str) -> set:
     """The names a job's `name:` can carry, as the rules of the required checks read it: the plain
-    name, or for an expression each name quoted in it (quoted_names)."""
-    return quoted_names(named) if "${{" in named else {named}
+    name, or for an expression each name quoted in it."""
+    return set(re.findall(r"'([^']*)'", named)) if "${{" in named else {named}
 
 
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a

@@ -798,6 +798,35 @@ changes_authoritative() {
   fi
 }
 
+# changes_artifact <directory> <id>: one whole attempt of preparation, download and extraction.
+# gh_read retries that whole attempt on either a failed download or a failed unzip, as before.
+# Its foreground timeout signals this shell alone, so pass TERM/INT/HUP to the helper's gh,
+# which passes them to the real gh (_gh_read_gh), and reap it before returning.
+# Once downloaded, exec makes unzip the command timeout monitors, with no child left behind.
+changes_artifact() {
+  local dir=$1 id=$2 pid='' pending='' status=0
+  rm -rf "$dir" && mkdir "$dir" || return $?
+  trap 'if [ -n "$pid" ]; then kill -s TERM "$pid" 2> /dev/null; else pending=TERM; fi' TERM
+  trap 'if [ -n "$pid" ]; then kill -s INT "$pid" 2> /dev/null; else pending=INT; fi' INT
+  trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
+  (
+    exec gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir/a.zip"
+  ) &
+  pid=$!
+  [ -z "$pending" ] || kill -s "$pending" "$pid" 2> /dev/null
+  # A trapped signal interrupts wait before the child ends: wait again until it is reaped.
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    if [ "$status" -le 128 ] || ! kill -0 "$pid" 2> /dev/null; then
+      break
+    fi
+  done
+  trap - TERM INT HUP
+  [ "$status" -eq 0 ] || return "$status"
+  exec unzip -q "$dir/a.zip" -d "$dir"
+}
+
 # changes_outputs <run id> <changes job> [ahead]: <changes job> is one line of JSON; read ahead,
 # outputs missing or not as the header says are kept as missing (outputs_missing).
 changes_outputs() {
@@ -814,8 +843,7 @@ changes_outputs() {
   fi
   dir=$tmp/changes-outputs-$run
   mg_read --for changes "the changes-outputs artifact $id of run $run" /dev/null \
-    bash -c 'rm -rf "$1" && mkdir "$1" && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$2/zip" > "$1/a.zip" && unzip -q "$1/a.zip" -d "$1"' \
-    _ "$dir" "$id"
+    bash -c "$(declare -f changes_artifact)"$'\nchanges_artifact "$@"' _ "$dir" "$id"
   if [ ! -f "$dir/changes-outputs.json" ]; then
     outputs_missing "$ahead" "$run" "the changes-outputs artifact $id of run $run holds no changes-outputs.json" || return 0
   elif ! jq -e 'type == "object" and all(.[]; type == "string")' "$dir/changes-outputs.json" > /dev/null 2>&1; then
