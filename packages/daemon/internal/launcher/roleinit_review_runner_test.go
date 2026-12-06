@@ -28,11 +28,20 @@ import (
 // test binary that stands for the git and jj of the reviewer's clone's provisioning: TestMain runs
 // it as reviewProbe and nothing else, and it writes its user map and its effective capabilities,
 // and on a second line whether it could write a file in its TMPDIR, to the file the variable names.
-// reviewPeerEnv, where it is not empty, names another review role's clone the probe tries to reach.
+// reviewPeerEnv, where it is not empty, is `<label>=<clone>`: the label the probe writes under, and
+// another review role's clone the probe tries to reach, as reviewAgentEnv tells an agent its peers.
 const (
 	reviewRunnerEnv = "LEGION_LAUNCHER_TEST_REVIEW_RUNNER"
 	reviewProbeEnv  = "LEGION_LAUNCHER_TEST_REVIEW_PROBE"
 	reviewPeerEnv   = "LEGION_TEST_REVIEW_PEER"
+)
+
+// roleProbeLabel and plainProbeLabel are the labels TestReviewRunnerHelper tells the probe with its
+// peer (reviewPeerEnv), under the reviewer's role-init and under the runner with no namespace: what
+// the probe writes in the peer's clone begins reviewPlantedMark and its label.
+const (
+	roleProbeLabel  = "role"
+	plainProbeLabel = "plain"
 )
 
 func init() {
@@ -42,10 +51,10 @@ func init() {
 
 // reviewProbe is the copy that stands for git and jj: it records where it runs, and on a second
 // line whether it could write a file in its TMPDIR, and fails, so the provisioning that started it
-// stops there. Where reviewPeerEnv names a peer's clone, a third line records what reviewPeerProbe
-// could do with that clone: `peer <list> <read> <write>`. The file it writes has a name of its own
-// (os.CreateTemp) and is the one it removes: with no TMPDIR in the plan, its TMPDIR is the
-// machine's shared /tmp, where a fixed name could be another process's.
+// stops there. Where reviewPeerEnv names a label and a peer's clone, a third line records what
+// reviewPeerProbe could do with that clone under that label: `peer <list> <read> <write>`. The file
+// it writes has a name of its own (os.CreateTemp) and is the one it removes: with no TMPDIR in the
+// plan, its TMPDIR is the machine's shared /tmp, where a fixed name could be another process's.
 func reviewProbe() {
 	uidMap, _ := os.ReadFile("/proc/self/uid_map")
 	status, _ := os.ReadFile("/proc/self/status")
@@ -64,7 +73,8 @@ func reviewProbe() {
 	}
 	record := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\ntmpdir " + tmp + "\n"
 	if peer := os.Getenv(reviewPeerEnv); peer != "" {
-		listed, read, written := reviewPeerProbe(filepath.Base(os.Getenv(reviewProbeEnv)), peer)
+		label, clone, _ := strings.Cut(peer, "=")
+		listed, read, written := reviewPeerProbe(label, clone)
 		record += fmt.Sprintf("peer %s %s %s\n", listed, read, written)
 	}
 	if file, err := os.OpenFile(os.Getenv(reviewProbeEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -79,8 +89,11 @@ func reviewProbe() {
 // role-init and then, where Plain names one, under a runner with no namespace. A TempDir that is
 // not empty is the TMPDIR the helper's role-init is told, in place of the test's own, and a Peer
 // that is not empty is the other review role's clone the probe tries to reach (reviewPeerEnv).
+// With HideProc the helper puts an empty filesystem over its /proc before role-init, and a
+// Sentinel that is not empty is a file whose presence the helper reports once role-init returns.
 type reviewRunnerPlan struct {
-	Workspace, Issue, Bin, Record, Plain, TempDir, Peer string
+	Workspace, Issue, Bin, Record, Plain, TempDir, Peer, Sentinel string
+	HideProc                                                      bool
 }
 
 // runReviewRunner runs TestReviewRunnerHelper over a plan of the row's own and returns the plan
@@ -192,10 +205,10 @@ func TestAReviewerFirstOnANewVolumeMakesItsScratchBeforeItsClone(t *testing.T) {
 	}
 }
 
-// TestReviewRunnerHelper is the reviewer's role-init as far as its clone's provisioning, in a user
-// namespace where it is uid 0: roleWorkspace for the reviewer, whose first git is the probe, then,
-// where the plan names a record for it, the probe under a runner with no namespace. It reports
-// roleWorkspace's error and exits.
+// TestReviewRunnerHelper runs the reviewer's clone provisioning in a user namespace where it is
+// uid 0. HideProc first covers /proc. It runs roleWorkspace, whose first git is the probe, then
+// reports the error and, when named, the sentinel's presence. Where the plan names a plain record,
+// it also runs the probe without a namespace.
 func TestReviewRunnerHelper(t *testing.T) {
 	encoded := os.Getenv(reviewRunnerEnv)
 	if encoded == "" {
@@ -219,10 +232,16 @@ func TestReviewRunnerHelper(t *testing.T) {
 			os.Exit(2)
 		}
 	}
+	peer := func(label string) string {
+		if plan.Peer == "" {
+			return ""
+		}
+		return label + "=" + plan.Peer
+	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
 		"LEGION_ISSUE": plan.Issue, "LEGION_ROLE": string(claim.RoleReviewer), "LEGION_DEFAULT_BRANCH": "main", reviewProbeEnv: plan.Record,
-		reviewPeerEnv: plan.Peer,
+		reviewPeerEnv: peer(roleProbeLabel),
 	}
 	if plan.TempDir != "" {
 		told["TMPDIR"] = plan.TempDir
@@ -235,12 +254,23 @@ func TestReviewRunnerHelper(t *testing.T) {
 		}
 	}
 	_ = os.Unsetenv(workspace.ReviewHeadEnv)
-	err := roleWorkspace(context.Background())
-	fmt.Println("helper role-init:", err)
-	if plan.Plain != "" {
-		if err := os.Setenv(reviewProbeEnv, plan.Plain); err != nil {
+	if plan.HideProc {
+		if err := mountTmpfs("/proc", "size=1m"); err != nil {
 			fmt.Println("helper error:", err)
 			os.Exit(2)
+		}
+	}
+	err := roleWorkspace(context.Background())
+	fmt.Println("helper role-init:", err)
+	if plan.Sentinel != "" {
+		fmt.Printf("helper sentinel=%s\n", presence(plan.Sentinel))
+	}
+	if plan.Plain != "" {
+		for name, value := range map[string]string{reviewProbeEnv: plan.Plain, reviewPeerEnv: peer(plainProbeLabel)} {
+			if err := os.Setenv(name, value); err != nil {
+				fmt.Println("helper error:", err)
+				os.Exit(2)
+			}
 		}
 		_, err = workspace.NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": filepath.Join(plan.Bin, "git")}).Run(context.Background(),
 			workspace.Command{Argv: []string{"git", "status"}, Dir: filepath.Dir(plan.Bin), Timeout: time.Minute})
@@ -296,12 +326,53 @@ func TestReviewProvisioningHidesPeersBeforeItsFirstCommand(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(config), reviewPlantedMark+"role") || presence(filepath.Join(plan.Peer, reviewPlantedMark+"role")) != "absent" {
+			if strings.Contains(string(config), reviewPlantedMark+roleProbeLabel) || presence(filepath.Join(plan.Peer, reviewPlantedMark+roleProbeLabel)) != "absent" {
 				t.Errorf("the isolated provisioning probe modified its peer: %s", config)
 			}
-			if !strings.Contains(string(config), reviewPlantedMark+"plain") {
+			if !strings.Contains(string(config), reviewPlantedMark+plainProbeLabel) {
 				t.Errorf("negative control did not modify the fixture configuration: %s", config)
 			}
 		})
+	}
+}
+
+// A provisioning command's mount view that role-init cannot finish once its cover is on comes off
+// role-init's own view again, so role-init reads the volume's reviews directory again and its
+// removal of the temporary sibling it made the new clone in reaches the volume. The row runs
+// roleWorkspace for a reviewer with no clone yet, in a user namespace of its own where it is uid 0
+// as role-init is, with an empty filesystem over its /proc: role-init binds each directory back
+// under the cover through the descriptor's /proc/self/fd entry (descriptorPath), so that bind is
+// the first step that fails, after the cover is on and before any command starts. The fault it
+// catches is a cover left on role-init's view after such a failure (its control: coverReviewDirs
+// with no take-off on an error), under which role-init no longer sees the file the row put in the
+// reviews directory, and the temporary sibling stays on the volume.
+func TestAProvisioningViewThatFailsUnderItsCoverComesOffRoleInitsView(t *testing.T) {
+	plan, output := runReviewRunner(t, func(_, state string, plan *reviewRunnerPlan) {
+		plan.HideProc = true
+		plan.Sentinel = filepath.Join(workspace.ReviewRoot(state), "on-the-volume")
+		if err := os.MkdirAll(filepath.Dir(plan.Sentinel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(plan.Sentinel, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	// The refusal names the temporary sibling in the command it ran, so the provisioning made it
+	// and reached the start of its first command, which no probe record shows ran.
+	if strings.Contains(string(output), "helper role-init: <nil>\n") || !strings.Contains(string(output), plan.Workspace+".review_") {
+		t.Fatalf("the reviewer's role-init with no /proc refused no command of its new clone's provisioning:\n%s", output)
+	}
+	if presence(plan.Record) != "absent" {
+		t.Fatalf("the probe ran under a view role-init could not finish:\n%s", output)
+	}
+	if !strings.Contains(string(output), "helper sentinel=present\n") {
+		t.Errorf("after the failed view, role-init does not see %s, a file of the volume's reviews directory: the cover stayed on its view\n%s", plan.Sentinel, output)
+	}
+	staging, err := filepath.Glob(plan.Workspace + ".review_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(staging) != 0 {
+		t.Errorf("the temporary siblings %v of the failed provisioning are still on the volume\n%s", staging, output)
 	}
 }

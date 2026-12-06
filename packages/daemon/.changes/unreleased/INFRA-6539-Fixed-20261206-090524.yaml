@@ -5,15 +5,18 @@ body: |-
   testing without a joined reviewer still defer the conflict.
   A join checks both reports against the current pull request head before returning or advancing.
   It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
-  Every deployment review role now uses its own validated clone, with the built-in reviewer's
-  path unchanged and custom roles at _<role> siblings. Each Kubernetes review role now sees only
-  its own persistent review clone. Mount covers hide peer clones and their Git configuration from
-  both provisioning commands and the role's shim, while keeping clone creation and restart
-  persistence on the issue volume. Role-init recognizes a review clone by its LEGION_WORKSPACE
-  path and checks it against the step's role, LEGION_ROLE; the runtime-owned
-  LEGION_REVIEW_CLONE=1 signal selects safe Git in pods. Contract entry 20261206090929
-  (joined-step-reports) gates custom review-role starts, tasks and held messages on old pods
-  through their normal update round, without raising the general API floor.
+  Every deployment review role uses its own validated clone. The built-in reviewer keeps its
+  path. Custom roles use _<role> siblings. A Kubernetes review role sees only its own
+  persistent clone. Mount covers hide peer clones and their Git configuration from direct
+  access by provisioning commands and the role's shim. Clones persist on the issue volume
+  across starts. Every role in the pod shares TMPDIR and the caches.
+  A failed setup removes temporary covers before staging cleanup.
+  Role-init recognizes review clones by their LEGION_WORKSPACE paths.
+  It validates them against the step's role, LEGION_ROLE.
+  The runtime-owned LEGION_REVIEW_CLONE=1 signal selects safe Git in pods.
+  Contract entry 20261206090929 (joined-step-reports) gates custom review-role starts, tasks
+  and held messages on old pods through their normal update round. It does not raise the
+  general API floor.
   Held messages also wait for the role's current task PR head.
   Live legacy review processes still protect the shared checkout from writer adoption until
   current-generation launch evidence proves isolation, including while background jobs run.

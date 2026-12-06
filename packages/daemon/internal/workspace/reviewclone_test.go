@@ -2108,6 +2108,39 @@ func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewC
 	}
 }
 
+// A provision of a review clone works in the clone and in the temporary siblings makeReviewClone
+// makes it in, so a pod's role-init shows each of its commands those alone (ReviewProvisionDirs):
+// the clone where it stands, and each sibling named its name, reviewStagingSuffix and digits. It
+// names neither another review role's clone nor that clone's temporary sibling, nor a task's review
+// clone or its temporary sibling, nor a sibling whose suffix goes on with anything but digits, nor
+// the clone of an issue whose key begins with this one's. A parent that is not there holds none.
+func TestAReviewProvisionWorksInItsCloneAndItsOwnTemporarySiblingsAlone(t *testing.T) {
+	t.Parallel()
+	parent := filepath.Join(t.TempDir(), "reviews", "acme", "widgets")
+	clone := filepath.Join(parent, "acme-3")
+	if dirs, err := ReviewProvisionDirs(clone); err != nil || len(dirs) != 0 {
+		t.Fatalf("ReviewProvisionDirs with no parent = %v, %v, want none", dirs, err)
+	}
+	for _, name := range []string{
+		"acme-3.review_12", "acme-3.review_345", "acme-3.review_x", "acme-3.review_", "acme-3.review_12a",
+		"acme-3_critic", "acme-3_critic.review_12", "acme-3.part", "acme-3.part.review_12", "acme-30.review_12",
+	} {
+		if err := os.MkdirAll(filepath.Join(parent, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staging := []string{clone + ".review_12", clone + ".review_345"}
+	if dirs, err := ReviewProvisionDirs(clone); err != nil || !slices.Equal(dirs, staging) {
+		t.Errorf("ReviewProvisionDirs before the clone stands = %v, %v, want its temporary siblings %v alone", dirs, err, staging)
+	}
+	if err := os.MkdirAll(clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := ReviewProvisionDirs(clone); err != nil || !slices.Equal(dirs, append([]string{clone}, staging...)) {
+		t.Errorf("ReviewProvisionDirs = %v, %v, want the clone and its temporary siblings %v alone", dirs, err, staging)
+	}
+}
+
 // gitCommandLog runs every command through Runner and keeps each git command it ran, its argv and
 // its environment.
 type gitCommandLog struct {
