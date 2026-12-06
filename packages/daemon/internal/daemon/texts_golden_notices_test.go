@@ -855,6 +855,11 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		goldenWant("issue", r.key(220), "role", claim.RoleTester, "turns", 5+r.n))
 	b.notice(r, "errors-unprompted", ctl, supervise.ProviderErrorsNotice(r.key(221), claim.RoleImplementer, 5+r.n, "", []int{429, 0}[r.n-1], "", true),
 		goldenWant("issue", r.key(221), "role", claim.RoleImplementer, "turns", 5+r.n, "last_turn_unprompted", true))
+	// A code the daemon names (cyber_policy, cost_cap), which the architect's and the controller's
+	// prompts read.
+	providerCode := []string{"cyber_policy", "cost_cap"}[r.n-1]
+	b.notice(r, "errors-code", ctl, supervise.ProviderErrorsNotice(r.key(222), claim.RoleReviewer, 5+r.n, "model-"+r.words("model-code", 6), []int{400, 0}[r.n-1], providerCode, false),
+		goldenWant("issue", r.key(222), "role", claim.RoleReviewer, "turns", 5+r.n, "code", providerCode))
 	{
 		root := r.key(230)
 		members := []record.Issue{

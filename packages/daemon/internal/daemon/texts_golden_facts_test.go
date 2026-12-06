@@ -585,6 +585,9 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.ProviderErrors, variants: []string{"errors-unprompted"}, from: "supervise/providererror.go:unpromptedTurnEnded " +
 		"(the last of them ran no prompt of the daemon's)",
 		keys: []string{"last_turn_unprompted"}},
+	{kind: texts.ProviderErrors, variants: []string{"errors-code"}, from: "supervise/providererror.go:ProviderErrorsNotice, namedCode " +
+		"(the class of the last error, where the daemon names it)",
+		keys: []string{"code"}},
 	{kind: texts.TreeStalled, from: "admit/stalled.go:stalledTreeReason (each member, its phase, its pull request)",
 		keys: []string{"issue", "members[0].key", "members[0].phase", "members[0].pull_request", "members[1].key", "members[1].phase"}},
 	{kind: texts.ArchitectStalled, from: "admit/architect_stall.go:architectStalls (the root's phase)",

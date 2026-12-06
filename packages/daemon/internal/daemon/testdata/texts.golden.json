@@ -10472,6 +10472,45 @@
     },
     {
       "kind": "provider-errors",
+      "variant": "errors-code",
+      "sample": 1,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1222",
+      "summary": "provider-errors on ALPHA-1222",
+      "payload": {
+        "kind": "provider-errors",
+        "role": "reviewer",
+        "issue": "ALPHA-1222",
+        "retry_every": "10m0s",
+        "turns": 6,
+        "model": "model-axuoq ",
+        "http_status": 400,
+        "code": "cyber_policy"
+      }
+    },
+    {
+      "kind": "provider-errors",
+      "variant": "errors-code",
+      "sample": 2,
+      "reader": "controller",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2222",
+      "summary": "provider-errors on BRAVO-2222",
+      "payload": {
+        "kind": "provider-errors",
+        "role": "reviewer",
+        "issue": "BRAVO-2222",
+        "retry_every": "10m0s",
+        "turns": 7,
+        "model": "model-qltovj",
+        "code": "cost_cap"
+      }
+    },
+    {
+      "kind": "provider-errors",
       "variant": "errors-unprompted",
       "sample": 1,
       "reader": "controller",
