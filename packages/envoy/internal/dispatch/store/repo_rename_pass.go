@@ -45,7 +45,15 @@ import (
 // repository is its key (its line, below). No statement of the server writes a pull_request_texts
 // row, and the table's trigger (pull_request_texts_keys) sets cited_issues from the row's body
 // again at each insert and update, so a write of that column would not hold. A texts row's repo
-// follows its head row's new name through its foreign key (on update cascade).
+// follows its head row's new name through its foreign key (on update cascade), and so does a
+// former head's (pull_request_former_heads.repo, 20261206090015_pull_request_former_heads).
+//
+// Nor does it write the check states settler's published states, check_states and
+// check_state_sets. The pass's write of a pull request's row marks its issues owed
+// (check_states_owe_head), and that settle publishes each state and each head's set of checks under
+// the new name, with an event, and deletes the ones under the old name. A rewrite of the two
+// tables would leave that settle no change to publish, so a reader that keys a state by its
+// repository, as the Legion daemon does, would never learn it under the new name.
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
@@ -676,9 +684,11 @@ var repoRenameLines = []repoRenameLine{
 		},
 	},
 	{
-		// pull_request_texts names its pull request by a foreign key on (repo, number) with
-		// on update cascade and on delete cascade (20261130131125_pull_request_texts), so each
-		// texts row follows its head row's new name, and goes with a head row this line deletes.
+		// pull_request_texts and pull_request_former_heads each name their pull request by a
+		// foreign key on (repo, number) with on update cascade and on delete cascade
+		// (20261130131125_pull_request_texts, 20261206090015_pull_request_former_heads), so each
+		// of their rows follows its head row's new name, and goes with a head row this line
+		// deletes.
 		fields: "pull_request_heads.repo, .url",
 		steps: func(r repoRename) []repoRenameStep {
 			return []repoRenameStep{
