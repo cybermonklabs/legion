@@ -810,11 +810,7 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 				Phase: phase.Implementing, Generation: 1}); err != nil {
 				t.Fatalf("deliver the implementer's task: %v", err)
 			}
-			select {
-			case <-gated.entered:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the implementer's send never reached its prompt")
-			}
+			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
 			startTurn := func() {
 				t.Helper()
 				close(gated.release)

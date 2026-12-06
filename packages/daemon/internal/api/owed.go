@@ -71,12 +71,13 @@ type OwedResponse struct {
 // each refused turn arms asks this route before it goes. A run of refusals that can clear fails
 // no claim, so its reminders keep their pace.
 //
-// A daemon that reads no issue record (Options.Pool) answers 500 rather than "nothing owed": the
-// answer says only what the record says, and an empty answer would give a guess as the record's
-// word. The reminder reads the 500 as a read that failed, which reminds no one and arms no
-// reminder. A phase worker that owes its phase and goes quiet is sent its task again by the
-// daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not by a
-// reminder.
+// A daemon that reads no issue record (Options.Pool) answers a phase worker 500 rather than
+// "nothing owed": the answer says only what the record says, and an empty answer would give a
+// guess as the record's word. The reminder reads the 500 as a read that failed, which reminds no
+// one and arms no reminder. A phase worker that owes its phase and goes quiet is sent its task
+// again by the daemon's silence sweep (tellSilentPhaseWorkers in internal/daemon/silence.go), not
+// by a reminder. An architect is answered nothing there, as the controller is everywhere: it works
+// no phase, and the retro its owner does (owedBy) is a fact of that record.
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -105,9 +106,12 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}
-	// The architect and the controller work no phase of their own, so they owe no phase's work
-	// and no look of a check, and no architect above them is named: nothing is read for them.
-	if !isPhaseWorker(c.Role) {
+	// The controller works no phase of its own and does no retro, so it owes no phase's work and
+	// no look of a check, and no architect above it is named: nothing is read for it. An architect
+	// works no phase of its own either, but it owes the retro its owner does (owedBy), which only
+	// the record holds: a daemon that reads no record answers it nothing rather than failing.
+	architect := c.Role == claim.RoleArchitect
+	if (!isPhaseWorker(c.Role) && !architect) || (architect && s.pool == nil) {
 		s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 		return
 	}
@@ -121,8 +125,9 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
 		return
 	}
+	// An architect's own answer names no architect above it (OwedResponse.Architect).
 	var owner claim.Token
-	if position.issue != nil {
+	if position.issue != nil && !architect {
 		if owner, err = s.owningArchitect(r.Context(), *position.issue); err != nil {
 			s.logRequestFailure(r, err, "api: the architect that owns a claim could not be read for what it owes", "claim", req.ClaimToken)
 			s.refuse(w, r, http.StatusInternalServerError, "read the architect that owns the claim: "+err.Error())
@@ -155,8 +160,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 
 // owedBy is what claim c owes with its issue's record standing at position, the roles that work
 // the issue's phase read from the issue (record.Issue.RunningAt of its phase: the role of each
-// running step there), and owner the architect that owns c
-// (owningArchitect), which every answer about a recorded issue names, owed or not.
+// running step there), and owner the architect that owns c (owningArchitect), which every answer
+// about a recorded issue names, owed or not, but an architect's own (claimOwed passes it none).
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -176,6 +181,12 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // claim of the role owes nothing of the phase, since the completion route refuses its report of
 // the step and the daemon sends it none of the step's work. A row that runs no step names no
 // worker, and a claim of the role is judged by its role, as the completion route judges it.
+//
+// An architect works no phase of its own: its acceptance is its sign-off, which no completion
+// takes. It owes the retro its owner does, which the completion route takes from it as the
+// retro's, on the retro's row and by the implementer's fences (completionPosition.stepRole), so it
+// is judged below as that retro's worker; and, as any claim, the retro of no phase it is the agent
+// of. Every other ask of an architect owes nothing.
 //
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
@@ -283,8 +294,12 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		}
 	}
 	// The role whose step the claim works is the completion route's (completionPosition.stepRole):
-	// the retro's for the issue's own architect at the retro its owner does.
+	// the retro's for the issue's own architect at the retro its owner does. Any other step of the
+	// architect, its acceptance, is its sign-off, which no completion takes, so it owes nothing.
 	role := position.stepRole(c.Role)
+	if role == claim.RoleArchitect {
+		return nothing
+	}
 	works := issue.RunsAt(issue.Phase, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {

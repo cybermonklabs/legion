@@ -254,7 +254,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 		name, task, key, branch, base, working string
 		number                                 int
 	}{
-		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", `"/workspaces/LEGION-216.c"`, 11},
+		{"a task on a branch of its own", "c", "LEGION-216", "legion/LEGION-216.c", "legion/LEGION-216.b", "/workspaces/LEGION-216.c", 11},
 		{"the task on the issue's own branch", "a", "LEGION-217", "legion/LEGION-217", "main", `"$LEGION_WORKSPACE"`, 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

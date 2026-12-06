@@ -812,10 +812,18 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 		{issue: "LEGION-303", at: phase.Accepting, role: claim.RoleImplementer},
 		{issue: "LEGION-304", at: phase.Accepting, role: claim.RoleArchitect},
 		{issue: "LEGION-305", at: phase.Done, role: claim.RoleImplementer},
+		{issue: "LEGION-306", at: phase.Admitted, role: claim.RoleArchitect},
 	} {
 		t.Run(string(tc.role)+" in "+string(tc.at), func(t *testing.T) {
 			seedIssueAt(t, h, tc.issue, tc.at)
-			newLiveClaim(t, h, tc.issue, tc.role).owesNothing(t)
+			c := newLiveClaim(t, h, tc.issue, tc.role)
+			if tc.role == claim.RoleArchitect {
+				if got := c.owed(t); got != (OwedResponse{}) {
+					t.Fatalf("the ordinary architect in %s is told %+v, want nothing and no architect named", tc.at, got)
+				}
+			} else {
+				c.owesNothing(t)
+			}
 		})
 	}
 }
@@ -1036,6 +1044,18 @@ func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
 	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("owed on a daemon with no Pool = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+}
+
+// An ordinary architect still owes nothing on a daemon with no issue reader. Letting an owner's
+// retro reach the route must not turn this request into the phase worker's missing-reader failure.
+func TestClaimOwedIsNothingForAnOrdinaryArchitectWithoutAnIssueReader(t *testing.T) {
+	h := newHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	serveOwedOver(h, nil, record.NewStore())
+	if got := architect.owed(t); got != (OwedResponse{}) {
+		t.Fatalf("the ordinary architect on a daemon with no issue reader is told %+v, want nothing and no architect named", got)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -234,6 +235,41 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	}
 	if err := rig.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the removal once the delivery is retired: %v", err)
+	}
+	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
+		t.Fatalf("the working copies removed = %+v, want b's, %+v", rig.removed, want)
+	}
+}
+
+// A removal reads whole only the claims of its own issue, each told from the claim its machine last
+// published: a launch of another issue's claim that waits in the runtime, as a Sandbox relaunch
+// waits on a busy cluster, holding its machine through that call, holds no removal of LEGION-208's
+// working copies back. LEGION-209's architect's launch is held in the runtime until the test ends,
+// and the removal of b's working copy finishes while it still waits, removing that copy.
+//
+// The fault it catches is a removal that reads every supervised claim whole (its control: the
+// executor without the read of each machine's published issue before supervise.Machine.Claim,
+// under which the removal waits on LEGION-209's launch and does not return within
+// startLeftBound).
+func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testing.T) {
+	t.Parallel()
+	rig := newCopyRig(t, copyIssue, "a")
+	sup := rig.runner.supervisor
+	rt := newStallingRuntime(t, rig.runtime, false)
+	sup.deps.Runtime = rt
+	other := architectClaim(t, sup, "LEGION-209", supervise.StateQueued)
+	machine, _ := sup.Machine(other)
+	rt.stalling.Store(true)
+	go func() { _ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: other}) }()
+	if held := testwait.Receive(t, "LEGION-209's architect's launch in the runtime", rt.entered); held != other {
+		t.Fatalf("the launch held in the runtime is %s's, want LEGION-209's architect %s", held, other)
+	}
+
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Generation: 1, Task: "b", Branch: "legion/LEGION-208.b"})
+	if err := startLeftWithin(t, "the removal of b's working copy while LEGION-209's launch waits in the runtime", func() error {
+		return rig.runner.execute(context.Background(), row)
+	}); err != nil {
+		t.Fatalf("the removal of b's working copy while LEGION-209's launch waits = %v, want it removed", err)
 	}
 	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
 		t.Fatalf("the working copies removed = %+v, want b's, %+v", rig.removed, want)

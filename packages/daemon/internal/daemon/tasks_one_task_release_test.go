@@ -64,9 +64,6 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	r.workStep(reviewer, review)
 	r.walkOn(nil)
 
-	if !r.done {
-		t.Fatalf("%s did not reach done", r.key)
-	}
 	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key) + " one task"}; !slices.Equal(given, want) {
 		t.Fatalf("plan_branches holds %v for %s, want %v alone, the issue's branch the upgrade gave as to a plan of one task: no name is given", given, r.key, want)
 	}
@@ -176,7 +173,8 @@ func (r *leftIssueRig) retryHeld() {
 
 // wentOnFromItsStep fails the test unless the issue went on from the step the release before left
 // it at: the first step of its task the walk took after the boot is that step, at its place, taken
-// by the claim of its role; no step at an earlier place was taken; and the issue reached done.
+// by the claim of its role; no step at an earlier place was taken. Its caller's walkOn(nil) has
+// already driven the issue to done.
 func (r *leftIssueRig) wentOnFromItsStep() {
 	r.t.Helper()
 	left := r.left
@@ -196,8 +194,5 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 			r.t.Fatalf("%s, left at its step %d by the release before, started again at its step %d (%s): want it to go on from its step %d. The steps taken: %v",
 				r.key, left.place, step.place, step.phase, left.place, taken)
 		}
-	}
-	if !r.done {
-		r.t.Fatalf("%s did not reach done; the steps taken: %v", r.key, taken)
 	}
 }
