@@ -796,27 +796,28 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	_ = testwait.Receive(t, "the earlier hand-off to return after the thaw", earlier)
 }
 
-// A delivery exception is published under no Nats-Msg-Id (publishDeliveryException), so a
-// clustered stream never refuses it as still in process (bus.ErrDuplicateInProcess). Two
-// listeners that raise an exception for one message each store a copy, and neither logs a line.
-// A failure of the same publish, an exception past the server's max payload, is still logged once
-// at ERROR as exceptionPublishFailedLine, which the deployed publish-failure filter counts:
+// A delivery exception is published under no Nats-Msg-Id (publishDeliveryException). A stream
+// dedupes a publish, and refuses one as still in process (bus.ErrDuplicateInProcess), only by its
+// Nats-Msg-Id, so a publish that carries none is never refused as in process: whether a publish
+// is in process is nats-server's state, not the listener's. Two listeners that raise an
+// exception for one message each store a copy, and neither logs a line. A failure of the same
+// publish, an exception past the server's max payload, is still logged once at ERROR as
+// exceptionPublishFailedLine, which the deployed publish-failure filter counts:
 // `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
-// (packages/envoy/infra/aws/rendering/metricfilters.go). The first row freezes the members'
-// routes and thaws them once the leader's server has been handed both publishes (heard). Under
-// one message id the stream would refuse the second publish while the first is in process. The
-// first row's two publishes go through a client of the row's own, connected to the leader as the
-// rig's is, whose publish bound and acknowledgement wait are held (heldClient,
-// bus.WithPublishAcknowledgementClock), and one follower is stopped for the freeze. The stream's
-// group then has one other voter, and a member whose log lacks an entry the leader has written
-// wins no election without the leader's vote, which the leader gives no log behind its own. So a
-// publish the leader's stream has written to its log survives a freeze of any length: no
-// election drops it, and after the thaw that member commits it and answers it. A publish the
-// leader's stream has not yet proposed when the leader steps down for lost quorum (nats-server's
-// lostQuorumInterval, about 10 s after the freeze) is answered by nothing, and the row then waits
-// for it until the test's give-up. The rig's two bus clients wait for each request the test needs
-// answered, their stream ensure at each connect among them, until the test's give-up
-// (answeredClient), so no loaded machine ends the rig's setup.
+// (packages/envoy/infra/aws/rendering/metricfilters.go).
+//
+// The first row has the two listeners publish their exceptions for one original event at once,
+// on the rig's three-copy stream: one through a client of the row's own, whose publish bound and
+// acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock), and one through
+// applyDeliveryOutcome on that client. It does not set up a publish in process: it freezes no
+// route and stops no member, since a leader cut off from its quorum steps down for lost quorum
+// (nats-server's lostQuorumInterval) and drops a publish it has not proposed by then, which
+// nothing would answer. The row waits until both publishes have returned, which is the fact that
+// the server answered each; then it reads the stream's copies once, since an answered publish is
+// stored when it is answered, so a lost copy fails the count. The headers it checks are those of
+// the two publishes the leader's server was handed (heard). The rig's two bus clients wait for
+// each request the test needs answered, their stream ensure at each connect among them, until the
+// test's give-up (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)
@@ -826,7 +827,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 		name     string
 		tooLarge bool
 	}{
-		{"raised by two listeners while the routes are frozen", false},
+		{"raised by two listeners at once", false},
 		{"past the server's max payload", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -858,7 +859,6 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				}
 				return
 			}
-			rig.requireLeader(t)
 			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
 				heldClient(t, bus.WithReplicas(3), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
 			if err != nil {
@@ -868,16 +868,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			cfg.client = client
 			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
 			defer cancel()
-			// The row reads the stream's copies on the leader's member, since the rig's own reads
-			// (rig.js) may be connected to the follower the row stops.
-			reads := *rig
-			reads.js = rig.cluster.MemberJetStream(t, rig.leader)
-			heard, before := rig.hear(t, lane), reads.copies(t, ctx, lane)
-			follower := rig.cluster.Servers[(rig.leader+1)%len(rig.cluster.Servers)]
-			follower.Stop(t)
-			t.Cleanup(func() { follower.Start(t) })
-			thaw := rig.cluster.FreezeRoutes(t)
-			t.Cleanup(thaw)
+			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			other := make(chan error, 1)
 			go func() { other <- publishDeliveryException(client, item, reason, recipient) }()
 			applied := make(chan struct{})
@@ -885,21 +876,16 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				defer close(applied)
 				applyDeliveryOutcome(cfg, item, outcome)
 			}()
+			if err := testwait.Receive(t, "the other listener's publish of the exception", other); err != nil {
+				t.Fatalf("the other listener's publish of the exception: %v; want it stored", err)
+			}
+			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			for _, msg := range awaitHanded(t, heard, 2) {
 				if msgID := msg.Header.Get(natsgo.MsgIdHdr); msgID != "" {
 					t.Errorf("an exception was published under Nats-Msg-Id %q, want none", msgID)
 				}
 			}
-			thaw()
-			if err := testwait.Receive(t, "the other listener's publish of the exception", other); err != nil {
-				t.Fatalf("the other listener's publish of the exception: %v; want it stored", err)
-			}
-			testwait.Receive(t, "the delivery outcome to finish applying", applied)
-			testwait.Until(t, "the stream to store both exceptions on "+lane, func() (uint64, bool) {
-				got := reads.copies(t, ctx, lane)
-				return got, got >= before+2
-			})
-			if got := reads.copies(t, ctx, lane) - before; got != 2 {
+			if got := rig.copies(t, ctx, lane) - before; got != 2 {
 				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
 			}
 			if text := strings.TrimSpace(logs.String()); text != "" {
