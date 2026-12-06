@@ -7,8 +7,8 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
 
   - a `command:` that is not the line `.github/scripts/postgres-service-settings.sh --command`
     prints, the words compared as written. The command line is the server's settings (crash safety
-    off, max_connections, max_prepared_transactions); that script's header says what each setting
-    costs or buys;
+    off, max_connections, max_prepared_transactions, backtrace_functions, log_error_verbosity);
+    that script's header says what each setting costs or buys;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
     check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
     (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as

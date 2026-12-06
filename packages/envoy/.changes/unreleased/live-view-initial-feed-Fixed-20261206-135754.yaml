@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The test of an issue's Legion live view, for an issue its daemon does not record, now waits for
+  the hub's first event feed and the recompute that feed marks before it changes the issue's
+  state. Before, on the test's clock standing still, a feed applied after the test moved the clock
+  made the view's quiet-window timer fall due past that move, a moment the still clock never
+  reaches, so the test could wait for the state's delta until its binary's deadline.
+time: 2026-12-06T13:57:54Z
+custom:
+    Issue: live-view-initial-feed

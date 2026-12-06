@@ -687,11 +687,9 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key, benchtime.EveryRun)
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
-	// The store below comes after the listener holds its LISTEN, so it is not sent unheard, and
-	// after the hub ran the recompute that connection and its event feed mark every Legion view
-	// for (settleLegionHub): a feed applied after passLegionQuietWindow's move would make that
-	// recompute due a quiet window past the move (applyFeed, dueAt), a moment the clock standing
-	// still never reaches, so the store's delta would never be sent.
+	// Before the store, the listener holds its LISTEN, so the store's notification is heard, and
+	// the hub has run the recompute that connection and the event feed owe (settleLegionHub), so
+	// that notification makes the only mark still to come, as passLegionQuietWindow requires.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 

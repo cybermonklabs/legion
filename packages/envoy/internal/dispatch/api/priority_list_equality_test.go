@@ -505,10 +505,11 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 // weighs punctuation last, such as glibc's en_US (CI's and production's), so an array sorted in the
 // wrong order shows. It first reads how the corpus's database sorts the pair, and fails, naming the
 // server's collation, where webapp does not sort first: there the pair cannot show an array sorted
-// in byte order. It then settles the corpus again (settleSpeedCorpus), since seedListCorpus settled
-// the tables it writes while they were empty, and issue_resolved, whose rows the attachments'
-// triggers rewrite: left to autovacuum, a table analyzed in the middle of a reading changes the
-// plan that reading counts.
+// in byte order. It then settles the corpus again (settleSpeedCorpus): seedListCorpus settled the
+// five tables it writes while they were empty, and the attachments' triggers rewrite rows of
+// issue_resolved, which was already filled when seedListCorpus settled it. Autovacuum is off for
+// the tables the counts read (holdSpeedCorpusStill), so this second settle is what updates their
+// statistics and visibility maps to the attachments' writes.
 func attachListCorpusComponents(t *testing.T, corpus listCorpus) {
 	t.Helper()
 	var weighsPunctuationLast bool
