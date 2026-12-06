@@ -4,92 +4,181 @@ Rules for this repository's tests that the code under test does not show.
 
 Add a testing rule in a new file under [`docs/testing/`](testing/), rather than in this index.
 
-## Sections
+Each heading below is a section this file held before its rules moved to files of their own.
+The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
-- [The fixtures a test takes rather than copies](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies)
+## The fixtures a test takes rather than copies
 
-- [A test database's teardown waits for its binary](testing/a-test-databases-teardown-waits-for-its-binary.md#a-test-databases-teardown-waits-for-its-binary)
+Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).
 
-- [Bun tests](testing/bun-tests.md#bun-tests)
+## A test database's teardown waits for its binary
 
-- [Which bun tests a CI job ran](testing/which-bun-tests-a-ci-job-ran.md#which-bun-tests-a-ci-job-ran)
+Moved to [`docs/testing/a-test-databases-teardown-waits-for-its-binary.md`](testing/a-test-databases-teardown-waits-for-its-binary.md#a-test-databases-teardown-waits-for-its-binary).
 
-- [A Bun test waits for its fact, and its command sets its one guard](testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md#a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard)
+## Bun tests
 
-- [A test that looks for a process it started](testing/a-test-that-looks-for-a-process-it-started.md#a-test-that-looks-for-a-process-it-started)
+Moved to [`docs/testing/bun-tests.md`](testing/bun-tests.md#bun-tests).
 
-- [A Go test that starts a copy of its own test binary](testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md#a-go-test-that-starts-a-copy-of-its-own-test-binary)
+## Which bun tests a CI job ran
 
-- [The act rule of a Dispatch unit test](testing/the-act-rule-of-a-dispatch-unit-test.md#the-act-rule-of-a-dispatch-unit-test)
+Moved to [`docs/testing/which-bun-tests-a-ci-job-ran.md`](testing/which-bun-tests-a-ci-job-ran.md#which-bun-tests-a-ci-job-ran).
 
-- [A Dispatch unit test runs in random order](testing/a-dispatch-unit-test-runs-in-random-order.md#a-dispatch-unit-test-runs-in-random-order)
+## A Bun test waits for its fact, and its command sets its one guard
 
-- [A Dispatch browser row](testing/a-dispatch-browser-row.md#a-dispatch-browser-row)
+Moved to [`docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md`](testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md#a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard).
 
-- [Unix sockets in Go tests](testing/unix-sockets-in-go-tests.md#unix-sockets-in-go-tests)
+## A test that looks for a process it started
 
-- [A test in a package whose tests run beside each other](testing/a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)
+Moved to [`docs/testing/a-test-that-looks-for-a-process-it-started.md`](testing/a-test-that-looks-for-a-process-it-started.md#a-test-that-looks-for-a-process-it-started).
 
-- [A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others](testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md#a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others)
+## A Go test that starts a copy of its own test binary
 
-- [A test in a daemon package that states the rule runs beside the others](testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md#a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others)
+Moved to [`docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md`](testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md#a-go-test-that-starts-a-copy-of-its-own-test-binary).
 
-- [A test in the broker's `requests`, `api` or `cmd/cipherd` package runs beside the others](testing/a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others.md#a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others)
+## The act rule of a Dispatch unit test
 
-- [A test in `packages/daemon/internal/workspace` keeps its runner's state local](testing/a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local.md#a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local)
+Moved to [`docs/testing/the-act-rule-of-a-dispatch-unit-test.md`](testing/the-act-rule-of-a-dispatch-unit-test.md#the-act-rule-of-a-dispatch-unit-test).
 
-- [A daemon test writes a file it then executes with `internal/execfile`](testing/a-daemon-test-writes-a-file-it-then-executes-with-internalexecfile.md#a-daemon-test-writes-a-file-it-then-executes-with-internalexecfile)
+## A Dispatch unit test runs in random order
 
-- [A test in `packages/daemon/internal/runtime/sandbox` runs beside the others](testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others.md#a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others)
+Moved to [`docs/testing/a-dispatch-unit-test-runs-in-random-order.md`](testing/a-dispatch-unit-test-runs-in-random-order.md#a-dispatch-unit-test-runs-in-random-order).
 
-- [A test in Dispatch's smaller packages runs beside the others](testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)
+## A Dispatch browser row
 
-- [Go's package deadline](testing/gos-package-deadline.md#gos-package-deadline)
+Moved to [`docs/testing/a-dispatch-browser-row.md`](testing/a-dispatch-browser-row.md#a-dispatch-browser-row).
 
-- [A cleanup's closure or argument holds nothing that reaches its object](testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md#a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object)
+## Unix sockets in Go tests
 
-- [The server `LEGION_TEST_PG_DSN` names](testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+Moved to [`docs/testing/unix-sockets-in-go-tests.md`](testing/unix-sockets-in-go-tests.md#unix-sockets-in-go-tests).
 
-- [A database a Go test creates](testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates)
+## A test in a package whose tests run beside each other
 
-- [A test reads a lock wait from pg_locks](testing/a-test-reads-a-lock-wait-from-pg_locks.md#a-test-reads-a-lock-wait-from-pg_locks)
+Moved to [`docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md`](testing/a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other).
 
-- [A file a test runs](testing/a-file-a-test-runs.md#a-file-a-test-runs)
+## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
-- [A Go test that opens a NATS client](testing/a-go-test-that-opens-a-nats-client.md#a-go-test-that-opens-a-nats-client)
+Moved to [`docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md`](testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md#a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others).
 
-- [A test that deletes a KV watcher's consumer](testing/a-test-that-deletes-a-kv-watchers-consumer.md#a-test-that-deletes-a-kv-watchers-consumer)
+## A test in a daemon package that states the rule runs beside the others
 
-- [A test that reads `GET /api/v1/references?since=` waits for the horizon](testing/a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon)
+Moved to [`docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md`](testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md#a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others).
 
-- [A test that waits for the event feed's first frame](testing/a-test-that-waits-for-the-event-feeds-first-frame.md#a-test-that-waits-for-the-event-feeds-first-frame)
+## A test in the broker's `requests`, `api` or `cmd/cipherd` package runs beside the others
 
-- [A document test that waits for a room's appends](testing/a-document-test-that-waits-for-a-rooms-appends.md#a-document-test-that-waits-for-a-rooms-appends)
+Moved to [`docs/testing/a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others.md`](testing/a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others.md#a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others).
 
-- [A test that reads a model request's messages](testing/a-test-that-reads-a-model-requests-messages.md#a-test-that-reads-a-model-requests-messages)
+## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
-- [A `legion gh` test that spends a session's REST budget](testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md#a-legion-gh-test-that-spends-a-sessions-rest-budget)
+Moved to [`docs/testing/a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local.md`](testing/a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local.md#a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local).
 
-- [A writer a test holds](testing/a-writer-a-test-holds.md#a-writer-a-test-holds)
+## A daemon test writes a file it then executes with `internal/execfile`
 
-- [A fake HTTP server whose client gives up on requests](testing/a-fake-http-server-whose-client-gives-up-on-requests.md#a-fake-http-server-whose-client-gives-up-on-requests)
+Moved to [`docs/testing/a-daemon-test-writes-a-file-it-then-executes-with-internalexecfile.md`](testing/a-daemon-test-writes-a-file-it-then-executes-with-internalexecfile.md#a-daemon-test-writes-a-file-it-then-executes-with-internalexecfile).
 
-- [A request on `http.DefaultTransport` beside other tests' servers](testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md#a-request-on-httpdefaulttransport-beside-other-tests-servers)
+## A test in `packages/daemon/internal/runtime/sandbox` runs beside the others
 
-- [A test that starts jj or git names a working directory](testing/a-test-that-starts-jj-or-git-names-a-working-directory.md#a-test-that-starts-jj-or-git-names-a-working-directory)
+Moved to [`docs/testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others.md`](testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others.md#a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others).
 
-- [A test that starts jj or git inherits no pod's environment](testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md#a-test-that-starts-jj-or-git-inherits-no-pods-environment)
+## A test in Dispatch's smaller packages runs beside the others
 
-- [Containers a test starts](testing/containers-a-test-starts.md#containers-a-test-starts)
+Moved to [`docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md`](testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others).
 
-- [A CI job that failed with no log at all](testing/a-ci-job-that-failed-with-no-log-at-all.md#a-ci-job-that-failed-with-no-log-at-all)
+## Go's package deadline
 
-- [When each shell harness ran its cases](testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases)
+Moved to [`docs/testing/gos-package-deadline.md`](testing/gos-package-deadline.md#gos-package-deadline).
 
-- [Which tests a CI job ran](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran)
+## A cleanup's closure or argument holds nothing that reaches its object
 
-- [The CPU time of each test binary](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary)
+Moved to [`docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md`](testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md#a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object).
 
-- [What a spec costs the browser lane](testing/what-a-spec-costs-the-browser-lane.md#what-a-spec-costs-the-browser-lane)
+## The server `LEGION_TEST_PG_DSN` names
 
-- [A test asserts no count of work a broker may repeat](testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md#a-test-asserts-no-count-of-work-a-broker-may-repeat)
+Moved to [`docs/testing/the-server-legion_test_pg_dsn-names.md`](testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names).
+
+## A database a Go test creates
+
+Moved to [`docs/testing/a-database-a-go-test-creates.md`](testing/a-database-a-go-test-creates.md#a-database-a-go-test-creates).
+
+## A test reads a lock wait from pg_locks
+
+Moved to [`docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md`](testing/a-test-reads-a-lock-wait-from-pg_locks.md#a-test-reads-a-lock-wait-from-pg_locks).
+
+## A file a test runs
+
+Moved to [`docs/testing/a-file-a-test-runs.md`](testing/a-file-a-test-runs.md#a-file-a-test-runs).
+
+## A Go test that opens a NATS client
+
+Moved to [`docs/testing/a-go-test-that-opens-a-nats-client.md`](testing/a-go-test-that-opens-a-nats-client.md#a-go-test-that-opens-a-nats-client).
+
+## A test that deletes a KV watcher's consumer
+
+Moved to [`docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md`](testing/a-test-that-deletes-a-kv-watchers-consumer.md#a-test-that-deletes-a-kv-watchers-consumer).
+
+## A test that reads `GET /api/v1/references?since=` waits for the horizon
+
+Moved to [`docs/testing/a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md`](testing/a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon).
+
+## A test that waits for the event feed's first frame
+
+Moved to [`docs/testing/a-test-that-waits-for-the-event-feeds-first-frame.md`](testing/a-test-that-waits-for-the-event-feeds-first-frame.md#a-test-that-waits-for-the-event-feeds-first-frame).
+
+## A document test that waits for a room's appends
+
+Moved to [`docs/testing/a-document-test-that-waits-for-a-rooms-appends.md`](testing/a-document-test-that-waits-for-a-rooms-appends.md#a-document-test-that-waits-for-a-rooms-appends).
+
+## A test that reads a model request's messages
+
+Moved to [`docs/testing/a-test-that-reads-a-model-requests-messages.md`](testing/a-test-that-reads-a-model-requests-messages.md#a-test-that-reads-a-model-requests-messages).
+
+## A `legion gh` test that spends a session's REST budget
+
+Moved to [`docs/testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md`](testing/a-legion-gh-test-that-spends-a-sessions-rest-budget.md#a-legion-gh-test-that-spends-a-sessions-rest-budget).
+
+## A writer a test holds
+
+Moved to [`docs/testing/a-writer-a-test-holds.md`](testing/a-writer-a-test-holds.md#a-writer-a-test-holds).
+
+## A fake HTTP server whose client gives up on requests
+
+Moved to [`docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md`](testing/a-fake-http-server-whose-client-gives-up-on-requests.md#a-fake-http-server-whose-client-gives-up-on-requests).
+
+## A request on `http.DefaultTransport` beside other tests' servers
+
+Moved to [`docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md`](testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md#a-request-on-httpdefaulttransport-beside-other-tests-servers).
+
+## A test that starts jj or git names a working directory
+
+Moved to [`docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md`](testing/a-test-that-starts-jj-or-git-names-a-working-directory.md#a-test-that-starts-jj-or-git-names-a-working-directory).
+
+## A test that starts jj or git inherits no pod's environment
+
+Moved to [`docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md`](testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md#a-test-that-starts-jj-or-git-inherits-no-pods-environment).
+
+## Containers a test starts
+
+Moved to [`docs/testing/containers-a-test-starts.md`](testing/containers-a-test-starts.md#containers-a-test-starts).
+
+## A CI job that failed with no log at all
+
+Moved to [`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`](testing/a-ci-job-that-failed-with-no-log-at-all.md#a-ci-job-that-failed-with-no-log-at-all).
+
+## When each shell harness ran its cases
+
+Moved to [`docs/testing/when-each-shell-harness-ran-its-cases.md`](testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases).
+
+## Which tests a CI job ran
+
+Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
+
+## The CPU time of each test binary
+
+Moved to [`docs/testing/the-cpu-time-of-each-test-binary.md`](testing/the-cpu-time-of-each-test-binary.md#the-cpu-time-of-each-test-binary).
+
+## What a spec costs the browser lane
+
+Moved to [`docs/testing/what-a-spec-costs-the-browser-lane.md`](testing/what-a-spec-costs-the-browser-lane.md#what-a-spec-costs-the-browser-lane).
+
+## A test asserts no count of work a broker may repeat
+
+Moved to [`docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md`](testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md#a-test-asserts-no-count-of-work-a-broker-may-repeat).
