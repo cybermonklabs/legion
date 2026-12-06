@@ -13,6 +13,10 @@
  * Where each plugin stands is load-bearing; the module of each says why:
  * - `remarkKeepAddressesWhole` right after remark-gfm, whose two readers of bare addresses may
  *   start an email or a URL inside a `dispatch://` address (./whole-addresses.ts);
+ * - `remarkWholeEmailLinks` right after it, before every other transformer, so it reads
+ *   remark-gfm's tree as Go reads its own: an email link is linked whole or not at all, a mark
+ *   span is still its inline HTML, a reference-style link is still a reference, and no hoisted
+ *   copy of a label's link, which carries no position, is there yet (./whole-email-links.ts);
  * - `remarkStrictHtmlFlow` with the other syntax extensions, so a complete HTML tag opens no
  *   block while it interrupts a paragraph (./html-blocks.ts);
  * - the mark plugins before `remarkHtmlBlockParagraphs`, since a record mark covering whole
@@ -50,6 +54,7 @@ import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWholeEmailLinks } from "./whole-email-links.js";
 
 /**
  * What raw HTML in the source becomes (`RawHtml` of ./lib-headless.ts says what each reads as).
@@ -225,6 +230,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkFrontmatter, option: ["yaml"], writesSyntax: true },
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
+  { plugin: remarkWholeEmailLinks },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkProofMarks },

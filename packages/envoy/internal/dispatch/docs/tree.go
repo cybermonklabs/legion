@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"weak"
@@ -166,6 +168,19 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 // markdown shares.
 func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
+}
+
+// parseFragmentAsBase is markdown, text an edit writes into a document, read by the base reader
+// (pmdoc.ParseFragmentAsBase) and taken as an upload is (asUploaded): the edit fallback's second
+// tier's reading of the edit's text (pmdoc.FallBackMisread). The reader's refusal is answered as it
+// is, never as ErrInvalidMarkdown (uploadedInput), so the fallback reads it as a refusal that ends
+// the tier.
+func parseFragmentAsBase(markdown string, opensDocument bool) (*pmdoc.Node, error) {
+	base, err := pmdoc.ParseFragmentAsBase(markdown, opensDocument)
+	if err != nil {
+		return nil, err
+	}
+	return asUploaded(base), nil
 }
 
 // opensDocument reports whether text written at position lands where the document begins: before
@@ -357,6 +372,377 @@ func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*
 		return nil, err
 	}
 	return live, nil
+}
+
+// fallBackEmailLinks is tree as a write stores it where the renderer cannot write tree so that it
+// reads back (pmdoc.FallBackEmailLinks), and whether that is another tree: the tree of the first
+// of the write path's tiers that gives one, which keeps tree's blocks, their ids and attributes,
+// and takes the base's reading of the text where the rule's reading does not read back.
+// rendered is tree's rendering where the caller has one, or "" for the fallback to render tree
+// itself. The email rule reads an address only from text, and every address holds an `@`, so a
+// tree whose text holds none (pmdoc.TextHoldsAt) is answered itself, with no render and no
+// read-back. So is a tree whose rendering or read-back is refused, which is stored as it is: the
+// version's own render meets the first. Any other error is pmdoc's bug, and is the error.
+func fallBackEmailLinks(tree *pmdoc.Node, rendered string) (*pmdoc.Node, bool, error) {
+	if !pmdoc.TextHoldsAt(tree) {
+		return tree, false, nil
+	}
+	var fallen *pmdoc.Node
+	var changed bool
+	var err error
+	if rendered != "" {
+		fallen, changed, err = pmdoc.FallBackEmailLinksRendered(tree, rendered)
+	} else {
+		fallen, changed, err = pmdoc.FallBackEmailLinks(tree)
+	}
+	switch {
+	case errors.Is(err, pmdoc.ErrSchema):
+		return tree, false, nil
+	case err != nil:
+		return tree, false, err
+	}
+	return fallen, changed, nil
+}
+
+// versionedEmailLinks is rendered, a tree a version is about to store with its rendering, as the
+// repair of its email links would leave it where no write gives the document that repair before
+// the version: where the renderer cannot write the tree so that it reads back, the fallback's tree
+// (fallBackEmailLinks), rendered again, with rendered's head; rendered itself otherwise. So the
+// version's markdown, token and index name one tree. Its two callers are a settlement whose
+// versioned tree is not the one it judged and repaired - read again after its writes, or one its
+// live repair wrote nothing into (commitVersion) - and a version taken from the stored document
+// with no write of its transaction (captureLiveTextAndAuthors).
+func versionedEmailLinks(rendered renderedTree) (renderedTree, error) {
+	fallen, changed, err := fallBackEmailLinks(rendered.tree, rendered.markdown)
+	if err != nil || !changed {
+		return rendered, err
+	}
+	markdown, offsets, err := renderTreeWithOffsets(fallen)
+	if err != nil {
+		return renderedTree{}, err
+	}
+	return renderedTree{tree: fallen, markdown: markdown, offsets: offsets, head: rendered.head}, nil
+}
+
+// liveEmailLinksRepair is the settlement's live repair of a room's email links (commitRepairs),
+// made on doc's tree as it stands in one transaction tagged with origin (rewriteLive): each link
+// of remembered, the links the room's last live repair wrote (doc_live_repair_links), that a
+// keystroke crossed is taken off (withoutCrossedLinks), and the tree left takes the fallback's
+// tree where its own does not read back (fallBackEmailLinks), which reads that textblock again, so
+// a crossed link's address is linked whole as the repair links it in the text as it now stands.
+// wrote is set to the email links the repair wrote (writtenLinks), the links the next settlement
+// takes as remembered. It writes nothing where neither changes the tree. Its caller decides from a
+// read of its own whether the tree needs it (planRepairs), so a document that does not opens no
+// transaction. A live write repairs its own fork from the tree it read already
+// (liveOperation.repairEmailLinks).
+func liveEmailLinksRepair(remembered []liveRepairLink, wrote *[]liveRepairLink) func(doc *crdt.Doc, origin any) error {
+	return func(doc *crdt.Doc, origin any) error {
+		var fallErr error
+		_, err := rewriteLive(doc, origin, func(live *pmdoc.Node) bool {
+			fallen, _, err := fallBackEmailLinks(withoutCrossedLinks(live, remembered), "")
+			if err != nil || fallen == live {
+				fallErr = err
+				return false
+			}
+			*wrote = writtenLinks(live, fallen)
+			*live = *fallen
+			return true
+		})
+		if err != nil {
+			return err
+		}
+		return fallErr
+	}
+}
+
+// withoutCrossedLinks is tree with the link taken off each run of a textblock that remembered
+// names, a run under a link to the remembered target in the textblock with the remembered block
+// id, which a keystroke crossed: its text is no longer the target's whole address (a character
+// typed inside it), or the address goes on past it (one typed right after it) - a character that
+// continues an email's domain, a letter, a digit, `-` or `_`, or a `.` before one, follows it.
+// A remembered link the tree no longer holds, or holds whole, takes nothing off, and no link
+// remembered names none of is touched: a writer's link and one the editor made stay. It is tree
+// itself where none comes off; only the textblocks it changes, and the blocks above them, are
+// copies.
+func withoutCrossedLinks(tree *pmdoc.Node, remembered []liveRepairLink) *pmdoc.Node {
+	if len(remembered) == 0 {
+		return tree
+	}
+	targets := map[string][]string{}
+	for _, link := range remembered {
+		targets[link.BlockID] = append(targets[link.BlockID], link.Target)
+	}
+	return withTextblocks(tree, func(textblock *pmdoc.Node) *pmdoc.Node {
+		hrefs, ok := targets[blockID(textblock)]
+		if !ok {
+			return textblock
+		}
+		text := inlineText(textblock.Children)
+		off := map[*pmdoc.Node]bool{}
+		eachLinkRun(textblock.Children, func(from, to int, href string, run []*pmdoc.Node) {
+			if slices.Contains(hrefs, href) && crossedLink(text, from, to, href) {
+				for _, node := range run {
+					off[node] = true
+				}
+			}
+		})
+		if len(off) == 0 {
+			return textblock
+		}
+		children := make([]*pmdoc.Node, 0, len(textblock.Children))
+		for _, node := range textblock.Children {
+			if off[node] {
+				node = &pmdoc.Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: withoutLinkMark(node.Marks), Children: node.Children}
+			}
+			if last := len(children) - 1; node.Type == "text" && last >= 0 && children[last].Type == "text" && sameMarkSet(children[last].Marks, node.Marks) {
+				children[last] = &pmdoc.Node{Type: "text", Attrs: children[last].Attrs, Text: children[last].Text + node.Text, Marks: children[last].Marks}
+				continue
+			}
+			children = append(children, node)
+		}
+		return &pmdoc.Node{Type: textblock.Type, Attrs: textblock.Attrs, Text: textblock.Text, Marks: textblock.Marks, Children: children}
+	})
+}
+
+// crossedLink reports whether a link to href over text[from:to], a textblock's inline text,
+// covers less or more than href's address, or stops where its address goes on (withoutCrossedLinks).
+// A link to no mailto: URL is never crossed.
+func crossedLink(text string, from, to int, href string) bool {
+	const scheme = "mailto:"
+	if len(href) < len(scheme) || !strings.EqualFold(href[:len(scheme)], scheme) {
+		return false
+	}
+	if text[from:to] != href[len(scheme):] {
+		return true
+	}
+	rest := text[to:]
+	return len(rest) > 0 && (continuesDomain(rest[0]) || rest[0] == '.' && len(rest) > 1 && continuesDomain(rest[1]))
+}
+
+// continuesDomain reports whether c continues an email address's domain: an ASCII letter or
+// digit, `-` or `_`.
+func continuesDomain(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+}
+
+// writtenLinks is each email link after, the live repair's tree of before, holds that before does
+// not hold over the same text in the same textblock: by the block id of its textblock, its text
+// and its href. A textblock with no block id is passed over, since no later tree can be told to
+// hold it.
+func writtenLinks(before, after *pmdoc.Node) []liveRepairLink {
+	var links []liveRepairLink
+	var walk func(before, after *pmdoc.Node)
+	walk = func(before, after *pmdoc.Node) {
+		if before == after || before.Type != after.Type {
+			return
+		}
+		if !isTextblockNode(after) {
+			if len(before.Children) == len(after.Children) {
+				for index, child := range after.Children {
+					walk(before.Children[index], child)
+				}
+			}
+			return
+		}
+		id := blockID(after)
+		if id == "" {
+			return
+		}
+		type run struct {
+			from, to int
+			href     string
+		}
+		held := map[run]bool{}
+		eachLinkRun(before.Children, func(from, to int, href string, _ []*pmdoc.Node) { held[run{from, to, href}] = true })
+		text := inlineText(after.Children)
+		eachLinkRun(after.Children, func(from, to int, href string, _ []*pmdoc.Node) {
+			if strings.HasPrefix(strings.ToLower(href), "mailto:") && !held[run{from, to, href}] {
+				links = append(links, liveRepairLink{BlockID: id, Text: text[from:to], Target: href})
+			}
+		})
+	}
+	walk(before, after)
+	return links
+}
+
+// changedTextblockIDs is the block id of each textblock of after, the tree a write over before
+// leaves, that before holds otherwise or not at all under that id (pmdoc.Node.EqualWithBlockIDs),
+// and of each textblock of before that after does not hold: the blocks whose live repair links
+// the write drops (dropLiveRepairLinks).
+func changedTextblockIDs(before, after *pmdoc.Node) []string {
+	held := map[string]*pmdoc.Node{}
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if id := blockID(node); id != "" && isTextblockNode(node) {
+			held[id] = node
+		}
+		return true
+	})
+	var changed []string
+	seen := map[string]bool{}
+	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+		if id := blockID(node); id != "" && isTextblockNode(node) {
+			seen[id] = true
+			if previous, ok := held[id]; !ok || !previous.EqualWithBlockIDs(node) {
+				changed = append(changed, id)
+			}
+		}
+		return true
+	})
+	for id := range held {
+		if !seen[id] {
+			changed = append(changed, id)
+		}
+	}
+	return changed
+}
+
+// withTextblocks is node with each textblock under it what edit makes of it: node itself where
+// edit answers each one itself, and otherwise a copy of each block above a textblock edit changed.
+func withTextblocks(node *pmdoc.Node, edit func(textblock *pmdoc.Node) *pmdoc.Node) *pmdoc.Node {
+	if isTextblockNode(node) {
+		return edit(node)
+	}
+	var children []*pmdoc.Node
+	for index, child := range node.Children {
+		next := withTextblocks(child, edit)
+		if next != child && children == nil {
+			children = slices.Clone(node.Children)
+		}
+		if children != nil {
+			children[index] = next
+		}
+	}
+	if children == nil {
+		return node
+	}
+	return &pmdoc.Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+}
+
+// isTextblockNode reports whether node is a textblock, a block holding inline nodes: a paragraph,
+// a heading or a code block.
+func isTextblockNode(node *pmdoc.Node) bool {
+	switch node.Type {
+	case "paragraph", "heading", "code_block":
+		return true
+	}
+	return false
+}
+
+// inlineText is the text of nodes, a textblock's inline nodes, each node that is no text one
+// U+FFFC (inlineLength).
+func inlineText(nodes []*pmdoc.Node) string {
+	var text strings.Builder
+	for _, node := range nodes {
+		if node.Type == "text" {
+			text.WriteString(node.Text)
+		} else {
+			text.WriteString("\uFFFC")
+		}
+	}
+	return text.String()
+}
+
+// inlineLength is how much of a textblock's inline text (inlineText) node stands for.
+func inlineLength(node *pmdoc.Node) int {
+	if node.Type == "text" {
+		return len(node.Text)
+	}
+	return len("\uFFFC")
+}
+
+// eachLinkRun calls visit with each longest run of nodes, a textblock's inline nodes, under one
+// link href: its offsets in their inline text (inlineText), its href and its nodes.
+func eachLinkRun(nodes []*pmdoc.Node, visit func(from, to int, href string, run []*pmdoc.Node)) {
+	offset := 0
+	for index := 0; index < len(nodes); {
+		href := linkHrefOf(nodes[index])
+		end, next := offset+inlineLength(nodes[index]), index+1
+		for href != "" && next < len(nodes) && linkHrefOf(nodes[next]) == href {
+			end += inlineLength(nodes[next])
+			next++
+		}
+		if href != "" {
+			visit(offset, end, href, nodes[index:next])
+		}
+		offset, index = end, next
+	}
+}
+
+// linkHrefOf is the href of node's link mark, "" where it holds none.
+func linkHrefOf(node *pmdoc.Node) string {
+	for _, mark := range node.Marks {
+		if mark.Type == "link" {
+			href, _ := mark.Attrs["href"].(string)
+			return href
+		}
+	}
+	return ""
+}
+
+// withoutLinkMark is marks with no link mark, a slice of its own, or nil where none is left, as
+// pmdoc.Read leaves a text node with no marks.
+func withoutLinkMark(marks []pmdoc.Mark) []pmdoc.Mark {
+	var out []pmdoc.Mark
+	for _, mark := range marks {
+		if mark.Type != "link" {
+			out = append(out, mark)
+		}
+	}
+	return out
+}
+
+// sameMarkSet reports whether a and b, two text nodes' marks in their one order, are the same:
+// two that hold none are, nil or empty.
+func sameMarkSet(a, b []pmdoc.Mark) bool {
+	return len(a) == 0 && len(b) == 0 || reflect.DeepEqual(a, b)
+}
+
+// changesTextHoldingAt reports whether after, the tree a write over before leaves, holds a
+// textblock whose own text holds an `@` (ownTextHoldsAt) and that before does not hold: no
+// textblock of before under the same block id equals it (pmdoc.Node.Equal), each of before's
+// standing for one of after's, so a copy the write made beside its original is the write's. A
+// textblock with no id is compared with before's that have none. It walks after, and before only
+// where after holds such a textblock, and renders and parses nothing. A textblock is compared
+// whole, not by its text alone (pmdoc.BlockText): a replace can take the link off an address and
+// leave the text as it was. And BlockText leaves out a block with no id, which a write makes: the
+// half a split leaves, or the paragraph a retype wraps (pmdoc.RetypeBlock).
+func changesTextHoldingAt(before, after *pmdoc.Node) bool {
+	written := map[string][]*pmdoc.Node{}
+	left := 0
+	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+		if ownTextHoldsAt(node) {
+			id := blockID(node)
+			written[id] = append(written[id], node)
+			left++
+		}
+		return true
+	})
+	if left == 0 {
+		return false
+	}
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if !ownTextHoldsAt(node) {
+			return true
+		}
+		id := blockID(node)
+		if index := slices.IndexFunc(written[id], node.Equal); index >= 0 {
+			written[id] = slices.Delete(written[id], index, index+1)
+			left--
+		}
+		return left > 0
+	})
+	return left > 0
+}
+
+// ownTextHoldsAt reports whether a text node directly under node holds an `@`: only a textblock
+// holds text nodes, and they are its own text.
+func ownTextHoldsAt(node *pmdoc.Node) bool {
+	for _, child := range node.Children {
+		if child.Type == "text" && strings.IndexByte(child.Text, '@') >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func renderTree(tree *pmdoc.Node) (string, error) {

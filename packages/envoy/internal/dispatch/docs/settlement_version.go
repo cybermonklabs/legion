@@ -42,7 +42,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// versioned is another tree once a stamp replaced the read or a write read the document again.
 	// So the version takes the rendering of the read when it is that tree, unchanged.
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
-	reused := st.versioned == st.read && !st.reconciliation.changedTree()
+	reused := st.readUnchanged(st.versioned)
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
@@ -54,6 +54,21 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
+	}
+	// planRepairs judged the reconciled tree's email links. A tree the settlement read again after
+	// its writes, or the judged tree where the live write of the base's links wrote nothing (a
+	// browser's edit made after the settlement's read and applied before its observer armed a
+	// newer settlement), is versioned as that repair would leave it (versionedEmailLinks), so the
+	// version's markdown, token and index name one tree, as a version taken from the stored
+	// document's do. The room keeps its own tree until its next settlement; the mark sweep below
+	// reads that tree.
+	versionTree := st.versioned
+	if st.baseEmailLinks || st.versioned != st.reconciled {
+		versioned, err := versionedEmailLinks(renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets})
+		if err != nil {
+			return settleDone, st.abandon(err)
+		}
+		versionTree, markdown, offsets = versioned.tree, versioned.markdown, versioned.offsets
 	}
 
 	// The second read of a refused update's second order (roomRefusedUpdate), beside the reads of
@@ -141,17 +156,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// whatever arming ran it after the settlement that kept the editor. Each of these acts on the
 	// kept editor only with the row it deletes: a settlement that finds the row already gone, a
 	// second one of the same updates the resumption armed while the first was committing, leaves
-	// the kept editor as the first left it (clearSettlementPending). The delete and the keep are
-	// queued, as every write of this settlement is, for its write phase.
+	// the kept editor as the first left it (clearSettlementPending). The same statements keep the
+	// links this settlement's live repair wrote as the room's live repair links, or delete them
+	// where it wrote none, on the same gate, so the next settlement repairs a link of this one's
+	// that a keystroke crossed (planRepairs). The delete and the keep are queued, as every write of
+	// this settlement is, for its write phase.
 	var kept *model.Actor
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
 	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
-		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
+		if err := clearSettlementPendingRow(ctx, tx, room, st.repairLinks); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+	} else if err := clearSettlementPending(ctx, tx, room, kept, st.repairLinks); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
@@ -171,11 +189,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		// same edit over HTTP records it (holdRoomRemovals). Only an answered ask the
 		// reconciled tree held no block of can be one, or any where the version is a later read.
 		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
-			if err := holdRoomRemovals(ctx, tx, room, st.versioned, st.credit.authors); err != nil {
+			if err := holdRoomRemovals(ctx, tx, room, versionTree, st.credit.authors); err != nil {
 				return settleDone, st.abandon(err)
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: versionTree, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
@@ -234,7 +252,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// shaped ties, and nor did the index of a version written before. They are written here, after
 	// the rows and after that version's index, whether or not this settlement writes a version,
 	// before the ask.opened that names the targets they moved is appended.
-	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
+	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, versionTree, offsets); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	// The nodes and the follows of the asks this settlement opened, their blocks' ties, and what

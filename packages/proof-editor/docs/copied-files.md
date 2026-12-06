@@ -92,10 +92,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
 29. A bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`: `remarkKeepAddressesWhole` from `./whole-addresses` runs right after remark-gfm, as a plugin of the parse list that both copies register (59).
+    An email address is linked whole or not at all the same way, as Go's reader links it: `remarkWholeEmailLinks` from `./whole-email-links` runs right after `remarkKeepAddressesWhole`, in the same list.
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` uses `dispatchLinkSchema` from `./dispatch-link-schema`, legion's own, right before `commonmark`, and puts it in the preset's own place too (`withDispatchLinkSchema(commonmarkPreset)`), with a comment saying why, and `src/lib-headless.ts` gets the same order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+    `dispatchLinkSchema` is the commonmark preset's `linkSchema` extended with an HTML reading that takes a link's target from `data-dispatch-href`, then `data-dispatch-ref`, then `href`, so a Dispatch link pasted as HTML from a page Dispatch drew keeps its target.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -204,8 +206,19 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
-    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins to the front of the view and `prosePluginsCtx`.
+    In `adopt`, the editor makes its `EditorUndoManager`, passes it to `yUndoOpts` immediately before connecting, and then moves the collab plugins but the collab keymap (`CollabKeymapPluginKey`) to the front of the view and `prosePluginsCtx`; the keymap stays behind the other keymaps, as in local mode, because its one keydown handler looks a redo key held with Shift up again as Mod-z, and ahead of them it would undo where `redoKey` (`./redo-key`) takes the key.
     The handle's `destroy` releases the manager after disconnecting the collab service.
+
+67. `src/lib.ts` installs `pasteDefaultAttrsCtx` from `./clipboard-paste` right before `clipboardPastePlugin` and, with a block schema, sets it to the attributes that schema marks `server` (`serverAttributes`), each with a comment saying why, so a paste of text holds each at its default, as an upload of the same text stores it.
+
+68. The editor's property of a person's transaction (INFRA-4848, R1).
+    `src/lib.ts` installs `typedEmailLinksPlugin` from `./typed-email-links` right after `typedLeafMarksPlugin` (69), after the link schema, the commonmark preset and `configureDispatchLinks`, with a comment saying why, so the live editor keeps the links on email addresses in the textblocks each person's transaction touches; `src/lib-headless.ts` does not, since the headless engine takes no person's transaction.
+    `setMarkdown` and `setDocumentJSON` put that module's load meta (`typedEmailLinksKey`, `LOAD`) beside `DOCUMENT_LOAD_META` (60) on the transaction they dispatch, each with a comment saying why, so a load changes no word.
+
+69. A person's marks and redo key (INFRA-4848, R4).
+    `src/lib.ts` installs `typedLeafMarksPlugin` from `./typed-leaf-marks` right after the commonmark preset and before `typedEmailLinksPlugin`, which reads each transaction's words in the document with those marks taken off, and `redoKey` from `./redo-key` right after `history`, each with a comment saying why, so a person's transaction marks text alone, never an inline node that is not text, the redo key redoes the last undo, whichever undo history took it, and a press of the redo key with nothing left to redo changes nothing.
+    `src/dispatch-action-bar.ts`'s `offersActions` offers nothing for a range that holds no text (`holdsText`, imported from `./typed-leaf-marks`), and `ActionBarController.act` asks it for every view, editable or not, so a comment, suggestion or ask over an image or a footnote reference alone is refused as over an empty range; the comments of `offersActions`, `act` and `commentOnSelection` say so.
+    `src/tests/dispatch-action-bar-position.test.ts`'s view double's document declares `nodesBetween`, which reports text, with a comment saying why.
 
 ## The two micromark copies
 

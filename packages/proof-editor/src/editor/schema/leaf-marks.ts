@@ -13,7 +13,8 @@
  * Every import seam applies it (`src/lib-headless.ts`'s `parseMarkdown`, and `src/lib.ts`'s
  * shared `parserCtx`, `setMarkdown` and `setDocumentJSON`), beside `withBlockIds` rather than
  * inside it: `withBlockIds` returns its input unchanged when no block was missing an id, so a
- * tree this walk had changed would be dropped there.
+ * tree this walk had changed would be dropped there. A person's transaction in the live editor
+ * keeps the rule too (`src/typed-leaf-marks.ts`, INFRA-4848 R4).
  *
  * The walk builds its result with `node.mark` and `node.copy`, and never through
  * `Node.fromJSON` or `doc.check()`: both validate attributes, and the commonmark preset's own

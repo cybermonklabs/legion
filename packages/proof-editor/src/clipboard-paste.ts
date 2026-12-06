@@ -1,8 +1,6 @@
 import { editorViewOptionsCtx, parserCtx, schemaCtx } from "@milkdown/core";
 import { isTextOnlySlice } from "@milkdown/kit/prose";
 import {
-  DOMParser,
-  DOMSerializer,
   Fragment,
   type NodeType,
   type Node as ProseMirrorNode,
@@ -10,7 +8,13 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  type Selection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import {
   type __Area,
   __clipCells,
@@ -24,7 +28,7 @@ import {
 } from "@milkdown/kit/prose/tables";
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { $prose } from "@milkdown/kit/utils";
+import { $ctx, $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
 
 /**
@@ -41,26 +45,27 @@ import { htmlTableCells } from "./clipboard-html";
  *    with the caret in a cell, goes into the table (`pasteIntoTable`). Anywhere else it declines.
  * 2. The plugin's `handlePaste`, which `src/lib.ts` registers before the gfm preset's table plugins
  *    and before Milkdown's clipboard plugin: HTML with the slice ProseMirror parsed from it, and
- *    plain text, which it parses as markdown, each pasted without splitting the caret's isolating
- *    block (`pasteKeepingIsolating`). It declines a paste into a code block, a copy from VS Code, an
- *    empty clipboard, and HTML without a slice, which Milkdown's clipboard plugin takes as before.
+ *    plain text, which it puts in as the editor's markdown reader reads it (`parsePlainText`), each
+ *    pasted without splitting the caret's isolating block (`pasteKeepingIsolating`). It declines a
+ *    paste into a code block, a copy from VS Code, an empty clipboard, and HTML without a slice,
+ *    which Milkdown's clipboard plugin takes as before.
  *
  * Every parse goes through what the editor installs after its plugins: plain text through
  * `parserCtx`, read again at each paste, so `installSelfHealingParser`, `withoutLeafMarks` and the
- * creation gate of `src/lib.ts` read it; and HTML through `DOMParser.fromSchema`, which answers the
- * schema's cached parser that the creation gate puts there.
+ * creation gate of `src/lib.ts` read it; and HTML through the slice ProseMirror parsed with the
+ * schema's cached parser, which the creation gate puts there.
  */
 
 /** `@milkdown/plugin-clipboard`'s own way to put a slice in the document, which that module does
  *  not export: an unmarked text alone takes the marks at the caret, anything else is the slice. */
-function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
+function dispatchPasteSlice(view: EditorView, slice: Slice, reading: boolean): boolean {
   const node = isTextOnlySlice(slice);
   if (node) {
-    view.dispatch(view.state.tr.replaceSelectionWith(node, true));
+    view.dispatch(withReading(view.state.tr.replaceSelectionWith(node, true), slice, reading));
     return true;
   }
   try {
-    view.dispatch(view.state.tr.replaceSelection(slice));
+    view.dispatch(withReading(view.state.tr.replaceSelection(slice), slice, reading));
     return true;
   } catch {
     return false;
@@ -150,16 +155,22 @@ function inlineSlice(fragment: Fragment, schema: Schema): Slice {
   return new Slice(Fragment.from(inline), 0, 0);
 }
 
-function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean {
-  if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice);
-  view.dispatch(view.state.tr.replaceSelection(inlineSlice(slice.content, schema)));
+function pasteFlattened(view: EditorView, slice: Slice, schema: Schema, reading: boolean): boolean {
+  if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice, reading);
+  const flattened = inlineSlice(slice.content, schema);
+  view.dispatch(withReading(view.state.tr.replaceSelection(flattened), flattened, reading));
   return true;
 }
 
-function pasteKeepingIsolating(view: EditorView, slice: Slice, schema: Schema): boolean {
+function pasteKeepingIsolating(
+  view: EditorView,
+  slice: Slice,
+  schema: Schema,
+  reading: boolean
+): boolean {
   return splitsIsolatingAncestor(view.state, slice)
-    ? pasteFlattened(view, slice, schema)
-    : dispatchPasteSlice(view, slice);
+    ? pasteFlattened(view, slice, schema, reading)
+    : dispatchPasteSlice(view, slice, reading);
 }
 
 /** The type a node of `type` is filled with first. Every table row and cell of the schema has one,
@@ -256,7 +267,7 @@ function pasteIntoTable(
   view: EditorView,
   event: ClipboardEvent,
   slice: Slice,
-  parsePlainText: (text: string) => Slice | null
+  parsePlainText: (text: string, selection: Selection) => Slice | null
 ): boolean {
   const { state } = view;
   const { selection, schema } = state;
@@ -287,9 +298,9 @@ function pasteIntoTable(
     __insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
     return true;
   }
-  const pasted = html.length === 0 ? parsePlainText(text) : slice;
+  const pasted = html.length === 0 ? parsePlainText(text, selection) : slice;
   if (!pasted) return false;
-  return pasteFlattened(view, pasted, schema);
+  return pasteFlattened(view, pasted, schema, html.length === 0);
 }
 //#endregion
 
@@ -313,13 +324,91 @@ function withHardBreaks(fragment: Fragment): Fragment {
 }
 //#endregion
 
+//#region a pasted text is what the editor's reader reads of it
+// A paste of text puts in the document the editor's markdown reader (parserCtx) reads of it, with
+// no round trip through the schema's DOM: drawing that document to HTML and reading the HTML back
+// lost what no DOM rule reads (a quote around a list, a column aligned nowhere, a Dispatch link's
+// target). Three readings the round trip gave stay, because an upload of the same text stores
+// them too: an emphasis or strong mark is written with `*`, whichever marker the text used, as
+// every markdown writer of the document writes it; the attributes the host names for a node type
+// (pasteDefaultAttrsCtx: a typed block's attributes its server owns) hold their defaults; and a
+// text that opens with front matter reads it as front matter only where the paste opens the
+// document, as the document's server reads a fragment (opensDocument), and elsewhere as the
+// thematic break and the lines after it.
+
+/** By node type name, the attributes a paste of text leaves at their defaults. */
+export const pasteDefaultAttrsCtx = $ctx<
+  Readonly<Record<string, readonly string[]>>,
+  "pasteDefaultAttrs"
+>({}, "pasteDefaultAttrs");
+
+function opensDocument(selection: Selection): boolean {
+  const { from, $from } = selection;
+  return from === 0 || (from === 1 && $from.depth === 1 && $from.parent.isTextblock);
+}
+
+function asUploaded(
+  fragment: Fragment,
+  defaultAttrs: Readonly<Record<string, readonly string[]>>
+): Fragment {
+  const children: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const marks = node.marks.map((mark) =>
+      (mark.type.name === "emphasis" || mark.type.name === "strong") && mark.attrs.marker !== "*"
+        ? mark.type.create({ ...mark.attrs, marker: "*" })
+        : mark
+    );
+    if (node.isText) {
+      children.push(node.mark(marks));
+      return;
+    }
+    const attrs: Record<string, unknown> = { ...node.attrs };
+    for (const name of defaultAttrs[node.type.name] ?? []) {
+      attrs[name] = node.type.spec.attrs?.[name]?.default;
+    }
+    children.push(node.type.create(attrs, asUploaded(node.content, defaultAttrs), marks));
+  });
+  return Fragment.from(children);
+}
+
+// A paste onto an empty top-level line joins no text, so the reader's blocks go in closed, in that
+// line's place. Opened, ProseMirror's fitting keeps a defining node it opens through (a list item)
+// and drops a wrapper above it, so `> - Hello world` went in as a list with no quote.
+function onEmptyLine(selection: Selection): boolean {
+  const { empty, $from } = selection;
+  return (
+    empty &&
+    $from.depth === 1 &&
+    $from.parent.type.name === "paragraph" &&
+    $from.parent.content.size === 0
+  );
+}
+
+// The transaction that puts in a slice parsePlainText gave carries that slice as the meta
+// "pasted-reading" (the flattened slice, where pasteFlattened flattens it), so the editor can tell
+// the text that paste put in, whose links are the reader's, from the text around it. The HTML
+// branches and a paste onto selected cells put in text no markdown reader read, and carry none.
+function withReading(tr: Transaction, slice: Slice, reading: boolean): Transaction {
+  return reading ? tr.setMeta("pasted-reading", slice) : tr;
+}
+//#endregion
+
 export const clipboardPastePlugin = $prose((ctx) => {
   const schema = ctx.get(schemaCtx);
-  const parsePlainText = (text: string): Slice | null => {
-    const doc = ctx.get(parserCtx)(text);
+  const parsePlainText = (text: string, selection: Selection): Slice | null => {
+    const read = ctx.get(parserCtx);
+    let doc = read(text);
     if (!doc || typeof doc === "string") return null;
-    return DOMParser.fromSchema(schema).parseSlice(
-      DOMSerializer.fromSchema(schema).serializeFragment(withHardBreaks(doc.content))
+    // remark reads front matter on a text's first line alone, so a line before it reads the text
+    // as a fragment that does not open a document.
+    if (doc.firstChild?.type.name === "frontmatter" && !opensDocument(selection)) {
+      doc = read(`\n${text}`);
+      if (!doc || typeof doc === "string") return null;
+    }
+    return new Slice(
+      withHardBreaks(asUploaded(doc.content, ctx.get(pasteDefaultAttrsCtx.key))),
+      0,
+      0
     );
   };
   ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -346,13 +435,19 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const html = clipboardData.getData("text/html");
         if (html.length === 0 && text.length === 0) return false;
         if (html.length > 0 && preProcessedSlice) {
-          return pasteKeepingIsolating(view, preProcessedSlice, schema);
+          return pasteKeepingIsolating(view, preProcessedSlice, schema, false);
         }
         // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
         if (html.length > 0) return false;
-        const opened = parsePlainText(text);
+        const { selection } = view.state;
+        const opened = parsePlainText(text, selection);
         if (!opened) return false;
-        return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
+        return pasteKeepingIsolating(
+          view,
+          onEmptyLine(selection) ? opened : Slice.maxOpen(opened.content, false),
+          schema,
+          true
+        );
       },
     },
   });

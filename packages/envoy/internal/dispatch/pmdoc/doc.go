@@ -92,4 +92,19 @@
 // not answer fails; record and answer the questions again with
 //
 //	bash gen/engine-answers.sh   # needs go and bun
+//
+// The file holds the written rows' answers alone. The generated sets - the
+// shapes TestLinkifyStoresEveryGeneratedAddress, TestLinkifyStoresEveryClassicSeedShape
+// and, with PMDOC_REVIEW_SHAPES_FULL=1, TestWriteStoresEveryReviewShapeMainStores
+// draw, tens of thousands - read their engine answers from the file
+// PMDOC_GENERATED_ENGINE_ANSWERS names (generatedEngineReadings), which is never
+// committed. Each set's engine pass is its subtest "engine", which skips,
+// naming the variable and the command, while the variable is unset; the set's
+// Go half runs either way. To run the engine passes, from this directory:
+//
+//	bash gen/engine-answers.sh --generated "${TMPDIR:-/tmp}/generated-engine-answers.json"
+//	PMDOC_GENERATED_ENGINE_ANSWERS="${TMPDIR:-/tmp}/generated-engine-answers.json" PMDOC_REVIEW_SHAPES_FULL=1 go test -run '<the sets>' .
+//
+// The --generated step records its questions with PMDOC_REVIEW_SHAPES_FULL=1 and
+// leaves testdata/engine-answers.json as it is.
 package pmdoc

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -433,20 +434,30 @@ func ceilingOf(ceiling int64, recovering bool) *int64 {
 // takes the row (resumeOwedSettlements). It credits SettlementActor, having no row to read an
 // edit source from, so without the gate on the deleted row it would delete, on a closed issue, the
 // editor the first one kept, and the reopen would name the settlement rather than the editor whose
-// text the closed issue's versions hold. The statement goes through write, so it runs in the
-// settlement's write phase, in its place among the settlement's other writes: after any update the
-// settlement itself appends, which writes the row it deletes here (updateOwedStatement).
-func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *model.Actor) error {
+// text the closed issue's versions hold. The same statement also keeps links, the links this
+// settlement's live repair wrote into the room, as the document's live repair links
+// (doc_live_repair_links), or deletes the row where links is empty, on the same gate: a second
+// settlement of updates the first already covered writes nothing over the first one's row, whose
+// links are the ones the room's last repair wrote (settlement.planRepairs). The statement goes
+// through write, so it runs in the settlement's write phase, in its place among the settlement's
+// other writes: after any update the settlement itself appends, which writes the row it deletes
+// here (updateOwedStatement).
+func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *model.Actor, links []liveRepairLink) error {
 	encoded, err := encodeActor(kept)
 	if err != nil {
 		return fmt.Errorf("encode the closed issue's document's edit source: %w", err)
 	}
-	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded)
+	repaired, err := encodeLiveRepairLinks(links)
+	if err != nil {
+		return err
+	}
+	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded, repaired)
 }
 
 // clearSettlementPendingStatement is clearSettlementPending's one statement: it deletes the pending
 // row of the document $1 and, when there was one, either keeps $2 as the document's closed edit
-// source or, where $2 is null, deletes the one kept.
+// source or, where $2 is null, deletes the one kept, and either keeps $3 as the document's live
+// repair links or, where $3 is null, deletes them.
 const clearSettlementPendingStatement = `
 	with pending as (
 		delete from doc_settlements_pending where artifact_id = $1::uuid
@@ -455,16 +466,110 @@ const clearSettlementPendingStatement = `
 		insert into doc_closed_edit_sources (artifact_id, last_actor)
 		select pending.artifact_id, $2::jsonb from pending where $2::jsonb is not null
 		on conflict (artifact_id) do update set last_actor = excluded.last_actor
+	), forgotten as (
+		delete from doc_closed_edit_sources
+		where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)
+	), repaired as (
+		insert into doc_live_repair_links (artifact_id, links)
+		select pending.artifact_id, $3::jsonb from pending where $3::jsonb is not null
+		on conflict (artifact_id) do update set links = excluded.links
 	)
-	delete from doc_closed_edit_sources
-	where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)`
+	delete from doc_live_repair_links
+	where artifact_id = $1::uuid and $3::jsonb is null and exists (select 1 from pending)`
 
 // clearSettlementPendingRow is clearSettlementPending for a closed issue's settlement that saved
-// nothing (settlement.savedNothing): it deletes the document's pending row alone and leaves the
-// closed edit source the settlement before it kept, in the settlement's write phase as
-// clearSettlementPending does.
-func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string) error {
-	return writeExec(ctx, tx, "clear the document's pending settlement", `delete from doc_settlements_pending where artifact_id = $1::uuid`, room)
+// nothing (settlement.savedNothing): it deletes the document's pending row and leaves the closed
+// edit source the settlement before it kept, in the settlement's write phase as
+// clearSettlementPending does. It keeps links as the document's live repair links, or deletes
+// them, only where it deleted the pending row, as clearSettlementPending does.
+func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string, links []liveRepairLink) error {
+	repaired, err := encodeLiveRepairLinks(links)
+	if err != nil {
+		return err
+	}
+	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingRowStatement, room, repaired)
+}
+
+// clearSettlementPendingRowStatement is clearSettlementPendingRow's one statement: it deletes the
+// pending row of the document $1 and, when there was one, either keeps $2 as the document's live
+// repair links or, where $2 is null, deletes them.
+const clearSettlementPendingRowStatement = `
+	with pending as (
+		delete from doc_settlements_pending where artifact_id = $1::uuid
+		returning artifact_id
+	), repaired as (
+		insert into doc_live_repair_links (artifact_id, links)
+		select pending.artifact_id, $2::jsonb from pending where $2::jsonb is not null
+		on conflict (artifact_id) do update set links = excluded.links
+	)
+	delete from doc_live_repair_links
+	where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)`
+
+// liveRepairLink is a link the settlement's live repair of a document's email links wrote into its
+// room (doc_live_repair_links): the block id of its textblock, its text and its href. The next
+// settlement takes off each one the room still holds under that block id and href whose text is
+// no longer its target's whole address, or whose address goes on past it (withoutCrossedLinks).
+type liveRepairLink struct {
+	BlockID string `json:"block_id"`
+	Text    string `json:"text"`
+	Target  string `json:"target"`
+}
+
+// encodeLiveRepairLinks is links as the jsonb array doc_live_repair_links stores, or nil, which
+// the statements read as null, where links is empty (as encodeActor answers an actor).
+func encodeLiveRepairLinks(links []liveRepairLink) (any, error) {
+	if len(links) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(links)
+	if err != nil {
+		return nil, fmt.Errorf("encode the document's live repair links: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// readLiveRepairLinks is the links the document's last settlement's live repair wrote into its
+// room (doc_live_repair_links), none where it keeps no row.
+func readLiveRepairLinks(ctx context.Context, q Queryer, room string) ([]liveRepairLink, error) {
+	var encoded []byte
+	err := q.QueryRow(ctx, `select links from doc_live_repair_links where artifact_id = $1::uuid`, room).Scan(&encoded)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the document's live repair links: %w", err)
+	}
+	var links []liveRepairLink
+	if err := json.Unmarshal(encoded, &links); err != nil {
+		return nil, fmt.Errorf("decode the document's live repair links: %w", err)
+	}
+	return links, nil
+}
+
+// dropLiveRepairLinks drops from the document's live repair links each one in a textblock whose
+// block id blocks names, and the row with the last of them, in tx, as a write that changed those
+// blocks commits (applyLiveOperation): the write's own links there are no link the settlement
+// wrote, so the next settlement takes off none of them. A link in a block the write left keeps its
+// repair.
+func dropLiveRepairLinks(ctx context.Context, tx pgx.Tx, room string, blocks []string) error {
+	return writeExec(ctx, tx, "drop the live repair links of the blocks a write changed", `
+		with remaining as (
+			select r.artifact_id, coalesce(jsonb_agg(link) filter (where not (link->>'block_id' = any($2::text[]))), '[]'::jsonb) as links
+			from doc_live_repair_links r cross join lateral jsonb_array_elements(r.links) link
+			where r.artifact_id = $1::uuid
+			group by r.artifact_id
+		), kept as (
+			update doc_live_repair_links r set links = remaining.links from remaining
+			where r.artifact_id = remaining.artifact_id and jsonb_array_length(remaining.links) > 0 and remaining.links <> r.links
+		)
+		delete from doc_live_repair_links r using remaining
+		where r.artifact_id = remaining.artifact_id and jsonb_array_length(remaining.links) = 0`, room, blocks)
+}
+
+// forgetLiveRepairLinks deletes the document's live repair links in tx, as a write that replaces
+// every block commits (RebuildDocument).
+func forgetLiveRepairLinks(ctx context.Context, tx pgx.Tx, room string) error {
+	return writeExec(ctx, tx, "forget the document's live repair links", `delete from doc_live_repair_links where artifact_id = $1::uuid`, room)
 }
 
 // settlementPending reports whether room owes a settlement. Shutdown's drain uses this to skip

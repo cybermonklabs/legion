@@ -150,9 +150,13 @@ func createProjectDocument(t *testing.T, database *store.Store, markdown string)
 	return artifactID
 }
 
+// genRandomSuffix is 8 random bytes in hex. The full run of
+// TestAnEditOfAGeneratedShapeStoresWhatAnUploadStores (DOCS_REVIEW_SHAPES_FULL=1) creates some
+// 160,000 documents on DOC-1 in one database, where 4 bytes collide on artifacts_ref_key_key
+// almost surely (the birthday bound: 160,000² / 2³³ is near 3) and 8 bytes almost never.
 func genRandomSuffix(t testing.TB) string {
 	t.Helper()
-	var value [4]byte
+	var value [8]byte
 	if _, err := rand.Read(value[:]); err != nil {
 		t.Fatalf("random suffix: %v", err)
 	}

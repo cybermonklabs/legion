@@ -27,7 +27,12 @@ import "sync/atomic"
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
-const DisplayTreeVersion = 7
+//
+// It is 8 since the read links an email address whole or not at all (wholeEmailLinks,
+// INFRA-4224): a tree stored at 7 can hold a link that starts inside the address its text spells,
+// as `…/serviceAccounts/agent-hosts@…` was drawn with a link to `hosts@…` alone, so every one is
+// read again under the rule (testdata/corpus-display/email-links-whole-or-not-at-all.md).
+const DisplayTreeVersion = 8
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the

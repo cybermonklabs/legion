@@ -27,8 +27,10 @@ import (
 //
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
-// space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 4
+// space after it. Version 2 was that change alone, on a build without version 3's. Version 5 reads
+// an email address whole or not at all (wholeEmailLinks, INFRA-4224), so a run whose email link
+// the rule moves or drops reads back otherwise than at 4, and the writer spells it otherwise.
+const RendererVersion = 5
 
 type renderer struct {
 	b                bytes.Buffer
@@ -100,7 +102,7 @@ func Render(doc *Node) (string, error) {
 // wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
 // at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
 // budget for each render would let a write across many tables add maxSpanCells cells for every one
-// of them; a render of the whole document, the one a write stores or reads back (NewMisread),
+// of them; a render of the whole document, the one a write stores or reads back (newMisread),
 // spends one budget in all.
 func renderSpanless(doc *Node) (string, error) {
 	r, err := render(doc, 0)

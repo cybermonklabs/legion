@@ -61,7 +61,14 @@ var (
 // docs.Service.RestoreDecidedWordings, which begins one transaction and commits it or rolls it
 // back before it returns; and repairIssueAsks runs api.RepairIssueAsks, which repairs each issue
 // in a transaction of its own (repairIssueAsksOf) that its ledger commits or its deferred rollback
-// ends.
+// ends. renameArtifactTo, the title correction's write, begins its transaction and commits it
+// before it returns, so the artifact row renameArtifactV2 then reads is not ordered after its
+// event. documentMarkdownAt, calledFootnotes, which reads each document's markdown through it,
+// and documentBlocks hold nothing when they return: the docs read under each (TextWithToken,
+// Blocks) takes no lock, and the settlement it runs first where a room owes the repair of its
+// email links (docs.Service.readBeforeAnswer) runs only outside every transaction
+// (settleBeforeAnswer decides none inside one), each in a transaction settleOwedNow opens and
+// commits, so one document's read does not order the next one's in the same request.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"api.server.settleIssueBeforeClose",
@@ -70,6 +77,10 @@ var ownTransactionFunctions = []string{
 	"api.parentStatusFixPass.run",
 	"main.restoreDecidedWordings",
 	"main.repairIssueAsks",
+	"api.server.renameArtifactTo",
+	"api.server.documentMarkdownAt",
+	"api.calledFootnotes",
+	"api.server.documentBlocks",
 }
 
 // afterFuncPackages are the packages whose AfterFunc runs the function it is passed on a goroutine
