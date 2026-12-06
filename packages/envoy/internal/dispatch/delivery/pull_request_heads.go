@@ -648,9 +648,6 @@ const insertHeadForAttribution = `
 		event_at, checked_at, attribution_rule)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (repo, number) do nothing`
 
-// The head write and the park use the same transaction advisory lock even when no head or
-// owed row exists. Read in a statement after taking it.
-
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
