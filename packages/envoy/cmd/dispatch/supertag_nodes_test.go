@@ -474,26 +474,31 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
 // pending migration after it, and a deployment applies it before any later migration that needs
 // them. It first ships in legion-envoy-v35.108.0, which the math-source-nodes change entry
-// requires before its type migration. A deployment meets each migration numbered above one of
-// these over a store where it is applied already, and the census judges it there
+// requires before its type migration.
+// 20261203165018_question_map_revisions creates triggers on graph_nodes and graph_tuples, touching
+// both with more than bounded writes. The census reads their keys, rules and triggers as they
+// stand before any pending migration applies, so it takes bounded-write admission from every
+// later type migration pending with it. The math-source-nodes change entry requires the first
+// legion-envoy release holding it before this release; no release holds it yet.
+// A deployment meets each migration numbered above one of these over a store where it is applied
+// already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165018}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
-// statement that takes the census's size exemption from every pending migration after it
-// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
-// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
-// statement … takes the exemption from every later migration"), and the admission for bounded
-// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
-// them would refuse that type migration at any size, and its release ships before the type
-// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
-// index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read the migrations of
-// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
-// deployment's census reads.
+// pending migration of appliedBeforeLaterMigrations (see its comment). The first three take the
+// census's size exemptions and bounded-write admission from every later pending migration
+// (cmd/dispatch/README.md, "Pre-deploy census": "Every other statement … takes the exemption from
+// every later migration", and "neither the migration nor an earlier pending one may hold a
+// statement whose effect the census cannot read"). The question-map migration takes bounded-write
+// admission from later writes of graph_nodes and graph_tuples because "no earlier pending
+// migration may touch the table with more than bounded writes". Each therefore ships in a release
+// applied before the type migrations after it, as 20261125125703_btree_gin says of itself ("ships
+// in a release before the index"). The next release's census meets the migrations after it once
+// the runner has applied it. One census over every migration pending after the backfill would
+// read these prerequisites pending ahead of the type migrations numbered after them, unlike a
+// deployment that applies the required releases first.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64

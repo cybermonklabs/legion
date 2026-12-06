@@ -205,11 +205,19 @@ type reviewedTrigger struct {
 // the census admits it above the limit only beside them. Both run block_schema_changed, as
 // 20261109051232_graph_supertags created it and no later migration replaced it.
 //
-// The other three are the question map's (20261203165018_question_map_revisions): one trigger for
-// each write of a node, all running graph_nodes_question_revisions, which moves the kept revisions a
-// question-map poll answers 304 from. Each runs only for a node reserved for its author (or made
-// so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
-// supertag, attribute or any other node runs none of them.
+// The next three are the question map's on graph_nodes (20261203165018_question_map_revisions):
+// one trigger for each write of a node, all running graph_nodes_question_revisions, which moves the
+// kept revisions a question-map poll answers 304 from. Each runs only for a node reserved for its
+// author (or made so, or no longer so) whose kind is artifact, ask, comment or message, so a
+// bounded write of supertag, attribute or any other node runs none of them.
+//
+// The last three are the question map's on graph_tuples, from the same migration: one trigger for
+// each write of a tuple, all running graph_tuples_question_revisions, which moves the revisions of
+// each document that copies an ask. Each runs only for a tuple whose kind is copied_from and whose
+// to_kind is ask, so a bounded write of any other tuple, such as a type migration's value,
+// attribute or supertag tuples, runs none of them. For such a tuple it bumps one document for each
+// document_blocks row that holds the tuple's from node: one, except where raw renames let several
+// documents hold one address, so its count is that of those rows and not a fixed number.
 var reviewedTriggers = []reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
@@ -221,6 +229,12 @@ var reviewedTriggers = []reviewedTrigger{
 		bounded: "it runs, after an update of a node whose visibility changes, or whose made_by changes while either side is reserved for its author, and whose kind is artifact, ask, comment or message on either side (its when clause), graph_nodes_question_revisions, which reads one row of the node's own thing by a unique key for each of the node's sides (two only where an update of the primary key names another kind or id: artifacts_ref_key_key, asks_id_text, comments_id_text, messages_id_text) and bumps at most four keys for each side, eight in all, by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 	{table: "graph_nodes", trigger: "graph_nodes_question_revisions_deleted",
 		bounded: "it runs, after a delete of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (artifacts_ref_key_key, asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_tuples", trigger: "graph_tuples_question_revisions_inserted",
+		bounded: "it runs, after an insert of a tuple whose kind is copied_from and whose to_kind is ask alone (its when clause), graph_tuples_question_revisions, which reads the document_blocks rows whose (node_kind, node_address) is the tuple's from node, through document_blocks_node_address, and bumps the document of each by question_document_bump: one row, except where raw renames let several documents hold one address; each bump reads at most 17 rows of its key through the key's (artifact_id, xid) index (a probe of one entry, then the key's first 16 rows, locked without waiting) and deletes at most 16 and inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_tuples", trigger: "graph_tuples_question_revisions_changed",
+		bounded: "it runs, after an update of a tuple whose kind is copied_from and whose to_kind is ask on either side (its when clause), graph_tuples_question_revisions, which reads the document_blocks rows that hold the old side's from node, through document_blocks_node_address, and, only where the update changes from_kind or from_id, those that hold the new side's, and bumps the document of each by question_document_bump: one row for each side, except where raw renames let several documents hold one address; each bump reads at most 17 rows of its key through the key's (artifact_id, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
+	{table: "graph_tuples", trigger: "graph_tuples_question_revisions_deleted",
+		bounded: "it runs, after a delete of a tuple whose kind is copied_from and whose to_kind is ask alone (its when clause), graph_tuples_question_revisions, which reads the document_blocks rows that hold the tuple's from node, through document_blocks_node_address, and bumps the document of each by question_document_bump: one row, except where raw renames let several documents hold one address; each bump reads at most 17 rows of its key through the key's (artifact_id, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 }
 
 // ReviewedTriggerNames is the names of the enabled triggers of table that reviewedTriggers holds,

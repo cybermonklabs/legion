@@ -4514,7 +4514,7 @@ The tables and functions, which lock no existing table, come first, and the trig
 it sets its own `lock_timeout` of 500 ms, as `20261101182522` does, for the same reason and at the same cost.
 Every statement is a `set`, a `create table`, a `create index` on a table it creates, a `create function` in plpgsql or a `create trigger`, which exempts the migration from the census's table-size limit (`internal/pgmigrate/exempt.go`) whatever the size of the ten tables;
 its census is `select 0`, since it reads, alters and refuses no stored row.
-Its three `graph_nodes` triggers are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of `graph_nodes` is still admitted.
+Its three `graph_nodes` triggers and three `graph_tuples` triggers are on the census's reviewed list (`reviewedTriggers`, Pre-deploy census below), so a later bounded write of either table is still admitted once this migration is applied.
 The release before it neither reads nor writes the new tables, and the triggers are the database's, so its writes move the revisions too;
 `20261203165018_question_map_revisions.down.sql` drops what the migration made, for an operator to run by hand once no build that reads the revisions serves.
 
@@ -4939,6 +4939,11 @@ It refuses:
     An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
     A column default does not refuse, but an enabled trigger can read any table, so the admission is refused while the table has one that is not on the census's reviewed list (`reviewedTriggers`), whose entry says why its body is bounded; an admitted table's report prints the number of statements, the bound and the table's enabled triggers.
     The list holds `graph_nodes`' five triggers: `graph_nodes_block_schema_written` and `graph_nodes_block_schema_removed` (migration `20261109051232`), each running `block_schema_changed`, which reads no table and sends one `dispatch_block_schema` notification, one per transaction however many rows it writes, and `graph_nodes_question_revisions_inserted`, `graph_nodes_question_revisions_changed` and `graph_nodes_question_revisions_deleted` (migration `20261203165018`), each running `graph_nodes_question_revisions` only for an `artifact`, `ask`, `comment` or `message` node inserted or deleted reserved for its author, changing its `visibility`, or changing its `made_by` while either side is reserved, which reads at most one row of the node's own thing for each side and bumps at most eight kept revisions, each bump reading and writing at most 17 rows and waiting on no lock.
+    The list also holds `graph_tuples_question_revisions_inserted`, `graph_tuples_question_revisions_changed` and `graph_tuples_question_revisions_deleted` on `graph_tuples` (migration `20261203165018`).
+    Their `when` clauses run `graph_tuples_question_revisions` only for a tuple whose `kind` is `copied_from` and whose `to_kind` is `ask`, on the new side for an insert, either side for an update, or the old side for a delete, so a type migration's value, attribute or supertag tuples run none of them.
+    The function reads the `document_blocks` rows that hold the tuple's from node through `document_blocks_node_address`: the old node on a delete or update, and the new node on an insert or an update that changes `from_kind` or `from_id`.
+    It bumps each row's document through `question_document_bump`: one document, except where raw renames let several documents hold one address, so that count is not fixed.
+    Each bump reads at most 17 rows of its key through the `(artifact_id, xid)` index, deletes at most 16 and inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table.
     An enabled event trigger does not take the admission away either, since an `insert` and an `update` fire none.
     A migration that writes rows of such a table any other way is refused with what is not bounded (`…, and lock table is not one`, `…, and an insert of 1,001 rows, above the 1,000 a bounded write may hold, is not one`), and one that writes none of its rows and is not exempt above is refused on the size alone;
 
@@ -5258,7 +5263,9 @@ Native math node declarations come from the binary, not type nodes in the store.
 Math is readable at 15 and creatable only at 16; this migration enables no staged writer.
 It follows `20261201081635_graph_supertags_check_ci_repo`.
 Apply `legion-envoy-v35.108.0` before this release: it first carries `20261202010918_pull_request_link_reads`, whose `create sequence` removes bounded-write admission from every later pending migration in the same census.
-The migration keeps its creation-time number; the backfilled-store test models that released prerequisite without relaxing the census.
+Also apply the first `legion-envoy` release that holds `20261203165018_question_map_revisions` before this release; no release holds it yet.
+That migration creates triggers on `graph_nodes` and `graph_tuples`, taking bounded-write admission from later writes pending with it because the census reads keys, rules and triggers before any pending migration applies.
+The migration keeps its creation-time number; the backfilled-store test models these release prerequisites without relaxing the census.
 If a new binary reaches the store before this migration, it installs the store's earlier version without native elements introduced later.
 
 ### The view over the store
