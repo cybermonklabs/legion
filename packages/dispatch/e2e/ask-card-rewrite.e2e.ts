@@ -1,4 +1,4 @@
-/** The server rewrites in the background through the stand-in and the page follows its quiet
+/** @stack real The server rewrites in the background through the stand-in and the page follows its quiet
  *  events over the live socket; the edit, its event, the read's rewrite and the refused answer
  *  are the server's. */
 

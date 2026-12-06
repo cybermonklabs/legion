@@ -1,4 +1,4 @@
-/** Each key of the card writes or reads the server: a rewrite through the stand-in, an ask back,
+/** @stack real Each key of the card writes or reads the server: a rewrite through the stand-in, an ask back,
  *  a hand-on, a decline, a definition, and the Reaches list the server and the fake Envoy
  *  answer. */
 

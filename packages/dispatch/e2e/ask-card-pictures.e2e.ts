@@ -1,4 +1,4 @@
-/** It takes the design's pictures from the build against the server and the stand-in model,
+/** @stack real It takes the design's pictures from the build against the server and the stand-in model,
  *  which make every rewrite and definition it shows, and the fake Envoy, whose session answers
  *  Define's side question. */
 

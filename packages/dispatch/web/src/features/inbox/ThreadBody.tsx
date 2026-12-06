@@ -326,6 +326,47 @@ function useAgentThreadRead(
   return ref;
 }
 
+/** A reply thread's quote target and read marks are the same for comments and issue messages.
+ *  Each caller supplies its own composer because message replies can also target an agent. */
+function QuotableReplyThread({
+  composer,
+  markNewest,
+  openAtFirstUnread,
+  replies,
+  root,
+  sending,
+  thread,
+}: {
+  composer: ReactNode;
+  markNewest: DwellRef;
+  openAtFirstUnread: boolean;
+  replies: readonly ThreadTurn[];
+  root: ThreadTurn | undefined;
+  sending: boolean;
+  thread: MyReplyThreadRow;
+}): ReactNode {
+  return (
+    <QuotableText
+      onQuote={
+        root === undefined || root.deleted !== null || sending
+          ? undefined
+          : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
+      }
+    >
+      <ThreadTurns
+        composer={composer}
+        markNewest={markNewest}
+        openAtFirstUnread={openAtFirstUnread}
+        replies={replies}
+        root={root}
+        threadId={thread.thread_id}
+        threadOn={threadOwner(thread)}
+        unread={unreadWrites(thread, [...(root === undefined ? [] : [root]), ...replies])}
+      />
+    </QuotableText>
+  );
+}
+
 /** A comment thread on an issue, or in a project document: every comment whose reply chain leads
  *  to the row's root. */
 function CommentThreadBody({
@@ -374,61 +415,52 @@ function CommentThreadBody({
     .map(commentTurn);
   const rootTurn = root === undefined ? undefined : commentTurn(root);
   return (
-    <QuotableText
-      onQuote={
-        root === undefined || postDeletion(root) !== null || sending
-          ? undefined
-          : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
+    <QuotableReplyThread
+      composer={
+        root === undefined ? null : postDeletion(root) !== null ? (
+          // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
+          // box under it, as the margin's card draws no reply composer there: a reply the reader
+          // kept for it is drawn itself, with Discard my draft (`KeptReplyToDeleted`).
+          <KeptReplyToDeleted
+            actor={root.author}
+            mutationKey={threadSendKey(thread.thread_id)}
+            parentKind="comment"
+          />
+        ) : (
+          // Keyed by the thread its send is named for (`threadSendKey`): the column draws this
+          // body for one thread after another, and the composer holds the uploads made in it -
+          // an upload's refusal and its Retry with them - so the next thread is drawn with a
+          // composer of its own, never under this one's refusal. What the reader typed and did
+          // not send waits under the same name (`standing`), for the box drawn when the column
+          // comes back to this thread. The key names the composer too: the thread's root is
+          // drawn beside it under the thread's id, and siblings are told apart by their keys.
+          <MentionComposer
+            box="inbox-thread-reply"
+            closed={issue.data !== undefined && issue.data.closed_at !== null}
+            frame="mt-2"
+            inline
+            kind="comment"
+            key={`composer:${thread.thread_id}`}
+            mutationKey={threadSendKey(thread.thread_id)}
+            onClose={noReturn}
+            onSent={() => {
+              void queryClient.invalidateQueries({ queryKey: commentsKey });
+              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+            }}
+            owner={owner}
+            replyParent={root}
+            replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+            standing
+          />
+        )
       }
-    >
-      <ThreadTurns
-        composer={
-          root === undefined ? null : postDeletion(root) !== null ? (
-            // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
-            // box under it, as the margin's card draws no reply composer there: a reply the reader
-            // kept for it is drawn itself, with Discard my draft (`KeptReplyToDeleted`).
-            <KeptReplyToDeleted
-              actor={root.author}
-              mutationKey={threadSendKey(thread.thread_id)}
-              parentKind="comment"
-            />
-          ) : (
-            // Keyed by the thread its send is named for (`threadSendKey`): the column draws this
-            // body for one thread after another, and the composer holds the uploads made in it -
-            // an upload's refusal and its Retry with them - so the next thread is drawn with a
-            // composer of its own, never under this one's refusal. What the reader typed and did
-            // not send waits under the same name (`standing`), for the box drawn when the column
-            // comes back to this thread. The key names the composer too: the thread's root is
-            // drawn beside it under the thread's id, and siblings are told apart by their keys.
-            <MentionComposer
-              box="inbox-thread-reply"
-              closed={issue.data !== undefined && issue.data.closed_at !== null}
-              frame="mt-2"
-              inline
-              kind="comment"
-              key={`composer:${thread.thread_id}`}
-              mutationKey={threadSendKey(thread.thread_id)}
-              onClose={noReturn}
-              onSent={() => {
-                void queryClient.invalidateQueries({ queryKey: commentsKey });
-                void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-              }}
-              owner={owner}
-              replyParent={root}
-              replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
-              standing
-            />
-          )
-        }
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={replies}
-        root={rootTurn}
-        threadId={thread.thread_id}
-        threadOn={threadOwner(thread)}
-        unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
-      />
-    </QuotableText>
+      markNewest={markNewest}
+      openAtFirstUnread={openAtFirstUnread}
+      replies={replies}
+      root={rootTurn}
+      sending={sending}
+      thread={thread}
+    />
   );
 }
 
@@ -495,62 +527,53 @@ function MessageThreadBody({
     read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
   const target = root?.target;
   return (
-    <QuotableText
-      onQuote={
-        root === undefined || postDeletion(root) !== null || sending
-          ? undefined
-          : (blocks) => quoteInto(threadSendKey(thread.thread_id), blocks)
+    <QuotableReplyThread
+      composer={
+        root === undefined ? null : postDeletion(root) !== null ? (
+          // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
+          <KeptReplyToDeleted
+            actor={root.author}
+            mutationKey={threadSendKey(thread.thread_id)}
+            parentKind="message"
+          />
+        ) : (
+          // Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`).
+          <MentionComposer
+            box="inbox-thread-reply"
+            closed={issue.data !== undefined && issue.data.closed_at !== null}
+            frame="mt-2"
+            inline
+            key={`composer:${thread.thread_id}`}
+            mutationKey={threadSendKey(thread.thread_id)}
+            onClose={noReturn}
+            onSent={() => {
+              void queryClient.invalidateQueries({ queryKey: messagesKey });
+              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+            }}
+            owner={{ issueKey, kind: "issue" }}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "message",
+              ...(target === null || target === undefined
+                ? {}
+                : {
+                    thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
+                  }),
+            }}
+            standing
+          />
+        )
       }
-    >
-      <ThreadTurns
-        composer={
-          root === undefined ? null : postDeletion(root) !== null ? (
-            // A deleted root takes no reply, as a comment thread's does (`CommentThreadBody`).
-            <KeptReplyToDeleted
-              actor={root.author}
-              mutationKey={threadSendKey(thread.thread_id)}
-              parentKind="message"
-            />
-          ) : (
-            // Keyed by the thread, as a comment thread's composer is (`CommentThreadBody`).
-            <MentionComposer
-              box="inbox-thread-reply"
-              closed={issue.data !== undefined && issue.data.closed_at !== null}
-              frame="mt-2"
-              inline
-              key={`composer:${thread.thread_id}`}
-              mutationKey={threadSendKey(thread.thread_id)}
-              onClose={noReturn}
-              onSent={() => {
-                void queryClient.invalidateQueries({ queryKey: messagesKey });
-                void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-              }}
-              owner={{ issueKey, kind: "issue" }}
-              replyParent={root}
-              replyTo={{
-                actor: root.author,
-                excerpt: "",
-                id: root.id,
-                parentKind: "message",
-                ...(target === null || target === undefined
-                  ? {}
-                  : {
-                      thread: { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target },
-                    }),
-              }}
-              standing
-            />
-          )
-        }
-        markNewest={markNewest}
-        openAtFirstUnread={openAtFirstUnread}
-        replies={replies}
-        root={rootTurn}
-        threadId={thread.thread_id}
-        threadOn={threadOwner(thread)}
-        unread={unreadWrites(thread, [...(rootTurn === undefined ? [] : [rootTurn]), ...replies])}
-      />
-    </QuotableText>
+      markNewest={markNewest}
+      openAtFirstUnread={openAtFirstUnread}
+      replies={replies}
+      root={rootTurn}
+      sending={sending}
+      thread={thread}
+    />
   );
 }
 

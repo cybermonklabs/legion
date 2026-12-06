@@ -1,4 +1,4 @@
-/** A definition is the server's model call through the stand-in, its side question goes through
+/** @stack real A definition is the server's model call through the stand-in, its side question goes through
  *  the fake Envoy, and the asking agent's answer, the reader's definitions and the words she
  *  asked about are the server's to keep and to keep from everyone else. */
 

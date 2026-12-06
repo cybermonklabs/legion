@@ -388,6 +388,36 @@ function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): Rea
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
 }
 
+/** A message's text and quote target, shared by ordinary and targeted message turns. */
+function MessageTurnText({
+  issueKey,
+  item,
+  onQuoteReply,
+}: {
+  issueKey: string;
+  item: Extract<Conversation, { kind: "message" | "targeted-message" }>;
+  onQuoteReply: QuoteReply | undefined;
+}): ReactNode {
+  const deleted = postDeletion(item.root);
+  return (
+    <QuotableText
+      onQuote={
+        onQuoteReply === undefined || deleted !== null
+          ? undefined
+          : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
+      }
+    >
+      <PostBody
+        deleted={deleted}
+        markdown={item.root.body}
+        source={textSourceOf("message", item.root.id, issueKey)}
+        surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}
+        tree={item.root.body_tree}
+      />
+    </QuotableText>
+  );
+}
+
 function MessageTurn({
   agents,
   current,
@@ -435,21 +465,7 @@ function MessageTurn({
             </span>
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(item.root) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
-            }
-          >
-            <PostBody
-              deleted={postDeletion(item.root)}
-              markdown={item.root.body}
-              source={textSourceOf("message", item.root.id, issueKey)}
-              surface="conversation-message"
-              tree={item.root.body_tree}
-            />
-          </QuotableText>
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </div>
         <TurnActions>
           <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
@@ -1033,21 +1049,7 @@ function TargetedMessageTurn({
             <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "message" }} />
             {item.unread ? <UnreadMark /> : null}
           </p>
-          <QuotableText
-            onQuote={
-              onQuoteReply === undefined || postDeletion(item.root) !== null
-                ? undefined
-                : (blocks) => onQuoteReply(replyTargetFor(item.root, item, issueKey), blocks)
-            }
-          >
-            <PostBody
-              deleted={postDeletion(item.root)}
-              markdown={item.root.body}
-              source={textSourceOf("message", item.root.id, issueKey)}
-              surface="conversation-targeted-message"
-              tree={item.root.body_tree}
-            />
-          </QuotableText>
+          <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
       canAside={capabilities?.includes("aside") !== false}

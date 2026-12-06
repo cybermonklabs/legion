@@ -133,6 +133,38 @@ function rowTarget(agent: Agent): AgentPart {
  *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
 type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
 
+/** The shared reply, retry and quote inputs for a message and its exchange replies. */
+interface AgentExchangeProps {
+  agent: Agent;
+  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
+   *  under. */
+  holdThroughRead: (press: WritePress) => Promise<void>;
+  liveAgents: readonly Agent[] | undefined;
+  onQuoteReply: AgentQuoteReply | undefined;
+  onReply: (reply: AgentReply) => void;
+  read: MessageRead;
+  replyDisabled: boolean;
+}
+
+/** A delivery retry stays held until the conversation read draws its new attempt, or the read
+ *  deadline releases it (`useReadBound`). Root messages and replies keep the same press. */
+function useAgentDeliveryRetry(
+  agent: Agent,
+  messageId: string,
+  holdThroughRead: AgentExchangeProps["holdThroughRead"]
+) {
+  const text = useAgentText();
+  const label = text.sessionText(agent.session_id, agent.title);
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    onMutate: pressOfWrite,
+    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 function AgentExchangeReply({
   agent,
   holdThroughRead,
@@ -142,34 +174,8 @@ function AgentExchangeReply({
   read,
   reply,
   replyDisabled,
-}: {
-  agent: Agent;
-  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
-   *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
-  liveAgents: readonly Agent[] | undefined;
-  onQuoteReply: AgentQuoteReply | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  reply: MessageWithTrees;
-  replyDisabled: boolean;
-}): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt: Retry and the mode changes stay held
-    // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
-    // read settles either way, and a failed one lets them go. A read that has not settled by the
-    // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // them go then, and the conversation says why it is not read yet (`useReadBound`). The hold
-    // is the press's the retry began under (`pressOfWrite`).
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+}: AgentExchangeProps & { reply: MessageWithTrees }): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, reply.id, holdThroughRead);
   const replies = read.replies ?? [];
   const parent = [read.message, ...replies].find((item) => item.id === reply.in_reply_to);
   const answer = replies.find(
@@ -250,29 +256,8 @@ function AgentTargetedMessage({
   onReply,
   read,
   replyDisabled,
-}: {
-  agent: Agent;
-  /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
-   *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
-  liveAgents: readonly Agent[] | undefined;
-  onQuoteReply: AgentQuoteReply | undefined;
-  onReply: (reply: AgentReply) => void;
-  read: MessageRead;
-  replyDisabled: boolean;
-}): ReactNode {
-  const text = useAgentText();
-  const label = text.sessionText(agent.session_id, agent.title);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
-    // Pending through the read that draws the new attempt, as a reply's retry is, and bounded
-    // the same way.
-    onMutate: pressOfWrite,
-    onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(read.message.id, delivery, bounds),
-  });
+}: AgentExchangeProps): ReactNode {
+  const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
   const replies = read.replies ?? [];
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (

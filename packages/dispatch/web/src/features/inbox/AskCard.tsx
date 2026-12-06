@@ -33,7 +33,7 @@ import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { AskThread, type AskThreadProps, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -250,36 +250,24 @@ export function AskCard({
     key: replyQuoteKey,
     ref: completed === null ? openThreadQuoteRef : answeredQuoteRef,
   };
+  const threadProps: AskThreadProps = {
+    ask: currentAsk,
+    createReply: reply,
+    currentReplyId,
+    embedded: completed === null,
+    markNewest: answerIsNewest ? undefined : markNewest,
+    order: threadOrder,
+    owner: askOwner,
+    quote: threadQuote,
+    thread: threadQuery,
+    unread: unreadReplies,
+    uploadOwner,
+  };
   const threadNode =
     thread === "collapsed" ? (
-      <AskThreadDisclosure
-        ask={currentAsk}
-        createReply={reply}
-        currentReplyId={currentReplyId}
-        embedded={completed === null}
-        markNewest={answerIsNewest ? undefined : markNewest}
-        order={threadOrder}
-        owner={askOwner}
-        quote={threadQuote}
-        thread={threadQuery}
-        unread={unreadReplies}
-        uploadOwner={uploadOwner}
-      />
+      <AskThreadDisclosure {...threadProps} />
     ) : (
-      <AskThread
-        ask={currentAsk}
-        createReply={reply}
-        currentReplyId={currentReplyId}
-        embedded={completed === null}
-        markNewest={answerIsNewest ? undefined : markNewest}
-        order={threadOrder}
-        owner={askOwner}
-        quote={threadQuote}
-        thread={threadQuery}
-        threadOn={threadOn}
-        unread={unreadReplies}
-        uploadOwner={uploadOwner}
-      />
+      <AskThread {...threadProps} threadOn={threadOn} />
     );
   const body = (
     <AskBody

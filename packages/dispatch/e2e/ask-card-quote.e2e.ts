@@ -1,4 +1,4 @@
-/** The asks, comments, messages and documents it quotes are seeded through the server, the
+/** @stack real The asks, comments, messages and documents it quotes are seeded through the server, the
  *  threads the issue page's two views draw are the reader's unread replies and records the
  *  server keeps, and the answer it sends with a quote is read back from it. */
 

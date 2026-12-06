@@ -161,6 +161,9 @@ recipe written as a script, for the container it runs Playwright in. A session
 of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
 
+`bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
+menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+
 The ask card's 25 pictures (check e9277b51) are one row of
 `e2e/ask-card-pictures.e2e.ts`, which runs only where the command names its
 project: `bun run e2e -- --project=ask-card-pictures`. It seeds the demo's
