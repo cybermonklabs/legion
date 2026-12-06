@@ -609,6 +609,28 @@ wk_verdict success
 check "test / test, which the replacement's changes does not select, is replaced by its skip" \
   "$(is "$(wk_line 'test / test')|$(wk_states)" "replaced	skipped	$wk_r1|replaced")"
 
+wk_case "work: WK13 a recovered changes that skips a caller whole replaces its lost leaf"
+# changes and test / test both lost their runners, as in "work: changes and test both lost make one
+# work". The replacement's changes selects no test, so GitHub lists the caller test once, under its
+# own id, skipped, as it lists every caller whose `if:` skipped it whole (run 47608327730 lists
+# `daemon-go` and `dispatch-browser` that way, read 2026-12-06): a stated mutation of wk_run's list,
+# which lists test / test. For the work changes, a job that the replacement's outputs do not select
+# may end skipped (WK13 of .github/ci-notes/ci.md#the-work-and-its-states), so the lost leaf takes
+# that skip; with no line for it, ci-ok.sh judges its cancel in the run before and fails the group.
+wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
+wk_serve $wk_fc
+wk_answer 1 200 $wk_r1
+wk_verdict
+wk_verdict success
+wk_run $wk_r1 changes 1 completed success "$wk_always"' | (map(select(.name == "test / test")) | map(.name = "test" | .id = 474000000019)) as $t
+  | map(select(.name | startswith("test / ") | not)) + $t'
+wk_run_artifact $wk_r1 900101
+wk_tick
+wk_verdict success
+check "the replacement completed and every line it gives is replaced" "$(is "$wk_status|$(wk_states)" '0|replaced')"
+check "the lost test / test takes the replacement's skip of its caller test" \
+  "$(is "$(wk_line 'test / test')" "replaced	skipped	$wk_r1")"
+
 wk_case "work: WK13 a job that the recovered changes selects and that is skipped fails"
 wk_changes_dispatched
 wk_run $wk_r1 changes 1 completed success "$wk_always"
