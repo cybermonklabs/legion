@@ -16,6 +16,7 @@
 #   The operator's own gh (push, Actions read, rerun, cancel and branch delete on
 #   cybermonklabs/legion) and own Dispatch session, the environment the checkout's
 #   `bun packages/envoy-client/bin/dispatch.ts results` reads. They are the only credentials.
+#   git needs HTTPS push credentials for github.com.
 #   Commands: git, gh, jq, bun and unzip.
 #
 # Each scenario:
@@ -25,7 +26,8 @@
 #      scripts/e2e/ci-results-push/ alone, so the results are the probe's checks whatever spec
 #      files main holds;
 #   3. applies the scenario's change, commits, and pushes HEAD to
-#      probe/ci-results-<UTC stamp>-<random>;
+#      probe/ci-results-<UTC stamp>-<random> at https://github.com/cybermonklabs/legion.git,
+#      whatever the checkout's origin names;
 #   4. finds the push run of ci-results-push.yaml at the commit (every 5 s for at most 180 s) and
 #      watches it to its end;
 #   5. waits for Dispatch's read of that run and attempt (every 15 s for at most 600 s): Dispatch
@@ -36,7 +38,9 @@
 #      commit as a Markdown table (or `no result: ...`), the log check, and one `row: | ... |` line
 #      for scripts/e2e/ci-results-push/RESULTS.md;
 #   7. prints `FAIL: <what>` for each unmet expectation, then `scenario <name>: PASS` or `FAIL`.
-#   On exit it deletes the probe branch it pushed, the worktree and the temporary directory.
+#   On exit it deletes the probe branch it pushed, then the worktree and the temporary directory.
+#   It reports each of these steps that fails, and the failure makes the exit status nonzero.
+#   Where git could not remove the worktree, the temporary directory stays with the worktree in it.
 #
 # The log check reads each attempt the driver caused: its log, its log archive (unpacked and walked
 # recursively) and its jobs. It counts the lines that hold CI_RESULTS_CONFIG, the name of the
@@ -81,21 +85,25 @@
 #   model-fail, deep-fail and deep-pass need job formal-models in main's copy of ci-results.yaml.
 #
 # Exit statuses:
-#   0  The scenario met every expectation.
-#   1  An expectation failed, or an observation it needs was UNKNOWN.
+#   0  The scenario met every expectation, and the cleanup succeeded.
+#   1  An expectation failed, a required observation was UNKNOWN, or a command or cleanup failed.
 #   2  Usage error or missing prerequisite.
 
 set -euo pipefail
 shopt -s inherit_errexit
+USAGE_ERROR=0
 
 readonly REPO="cybermonklabs/legion"
+# Each probe push and its deletion go to this URL, never to the checkout's origin, so they reach the
+# repository each gh read names.
+readonly REPO_URL="https://github.com/${REPO}.git"
 readonly WORKFLOW_FILE="ci-results-push.yaml"
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 readonly SCRIPT_DIR REPO_ROOT
 readonly PROBE_DIR="$SCRIPT_DIR/ci-results-push"
 readonly DISPATCH_CLI="$REPO_ROOT/packages/envoy-client/bin/dispatch.ts"
-readonly CALLER=".github/workflows/ci-results-push.yaml"
+readonly CALLER=".github/workflows/${WORKFLOW_FILE}"
 # The caller's call of main's copy, under its job: the one line each caller variant is made around.
 readonly MAINS_USES="uses: ${REPO}/.github/workflows/ci-results.yaml@main"
 readonly MAINS_CALL="    ${MAINS_USES}"
@@ -128,6 +136,7 @@ readonly SCENARIOS=(
 )
 
 usage_err() {
+  USAGE_ERROR=1
   printf '%s\n' "$1" >&2
   exit 2
 }
@@ -235,7 +244,7 @@ commit_and_push() {
   git -C "$PROBE_WT" -c user.name=ci-results-probe -c user.email=probe@example.invalid \
     commit --quiet --allow-empty -m "$1"
   PROBE_SHA=$(git -C "$PROBE_WT" rev-parse HEAD)
-  git -C "$PROBE_WT" push --quiet origin "HEAD:refs/heads/${PROBE_BRANCH}"
+  git -C "$PROBE_WT" push --quiet "$REPO_URL" "HEAD:refs/heads/${PROBE_BRANCH}"
   BRANCH_PUSHED=1
 }
 
@@ -610,17 +619,37 @@ expect_corpus_restore() {
   unknown "run ${RUN_ID}'s log names no restore of the corpus run $1 saved"
 }
 
+# cleanup: preserve explicit usage errors, normalize operational failures to 1, and report cleanup
+# failures. A worktree that git cannot remove keeps its temporary directory for recovery.
 # shellcheck disable=SC2329 # invoked via trap cleanup EXIT
 cleanup() {
-  if [ "${BRANCH_PUSHED:-0}" = 1 ]; then
-    git -C "$REPO_ROOT" push --quiet origin --delete "refs/heads/${PROBE_BRANCH}" || true
+  local status=$? failed=0
+  case "$status:${USAGE_ERROR:-0}" in
+    0:* | 1:* | 2:1) ;;
+    *)
+      printf 'operational failure: %s exited %s, so the driver exits 1\n' "$BASH_COMMAND" "$status" >&2
+      status=1
+      ;;
+  esac
+  if [ "${BRANCH_PUSHED:-0}" = 1 ] &&
+    ! git -C "$REPO_ROOT" push --quiet "$REPO_URL" --delete "refs/heads/${PROBE_BRANCH}"; then
+    printf 'cleanup: could not delete branch %s of %s\n' "$PROBE_BRANCH" "$REPO_URL" >&2
+    failed=1
   fi
-  if [ -n "${PROBE_WT:-}" ] && [ -d "$PROBE_WT" ]; then
-    git -C "$REPO_ROOT" worktree remove --force "$PROBE_WT" || true
+  # A worktree git could not remove is still registered, so its directory and the temporary
+  # directory around it stay for the operator.
+  if [ -n "${PROBE_WT:-}" ] && [ -d "$PROBE_WT" ] &&
+    ! git -C "$REPO_ROOT" worktree remove --force "$PROBE_WT"; then
+    printf 'cleanup: could not remove worktree %s, so %s stays\n' "$PROBE_WT" "$WORK_DIR" >&2
+    failed=1
+  elif [ -n "${WORK_DIR:-}" ] && [ -d "$WORK_DIR" ] && ! rm -rf -- "$WORK_DIR"; then
+    printf 'cleanup: could not remove %s\n' "$WORK_DIR" >&2
+    failed=1
   fi
-  if [ -n "${WORK_DIR:-}" ] && [ -d "$WORK_DIR" ]; then
-    rm -rf -- "$WORK_DIR"
+  if [ "$failed" = 1 ] && [ "$status" = 0 ]; then
+    status=1
   fi
+  exit "$status"
 }
 
 # --- Arguments ---

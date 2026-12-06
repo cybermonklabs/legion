@@ -338,7 +338,7 @@ Each item below names a script, then what it proves.
   the last three need job `formal-models` in main's `ci-results.yaml`.
   Requires `--project <KEY>`, the Dispatch project whose default repository is `cybermonklabs/legion`, the operator's own `gh` login and Dispatch session, and `git`, `gh`, `jq`, `bun` and `unzip`.
   It deletes the probe branch, its worktree and its temporary directory on exit;
-  each `row:` line it prints goes into `scripts/e2e/ci-results-push/RESULTS.md`
+  each `row:` line it prints goes into the table of `scripts/e2e/ci-results-push/RESULTS.md`, and each `read: refused, <code>: <reason>` line and `step summary:` line it prints goes below that table
 
 - `child-adoption.sh`
 
@@ -2421,13 +2421,26 @@ scripts/e2e/ci-results-push.sh --project <KEY> <scenario>
 ```
 
 Drives the CI-results pair on GitHub Actions: `.github/workflows/ci-results-push.yaml`, the push's caller, whose one job calls main's `.github/workflows/ci-results.yaml`.
-Each scenario makes a detached worktree of the checkout's `HEAD` in a temporary directory, makes the probe commit's `.dispatch/spec` hold the scenario's probe spec files from `scripts/e2e/ci-results-push/` alone, applies the scenario's change, commits there with no local branch and pushes `HEAD` to `probe/ci-results-<UTC stamp>-<random>`.
+Each scenario makes a detached worktree of the checkout's `HEAD` in a temporary directory, makes the probe commit's `.dispatch/spec` hold the scenario's probe spec files from `scripts/e2e/ci-results-push/` alone, applies the scenario's change, commits there with no local branch and pushes `HEAD` to `probe/ci-results-<UTC stamp>-<random>` at `https://github.com/cybermonklabs/legion.git`, whatever the checkout's `origin` names.
 So a run's results are the probe's checks, whatever spec files main holds that day.
 It finds the push run of `ci-results-push.yaml` at the commit (`gh run list`, every 5 s for at most 180 s) and watches it (`gh run watch`), then waits for Dispatch's read of that run and attempt (`bun packages/envoy-client/bin/dispatch.ts results --project <KEY> --commit <sha> --reads --json`, every 15 s for at most 600 s):
 Dispatch reads a run on GitHub's `workflow_run` event, and its reconcile pass reads within about 5 minutes a run the event missed.
 For each attempt it prints `run <id> attempt <n> at <sha>: <conclusion>`, the read (`read: recorded, <n> results` or `read: refused, <code>: <reason>`), the results at the commit as a Markdown table (or `no result: Dispatch holds no result at <sha>`), the log check and a `row:` line for `scripts/e2e/ci-results-push/RESULTS.md`.
 Then it prints a `FAIL:` line for each unmet expectation and `scenario <name>: PASS` or `scenario <name>: FAIL`.
-On exit it deletes the probe branch it pushed, the worktree and the temporary directory.
+On exit it deletes the probe branch it pushed, then the worktree and the temporary directory.
+It reports each cleanup failure and exits with a nonzero status.
+If git cannot remove the worktree, the driver preserves its temporary directory.
+
+To record a run:
+
+1. Copy each `row:` line into the table in `scripts/e2e/ci-results-push/RESULTS.md`.
+
+2. Below the table, name the scenario and run.
+
+3. Copy each `read: refused, <code>: <reason>`, `step summary:` and `deep-pass corpus restore:` line below that heading.
+
+The table contains refusal codes but not their reasons.
+The copied lines retain the complete reasons, summary observations and restored corpus size.
 
 The log check reads each attempt the driver caused: its log (`gh run view --log`), its log archive, unpacked and walked recursively, and its jobs.
 It counts the lines that hold `CI_RESULTS_CONFIG`, the name of the repository secret the old design read, a `.ts.net` name or a key of `tailscale status` (`CurrentTailnet`, `MagicDNSSuffix`), and the steps named for tailscale or a tailnet;
@@ -2439,6 +2452,7 @@ Required operator inputs:
 - `--project <KEY>` — the Dispatch project whose default repository is `cybermonklabs/legion`, which Dispatch records its reads and their results under; the driver names no project of its own and prints the key in no row.
 
 - The operator's own `gh` authentication (push, Actions read, rerun, cancel and branch delete) and own Dispatch session, the environment the checkout's `bun packages/envoy-client/bin/dispatch.ts` reads; they are the only credentials.
+  git needs HTTPS push credentials for github.com.
 
 - `git`, `gh`, `jq`, `bun` and `unzip`.
 
@@ -2461,7 +2475,13 @@ Each caller variant is an edit of the probe commit's own `ci-results-push.yaml` 
 | `deep-pass` | models and fuzz | the caller passes `depth: deep`; once run 1 is read, an empty second commit | both runs succeed and both checks pass in each, run 1's summary names no failure, and run 2's log restores the fuzz corpus run 1 saved and names its size |
 
 `model-fail`, `deep-fail` and `deep-pass` need job `formal-models` in main's copy of `ci-results.yaml`.
-Exit status: 0 the scenario met every expectation; 1 an expectation failed or a required observation was `UNKNOWN`; 2 usage error or missing prerequisite.
+Exit statuses:
+
+- 0: The scenario met every expectation, and cleanup succeeded.
+
+- 1: An expectation failed, a required observation was `UNKNOWN`, or a command or cleanup failed.
+
+- 2: Usage error or missing prerequisite.
 
 ## child-adoption.sh
 
