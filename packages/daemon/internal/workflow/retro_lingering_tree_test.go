@@ -122,10 +122,14 @@ func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 }
 
 // assertTreeClosesMember fails unless the rows newer than mark close returnedMember as the close
-// of its tree does (closeTreeRows): a tree_close of each role and one removal of its workspace.
-func assertTreeClosesMember(t *testing.T, r *retroRig, mark int64) {
+// of its tree does (closeTreeRows), where closed is set: a tree_close of each of its roles and the
+// removal of its workspace, once each; and none of them where closed is unset.
+func assertTreeClosesMember(t *testing.T, r *retroRig, mark int64, closed bool) {
 	t.Helper()
-	const want = 1
+	want := 0
+	if closed {
+		want = 1
+	}
 	closes := map[claim.Role]int{}
 	for _, request := range supervisesSince(t, r.pool, returnedMember, mark) {
 		if request.Op == "tree_close" {
@@ -200,7 +204,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 				if err := lingerEndComesDue(r); err != nil {
 					t.Fatalf("the linger's end = %v, want it applied", err)
 				}
-				assertTreeClosesMember(t, r, expired)
+				assertTreeClosesMember(t, r, expired, true)
 				if retros := runRetrosOf(t, r.pool, returnedMember); len(retros) == 0 || retros[0].open() {
 					t.Fatalf("the run_retros rows of %s after the linger's end = %+v, want its run's, with no retro open", returnedMember, retros)
 				}
@@ -221,7 +225,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			if err := lingerEndComesDue(r); err != nil {
 				t.Fatalf("the linger's end = %v, want it applied", err)
 			}
-			assertTreeClosesMember(t, r, expired)
+			assertTreeClosesMember(t, r, expired, true)
 		})
 	}
 }
@@ -259,7 +263,7 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 			if err := lingerEndComesDue(r); err != nil {
 				t.Fatalf("the linger's end = %v, want it applied", err)
 			}
-			assertTreeClosesMember(t, r, expired)
+			assertTreeClosesMember(t, r, expired, true)
 		})
 	}
 }
