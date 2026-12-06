@@ -113,7 +113,13 @@ import {
   readingView,
   readingViewOf,
 } from "./inbox-pane";
-import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  holdReadMarks,
+  isThreadRow,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import {
   bandHeadings,
   bandLabel,
@@ -2739,6 +2745,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   // out of that budget while its 15 s expectation was naming the key. Twice the budget keeps a
   // step that fails late naming itself rather than the budget.
   test.setTimeout(120_000);
+  // Hold the read marks a thread's dwell writes, so the fixture stays unread during the walk.
+  // The bulk POST /api/v1/me/inbox/read stays real, so only Mark all read clears these threads.
+  await holdReadMarks(page);
   const phone = isPhoneProject(testInfo);
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);

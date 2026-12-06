@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Inbox now reads document links by their targets when it counts references to an ask,
+  even with stale database statistics. Previously, stale statistics caused a scan of every
+  block link for each live block, including documents that did not reference the ask.
+  One measured `GET /api/v1/inbox` took about 1 s. The reference counts are unchanged.
+time: 2026-12-06T08:41:20Z
+custom:
+  Issue: pr4959
