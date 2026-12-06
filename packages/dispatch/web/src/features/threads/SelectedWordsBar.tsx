@@ -11,6 +11,7 @@ import {
   selectionBarBg,
   selectionBarButtonHoverBg,
   selectionBarKey,
+  selectionBarShadow,
   selectionBarText,
 } from "../../theme/classes";
 import {
@@ -195,7 +196,7 @@ export function SelectedWordsBar(): ReactNode {
       aria-label="Selected words"
       // On a touch screen the bar docks at the foot of the screen, clear of the browser's own
       // selection menu, as the document's does.
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarText} ${
+      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
           ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
           : ""

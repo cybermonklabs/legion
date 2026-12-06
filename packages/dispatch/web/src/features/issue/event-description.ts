@@ -230,6 +230,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return deliveryReceipt("Message", event.payload);
     case "message.accepted":
       return "Message taken as the session's own turn";
+    case "message.withdrawn":
+      return "Message withdrawn from the session's queue";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":
@@ -283,6 +285,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "document.retired":
+      return `Retired ${event.payload.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":

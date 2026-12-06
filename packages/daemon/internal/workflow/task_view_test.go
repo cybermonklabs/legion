@@ -81,7 +81,7 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, trigger, "", row, pr, reason)
+		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, reason)
 	})
 }
 

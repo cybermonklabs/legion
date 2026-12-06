@@ -258,15 +258,22 @@ func (rig *rewriteRig) rewrite(id string) askRewriteAnswer {
 // waitRewrite waits for the ask's run to end in state, and answers the run's reason.
 func (rig *rewriteRig) waitRewrite(id, state string) string {
 	rig.t.Helper()
+	return waitAskRewrite(rig.t, rig.database, id, state)
+}
+
+// waitAskRewrite waits up to 30 s for ask id's rewrite in database to end in state, and answers
+// the run's reason.
+func waitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
+	t.Helper()
 	var current, reason string
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		if err := rig.database.Pool.QueryRow(context.Background(), `
+		if err := database.Pool.QueryRow(context.Background(), `
 			select state, coalesce(reason, '') from ask_rewrites where ask_id = $1::uuid`, id).Scan(&current, &reason); err == nil && current == state {
 			return reason
 		}
 		if time.Now().After(deadline) {
-			rig.t.Fatalf("ask %s's rewrite is %q (%q), want %s", id, current, reason, state)
+			t.Fatalf("ask %s's rewrite is %q (%q), want %s", id, current, reason, state)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

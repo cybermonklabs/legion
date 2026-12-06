@@ -21,6 +21,7 @@ import {
   type FakeClient,
   FakeNats,
   noInterest,
+  openDelivery,
   recordingClient,
   sessionOptions,
   useScratchState,
@@ -654,7 +655,7 @@ test("shows the id a /clear moved to nothing of a frame whose notice was in flig
       }
       if (entry.eventId === old.eventId && ++refusedOfOld === 3) {
         session?.delivery
-          .enqueue({ subject: legacyAgentSubject("ses_old"), raw: blocker.raw })
+          .enqueue({ subject: legacyAgentSubject("ses_old"), raw: blocker.raw }, openDelivery)
           .catch(() => undefined)
       }
       throw new Error("the session refused the write")

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -61,7 +62,8 @@ type routeTour struct {
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
-// broker that decides a broker-issued token and Rewrite and Define's model faked.
+// broker that decides a broker-issued token, Rewrite and Define's model and the store of the
+// dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -79,14 +81,18 @@ func newRouteTour(t *testing.T) *routeTour {
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
+		agentStream:     stream,
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
 		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		dashboardAssets: holdingSourceMap(tourSourceMap),
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -152,6 +158,10 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	awaitSettled(t, tour.database, issue.Document)
 	return issue
 }
+
+// tourSourceMap is the one source map the tour's store of the dashboard builds' files holds, under
+// source-maps/<it>, as a build that published the chunk /assets/index-tour.js stored it.
+const tourSourceMap = "index-tour.js.map"
 
 // tourSession is the session the fixtures' agent writes as.
 const tourSession = "session-tour-0123456789"

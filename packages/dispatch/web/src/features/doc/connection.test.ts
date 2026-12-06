@@ -1,20 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
-import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import * as Y from "yjs";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import {
-  type ConnectionState,
-  colorForLogin,
-  connectionLabel,
-  type DocumentConnection,
-  isSchemaReadOnly,
-  loadDocumentTransport,
-  pendingNotice,
-  wsUrl,
-} from "./connection";
 import {
   artifactId,
   authenticatedFrame,
@@ -33,9 +17,23 @@ import {
   syncStep2Frame,
   typeInto,
   typeParagraph,
-} from "./pending-fixture";
-import * as pendingSyncModule from "./pending-sync";
-import { type PendingState, startPendingSync } from "./pending-sync";
+  Y,
+} from "@legion/proof-editor/testing";
+import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import * as transport from "@legion/proof-editor/transport";
+import { waitFor } from "@testing-library/react";
+import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
+
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  type ConnectionState,
+  colorForLogin,
+  connectionLabel,
+  loadDocumentTransport,
+  pendingNotice,
+  wsUrl,
+} from "./connection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -60,10 +58,22 @@ test("colorForLogin assigns each login a stable, valid CSS presence color", () =
   }
 });
 
-test("a read-only Hocuspocus admission signals a schema reload", () => {
-  expect(isSchemaReadOnly("readonly")).toBe(true);
-  expect(isSchemaReadOnly("read-write")).toBe(false);
-  expect(isSchemaReadOnly(undefined)).toBe(false);
+// A peer accepts only a 6-digit hex (`collab-cursors.ts`'s `normalizeColor`), so each of the six
+// presence slots reads its `--color-presence-*` token as exactly its `#rrggbb` value.
+// One login per slot, in slot order, by `colorForLogin`'s hash: `(hash * 31 + code) | 0` over
+// the login's characters, slot `Math.abs(hash) % 6`.
+test("colorForLogin maps each of the six slots to its exact base #rrggbb hex from --color-presence-* tokens", () => {
+  const slots: [login: string, hex: string][] = [
+    ["alice", "#0284c7"],
+    ["bob", "#7c3aed"],
+    ["dave", "#c2410c"],
+    ["walter", "#047857"],
+    ["erin", "#be123c"],
+    ["heidi", "#4338ca"],
+  ];
+  const drawn = slots.map(([login]) => [login, colorForLogin(login)]);
+  expect(drawn).toEqual(slots);
+  for (const [, color] of drawn) expect(color).toMatch(/^#[0-9a-fA-F]{6}$/);
 });
 
 test("pending document labels describe retained, read-only, rebuilt, and unretained edits", () => {
@@ -311,9 +321,10 @@ test("a reconnect's writable admission restores another tab's row only once that
   const reconnectRestores: boolean[] = [];
   const running: Promise<void>[] = [];
   let syncDelivered = false;
-  // The transport imports the pending sync itself, so its sync is wrapped where it is started.
-  const realStart = startPendingSync;
-  const started = spyOn(pendingSyncModule, "startPendingSync").mockImplementation((options) => {
+  // The transport starts the pending sync itself, so its sync is wrapped where it is started: a
+  // spy on the transport entry's binding, which is the pending-sync module's own.
+  const realStart = transport.startPendingSync;
+  const started = spyOn(transport, "startPendingSync").mockImplementation((options) => {
     const sync = realStart(options);
     return {
       ...sync,

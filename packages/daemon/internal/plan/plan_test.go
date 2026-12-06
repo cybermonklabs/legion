@@ -330,15 +330,15 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 28 no line of a task Supported takes makes
+// CanMoveBack holds every pair MovePairs holds but the 29 no line of a task Supported takes makes
 // as a move back, written out here rather than read from the checks: each step phase to retro or
 // to merging, and retro to merging, since the retro and the merge end every line, and
 // implementing to testing, reviewing or accepting, since the steps that read the implementer's
-// pull request come after it; and the 14 pairs of step, since no task this release takes holds a
-// step of a role the deployment defines. Among the 28 it holds: a move back of another order than
-// today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer planner), and the merge's move back to the
-// retro.
+// pull request come after it; and the 15 pairs of step, step-step among them, since no task this
+// release takes holds a step of a role the deployment defines. Among the 28 it holds: a move back
+// of another order than today's (testing-reviewing, on implementer reviewer tester), a planner's
+// move back to the implementer (planning-implementing, on implementer planner), and the merge's
+// move back to the retro.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -346,6 +346,7 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
 		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
 		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
+		"step-step",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)

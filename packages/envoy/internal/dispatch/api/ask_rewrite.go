@@ -131,7 +131,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx)); err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
-	ask, err := s.readAskForTransition(ctx, tx, id)
+	ask, scope, err := s.readAskForTransition(ctx, tx, id)
 	if err != nil {
 		return askRewriteAnswer{}, "", false, err
 	}
@@ -181,7 +181,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 	}
 	rewrite := model.TextRewrite{State: model.RewriteRewriting, By: model.RewriteByPerson, At: startedAt.UTC(), Original: original}
 	event, err := s.appendEvent(ctx, tx, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.rewriting", person,
-		model.AskRewriteEventPayload{ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Rewrite: rewrite}))
+		model.AskRewriteEventPayload{ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope}))
 	if err != nil {
 		return askRewriteAnswer{}, project, true, err
 	}
@@ -485,7 +485,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 	if _, _, err := ownerStatus(documentCtx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx)); err != nil {
 		return "", err
 	}
-	ask, err := s.readAskForTransition(documentCtx, tx, run.askID)
+	ask, scope, err := s.readAskForTransition(documentCtx, tx, run.askID)
 	if err != nil {
 		return "", err
 	}
@@ -510,9 +510,9 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 		event     *model.Event
 	)
 	if ask.BlockID != nil {
-		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, rewrite, record)
+		rewritten, event, err = s.rewriteDecisionBlock(documentCtx, tx, ledger, ask, scope, rewrite, record)
 	} else {
-		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, rewriteWording(rewrite), reviewerActor, &record)
+		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
 	}
 	if reason := s.askRewriteRefusal(err); reason != "" {
 		return reason, nil
@@ -559,13 +559,13 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 // it was not applied. ctx is the document context of tx's ledger (docs.API.Join), whose writes
 // the rewrite queues on ledger, and the caller has taken the ask's owner's lock and read the ask
 // under it; it publishes the event once its Commit has run the write phase.
-func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
+func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)
 	}
 	wording := rewriteWording(rewrite)
 	wording.QuestionMarkdown = true
-	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, wording, reviewerActor, &record)
+	rewritten, _, event, err := s.writeAskEdit(ctx, tx, ledger, ask, scope, wording, reviewerActor, &record)
 	return rewritten, event, err
 }
 
@@ -651,11 +651,10 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var issueKey, artifactID *string
-	if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, run.askID).Scan(&issueKey, &artifactID); err != nil {
+	owner, scope, err := s.loadAskOwnerAndScope(ctx, tx, run.askID)
+	if err != nil {
 		return err
 	}
-	owner := ownerOf(issueKey, artifactID)
 	if _, _, err := ownerStatus(ctx, owner, lockedOwnerRead(tx)); err != nil {
 		return err
 	}
@@ -678,7 +677,7 @@ func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, 
 		return err
 	}
 	event, err := s.appendEvent(ctx, tx, owner.event("ask.rewrite_failed", reviewerActor,
-		model.AskRewriteEventPayload{ID: run.askID, IssueKey: issueKey, ArtifactID: artifactID, Rewrite: rewrite}))
+		model.AskRewriteEventPayload{ID: run.askID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope}))
 	if err != nil {
 		return err
 	}
