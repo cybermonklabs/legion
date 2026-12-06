@@ -197,14 +197,6 @@ func (r *formerHeadsRig) lifetime(repo string, number int) lifetimeRow {
 	return lifetimeOf(r.t, r.ctx, r.pool, repo, number)
 }
 
-// sameInstant is whether a stored time is want, nil for none.
-func sameInstant(got *time.Time, want *time.Time) bool {
-	if got == nil || want == nil {
-		return got == nil && want == nil
-	}
-	return got.Equal(*want)
-}
-
 // orders is every order of the events, each a permutation of them.
 func orders(events []prEvent) [][]prEvent {
 	if len(events) <= 1 {
@@ -265,7 +257,7 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 				t.Errorf("%v: #%d keeps the former heads %v, want none: the push of the close's own second is not of the reopened lifetime", order, number, got)
 			}
 			row := rig.lifetime(repo, number)
-			if want := at(10); row.state != "open" || row.head != formerH1 || !sameInstant(row.closedAt, &want) || !sameInstant(row.openedAt, &want) {
+			if want := at(10); row.state != "open" || row.head != formerH1 || !sameMoment(row.closedAt, &want) || !sameMoment(row.openedAt, &want) {
 				t.Errorf("%v: #%d = %s at %.4s closed %v opened %v, want open at %.4s, closed and reopened at %s",
 					order, number, row.state, row.head, row.closedAt, row.openedAt, formerH1, want.Format(time.TimeOnly))
 			}
@@ -398,7 +390,7 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 		rig.deliver(repo, number, pushed(formerH2, formerH3, at(30)))
 		rig.deliver(repo, number, closedUnmerged(formerH1, at(20)))
 		row := rig.lifetime(repo, number)
-		if want := at(20); row.state != "open" || row.head != formerH3 || !sameInstant(row.closedAt, &want) || row.openedAt != nil {
+		if want := at(20); row.state != "open" || row.head != formerH3 || !sameMoment(row.closedAt, &want) || row.openedAt != nil {
 			t.Fatalf("#%d = %s at %.4s closed %v opened %v, want open at %.4s, closed at %s and never reopened",
 				number, row.state, row.head, row.closedAt, row.openedAt, formerH3, want.Format(time.TimeOnly))
 		}
@@ -442,7 +434,7 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 		rig.deliver(repo, number, pushed(formerH1, formerH2, at(40)))
 		rig.deliver(repo, number, closedUnmerged(formerH1, at(20)))
 		row := rig.lifetime(repo, number)
-		if closed, reopen := at(20), at(30); row.state != "open" || row.head != formerH2 || !sameInstant(row.closedAt, &closed) || !sameInstant(row.openedAt, &reopen) {
+		if closed, reopen := at(20), at(30); row.state != "open" || row.head != formerH2 || !sameMoment(row.closedAt, &closed) || !sameMoment(row.openedAt, &reopen) {
 			t.Fatalf("#%d = %s at %.4s closed %v opened %v, want open at %.4s, closed at %s and reopened at %s: the late close is older than the reopen",
 				number, row.state, row.head, row.closedAt, row.openedAt, formerH2, closed.Format(time.TimeOnly), reopen.Format(time.TimeOnly))
 		}
@@ -594,7 +586,7 @@ func TestCapturePullRequestEnvelopeFixtures(t *testing.T) {
 	check := func(t *testing.T, rig *formerHeadsRig, step string, want wanted) {
 		t.Helper()
 		row := rig.lifetime(repo, number)
-		if row.state != want.state || row.head != want.head || !sameInstant(row.closedAt, want.closedAt) || !sameInstant(row.openedAt, want.openedAt) {
+		if row.state != want.state || row.head != want.head || !sameMoment(row.closedAt, want.closedAt) || !sameMoment(row.openedAt, want.openedAt) {
 			t.Fatalf("after %s, %s#%d = %s at %.7s closed %v opened %v; want %s at %.7s closed %v opened %v",
 				step, repo, number, row.state, row.head, row.closedAt, row.openedAt, want.state, want.head, want.closedAt, want.openedAt)
 		}

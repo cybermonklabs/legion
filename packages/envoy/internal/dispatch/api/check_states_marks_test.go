@@ -1015,6 +1015,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		standIn.answer(eachHeadH1, http.StatusNotFound)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		wantEachMarkedOnce(t, rig, linked, "the refused verify")
 	})
 	t.Run("a verify pass at a former head", func(t *testing.T) {
@@ -1051,6 +1052,8 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		wantEachMarkedOnce(t, rig, linked, "the verified settlement, marked by the intake alone,")
 	})
 	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
@@ -1058,6 +1061,8 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
 			t.Fatalf("the settlement of #70 left %d marks of %s and %d of %s, want one each", attributed, rig.issue, links, linked)
 		}
@@ -1066,6 +1071,12 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.record(71, eachHeadH3, checkStatesJob, 711, "completed", "success")
 		rig.awaitSettlement(t, 99, 1)
 		rig.awaitSettlement(t, 71, 1)
+		rig.awaitSettled(t, 99, eachHeadH2)
+		rig.awaitSettled(t, 71, eachHeadH3)
+		// A later put of #99, which no issue holds, is the record watch's barrier: once the watch
+		// has kept #99's deadline for it, every earlier put of #71 and #99 has been applied.
+		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		if marks := dueMarks(t, rig.database); marks != 0 {
 			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
 		}
@@ -1073,7 +1084,14 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Run("a write of the CI record that brings no settlement", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+		// Job B's run starts first, and its own write marks (a job still running): it is applied
+		// and settled before job A's end, so the marks below are the ones A's end made.
 		rig.record(70, eachHeadH1, "acme-integration", 702, "in_progress", "")
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		settleOwed(t, rig.checkStatesRig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
+		}
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
 		testwait.Until(t, "the record watch's marks of both issues holding #70", func() ([2]int, bool) {
 			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}

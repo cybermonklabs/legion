@@ -111,7 +111,6 @@ type checkStatesSettler struct {
 	renames           refs.Renames
 	currentHeadExpiry bool
 	leases            duty.Leases
-	exclusive         duty.ExclusiveFunc
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
 }
@@ -121,7 +120,7 @@ type checkStatesSettler struct {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor, renames: deps.Renames,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases, exclusive: duty.Exclusive,
+		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
 		schedule: schedule, hooks: hooks,
 	}
 	if deps.Store != nil {
@@ -226,7 +225,7 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 // commit, which keeps every mark it read; owed is true where a due mark is left after the last
 // round.
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
-	ran = c.exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
+	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
@@ -663,7 +662,10 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
-		return strings.Compare(a.repo+"\x00"+a.head, b.repo+"\x00"+b.head)
+		if byRepo := strings.Compare(a.repo, b.repo); byRepo != 0 {
+			return byRepo
+		}
+		return strings.Compare(a.head, b.head)
 	})
 	subjects := make([]checkStateSubject, 0, len(order))
 	for _, key := range order {

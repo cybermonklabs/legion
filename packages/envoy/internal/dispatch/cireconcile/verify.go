@@ -225,7 +225,6 @@ func verifyHeadKey(head contracts.CIHead) string {
 // pull request closed or moved on, or the head became a former head of it (openHead) -- so nothing
 // was written, and former says it became a former head of the open pull request.
 type requestedRead struct {
-	answer  headAnswer
 	what    string
 	err     error
 	stopped bool
@@ -313,7 +312,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	if !landed {
 		return requestedRead{what: "a write of what GitHub answered did not land", err: errWriteNotLanded}
 	}
-	return requestedRead{answer: answer}
+	return requestedRead{}
 }
 
 // failure records one failed answer of a request at now in failures, keyed by key, and answers it
@@ -449,7 +448,7 @@ func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request co
 	head := request.Head
 	number, err := strconv.Atoi(head.Number)
 	if err == nil {
-		if _, err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, ""); err != nil {
+		if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, ""); err != nil {
 			r.Logger.Warn("ci verify did not mark the issues that hold a pull request of a former head; it marks them at its next pass", append(fields, "error", err)...)
 			return
 		}
@@ -469,7 +468,7 @@ func (r *Reconciler) markGivenUp(ctx context.Context, request contracts.CIVerify
 	if err != nil {
 		return true
 	}
-	if _, err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
+	if err := r.markPullRequest(ctx, head.Owner+"/"+head.Repo, number, head.SHA); err != nil {
 		r.Logger.Warn("ci verify did not mark the issues that hold a pull request whose verification it gave up; it marks them at its next pass", append(fields, "error", err)...)
 		return false
 	}

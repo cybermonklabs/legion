@@ -72,7 +72,8 @@ type recordWatch struct {
 // subscription ended, or the client replaced its connection -- is attached again at once. Each
 // line of a try that failed is logged once while the failure stays the same.
 func (w *recordWatch) run(ctx context.Context) {
-	wait := recordWatchFirstRetry
+	backoff := duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+	wait := backoff.Next()
 	failing := ""
 	for {
 		// Taken before the connection is read (watch), so a change between the read and the
@@ -83,7 +84,8 @@ func (w *recordWatch) run(ctx context.Context) {
 			return
 		}
 		if err == nil {
-			wait, failing = recordWatchFirstRetry, ""
+			backoff.Reset()
+			wait, failing = backoff.Next(), ""
 			continue
 		}
 		if message := err.Error(); message != failing {
@@ -99,7 +101,7 @@ func (w *recordWatch) run(ctx context.Context) {
 		case <-timer.C:
 		}
 		timer.Stop()
-		wait = min(2*wait, recordWatchLastRetry)
+		wait = backoff.Next()
 	}
 }
 

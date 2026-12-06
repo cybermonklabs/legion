@@ -10,11 +10,12 @@ body: |-
   settler (`api.Background.RunCheckStates`) runs in every process, settles each issue under a lease
   of its own (`check-states:<issue>`), computes its states from what Dispatch stores and from the
   listener's CI record of each head, with no call to GitHub, and appends one event for each state
-  that changed, with a serial that counts the issue's events (`check_state_serials`). A pass at
-  most a second after the one before settles a mark whose notification no process received, and a
-  failed read of a CI record publishes `unknown` for `read_failed` and is read again 30 s later,
-  doubling to 10 minutes. A settlement of a pull request's checks (`pr.<n>.checks`), of every
-  repository, marks the issues that hold the pull request, and so does a write of the CI record
+  that changed, with a serial that counts the issue's events (`check_state_serials`). A pass that
+  finds nothing due schedules the next pass a second after it, so a mark whose notification no
+  process received waits for no later write, and a failed read of a CI record publishes `unknown`
+  for `read_failed` and is read again 30 s later, doubling to 10 minutes. A settlement of a pull
+  request's checks (`pr.<n>.checks`), of every repository, marks the issues that hold the pull
+  request, and so does a write of the CI record
   that brings no settlement (a job still running beside one that ended, a suite that holds, an
   overflow, a verification the listener gave up), which a watch of the bucket's records reads; the
   delivery intake's holder runs that watch, and a process with no GitHub App key runs it alone

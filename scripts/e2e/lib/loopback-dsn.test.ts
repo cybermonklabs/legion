@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 // loopback-dsn.py's tests: the helper reads each DSN with the real libpq of this host, so every
@@ -473,3 +473,73 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
     });
   }
 });
+
+// The e2e-lib unit lane supplies no PostgreSQL service. A pod or a live-proof run supplies
+// LEGION_TEST_PG_DSN; this row makes its own database there, never resets the named database.
+const resetServer = process.env.LEGION_TEST_PG_DSN;
+if (!resetServer) {
+  console.warn("Skipped loopback-dsn.test.ts's schema-reset case: LEGION_TEST_PG_DSN is not set.");
+}
+test.skipIf(!resetServer)(
+  "empty_public_schema removes a standalone sequence before the next migration",
+  () => {
+    requireHostTools("psql", "python3");
+    const server = resetServer as string;
+    const database = `loopback_reset_${crypto.randomUUID().replaceAll("-", "")}`;
+    const own = rewrite(server, database);
+    expect(own.code, own.refusal).toBe(0);
+    // The variables that send libpq elsewhere than the DSN, cleared as every caller clears them.
+    const { PGHOSTADDR: _a, PGSERVICE: _s, PGSERVICEFILE: _f, ...env } = process.env;
+    // psql expands a connection string given as its database argument, as the helper's own psql
+    // call does; PGDATABASE would be taken as a database name and not expanded.
+    const query = (dsn: string, sql: string) => {
+      const result = Bun.spawnSync(
+        ["psql", dsn, "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", sql],
+        {
+          env,
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return result.stdout.toString().trim();
+    };
+    query(server, `create database ${database}`);
+    try {
+      const extensions = query(own.url, "select extname from pg_extension order by extname");
+      for (let run = 0; run < 2; run++) {
+        // The owned sequence goes with its table; the standalone one must be dropped separately.
+        query(
+          own.url,
+          "create table public.reset_row (id bigserial); create sequence public.reset_queue_requests"
+        );
+        const reset = Bun.spawnSync(
+          [
+            "bash",
+            "-c",
+            '. "$1/scripts/e2e/lib/loopback-dsn.sh"; empty_public_schema "$RESET_DATABASE"',
+            "reset",
+            root,
+          ],
+          {
+            env: { ...env, RESET_DATABASE: own.url },
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        );
+        expect(reset.exitCode, reset.stderr.toString()).toBe(0);
+        expect(
+          query(
+            own.url,
+            "select to_regclass('public.reset_queue_requests') is null, to_regclass('public.reset_row_id_seq') is null"
+          )
+        ).toBe("t|t");
+        expect(query(own.url, "select extname from pg_extension order by extname")).toBe(
+          extensions
+        );
+      }
+    } finally {
+      query(server, `drop database ${database} with (force)`);
+    }
+  }
+);

@@ -24,6 +24,7 @@ func TestWiredCIRecordReadersSeparateSettlerAliasesFromMergeWindow(t *testing.T)
 	t.Parallel()
 	_, natsURL := testnats.Start(t)
 	listener := makeCIStateBucket(t, natsURL)
+	t.Cleanup(listener.StopWatch)
 	client := startDispatchStream(t, []string{natsURL}, nil)
 	window, settler := ciRecordReaders(client, refs.NewRenames([]store.RepoRename{{From: "acme/old.repo", To: "acme/new.repo"}}))
 	for _, row := range []struct {

@@ -772,7 +772,7 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 		  union
 		  select l.issue_key
 		  from (
-		    select issue_key, regexp_match(url, '^https://github\.com/([A-Za-z0-9][A-Za-z0-9_-]{0,38})/([A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})$') as part
+		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
 		    from issue_external_links
 		  ) l
 		  join pull_request_heads h
@@ -891,10 +891,6 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	return true, nil
 }
 
-// pushBefore is the form of a `synchronize` push's `before` that names a head: a whole commit,
-// in the lower-case hex GitHub writes it in.
-var pushBefore = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
 // reached the head it carries, for its head write (PullRequestHead.Before, Reopened): before is
 // the head a `synchronize` push replaced, the envelope's `before`, which the listener copies from
@@ -904,7 +900,7 @@ var pushBefore = regexp.MustCompile(`^[0-9a-f]{40}$`)
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; pushBefore.MatchString(given) && given != deletedRef {
+		if given := payload["before"]; isCommit(given) && given != deletedRef {
 			return given, false
 		}
 	case "reopened":

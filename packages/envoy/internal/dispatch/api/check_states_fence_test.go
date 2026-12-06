@@ -196,14 +196,18 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 func newestStateEvent(t *testing.T, database *store.Store, issue string) checkStatesEvent {
 	t.Helper()
 	var newest checkStatesEvent
-	found := false
-	for _, event := range checkStateEventsAfter(t, database, 0) {
-		if event.Issue == issue && (!found || event.Seq > newest.Seq) {
-			newest, found = event, true
-		}
+	var actor, payload string
+	if err := database.Pool.QueryRow(testwait.Context(t), `select seq, issue_key, actor::text, payload::text
+		from events where issue_key = $1 and type = 'check.state_changed' order by seq desc limit 1`, issue).
+		Scan(&newest.Seq, &newest.Issue, &actor, &payload); err != nil {
+		t.Fatalf("read the newest state event of %s: %v", issue, err)
 	}
-	if !found {
-		t.Fatalf("%s holds no check.state_changed event", issue)
+	newest.Raw = json.RawMessage(payload)
+	if err := json.Unmarshal([]byte(actor), &newest.Actor); err != nil {
+		t.Fatalf("decode the newest state event's actor: %v", err)
+	}
+	if err := json.Unmarshal(newest.Raw, &newest.Payload); err != nil {
+		t.Fatalf("decode the newest state event's payload: %v", err)
 	}
 	return newest
 }
@@ -629,8 +633,10 @@ func TestATestHandoffReturnsAfterACIFailurePublishesWhileRetryRemains(t *testing
 
 	answered := rig.startHandoff(t, "test")
 	awaitTheWait(t, waits, answered)
+	began := databaseNow(t, rig.database.Pool)
 	wantEvents(t, "the settle of a failed read", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
 		stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
+	ended := databaseNow(t, rig.database.Pool)
 	handoff := wantCreated(t, "the test handoff", testwait.Receive(t, "the test handoff to answer once the failed read settled", answered))
 
 	if serial, held := serialMember(t, handoff); !held || serial != newestStateEvent(t, rig.database, rig.issue).Payload.Serial {
@@ -638,7 +644,8 @@ func TestATestHandoffReturnsAfterACIFailurePublishesWhileRetryRemains(t *testing
 			serial, held, newestStateEvent(t, rig.database, rig.issue).Payload.Serial)
 	}
 	left := marksHeld(t, rig.database, rig.issue)
-	if len(left) != 1 || slices.Contains(read, left[0].id) || left[0].failures != 1 || left[0].dueIn < 20*time.Second || left[0].dueIn > 30*time.Second {
+	wantRetryDuring(t, left, began, ended, rig.settler.schedule.retry)
+	if slices.Contains(read, left[0].id) {
 		t.Fatalf("the marks of %s are %+v after the handoff, want one new retry mark, failures 1, due 30s on, and none of %v", rig.issue, left, read)
 	}
 }
@@ -646,8 +653,8 @@ func TestATestHandoffReturnsAfterACIFailurePublishesWhileRetryRemains(t *testing
 // TestATestHandoffTimesOutWhenAFenceReadExceedsTheDeadline: with a wait of 150 ms, (1) a read of
 // the marks that the database holds past the wait, behind a lock on check_states_owed, is cancelled
 // at the wait's deadline: the handoff answers 503 CHECK_STATES_UNSETTLED while the lock is still
-// held, and records nothing; (2) a mark that settles only after the wait's deadline has passed
-// still leaves the handoff 503 CHECK_STATES_UNSETTLED, recording nothing. It fails at main, which
+// held, and records nothing; (2) a fence held in its hook resumes after its deadline, even though
+// its mark settled while it was held, and still refuses the handoff. It fails at main, which
 // has no wait.
 func TestATestHandoffTimesOutWhenAFenceReadExceedsTheDeadline(t *testing.T) {
 	t.Parallel()
@@ -665,7 +672,7 @@ func TestATestHandoffTimesOutWhenAFenceReadExceedsTheDeadline(t *testing.T) {
 			t.Fatalf("the refused handoff left %d test handoffs and %d handoff.recorded events, want none", records, events)
 		}
 	})
-	t.Run("a mark settled only after the deadline", func(t *testing.T) {
+	t.Run("a fence resumes after its deadline with its mark already settled", func(t *testing.T) {
 		t.Parallel()
 		rig := newSettledFenceRig(t, checkStatesTwoChecks)
 		rig.writer.checkStatesSchedule.fenceWait = wait
@@ -682,7 +689,7 @@ func TestATestHandoffTimesOutWhenAFenceReadExceedsTheDeadline(t *testing.T) {
 		testwait.Eventually(t, "the test handoff's wait to pass its deadline", func() bool { return time.Since(reached) > wait })
 		hold.release()
 
-		wantUnsettled(t, "a test handoff whose mark settled after its deadline", testwait.Receive(t, "the test handoff to answer", answered))
+		wantUnsettled(t, "a test handoff whose fence resumes after its deadline", testwait.Receive(t, "the test handoff to answer", answered))
 		if records, events := handoffsOf(t, rig.database, rig.issue, "test"); records != 0 || events != 0 {
 			t.Fatalf("the refused handoff left %d test handoffs and %d handoff.recorded events, want none", records, events)
 		}

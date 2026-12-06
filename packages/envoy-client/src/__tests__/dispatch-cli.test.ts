@@ -1140,7 +1140,9 @@ describe("the dispatch CLI", () => {
             headers: { [IDEMPOTENCY_KEY_HEADER]: key, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
           });
         default:
-          throw new Error(`attempt ${keys.length} of the test handoff, past the script`);
+          // A retry after the stored refusal would now succeed and persist in the real
+          // stand-in's handoff store. The empty-store assertion must detect that mistake too.
+          return fetch(request);
       }
     }) as typeof fetch;
 
@@ -1183,6 +1185,7 @@ describe("the dispatch CLI", () => {
     });
     expect(fresh).toHaveLength(1);
     expect(fresh[0]).not.toBe(keys[0]);
+    expect(handoffs).toHaveLength(1);
   });
 
   test("an empty session id counts as unset", async () => {

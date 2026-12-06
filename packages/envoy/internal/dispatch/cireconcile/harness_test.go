@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -519,8 +520,11 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
 	entry, err := kv.Get(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha))
-	if err != nil {
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
+	}
+	if err != nil {
+		h.t.Fatalf("read the CI record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {

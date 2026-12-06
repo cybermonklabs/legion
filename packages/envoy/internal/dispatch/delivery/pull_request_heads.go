@@ -250,8 +250,9 @@ func markHeadNotStored(err error) error {
 // ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
 // migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
 // the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
-// the head the reconcile took up. That difference is the one rule of which heads the CI reconcile
-// takes up; it reads no other column of the row's freshness.
+// the head the reconcile took up. An unread head is one way the CI reconcile takes a head up; it
+// also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
+// head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held

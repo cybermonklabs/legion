@@ -76,15 +76,11 @@ func (s *server) awaitCheckStatesSettled(ctx context.Context, issue string) erro
 				hook(issue)
 			}
 		}
-		timer := time.NewTimer(schedule.fencePoll)
-		select {
-		case <-fenceCtx.Done():
-			timer.Stop()
+		if !waitFor(fenceCtx, schedule.fencePoll) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			return unsettled()
-		case <-timer.C:
 		}
 	}
 	return nil

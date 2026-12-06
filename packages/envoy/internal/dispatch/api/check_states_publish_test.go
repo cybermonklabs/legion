@@ -93,12 +93,16 @@ func TestAChangeOfStatePublishesOneCheckStateChangedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the new events of %s: %v", rig.issue, err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var eventType string
 		if err := rows.Scan(&eventType); err != nil {
 			t.Fatalf("read an event type: %v", err)
 		}
 		types = append(types, eventType)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the new events: %v", err)
 	}
 	rows.Close()
 	if !slices.Equal(types, []string{model.CheckStateChangedEventType}) {
@@ -288,12 +292,12 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		owner, name, _ := strings.Cut(ciJobRepository, "/")
 		rig.ci.put(owner, name, 70, eachHeadH1, "not a record")
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		began := databaseNow(t, rig.database.Pool)
 		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+		ended := databaseNow(t, rig.database.Pool)
 		wantEvents(t, "a record that does not decode", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 		marks := marksHeld(t, rig.database, rig.issue)
-		if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueIn < 20*time.Second || marks[0].dueIn > 30*time.Second {
-			t.Fatalf("after the failed read %s holds the marks %+v; want one mark, failures 1, due 30s on", rig.issue, marks)
-		}
+		wantRetryDuring(t, marks, began, ended, rig.settler.schedule.retry)
 	})
 }
 

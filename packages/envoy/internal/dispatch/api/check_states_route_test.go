@@ -108,25 +108,18 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitH
 	return handler, github
 }
 
-// routeSubject is one subject of a check as the results route answers it: its repository, ""
-// for the issue's own, its commit, its state and reason, its roles and its CI case.
-type routeSubject struct {
-	repo, head, state, reason, ciCase string
-	roles                             []string
-}
-
 // routeSubjects is each subject of check in the results route's read of issue, by repository and
 // commit, the issue's own repository named ownRepo.
-func routeSubjects(t *testing.T, handler http.Handler, issue, check, ownRepo string) map[string]routeSubject {
+func routeSubjects(t *testing.T, handler http.Handler, issue, check, ownRepo string) map[string]stateAt {
 	t.Helper()
 	read := eachHeadRead(t, handler, issue, check, "")
-	subjects := map[string]routeSubject{}
+	subjects := map[string]stateAt{}
 	for _, subject := range read.PassStands.Subjects {
 		repo := strings.ToLower(subject.Basis.Repo)
 		if repo == "" {
 			repo = ownRepo
 		}
-		got := routeSubject{repo: repo, head: subject.Basis.Commit, state: subject.Answer, reason: subject.Reason, roles: subject.Roles}
+		got := stateAt{state: subject.Answer, reason: subject.Reason, roles: subject.Roles}
 		if len(subject.CI) > 0 && string(subject.CI) != "null" {
 			var ci struct {
 				Case string `json:"case"`
@@ -161,12 +154,17 @@ func (s stateAt) same(other stateAt) bool {
 // state the settler published there are both want.
 func wantBoth(t *testing.T, what string, rig *checkStatesRig, route http.Handler, check, repo, head, ownRepo string, want stateAt) {
 	t.Helper()
-	subject, held := routeSubjects(t, route, rig.issue, check, ownRepo)[repo+"@"+head]
+	wantBothSubjects(t, what, rig, routeSubjects(t, route, rig.issue, check, ownRepo), check, repo, head, want)
+}
+
+func wantBothSubjects(t *testing.T, what string, rig *checkStatesRig, subjects map[string]stateAt, check, repo, head string, want stateAt) {
+	t.Helper()
+	subject, held := subjects[repo+"@"+head]
 	if !held {
 		t.Fatalf("%s: the results route names no subject of %s at %s@%.7s", what, check, repo, head)
 	}
-	if got := (stateAt{subject.state, subject.reason, subject.ciCase, subject.roles}); !got.same(want) {
-		t.Fatalf("%s: the results route answers %s at %s@%.7s %s, want %s", what, check, repo, head, got, want)
+	if !subject.same(want) {
+		t.Fatalf("%s: the results route answers %s at %s@%.7s %s, want %s", what, check, repo, head, subject, want)
 	}
 	wantPublished(t, what, rig, check, repo, head, want)
 }
@@ -368,8 +366,9 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 			github.set(own, sha, object)
 		}
 		settleOwed(t, rig)
+		subjects := routeSubjects(t, route, rig.issue, "k3", own)
 		for index, run := range conclusions {
-			wantBoth(t, "a run "+run.status+" "+run.conclusion, rig, route, "k3", own, fmt.Sprintf("%040d", 800+index), own, run.want)
+			wantBothSubjects(t, "a run "+run.status+" "+run.conclusion, rig, subjects, "k3", own, fmt.Sprintf("%040d", 800+index), run.want)
 		}
 	})
 
@@ -384,8 +383,9 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		github.set(own, eachHeadH1, completedRun(901, checkStatesJob, "success"))
 		github.set(linked, eachHeadH1, completedRun(902, checkStatesJob, "failure"))
 		settleOwed(t, rig)
+		subjects := routeSubjects(t, route, rig.issue, "k3", own)
 		for _, repo := range []string{own, linked} {
-			subject := routeSubjects(t, route, rig.issue, "k3", own)[repo+"@"+eachHeadH1]
+			subject := subjects[repo+"@"+eachHeadH1]
 			if subject.state != "unknown" || subject.reason != "pass_and_fail" {
 				t.Fatalf("the results route answers k3 at %s %s/%s, want unknown/pass_and_fail", repo, subject.state, subject.reason)
 			}

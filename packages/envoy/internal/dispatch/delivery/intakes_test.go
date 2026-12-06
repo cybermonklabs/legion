@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as cmd/dispatch does (StartIntakes,
@@ -301,11 +302,7 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 			stop()
 			close(stopped)
 		}()
-		select {
-		case <-stopped:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("stopping %s did not return", what)
-		}
+		testwait.Receive(t, "stopping "+what+" to return", stopped)
 	}
 	refuse := func(string) (*bus.Client, error) {
 		t.Error("connected a client for intakes that have no GitHub App and no pool")

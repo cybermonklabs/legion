@@ -2746,7 +2746,8 @@ Its durable's `AckWait`, `MaxAckPending` and filter subject are unchanged.
 Every envelope is acknowledged once its handler has run, whatever the handler made of it, with two exceptions:
 a `pull_request` envelope whose pull request's head row could not be stored at all, and a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`), are handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of each, and acknowledged with an error at the last of them.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
-No table stores a CI run, so nothing but the settlement's mark tells the settler a run concluded; a redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
+No table stores a CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
+A redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
 That hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
 a process whose hold has lapsed publishes nothing, and the next holder's take-over, which recreates the durable at its ack floor, hands it that envelope once.
 Once the stop has begun, it is withheld too unless NATS has taken the stop's drain on a live link and answers within `bus.ConnLockWait` (100 ms) that the connection is connected (`intakeDelivery.handBackOwn`), since a stop waits for the handler that makes it.

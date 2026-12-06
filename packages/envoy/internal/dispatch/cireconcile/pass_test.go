@@ -760,8 +760,9 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 	// Job names at the envelope text cap, in a character that costs six bytes in the record: 60 of
 	// them pass the record's 384 KiB bound.
 	runs := make([]object, 0, 60)
+	longName := strings.Repeat("<", 2044)
 	for i := range 60 {
-		runs = append(runs, checkRun(int64(1000+i), fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), "completed", "success", otherApp, "2026-11-30T05:33:00Z"))
+		runs = append(runs, checkRun(int64(1000+i), fmt.Sprintf("%s%04d", longName, i), "completed", "success", otherApp, "2026-11-30T05:33:00Z"))
 	}
 	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 
@@ -806,44 +807,47 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	}
 }
 
-// A row a rename pair maps is stored lower-cased, while the listener keys a webhook's record by
-// GitHub's own case. The pass keys by the name the head's read answers -- each check suite carries
-// its repository's full_name -- so the head's webhook record is the one it finds and writes, and
-// it stamps the head; it remembers the name, so the row's next head is found with no GitHub read.
-// The control is a pass keyed by the row's name, which writes a second record under the
-// lower-case key and finds no webhook record.
+// A stored row is lower-cased, while CI records use GitHub's spelling. With no webhook record,
+// the first pass must read GitHub and learn the spelling from a check suite's repository.full_name.
+// The next head has no suite that teaches a name: its GitHub read and record write must reuse
+// the spelling learned by the first pass.
 func TestAPassKeysRecordsByTheNameGitHubGivesTheRepository(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	const row = "acme/widgets"
 	h.github.setRepository(row, gitHubRepository, repositoryID)
+	// GitHub answers a repository under either spelling; the fake answers the names it holds.
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	first, second := head(81), head(82)
 	for _, pull := range []fakePull{first, second} {
-		run := atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
-		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d", pull.number))
-		h.github.setCheckRuns(row, pull.sha, run)
-		suite := checkSuite(900+pull.number, "completed", "success", otherApp, "2026-11-05T03:01:05Z")
-		suite["repository"] = object{"full_name": gitHubRepository}
-		h.github.setCheckSuites(row, pull.sha, suite)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha,
+			checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 	}
+	// The first head has no webhook record, so the pass must read GitHub and learn its case.
+	h.github.setCheckRuns(row, first.sha, atHead(gitHubRepository, first.sha,
+		checkRun(first.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+	suite := checkSuite(900+first.number, "completed", "success", otherApp, "2026-11-05T03:01:05Z")
+	suite["repository"] = object{"full_name": gitHubRepository}
+	h.github.setCheckSuites(row, first.sha, suite)
 	h.seedHead(row, first.number, first.sha, "open", longAgo)
-
 	h.pass()
-
+	if h.github.countPath("/repos/"+row+"/commits/"+first.sha+"/check-runs") == 0 {
+		t.Fatal("the first pass did not read the head from GitHub")
+	}
 	if state := h.stateAt(row, first.number, first.sha); state != nil {
 		t.Fatalf("the pass wrote a record under the row's lower-case name: %+v", state)
 	}
-	if read := h.ciReadSHA(row, first.number); read != first.sha {
-		t.Fatalf("the head whose webhook record the pass found is stamped read at %q, want %q", read, first.sha)
+	if state := h.stateAt(gitHubRepository, first.number, first.sha); state == nil || len(state.Checks) != 1 {
+		t.Fatalf("the first pass wrote no check under GitHub's name: %+v", state)
 	}
+	// No second suite teaches a spelling: the second read and write must reuse the learned one.
 	h.seedHead(row, second.number, second.sha, "open", longAgo)
-	sent := h.github.count()
 	h.pass()
-	if more := h.github.count() - sent; more != 0 {
-		t.Fatalf("the row's next head was read from GitHub (%d requests), want it found under the name the pass learned", more)
+	if h.github.countPath(runsOf(second)) == 0 {
+		t.Fatal("the second head was not read under the name the first pass learned")
 	}
-	if read := h.ciReadSHA(row, second.number); read != second.sha {
-		t.Fatalf("the row's next head is stamped read at %q, want %q", read, second.sha)
+	if state := h.stateAt(gitHubRepository, second.number, second.sha); state == nil || len(state.Checks) != 1 {
+		t.Fatalf("the second pass did not reuse GitHub's learned case for the record: %+v", state)
 	}
 }
 
@@ -1749,8 +1753,9 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		// Job names at the envelope text cap, in a character that costs six bytes in the record: 60
 		// of them pass the record's 384 KiB bound.
 		runs := make([]object, 0, 60)
+		longName := strings.Repeat("<", 2044)
 		for i := range 60 {
-			runs = append(runs, checkRun(int64(1000+i), fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), "completed", "success", otherApp, "2026-11-30T05:33:00Z"))
+			runs = append(runs, checkRun(int64(1000+i), fmt.Sprintf("%s%04d", longName, i), "completed", "success", otherApp, "2026-11-30T05:33:00Z"))
 		}
 		h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
 

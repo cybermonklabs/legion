@@ -50,10 +50,7 @@ import { join } from "node:path";
 import { connect, StringCodec } from "nats";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from
 // it by that name here.
-import {
-  type CheckStateChangedEventPayload,
-  CheckStateChangedEventPayloadSchema,
-} from "../../packages/contracts/src/dispatch-api-issues";
+import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -135,7 +132,6 @@ interface Seen {
   readonly id: number;
   readonly type: string;
   readonly payload: Json;
-  readonly state?: CheckStateChangedEventPayload;
   readonly refused?: string;
 }
 
@@ -165,7 +161,7 @@ void (async () => {
       const parsed = CheckStateChangedEventPayloadSchema.safeParse(payload);
       seen.push(
         parsed.success
-          ? { arrival: seen.length, id, payload, state: parsed.data, type }
+          ? { arrival: seen.length, id, payload, type }
           : { arrival: seen.length, id, payload, refused: parsed.error.message, type }
       );
     } catch (error) {
@@ -282,7 +278,11 @@ function printed(run: DispatchRun): string {
 /** Records `verdict` of `check` at `commit` with `dispatch result`, as the tester: the run's
  *  session holds the tester role of ACME-1, and Dispatch stores the role its recording session
  *  holds on the issue. A pass states its negative control, which a `before_merge` pass needs. */
-async function recordResult(check: string, verdict: "pass" | "fail", commit: string): Promise<void> {
+async function recordResult(
+  check: string,
+  verdict: "pass" | "fail",
+  commit: string
+): Promise<void> {
   const argv = [
     "result",
     "--issue",
@@ -357,7 +357,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
     url: `https://github.com/${repo}/pull/${pullRequest}`,
     ...fields,
   };
-  const eventID = `check-states-publish-pr-${pullRequest}-${payload.action}-${String(payload.head_sha).slice(0, 7)}`;
+  const eventID = `check-states-publish-pr-${pullRequest}-${fields.action}-${String(fields.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
     codec.encode(
@@ -439,7 +439,9 @@ function want(event: Seen, state: string, reason: string, roles: readonly string
   const got = `${p.state}/${p.reason}/${JSON.stringify(p.roles)}/${JSON.stringify(p.pull_requests)}/${p.repo}`;
   const wanted = `${state}/${reason}/${JSON.stringify(roles)}/[${pullRequest}]/${repo}`;
   if (got !== wanted) {
-    throw new Error(`the envelope reads ${got} (state/reason/roles/pull requests/repo), want ${wanted}`);
+    throw new Error(
+      `the envelope reads ${got} (state/reason/roles/pull requests/repo), want ${wanted}`
+    );
   }
 }
 
@@ -554,7 +556,9 @@ async function holdSettlerLease(): Promise<HeldLease> {
   const deadline = Date.now() + 10_000;
   while ((await sql(leaseHeldQuery)) !== "1") {
     if (child.exitCode !== null) {
-      throw new Error(`psql ended before it held ${settlerLease}: ${await new Response(child.stderr).text()}`);
+      throw new Error(
+        `psql ended before it held ${settlerLease}: ${await new Response(child.stderr).text()}`
+      );
     }
     if (Date.now() >= deadline) {
       child.kill();
@@ -568,11 +572,15 @@ async function holdSettlerLease(): Promise<HeldLease> {
     async release() {
       if (released) return;
       released = true;
-      child.stdin.write(`select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`);
+      child.stdin.write(
+        `select pg_advisory_unlock(${leaseNamespace}, hashtext('${settlerLease}'));\n\\q\n`
+      );
       await child.stdin.end();
       const code = await child.exited;
       const left = await sql(leaseHeldQuery);
-      note(`let the settler's lease go (psql exited ${code}; sessions of the driver holding it: ${left})`);
+      note(
+        `let the settler's lease go (psql exited ${code}; sessions of the driver holding it: ${left})`
+      );
       if (left !== "0") throw new Error(`the driver's psql session still holds ${settlerLease}`);
     },
   };
@@ -784,10 +792,17 @@ await runCase("test-handoff-unsettled", async () => {
   const lease = await holdSettlerLease();
   try {
     await recordResult("k1", "pass", H2);
-    const started = Date.now();
+    const started = performance.now();
     const first = await writeTestHandoff();
-    const seconds = Math.round((Date.now() - started) / 1_000);
-    note(`the first dispatch handoff-write --phase test exited ${first.code} after ${seconds} s`);
+    const elapsed = performance.now() - started;
+    note(
+      `the first dispatch handoff-write --phase test exited ${first.code} after ${Math.round(elapsed / 1_000)} s`
+    );
+    if (elapsed < 30_000) {
+      throw new Error(
+        `the handoff answered after ${elapsed} ms, before the production 30-second fence elapsed`
+      );
+    }
     const said = `${first.stdout}\n${first.stderr}`;
     if (first.code !== 1 || !said.includes("CHECK_STATES_UNSETTLED")) {
       throw new Error(
@@ -823,7 +838,9 @@ await runCase("test-handoff-unsettled", async () => {
   want(state, "yes", "", ["tester"]);
   const second = await writeTestHandoff();
   if (second.code !== 0) {
-    throw new Error(`the second ${commandText(handoffArgv)} exited ${second.code}, want 0: ${printed(second)}`);
+    throw new Error(
+      `the second ${commandText(handoffArgv)} exited ${second.code}, want 0: ${printed(second)}`
+    );
   }
   note(`the second dispatch handoff-write --phase test: ${second.stdout.trim()}`);
   const listed = await testHandoffs();
@@ -833,7 +850,9 @@ await runCase("test-handoff-unsettled", async () => {
   }
   const [handoff] = added as [{ id: string; version: number }];
   const serial = await handoffSerial(handoff.id);
-  note(`GET /api/v1/handoffs/${handoff.id} (version ${handoff.version}) carries check_states_serial ${serial}`);
+  note(
+    `GET /api/v1/handoffs/${handoff.id} (version ${handoff.version}) carries check_states_serial ${serial}`
+  );
   if (serial !== state.payload.serial) {
     throw new Error(
       `the handoff's check_states_serial is ${serial}, want ${state.payload.serial}, the serial of k1's state event`

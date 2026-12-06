@@ -77,8 +77,9 @@ bun packages/envoy-client 503.CHECK_STATES_UNSETTLED.settles.as.Dispatch.refusal
 bun packages/envoy-client handoff-write.reports.503.CHECK_STATES_UNSETTLED packages/envoy-client/src/__tests__/dispatch-cli.test.ts
 bun packages/envoy-client sendRoute.s.POST.answered.503.CHECK_STATES_UNSETTLED.is.not.sent.again.and.ends.as.Dispatch.s.refusal packages/envoy-client/src/__tests__/dispatch-http.test.ts
 bun packages/dispatch writeUnderKey.stops.after.one.attempt.on.503.CHECK_STATES_UNSETTLED packages/dispatch/web/src/features/writes/keyed-write.test.ts
-e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
-e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
-e2e scripts/e2e/check-states-publish.sh no-change scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
-e2e scripts/e2e/check-states-publish.sh test-handoff scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
-e2e scripts/e2e/check-states-publish.sh test-handoff-unsettled scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts
+e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh no-change scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh test-handoff scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+e2e scripts/e2e/check-states-publish.sh test-handoff-unsettled scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
+bun . empty_public_schema.removes.a.standalone.sequence.before.the.next.migration scripts/e2e/lib/loopback-dsn.test.ts

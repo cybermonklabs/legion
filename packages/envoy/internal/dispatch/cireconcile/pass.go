@@ -294,7 +294,7 @@ const markHeadQuery = `
 // open pull request's head (markPullRequest), and reports whether the mark, or the finding that
 // none is owed, is made: false where the write failed, which is logged.
 func (r *Reconciler) markHead(ctx context.Context, head unreadHead) bool {
-	_, err := r.markPullRequest(ctx, head.repo, head.number, head.sha)
+	err := r.markPullRequest(ctx, head.repo, head.number, head.sha)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head's record is gone",
 			"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
@@ -305,17 +305,14 @@ func (r *Reconciler) markHead(ctx context.Context, head unreadHead) bool {
 
 // markPullRequest marks every issue that holds pull request number of repo, attributed or linked,
 // as owed a settle of its check states (markHeadQuery): under the canonical name of repo, where
-// the row that wins across its names is open and, unless sha is "", holds sha as its head. It
-// answers whether it marked. A Reconciler with no Pool marks nothing.
-func (r *Reconciler) markPullRequest(ctx context.Context, repo string, number int, sha string) (bool, error) {
+// the row that wins across its names is open and, unless sha is "", holds sha as its head.
+// A Reconciler with no Pool marks nothing.
+func (r *Reconciler) markPullRequest(ctx context.Context, repo string, number int, sha string) error {
 	if r.Pool == nil {
-		return false, nil
+		return nil
 	}
-	tag, err := r.Pool.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
+	_, err := r.Pool.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
+	return err
 }
 
 // repoSpellingsLower is every name of repo's repository under renames, in lower case, its

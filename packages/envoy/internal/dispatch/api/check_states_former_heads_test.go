@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -581,7 +582,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 // state of any of checks, at head of repo on issue.
 func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo, head string, checks ...string) {
 	t.Helper()
-	if _, held := publishedSet(t, database, issue, repo, head); held {
+	if holdsPublishedSet(t, database, issue, repo, head) {
 		t.Fatalf("%s: a set of checks at %.7s of %s is still published", what, head, repo)
 	}
 	for _, check := range checks {
@@ -627,7 +628,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the expiry rows must read their records before the real 15-second TTL.
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -709,11 +710,10 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		}
 
 		h1 := rig.ci.revision(owner, name, 70, eachHeadH1)
-		asked := reconcileOnce(t, rig)
-		for _, request := range asked {
-			if strings.Contains(request, eachHeadH1) {
-				t.Fatalf("the CI reconcile asked GitHub %s, about H1, which no open pull request is at", request)
-			}
+		standIn, client := newReconcileStandIn(t)
+		rig.reconciler(t, client, nil).Pass(t.Context())
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the CI reconcile asked GitHub %d times about H1, which no open pull request is at", asked)
 		}
 		if after := rig.ci.revision(owner, name, 70, eachHeadH1); after != h1 {
 			t.Fatalf("the CI reconcile wrote H1's record (revision %d to %d), which no open pull request is at", h1, after)
@@ -763,7 +763,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		writeHead(t, rig.database, ciJobRepository, 69, settledH7, "open", "")
 		rig.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number in (69, 70)`, ciJobRepository)
 		arrived, release := standIn.hold(settledH7)
-		done := goPass(rig.reconciler(t, client, nil))
+		done := goPass(t, rig.reconciler(t, client, nil))
 		awaitClosed(t, "the pass's read of #69", arrived)
 		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now()), "the intake acknowledging the move to H2")
 		release()
@@ -783,7 +783,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 			var done <-chan struct{}
 			switch read {
 			case "the pass's":
-				done = goPass(reconciler)
+				done = goPass(t, reconciler)
 			case "a read request's":
 				rig.readRequest(t, 70, eachHeadH1)
 				done = goVerify(t, reconciler, arrived)
@@ -808,7 +808,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		t.Parallel()
 		rig, _, client := formerHeadsRig(t, checkStatesRigOptions{})
 		gate := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
-		done := goPass(rig.reconciler(t, client, gate.wrap))
+		gate.letGo = sync.OnceFunc(func() { close(gate.release) })
+		done := goPass(t, rig.reconciler(t, client, gate.wrap))
+		t.Cleanup(gate.letGo)
 		awaitClosed(t, "the pass's write of H1's record", gate.entered)
 		moved := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
@@ -818,7 +820,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		if head := rig.headOf(t, 70); head != eachHeadH1 {
 			t.Fatalf("#70 is at %.7s while the pass writes what it read of H1, want H1: the move did not wait", head)
 		}
-		close(gate.release)
+		gate.letGo()
 		awaitClosed(t, "the pass to end", done)
 		rig.awaitAcked(t, moved, "the intake acknowledging the move to H2")
 		if head := rig.headOf(t, 70); head != eachHeadH2 {
@@ -874,7 +876,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		})
 	}
 	t.Run("5a the record of a published former head expires with no other write", func(t *testing.T) {
-		t.Parallel()
 		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
@@ -886,7 +887,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 			stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	})
 	t.Run("5b a former pull request's key expires beside an open one's at the same head", func(t *testing.T) {
-		t.Parallel()
 		rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{ciTTL: ciShortTTL})
 		rig.ci.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 701, "completed", "success", ciRunCompletedAt)
 		awaitPutsApart(t, rig.ci, ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
@@ -1190,12 +1190,16 @@ func TestARenameCarriesAFormerHeadWithItsPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the former head H1: %v", err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var repo string
 		if err := rows.Scan(&repo); err != nil {
 			t.Fatalf("read the former head H1: %v", err)
 		}
 		under = append(under, repo)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the former heads: %v", err)
 	}
 	rows.Close()
 	if !slices.Equal(under, []string{"acme/tools"}) {

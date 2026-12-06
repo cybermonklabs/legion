@@ -25,8 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -40,14 +38,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // checkStatesBlock is check block id carrying attributes, with words as its text.
@@ -297,7 +293,12 @@ func eventLines(events []checkStatesEvent) []string {
 // checkStateEventsAfter is every check.state_changed event above id, in id order.
 func checkStateEventsAfter(t *testing.T, database *store.Store, id int64) []checkStatesEvent {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
+	return checkStateEventsAfterOn(t, testwait.Context(t), database, id)
+}
+
+func checkStateEventsAfterOn(t *testing.T, ctx context.Context, database *store.Store, id int64) []checkStatesEvent {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
 		select seq, issue_key, actor::text, payload::text from events
 		where type = 'check.state_changed' and id > $1 order by id`, id)
 	if err != nil {
@@ -353,13 +354,14 @@ type checkStateMark struct {
 	id       int64
 	failures int
 	dueIn    time.Duration
+	dueAt    time.Time
 }
 
 // marksHeld is every mark issue holds, in id order, each with when it falls due from now.
 func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMark {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, failures, extract(epoch from due_at - now())::float8 from check_states_owed
+		select id, failures, extract(epoch from due_at - now())::float8, due_at from check_states_owed
 		where issue_key = $1 order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the marks of %s: %v", issue, err)
@@ -369,7 +371,7 @@ func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMa
 	for rows.Next() {
 		var mark checkStateMark
 		var seconds float64
-		if err := rows.Scan(&mark.id, &mark.failures, &seconds); err != nil {
+		if err := rows.Scan(&mark.id, &mark.failures, &seconds, &mark.dueAt); err != nil {
 			t.Fatalf("read a mark of %s: %v", issue, err)
 		}
 		mark.dueIn = time.Duration(seconds * float64(time.Second))
@@ -379,6 +381,13 @@ func marksHeld(t *testing.T, database *store.Store, issue string) []checkStateMa
 		t.Fatalf("read the marks of %s: %v", issue, err)
 	}
 	return marks
+}
+
+func wantRetryDuring(t *testing.T, marks []checkStateMark, began, ended time.Time, retry time.Duration) {
+	t.Helper()
+	if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueAt.Before(began.Add(retry)) || marks[0].dueAt.After(ended.Add(retry)) {
+		t.Fatalf("the retry marks are %+v, want one with failures 1 due between %s and %s", marks, began.Add(retry), ended.Add(retry))
+	}
 }
 
 // markIDs is the ids of marks, in their order.
@@ -459,16 +468,16 @@ func wantEvents(t *testing.T, what string, events []checkStatesEvent, want ...st
 // wantEventSet fails the test unless events are want in any order.
 func wantEventSet(t *testing.T, what string, events []checkStatesEvent, want ...stateWant) {
 	t.Helper()
-	got := make([]string, 0, len(events))
+	got := make([]stateWant, 0, len(events))
 	for _, event := range events {
-		got = append(got, wantOf(event).String())
+		got = append(got, wantOf(event))
 	}
-	wanted := make([]string, 0, len(want))
-	for _, one := range want {
-		wanted = append(wanted, one.String())
+	wanted := slices.Clone(want)
+	compare := func(a, b stateWant) int {
+		return cmp.Or(cmp.Compare(a.check, b.check), cmp.Compare(a.head, b.head), cmp.Compare(a.state, b.state), cmp.Compare(a.reason, b.reason))
 	}
-	slices.Sort(got)
-	slices.Sort(wanted)
+	slices.SortFunc(got, compare)
+	slices.SortFunc(wanted, compare)
 	if !slices.Equal(got, wanted) {
 		t.Fatalf("%s: the events are %v, want %v in any order (%v)", what, got, wanted, eventLines(events))
 	}
@@ -499,13 +508,10 @@ func eventsAt(events []checkStatesEvent, repo, head string) []checkStatesEvent {
 // publishedState is one row of check_states: the state the settler published for one check at one
 // head.
 type publishedState struct {
-	state           string
-	reason          string
-	roles           []string
-	ciCase          string
-	checkArtifactID *string
-	checkVersion    *int
-	eventSeq        int64
+	state  string
+	reason string
+	roles  []string
+	ciCase string
 }
 
 // publishedRow is the row of check_states the settler holds for check at head of repo on issue,
@@ -514,10 +520,9 @@ func publishedRow(t *testing.T, database *store.Store, issue, repo, head, check 
 	t.Helper()
 	var row publishedState
 	err := database.Pool.QueryRow(context.Background(), `
-		select state, reason, roles, ci_case, check_artifact_id::text, check_version, event_seq
+		select state, reason, roles, ci_case
 		from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
-		issue, repo, head, check).Scan(&row.state, &row.reason, &row.roles,
-		&row.ciCase, &row.checkArtifactID, &row.checkVersion, &row.eventSeq)
+		issue, repo, head, check).Scan(&row.state, &row.reason, &row.roles, &row.ciCase)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return publishedState{}, false
@@ -527,31 +532,15 @@ func publishedRow(t *testing.T, database *store.Store, issue, repo, head, check 
 	return row, true
 }
 
-// publishedChecks is one row of check_state_sets: the set of checks the settler published at one
-// head, with the Verification document it read them from and the pull requests it named.
-type publishedChecks struct {
-	checks          []string
-	pullRequests    []int
-	checkArtifactID *string
-	eventSeq        int64
-}
-
-// publishedSet is the row of check_state_sets the settler holds at head of repo on issue, and
-// false where it holds none.
-func publishedSet(t *testing.T, database *store.Store, issue, repo, head string) (publishedChecks, bool) {
+// holdsPublishedSet reports whether the settler holds a set at this identity.
+func holdsPublishedSet(t *testing.T, database *store.Store, issue, repo, head string) bool {
 	t.Helper()
-	var set publishedChecks
-	err := database.Pool.QueryRow(context.Background(), `
-		select checks, pull_requests, check_artifact_id::text, event_seq
-		from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
-		issue, repo, head).Scan(&set.checks, &set.pullRequests, &set.checkArtifactID, &set.eventSeq)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return publishedChecks{}, false
-		}
+	var held bool
+	if err := database.Pool.QueryRow(testwait.Context(t), `select exists (select 1 from check_state_sets
+		where issue_key = $1 and repo = $2 and head_sha = $3)`, issue, repo, head).Scan(&held); err != nil {
 		t.Fatalf("read the published set of checks at %s: %v", head, err)
 	}
-	return set, true
+	return held
 }
 
 // publishedHeads is each head the settler holds a set of checks at for issue, as repo@head, in
@@ -671,21 +660,20 @@ func pushHead(t *testing.T, database *store.Store, repo string, number int, befo
 }
 
 // holdOnce is a settler hook that holds the first settle that reaches it until release is
-// called, and closes reached when it does and returned once the hook has returned. It also
+// called, and closes reached when it does. It also
 // returns once its test's context ends, which comes before every cleanup of the test: a cleanup
 // that stops a loop waits for the loop's settle, and a settle still held there would never end,
 // whatever order the test registered its cleanups in.
 type holdOnce struct {
-	reached  chan struct{}
-	unblock  chan struct{}
-	returned chan struct{}
-	ended    <-chan struct{}
-	first    sync.Once
-	once     sync.Once
+	reached chan struct{}
+	unblock chan struct{}
+	ended   <-chan struct{}
+	first   sync.Once
+	once    sync.Once
 }
 
 func newHoldOnce(t *testing.T) *holdOnce {
-	hold := &holdOnce{reached: make(chan struct{}), unblock: make(chan struct{}), returned: make(chan struct{}), ended: t.Context().Done()}
+	hold := &holdOnce{reached: make(chan struct{}), unblock: make(chan struct{}), ended: t.Context().Done()}
 	t.Cleanup(hold.release)
 	return hold
 }
@@ -696,7 +684,6 @@ func (h *holdOnce) hook(string) {
 	if !first {
 		return
 	}
-	defer close(h.returned)
 	close(h.reached)
 	select {
 	case <-h.unblock:
@@ -708,11 +695,7 @@ func (h *holdOnce) release() { h.once.Do(func() { close(h.unblock) }) }
 
 func (h *holdOnce) await(t *testing.T, what string) {
 	t.Helper()
-	select {
-	case <-h.reached:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s did not reach its hook within 10s", what)
-	}
+	testwait.Receive(t, what+" to reach its hook", h.reached)
 }
 
 // runCheckStatesLoop runs run, a settler's loop, on wake until the test ends or stop is called.
@@ -726,7 +709,7 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the check states loop to stop", done)
 	})
 	t.Cleanup(stop)
 	return stop
@@ -736,13 +719,20 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 // that matches, and answers them.
 func awaitEvents(t *testing.T, database *store.Store, after int64, within time.Duration, matches func([]checkStatesEvent) bool) []checkStatesEvent {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), within)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
 	for {
-		events := checkStateEventsAfter(t, database, after)
-		if matches(events) || time.Now().After(deadline) {
+		events := checkStateEventsAfterOn(t, ctx, database, after)
+		if matches(events) && ctx.Err() == nil {
 			return events
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("no matching state event arrived within %s: %v", within, eventLines(events))
+		case <-tick.C:
+		}
 	}
 }
 
@@ -755,52 +745,6 @@ func (r *ciRecordRig) revision(owner, repo string, number int, sha string) uint6
 		r.t.Fatalf("read the record of %s/%s#%d at %.7s: %v", owner, repo, number, sha, err)
 	}
 	return entry.Revision()
-}
-
-// reconcileOnce runs one pass of the CI reconcile (cireconcile.Reconciler.Pass) over the rig's
-// database and CI bucket, writing through the listener's own writer, with a GitHub stand-in of its
-// own that answers every request 500, and answers each request that stand-in took.
-func reconcileOnce(t *testing.T, rig *checkStatesRig) []string {
-	t.Helper()
-	var mu sync.Mutex
-	var asked []string
-	stand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		asked = append(asked, r.Method+" "+r.URL.String())
-		mu.Unlock()
-		http.Error(w, `{"message":"the reconcile's stand-in answers no request"}`, http.StatusInternalServerError)
-	}))
-	t.Cleanup(stand.Close)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: fixtureAppPEM(t)}, stand.URL)
-	if err != nil {
-		t.Fatalf("the reconcile's GitHub client: %v", err)
-	}
-	js, err := rig.ci.conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	logger := logging.New("reconcile")
-	requests := cistore.NewVerifyWatch(logger)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(ctx)
-	})
-	reconciler := &cireconcile.Reconciler{
-		Pool: rig.database.Pool, GitHub: client,
-		Open: func() (cireconcile.Writer, error) {
-			writer, err := cistore.OpenWriter(rig.ci.conn, js, logger, requests)
-			if err != nil {
-				return nil, err
-			}
-			return writer, nil
-		},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}
-	reconciler.Pass(t.Context())
-	mu.Lock()
-	defer mu.Unlock()
-	return slices.Clone(asked)
 }
 
 // settlerReader is a reader of the rig's bucket opened as the settler's is, with aliases, the

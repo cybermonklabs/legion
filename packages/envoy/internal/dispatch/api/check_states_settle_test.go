@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes: two settlers, A and B, as
@@ -245,11 +246,7 @@ func TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass(t *testing.T) {
 		}
 		background := rig.served.background()
 		runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { background.RunCheckStates(ctx, leases, wake) }, make(chan struct{}))
-		select {
-		case <-passed:
-		case <-time.After(10 * time.Second):
-			t.Fatal("the loop's first pass did not end within 10s")
-		}
+		testwait.Receive(t, "the loop's first pass to end", passed)
 		after := lastEventID(t, rig.database)
 		eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "fail", eachHeadH1)
 		events := awaitEvents(t, rig.database, after, 2*time.Second, func(events []checkStatesEvent) bool { return len(events) > 0 })

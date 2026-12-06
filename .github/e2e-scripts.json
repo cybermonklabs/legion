@@ -388,7 +388,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 20,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql and openssl, and it starts no container",
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, and it starts no container",
       "jj": false
     },
     {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -96,6 +97,7 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 func (r *recordWatchRig) openBucket() {
 	r.t.Helper()
 	r.conn = testnats.Connect(r.t, r.url)
+	r.t.Cleanup(r.conn.Close)
 	listener, err := cistore.Open(r.ctx, r.conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
 	if err != nil {
 		r.t.Fatalf("open the listener's CI store: %v", err)
@@ -350,8 +352,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		// The between write marked ACME-1 through the watch, beside the take-over's and the
 		// attach's own marks; its expiry above is what shows the watch applied it.
 
+		r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+		r.barrier()
 		r.row("job A ended while job B runs", true, func() {
-			r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "")
+			// r.row cleared B's processed mark before A's completion is written.
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		})
 		r.row("job B ended, which makes the record ready", false, func() {
@@ -367,18 +371,34 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		var claimed cistore.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
 		r.row("MarkVerified's write of the claimed record", false, func() {
-			verified := claimed
-			verified.VerifiedRev, verified.VerifiedStream = 1, 1
-			r.put(watchedPull, watchH1, verified)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logger := logging.New("verify-writer")
+			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := contracts.CIHead{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1}
+			if changed, err := writer.MarkVerified(r.ctx, head, 1, info.Created.UnixNano()); err != nil || !changed {
+				t.Fatalf("mark the record verified: changed %t, %v", changed, err)
+			}
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed.Generation) })
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")
-			r.barrier()
 			if attributed, _ := r.holders(); attributed != 0 {
 				t.Fatalf("the ready write before the give-up marked ACME-1 %d times, want none", attributed)
 			}
+			// A consumer-boundary fixture, not a summary-loop run: no public Store/Writer
+			// operation writes VerifyStopped. Only stopVerify, after five summary timeouts, does.
+			// The API verification-exhaustion test drives that real producer path.
 			stopped := r.state(watchedPull, watchH3)
 			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
 			r.put(watchedPull, watchH3, stopped)
@@ -453,8 +473,27 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			if !overflowed.SettledEmitted {
 				t.Fatalf("the record of #70 is not settled before its overflow: %+v", overflowed)
 			}
-			overflowed.Overflowed = true
-			r.put(watchedPull, watchH1, overflowed)
+			js, err := r.conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			logger := logging.New("overflow-writer")
+			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var runs []contracts.CIObservation
+			longName := strings.Repeat("<", 2044)
+			for i := range 60 {
+				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
+			}
+			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
+			}
+			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
+				t.Fatalf("the refused batch left %+v, want the settled snapshot kept and marked overflowed", st)
+			}
 		})
 		r.record(watchedPull, watchH4, "job-a", 941, "completed", "success")
 		stale := r.claim(watchedPull, watchH4)
@@ -470,6 +509,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 	t.Run("with no App key, a replaced connection attaches the watch again", func(t *testing.T) {
 		t.Parallel()
+		logs := captureIntakeLogs(t)
 		_, uri := testnats.Start(t)
 		proxy := testnats.StartProxy(t, uri)
 		r := newRecordWatchRig(t, uri)
@@ -492,6 +532,15 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		}
 		if again := r.watchHolder(); again != holder {
 			t.Fatalf("the watch's hold is %q after the replaced connection, want %q still: no new take of the hold", again, holder)
+		}
+		takes := 0
+		for _, line := range logs() {
+			if line["msg"] == "dispatch delivery: took the CI record watch's hold" {
+				takes++
+			}
+		}
+		if takes != 1 {
+			t.Fatalf("the watch took its hold %d times, want one across both attaches", takes)
 		}
 	})
 }
@@ -527,6 +576,9 @@ func (r *recordWatchRig) watchHolder() string {
 	r.t.Helper()
 	var holder string
 	err := r.pool.QueryRow(r.ctx, `select holder::text from duty_holds where name = $1 and expires_at > now()`, ciRecordWatchHoldName).Scan(&holder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
 	if err != nil {
 		r.t.Fatalf("read the CI record watch's hold: %v", err)
 	}

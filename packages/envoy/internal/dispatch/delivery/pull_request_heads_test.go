@@ -1743,7 +1743,7 @@ func TestADelayedCanonicalEnvelopeDoesNotOverwriteANewerOldNameHead(t *testing.T
 	if err := pool.QueryRow(ctx, `select event_at from pull_request_heads where repo = $1 and number = 526`, gadgetsRepo).Scan(&at); err != nil {
 		t.Fatalf("read the event time of %s#526: %v", gadgetsRepo, err)
 	}
-	if row := readHead(t, ctx, pool, gadgetsRepo, 526); row.HeadSHA != formerH2 || row.State != "open" || !sameInstant(at, &pushedAt) {
+	if row := readHead(t, ctx, pool, gadgetsRepo, 526); row.HeadSHA != formerH2 || row.State != "open" || !sameMoment(at, &pushedAt) {
 		t.Fatalf("%s#526 = %+v updated %v, want open at %.7s updated %s: the delayed envelope put back the head the push replaced",
 			gadgetsRepo, row, at, formerH2, pushedAt)
 	}
@@ -1804,7 +1804,7 @@ func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
 			deliveryRepo, number).Scan(&stored, &got); err != nil {
 			t.Fatalf("%s: read #%d: %v", step, number, err)
 		}
-		if stored != head || !sameInstant(got, want) {
+		if stored != head || !sameMoment(got, want) {
 			t.Fatalf("%s: #%d holds %.7s expiring %v, want %.7s expiring %v", step, number, stored, got, head, want)
 		}
 	}
@@ -1873,7 +1873,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 				t.Fatalf("write #%d under %s, read under %s: %v", number, gadgetsRepo, gadgetsOldRepo, err)
 			}
 			lifetime := lifetimeOf(t, ctx, pool, gadgetsRepo, number)
-			if lifetime.repo != gadgetsRepo || !sameInstant(lifetime.openedAt, &t2) {
+			if lifetime.repo != gadgetsRepo || !sameMoment(lifetime.openedAt, &t2) {
 				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, gadgetsRepo, t2.Format(time.TimeOnly))
 			}
 			if got := formerHeadsOf(t, ctx, pool, gadgetsRepo, number); len(got) != 0 {
