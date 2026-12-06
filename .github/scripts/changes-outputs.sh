@@ -27,7 +27,7 @@
 # changes job or the environment lacks one of its names; 2 on a usage error.
 #
 # Run from anywhere: .github/scripts/changes-outputs.sh <file>
-# The changes job runs it through its last step; ci-ok-replace.test.sh holds what it writes.
+# The changes job runs it through its last step; ci-ok-replace-work.test.sh holds what it writes.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -39,7 +39,7 @@ out=$1
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workflow=${CI_OK_WORKFLOW:-$script_dir/../workflows/ci.yaml}
 
-if ! names=$(yq -o=json '.jobs.changes.outputs | keys' "$workflow") || [ "$(jq 'length' <<<"$names")" = 0 ]; then
+if ! names=$(yq -o=json '.jobs.changes.outputs | keys' "$workflow") || ! count=$(jq 'length' <<<"$names") || [ "$count" = 0 ]; then
   echo "changes-outputs.sh: $workflow holds no outputs map for the changes job" >&2
   exit 1
 fi
@@ -53,4 +53,4 @@ fi
 mkdir -p "$(dirname "$out")"
 jq -n --argjson names "$names" '[$names[] | {key: ., value: env[.]}] | from_entries' > "$out.partial"
 mv "$out.partial" "$out"
-echo "changes-outputs.sh: wrote the changes job's $(jq 'length' <<<"$names") outputs to $out"
+echo "changes-outputs.sh: wrote the changes job's $count outputs to $out"

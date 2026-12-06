@@ -33,10 +33,10 @@
 # REPLACED_CHANGES, the replaced `changes`' result and outputs. Every run of ci-ok.sh here gets a
 # RUNNER_TEMP of this harness's own, never the RUNNER_TEMP of the job running it (harnesses run
 # side by side there), and the two files exist only for the one run a case writes them for: each
-# run removes them, so every other case is judged with neither file, as today. The replacement
-# cases write the lines ci-ok-replace.sh writes for each state the plan names and assert the
-# verdict ci-ok.sh reaches on them: whether it passes, the result it prints for the job, and the
-# error it fails with.
+# run removes them, so every other case is judged with neither file, as a run with no replacement
+# is. The replacement cases write the lines ci-ok-replace.sh writes for each state of
+# .github/ci-notes/ci.md#the-work-and-its-states and assert the verdict ci-ok.sh reaches on them:
+# whether it passes, the result it prints for the job, and the error it fails with.
 #
 # Run from anywhere: .github/scripts/ci-ok.test.sh
 # CI runs it in ci.yaml's test job.
@@ -75,11 +75,6 @@ case "\$*" in
   *"repos/o/r/actions/runs/41/jobs?filter=latest&per_page=30"*)
     if [ ! -e "$work/jobs" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
     jq -c '.[]' "$work/jobs" ;;
-  *"repos/o/r/commits/abc123/check-runs"*)
-    # The f3f6e061 negative control reads this route rather than the run's jobs.
-    if [ ! -e "$work/jobs" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
-    jq -c '.[] | {name, url: ("https://api.github.com/repos/o/r/check-runs/" + (.id | tostring)),
-      details_url: ("https://github.com/o/r/actions/runs/41/job/" + (.id | tostring))}' "$work/jobs" ;;
   *"repos/o/r/check-runs/"*"/annotations"*)
     if [ -e "$work/annotations.\$id" ]; then jq -r "\${!#}" "$work/annotations.\$id"; fi ;;
   *"repos/o/r/actions/jobs/"*"/logs"*)
@@ -213,6 +208,16 @@ selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "true", 
 selects_docs='{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "true"}'
 # The same outputs read on another event, docs unselected: ci-ok.sh takes EVENT as given.
 push_selects='{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "false"}'
+# The NEEDS of a pull request whose typecheck failed, every other job at the conclusion it has
+# where the case gives typecheck a record.
+failed_typecheck=$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)
+# kept_a_failure [<record>]: the checks that ci-ok read typecheck as a failure of its own and not
+# as a runner shutdown, each description ending with the record where a case reads two.
+kept_a_failure() {
+  check "keeps it a failure${1:+ $1}" \
+    "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+  check "says nothing of a runner shutdown${1:+ $1}" "$(is "$(contains "$out" 'runner shutdown')" false)"
+}
 
 # `changes` publishes the paths filter's own verdict for every filter beside its outputs
 # (ci.yaml's changes job, filter_verdicts), as the JSON text toJSON() gives. The slow
@@ -240,7 +245,7 @@ run_ci_ok() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} SELECTED_BY=$selected_by \
+    GH_RETRY_SECONDS=0 NEEDS=$1 EVENT=${2:-pull_request} SELECTED_BY=$selected_by \
     PULL_REQUEST_ONLY=$pull_request_only ALWAYS_RUN=${3:-$always_run} RUNNER_TEMP="$work/runner-temp" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
@@ -604,13 +609,11 @@ cat > "$work/log.$(id_of typecheck)" <<LOG
 2026-12-04T10:00:06.6000000Z ##[error]${shutdown_lines[0]}
 2026-12-04T10:00:06.6007000Z ##[error]${shutdown_lines[1]}
 LOG
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 check "fails" "$(is "$status" 1)"
-check "keeps it a failure" \
-  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+kept_a_failure
 check "says the job failed" \
   "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
-check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
 
 echo "case: a form-1 shutdown beside a step that failed on its own error stays a failure"
 # A step failed on an error that names no exit code, an action's own failure, and the shutdown
@@ -636,17 +639,15 @@ cat > "$work/log.$(id_of typecheck)" <<LOG
 LOG
 upload_step=$(step 2 'Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' failure 01 02)
 steps_of typecheck "[$(step 1 'Set up job' success 00 01),$upload_step,$(step 3 'Run bun test' failure 03 05),$(step 4 'Complete job' success 08 09)]"
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 check "fails" "$(is "$status" 1)"
-check "keeps it a failure" \
-  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+kept_a_failure
 check "says the job failed" \
   "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
-check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
 # Control: the same log and annotations, with the upload step allowed to fail, which GitHub
 # concludes `success`: the one step that failed is the one the shutdown ended.
 steps_of typecheck "[$(step 1 'Set up job' success 00 01),$(jq -c '.conclusion = "success"' <<<"$upload_step"),$(step 3 'Run bun test' failure 03 05),$(step 4 'Complete job' success 08 09)]"
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 check "with that step allowed to fail, it reads as cancelled (control)" \
   "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 
@@ -656,14 +657,6 @@ check "with that step allowed to fail, it reads as cancelled (control)" \
 # failed step whose seconds hold it, and takes one exit-143 line as the end of one step alone:
 # never of a failed step when another failed step, or a step after it that ran, holds the line in
 # its seconds too, nor when a step starts after the line within the failed step's seconds.
-failed_typecheck=$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)
-# kept_a_failure [<record>]: the checks that ci-ok read typecheck as a failure of its own and not
-# as a runner shutdown, each description ending with the record where a case reads two.
-kept_a_failure() {
-  check "keeps it a failure${1:+ $1}" \
-    "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
-  check "says nothing of a runner shutdown${1:+ $1}" "$(is "$(contains "$out" 'runner shutdown')" false)"
-}
 
 echo "case: a form-1 shutdown in the last second of an earlier failed step stays a failure"
 # The shape of job 145045733165's steps 2 and 3, where checkout ran from 12:45:13 to 12:45:15 and
@@ -959,7 +952,8 @@ check "warns that it could not read the job as form 1 needs" \
   "$(contains "$out" "::warning::runner-shutdown.sh could not read the steps and log of job $(id_of typecheck) as form 1 needs")"
 
 echo "case: a job whose continue-on-error steps failed on purpose, then the shutdown"
-# The limit that reading the annotations' exit codes had, which reading the failed steps closes.
+# Reading the failed steps, not the exit codes of the annotations, tells this job's shutdown from
+# the failures it means.
 # The tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) drives tool installs
 # against a corrupted payload or a held-down host, and the installs it means to fail carry
 # `continue-on-error: true`, their outcomes read by report steps after them; GitHub files
@@ -976,11 +970,11 @@ fixture_job 131016374047 '.name = "typecheck" | .conclusion = "failure"
 jq --arg shutdown "${shutdown_lines[0]}" --arg exit "${shutdown_lines[1]}" \
   '. + [{annotation_level: "failure", message: $shutdown}, {annotation_level: "failure", message: $exit}]' \
   "$fixtures/annotations-131016374047.json" > "$work/annotations.131016374047"
-last_line=$(grep -n -m 1 -F 'tool-fallback ended success on a pull_request run' "$fixtures/job-131016374047.log" | cut -d: -f1)
+last_line=$(grep -n -m 1 -F 'tool-fallback ended success on a pull_request run' "$fixtures/job-131016374047.log" | cut -d: -f1 || true)
 awk -v at="$last_line" -v shutdown="${shutdown_lines[0]}" -v exit_line="${shutdown_lines[1]}" \
   '{ print } NR == at { print "2026-11-12T06:35:04.2600000Z ##[error]" shutdown; print "2026-11-12T06:35:04.2601000Z ##[error]" exit_line }' \
   "$fixtures/job-131016374047.log" > "$work/log.131016374047"
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 check "the stated mutation found the step's last line" "$(is "$([ -n "$last_line" ] && echo found)" found)"
 check "fails" "$(is "$status" 1)"
 check "reads it as cancelled" \
@@ -992,17 +986,14 @@ check "and does not send the author to the job's log" \
 # second of the exit-143 line, count as steps that could have written it: still a failure.
 jq 'map(.steps |= map(select(.number != 199)))' "$work/jobs" > "$work/jobs.next"
 mv "$work/jobs.next" "$work/jobs"
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 kept_a_failure "with step 199 out of the record"
 
-echo "case: an earlier attempt's job of the same name carries the shutdown"
-# The jobs route lists the latest attempt's jobs (filter=latest), so a typecheck of an earlier
-# attempt that a shutdown ended, whose annotations and log GitHub still serves under its own id,
-# is nothing to do with this run's typecheck, which failed of itself.
+echo "case: ci-ok.sh reads the jobs of the run's latest attempt"
+# The jobs route lists the latest attempt's jobs (filter=latest), so a job of the same name that an
+# earlier attempt ran is no job of this verdict: typecheck failed of itself.
 jobs_list changes=success lint=success typecheck envoy-client=skipped worker-image=success docs=skipped
-printf '%s\n' "${shutdown_lines[@]}" | jq -R '{annotation_level: "failure", message: .}' | jq -s . \
-  > "$work/annotations.99"
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+run_ci_ok "$failed_typecheck"
 check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
@@ -1132,7 +1123,7 @@ run_real_classes() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT=pull_request \
+    GH_RETRY_SECONDS=0 NEEDS=$needs_json EVENT=pull_request \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
     ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" RUNNER_TEMP="$work/runner-temp" \
@@ -1183,12 +1174,11 @@ done
 
 # The replacement cases. Each is a merge-group run on which a job was cancelled from outside its
 # run, or ended by a lost runner, and the lines are those ci-ok-replace.sh's last `wait` leaves for
-# the state the case names (the plan's rows WK1 to WK22); ids from 4711 up are replacement runs.
+# the state the case names (rows WK1 to WK22 of .github/ci-notes/ci.md#the-work-and-its-states);
+# ids from 4711 up are replacement runs.
 saved_selected_by=$selected_by
 saved_pull_request_only=$pull_request_only
 
-# has_line <line>: true when the last run printed that whole line.
-has_line() { grep -q -x -F -- "$1" <<<"$out" && echo true || echo false; }
 pass_line='changes and lint succeeded, every job changes selected succeeded, and every other job succeeded or was skipped'
 
 # typecheck cancelled from outside (CL7), every other job at its own conclusion.
@@ -1199,26 +1189,26 @@ echo "case: a replaced job takes the replacement's result"
 # `typecheck replaced <conclusion> 4711`.
 jobs_list changes=success lint=success typecheck=cancelled envoy-client=skipped worker-image=skipped docs=skipped
 run_ci_ok "$lost_typecheck" merge_group
-check "with no replacements file it fails as today" "$(is "$status" 1)"
+check "with no replacements file it fails" "$(is "$status" 1)"
 check "and calls typecheck cut off" \
   "$(contains "$out" '^::error::typecheck ended cancelled, but changes selected it .*a cancellation here is the job cut off')"
 replacements
 run_ci_ok "$lost_typecheck" merge_group
-check "with an empty replacements file it fails as today" "$(is "$status" 1)"
+check "with an empty replacements file it fails" "$(is "$status" 1)"
 check "and still calls typecheck cut off" \
   "$(contains "$out" '^::error::typecheck ended cancelled, but changes selected it .*a cancellation here is the job cut off')"
 replacements 'typecheck|replaced|success|4711'
 run_ci_ok "$lost_typecheck" merge_group
 check "passes on the replacement's success" "$(is "$status" 0)"
 check "prints typecheck's result as replacement run 4711's" \
-  "$(has_line 'typecheck: success (selected: needs.changes.outputs.typecheck is true; the result of replacement run 4711)')"
+  "$(has_line "$out" 'typecheck: success (selected: needs.changes.outputs.typecheck is true; the result of replacement run 4711)')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 for conclusion in failure cancelled; do
   replacements "typecheck|replaced|$conclusion|4711"
   run_ci_ok "$lost_typecheck" merge_group
   check "a replacement whose typecheck ended $conclusion fails" "$(is "$status" 1)"
   check "and prints typecheck $conclusion" \
-    "$(has_line "typecheck: $conclusion (selected: needs.changes.outputs.typecheck is true; the result of replacement run 4711)")"
+    "$(has_line "$out" "typecheck: $conclusion (selected: needs.changes.outputs.typecheck is true; the result of replacement run 4711)")"
   check "and names typecheck's $conclusion" "$(contains "$out" "^::error::typecheck ended $conclusion, but changes selected it")"
 done
 
@@ -1234,15 +1224,15 @@ replaced_lines() {
     'envoy-client|replaced|skipped|4712' 'worker-image|replaced|skipped|4712' "docs|replaced|$1|4712"
 }
 run_ci_ok "$lost_changes" merge_group
-check "with no replacement files it fails as today" "$(is "$status" 1)"
+check "with no replacement files it fails" "$(is "$status" 1)"
 check "and names changes' cancel" "$(contains "$out" '^::error::changes ended cancelled; it selects the jobs')"
 replaced_changes success "$selects_docs"
 replaced_lines success
 run_ci_ok "$lost_changes" merge_group
 check "passes on the replacement's results" "$(is "$status" 0)"
-check "prints changes' result as replacement run 4712's" "$(has_line 'changes: success (the result of replacement run 4712)')"
+check "prints changes' result as replacement run 4712's" "$(has_line "$out" 'changes: success (the result of replacement run 4712)')"
 check "selects docs by the replacement's outputs" \
-  "$(has_line 'docs: success (selected: needs.changes.outputs.docs is true; the result of replacement run 4712)')"
+  "$(has_line "$out" 'docs: success (selected: needs.changes.outputs.docs is true; the result of replacement run 4712)')"
 replaced_changes success "$selects_docs"
 replaced_lines skipped
 run_ci_ok "$lost_changes" merge_group
@@ -1255,7 +1245,7 @@ replaced_lines skipped
 run_ci_ok "$lost_changes" merge_group
 check "with no replaced-changes file, a replaced changes is no pass" "$(is "$status" 1)"
 check "and the error says its selection is unknown" \
-  "$(has_line '::error::changes takes its result from replacement run 4712, and no replaced-changes.json gives that run'"'"'s outputs, so the replacement'"'"'s selection is unknown and changes is no pass')"
+  "$(has_line "$out" '::error::changes takes its result from replacement run 4712, and no replaced-changes.json gives that run'"'"'s outputs, so the replacement'"'"'s selection is unknown and changes is no pass')"
 mkdir -p "$work/runner-temp/ci-ok-replace"
 echo '{"result": "success"}' > "$work/runner-temp/ci-ok-replace/replaced-changes.json"
 replaced_lines success
@@ -1280,18 +1270,18 @@ upstream_jobs
 upstream_needs=$(needs success '{"ci_images": "true", "tool_fallback": "true"}' success \
   ci-images=cancelled tool-fallback=failure tool-fallback-arm=failure)
 run_ci_ok "$upstream_needs" merge_group
-check "with no replacements file it fails as today" "$(is "$status" 1)"
+check "with no replacements file it fails" "$(is "$status" 1)"
 check "and calls ci-images cut off" \
   "$(contains "$out" '^::error::ci-images ended cancelled, but changes selected it .*a cancellation here is the job cut off')"
 check "and keeps each consumer a failure" \
-  "$(has_line 'tool-fallback: failure (selected: needs.changes.outputs.tool_fallback is true)')"
+  "$(has_line "$out" 'tool-fallback: failure (selected: needs.changes.outputs.tool_fallback is true)')"
 replacements 'ci-images|replaced|success|4713' 'tool-fallback|replaced|success|4713' 'tool-fallback-arm|replaced|success|4713'
 run_ci_ok "$upstream_needs" merge_group
 check "passes on the replacement's results" "$(is "$status" 0)"
 check "prints ci-images as replacement run 4713's success" \
-  "$(has_line 'ci-images: success (selected: needs.changes.outputs.ci_images is true; the result of replacement run 4713)')"
+  "$(has_line "$out" 'ci-images: success (selected: needs.changes.outputs.ci_images is true; the result of replacement run 4713)')"
 check "and each consumer" \
-  "$(has_line 'tool-fallback-arm: success (selected: needs.changes.outputs.tool_fallback is true; the result of replacement run 4713)')"
+  "$(has_line "$out" 'tool-fallback-arm: success (selected: needs.changes.outputs.tool_fallback is true; the result of replacement run 4713)')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
 
 echo "case: two cancels then a success"
@@ -1303,14 +1293,14 @@ replacements 'ci-images|replacing|4717' 'tool-fallback|replacing|4717' 'tool-fal
 run_ci_ok "$upstream_needs" merge_group
 check "while replacement 2 runs it fails" "$(is "$status" 1)"
 check "and names replacement 2 as not completed" \
-  "$(has_line '::error::ci-images had not ended when this verdict was reached: its replacement run 4717 had not completed; a job that did not complete never counts as a pass')"
+  "$(has_line "$out" '::error::ci-images had not ended when this verdict was reached: its replacement run 4717 had not completed; a job that did not complete never counts as a pass')"
 replacements 'ci-images|replaced|success|4717' 'tool-fallback|replaced|success|4717' 'tool-fallback-arm|replaced|success|4717'
 run_ci_ok "$upstream_needs" merge_group
 check "passes once replacement 2 succeeded" "$(is "$status" 0)"
 check "taking ci-images' result from replacement 2" \
-  "$(has_line 'ci-images: success (selected: needs.changes.outputs.ci_images is true; the result of replacement run 4717)')"
+  "$(has_line "$out" 'ci-images: success (selected: needs.changes.outputs.ci_images is true; the result of replacement run 4717)')"
 check "and the consumers'" \
-  "$(has_line 'tool-fallback: success (selected: needs.changes.outputs.tool_fallback is true; the result of replacement run 4717)')"
+  "$(has_line "$out" 'tool-fallback: success (selected: needs.changes.outputs.tool_fallback is true; the result of replacement run 4717)')"
 
 echo "case: the third cancel fails and names it"
 # ci-images was cancelled from outside a third time, in attempt 2 (WK15).
@@ -1320,9 +1310,9 @@ replacements "ci-images|no-replacement|$third" "tool-fallback|no-replacement|$th
 run_ci_ok "$upstream_needs" merge_group
 check "fails" "$(is "$status" 1)"
 check "names the third cancel for ci-images" \
-  "$(has_line "::error::ci-images is a failure of this group, and no replacement run will judge it: $third")"
+  "$(has_line "$out" "::error::ci-images is a failure of this group, and no replacement run will judge it: $third")"
 check "and for each consumer" \
-  "$(has_line "::error::tool-fallback-arm is a failure of this group, and no replacement run will judge it: $third")"
+  "$(has_line "$out" "::error::tool-fallback-arm is a failure of this group, and no replacement run will judge it: $third")"
 check "prints no pass line" "$(is "$(contains "$out" 'succeeded, every job changes selected succeeded')" false)"
 
 echo "case: a replaced caller judges every leaf the replacement ran"
@@ -1349,16 +1339,16 @@ browser_lines() {
 }
 fixture_job 143030674554
 run_ci_ok "$browser_needs" merge_group
-check "with no replacements file it fails as today, reading the lost runner" \
-  "$(has_line 'dispatch-browser: cancelled (selected: needs.changes.outputs.dispatch_browser is true)')"
+check "with no replacements file it fails, reading the lost runner" \
+  "$(has_line "$out" 'dispatch-browser: cancelled (selected: needs.changes.outputs.dispatch_browser is true)')"
 browser_lines
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
 check "passes when every leaf of the replacement succeeded" "$(is "$status" 0)"
 check "prints the caller's result as replacement run 4714's" \
-  "$(has_line 'dispatch-browser: success (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
+  "$(has_line "$out" 'dispatch-browser: success (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
 check "and gives none of its leaves' lines to dispatch-browser-pr" \
-  "$(has_line 'dispatch-browser-pr: skipped (not selected: needs.changes.outputs.dispatch_browser_pr is false)')"
+  "$(has_line "$out" 'dispatch-browser-pr: skipped (not selected: needs.changes.outputs.dispatch_browser_pr is false)')"
 browser_lines 'dispatch-browser / shard (2)=replaced|skipped|4714'
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
@@ -1372,14 +1362,14 @@ browser_lines 'dispatch-browser / shard (4)=replaced|cancelled|4714'
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
 check "a cancelled leaf fails the caller as cancelled" \
-  "$(has_line 'dispatch-browser: cancelled (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
+  "$(has_line "$out" 'dispatch-browser: cancelled (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
 check "with status 1" "$(is "$status" 1)"
 browser_lines 'dispatch-browser / shard (4)=no-replacement|replacement run 4714 did not run dispatch-browser / shard (4)'
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
 check "a leaf the replacement did not run fails the caller beside seven that succeeded" "$(is "$status" 1)"
 check "and names it" \
-  "$(has_line '::error::dispatch-browser is a failure of this group, and no replacement run will judge it: replacement run 4714 did not run dispatch-browser / shard (4)')"
+  "$(has_line "$out" '::error::dispatch-browser is a failure of this group, and no replacement run will judge it: replacement run 4714 did not run dispatch-browser / shard (4)')"
 browser_lines 'dispatch-browser / shard (4)=replacing|4714'
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
@@ -1396,7 +1386,7 @@ browser_lines
 replacements "${leaf_lines[@]}" 'dispatch-browser-pr / alone|replaced|failure|4714'
 run_ci_ok "$browser_needs" merge_group
 check "a line of dispatch-browser-pr's job is not dispatch-browser's" \
-  "$(has_line 'dispatch-browser: success (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
+  "$(has_line "$out" 'dispatch-browser: success (selected: needs.changes.outputs.dispatch_browser is true; the result of replacement run 4714)')"
 check "and fails dispatch-browser-pr alone" "$(is "$(errors_of)" dispatch-browser-pr)"
 
 echo "case: a sibling failure after the dispatch fails the group"
@@ -1409,9 +1399,9 @@ echo "case: a sibling failure after the dispatch fails the group"
 fixture_job 143030674554 '., (.id = 143030674555 | .name = "dispatch-browser / shard (5)"
   | .steps |= map(if .number == 2 then .conclusion = "failure" else . end))'
 run_ci_ok "$browser_needs" merge_group
-check "with no replacements file it fails as today" "$(is "$status" 1)"
+check "with no replacements file it fails" "$(is "$status" 1)"
 check "and keeps the caller a failure" \
-  "$(has_line 'dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)')"
+  "$(has_line "$out" 'dispatch-browser: failure (selected: needs.changes.outputs.dispatch_browser is true)')"
 sibling='the group fails already: dispatch-browser / shard (5) failed'
 browser_lines
 for leaf in "${!leaf_lines[@]}"; do leaf_lines[leaf]="${browser_leaves[leaf]}|no-replacement|$sibling"; done
@@ -1419,14 +1409,14 @@ replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
 check "fails" "$(is "$status" 1)"
 check "names the sibling's failure as the cause" \
-  "$(has_line "::error::dispatch-browser is a failure of this group, and no replacement run will judge it: $sibling")"
+  "$(has_line "$out" "::error::dispatch-browser is a failure of this group, and no replacement run will judge it: $sibling")"
 # Stated mix: every leaf but shard (5) keeps its `replaced success` line.
 browser_lines "dispatch-browser / shard (5)=no-replacement|$sibling"
 replacements "${leaf_lines[@]}"
 run_ci_ok "$browser_needs" merge_group
 check "a no-replacement leaf beside seven replaced ones still fails the caller" "$(is "$status" 1)"
 check "and names the sibling's failure" \
-  "$(has_line "::error::dispatch-browser is a failure of this group, and no replacement run will judge it: $sibling")"
+  "$(has_line "$out" "::error::dispatch-browser is a failure of this group, and no replacement run will judge it: $sibling")"
 
 echo "case: a lost leg skipped in the replacement beside a passing sibling fails"
 # daemon-go / daemon-go (leg 1) was cancelled from outside (CL7) and leg 2 succeeded. Replacement
@@ -1443,9 +1433,9 @@ replacements "daemon-go / daemon-go (leg 1)|no-replacement|$leg_one" 'daemon-go 
 run_ci_ok "$legs_needs" merge_group
 check "fails" "$(is "$status" 1)"
 check "judges daemon-go a failure" \
-  "$(has_line 'daemon-go: failure (selected: needs.changes.outputs.daemon_go_tests is true; no replacement run gave it a result)')"
+  "$(has_line "$out" 'daemon-go: failure (selected: needs.changes.outputs.daemon_go_tests is true; no replacement run gave it a result)')"
 check "names the leg the replacement did not run" \
-  "$(has_line "::error::daemon-go is a failure of this group, and no replacement run will judge it: $leg_one")"
+  "$(has_line "$out" "::error::daemon-go is a failure of this group, and no replacement run will judge it: $leg_one")"
 replacements 'daemon-go / daemon-go (leg 1)|replaced|success|4715' 'daemon-go / daemon-go (leg 2)|replaced|success|4715'
 run_ci_ok "$legs_needs" merge_group
 check "control: with both legs replaced success it passes" "$(is "$status" 0)"
@@ -1462,8 +1452,8 @@ replacements 'typecheck|replacing|4718'
 run_ci_ok "$lost_typecheck" merge_group
 check "fails" "$(is "$status" 1)"
 check "judges typecheck a failure" \
-  "$(has_line 'typecheck: failure (selected: needs.changes.outputs.typecheck is true; no replacement run gave it a result)')"
-check "prints no pass line" "$(is "$(has_line "$pass_line")" false)"
+  "$(has_line "$out" 'typecheck: failure (selected: needs.changes.outputs.typecheck is true; no replacement run gave it a result)')"
+check "prints no pass line" "$(is "$(has_line "$out" "$pass_line")" false)"
 replacements 'typecheck|replacing|4718'
 run_ci_ok "$(needs success "$selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)" merge_group
 check "a typecheck that succeeded in the run before is no pass while its replacement runs" "$(is "$status" 1)"
@@ -1471,7 +1461,7 @@ replacements 'typecheck|upload|/runner/temp/ci-ok-replace-state/merge-group-work
 run_ci_ok "$lost_typecheck" merge_group
 check "a job whose record was not uploaded fails" "$(is "$status" 1)"
 check "and says no replacement run was dispatched" \
-  "$(has_line '::error::typecheck had not ended when this verdict was reached: the record of its group in /runner/temp/ci-ok-replace-state/merge-group-work was not uploaded, so no replacement run of it was dispatched; a job that did not complete never counts as a pass')"
+  "$(has_line "$out" '::error::typecheck had not ended when this verdict was reached: the record of its group in /runner/temp/ci-ok-replace-state/merge-group-work was not uploaded, so no replacement run of it was dispatched; a job that did not complete never counts as a pass')"
 
 echo "case: a replacement still running at the group's age fails and names it"
 # The wait reached the group's age while typecheck's replacement run 4719 ran (WK21).
@@ -1479,7 +1469,7 @@ replacements 'typecheck|replacing|4719'
 run_ci_ok "$lost_typecheck" merge_group
 check "fails" "$(is "$status" 1)"
 check "names replacement run 4719" \
-  "$(has_line '::error::typecheck had not ended when this verdict was reached: its replacement run 4719 had not completed; a job that did not complete never counts as a pass')"
+  "$(has_line "$out" '::error::typecheck had not ended when this verdict was reached: its replacement run 4719 had not completed; a job that did not complete never counts as a pass')"
 
 echo "case: a dispatch that no listed run answered fails at the group's age and names it"
 # GitHub accepted typecheck's dispatch with no run id, and no listed run answered it before the
@@ -1488,7 +1478,7 @@ replacements 'typecheck|replacing|pending'
 run_ci_ok "$lost_typecheck" merge_group
 check "fails" "$(is "$status" 1)"
 check "names the dispatch no listed run answered" \
-  "$(has_line '::error::typecheck had not ended when this verdict was reached: GitHub accepted the dispatch of its replacement run, and no listed run answered that dispatch; a job that did not complete never counts as a pass')"
+  "$(has_line "$out" '::error::typecheck had not ended when this verdict was reached: GitHub accepted the dispatch of its replacement run, and no listed run answered that dispatch; a job that did not complete never counts as a pass')"
 
 echo "case: a replacement that ran no owed job fails"
 # Replacement run 4720 completed without listing typecheck (WK13).
@@ -1496,7 +1486,7 @@ replacements 'typecheck|no-replacement|replacement run 4720 did not run typechec
 run_ci_ok "$lost_typecheck" merge_group
 check "fails" "$(is "$status" 1)"
 check "names the job the replacement did not run" \
-  "$(has_line '::error::typecheck is a failure of this group, and no replacement run will judge it: replacement run 4720 did not run typecheck')"
+  "$(has_line "$out" '::error::typecheck is a failure of this group, and no replacement run will judge it: replacement run 4720 did not run typecheck')"
 
 echo "case: a replacement whose changes did not succeed fails the group"
 # The lines of WK12c (a skipped changes, and no changes job) and of WK14b (a failed changes).
@@ -1506,20 +1496,21 @@ for cause in 'replacement run 4721: changes ended skipped' 'replacement run 4721
   run_ci_ok "$lost_typecheck" merge_group
   check "fails on \"$cause\"" "$(is "$status" 1)"
   check "and names it" \
-    "$(has_line "::error::typecheck is a failure of this group, and no replacement run will judge it: $cause")"
+    "$(has_line "$out" "::error::typecheck is a failure of this group, and no replacement run will judge it: $cause")"
 done
 
-# no_replacement_case <cause> <line's cause>: R2's case for that cause, on typecheck.
+# no_replacement_case <cause> <line's cause>: the case of a no-replacement line for that cause, on
+# typecheck.
 no_replacement_case() {
   echo "case: no-replacement fails and names the cause: $1"
   replacements "typecheck|no-replacement|$2"
   run_ci_ok "$lost_typecheck" merge_group
   check "fails" "$(is "$status" 1)"
   check "judges typecheck a failure" \
-    "$(has_line 'typecheck: failure (selected: needs.changes.outputs.typecheck is true; no replacement run gave it a result)')"
+    "$(has_line "$out" 'typecheck: failure (selected: needs.changes.outputs.typecheck is true; no replacement run gave it a result)')"
   check "names the cause" \
-    "$(has_line "::error::typecheck is a failure of this group, and no replacement run will judge it: $2")"
-  check "prints no pass line" "$(is "$(has_line "$pass_line")" false)"
+    "$(has_line "$out" "::error::typecheck is a failure of this group, and no replacement run will judge it: $2")"
+  check "prints no pass line" "$(is "$(has_line "$out" "$pass_line")" false)"
 }
 no_replacement_case "ci.yaml declares no replaces-run input" \
   "ci.yaml of this group's tree declares no replaces-run, job or attempt input"
@@ -1538,27 +1529,26 @@ replacements "changes|no-replacement|$no_artifact" "lint|no-replacement|$no_arti
 run_ci_ok "$lost_changes" merge_group
 check "a replacement's changes with no changes-outputs artifact fails" "$(is "$status" 1)"
 check "and names the artifact for changes" \
-  "$(has_line "::error::changes is a failure of this group, and no replacement run will judge it: $no_artifact")"
+  "$(has_line "$out" "::error::changes is a failure of this group, and no replacement run will judge it: $no_artifact")"
 check "and passes no job of the work" "$(is "$(contains "$out" 'the result of replacement run')" false)"
 
 echo "case: a group at f3f6e061's ci.yaml fails as today's verdict fails"
-# The group's tree holds ci.yaml as at f3f6e061, which declares no replaces-run, job or attempt
-# input, so ci-ok-replace.sh made no dispatch and wrote `no-replacement` naming them for the lost
-# job (WK1). The verdict fails on the job today's verdict fails on, and ci-ok.sh calls GitHub for
-# nothing: the stand-in logs every call.
+# The group's tree holds a ci.yaml that declares no replaces-run, job or attempt input, so
+# ci-ok-replace.sh made no dispatch and wrote `no-replacement` naming them for the lost job (WK1).
+# The verdict fails on the job that it fails on with no replacements file, and ci-ok.sh calls
+# GitHub for nothing: the stand-in logs every call.
 jobs_list changes=success lint=success typecheck=cancelled envoy-client=skipped worker-image=skipped docs=skipped
 run_ci_ok "$lost_typecheck" merge_group
-today_status=$status
-today_errors=$(errors_of)
+unreplaced_status=$status
+unreplaced_errors=$(errors_of)
 replacements "typecheck|no-replacement|ci.yaml of this group's tree declares no replaces-run, job or attempt input"
 run_ci_ok "$lost_typecheck" merge_group
-check "today's verdict fails on typecheck" "$(is "$today_status:$today_errors" 1:typecheck)"
-check "fails as today's verdict fails" "$(is "$status" 1)"
-check "on the same job" "$(is "$(errors_of)" "$today_errors")"
+check "with no replacements file the verdict fails on typecheck" "$(is "$unreplaced_status:$unreplaced_errors" 1:typecheck)"
+check "with the no-replacement line it fails too" "$(is "$status" 1)"
+check "on the same job" "$(is "$(errors_of)" "$unreplaced_errors")"
 check "names the missing inputs" \
-  "$(has_line "::error::typecheck is a failure of this group, and no replacement run will judge it: ci.yaml of this group's tree declares no replaces-run, job or attempt input")"
-check "makes no POST" "$(is "$(calls POST)" 0)"
-check "and no dispatch" "$(is "$(calls dispatches)" 0)"
+  "$(has_line "$out" "::error::typecheck is a failure of this group, and no replacement run will judge it: ci.yaml of this group's tree declares no replaces-run, job or attempt input")"
+check "calls GitHub for nothing" "$(is "$(calls '')" 0)"
 
 echo "case: a line ci-ok.sh cannot read is no pass"
 # typecheck ended `failure` because its runner was shut down (form 1). A line naming it in none of

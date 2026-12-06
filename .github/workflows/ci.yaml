@@ -1153,7 +1153,8 @@ jobs:
     if: ${{ always() }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
+    # The verdict's 10 and the hold's 175 (the reconcile's 10 runs only without the hold), four over
+    # for the checkout, refusals and classes; the replacement wait's 170 ends at the hold's age bound.
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1161,7 +1162,7 @@ jobs:
       actions: write
       checks: write
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-okjq-ci-ok-classessh-and
+      # why: .github/ci-notes/ci.md#what-the-ci-ok-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1191,6 +1192,7 @@ jobs:
 
       # why: .github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run
       - if: github.event_name == 'merge_group' && github.run_attempt == '1'
+        id: replace
         uses: ./.github/actions/ci-ok-replace
         timeout-minutes: 170
         env:
@@ -1208,6 +1210,7 @@ jobs:
           PULL_REQUEST_ONLY: ${{ steps.classes.outputs.pull_request_only }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
+          RUNNER_SHUTDOWN_CACHE: ${{ runner.temp }}/ci-ok-replace-cache
         run: .github/scripts/ci-ok.sh
 
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front

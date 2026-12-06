@@ -13,8 +13,9 @@
 #                    replacement runs. A person runs it with DRY_RUN=1 for a dry run, which makes
 #                    no write.
 #   report           `report <since>`, which a person runs: the proof of the removal act.
-# On any other run the step runs no act: it says so and exits 0, so a schedule, a push of main and
-# a dispatch that names no replaces-run make no call.
+# On any other run the script runs no act: it says so and exits 0. In ci.yaml the step's `if:`
+# keeps it off every run but a merge group's and a replacement's, so a schedule, a pull request
+# and a dispatch that names no replaces-run never run it.
 # The started and the removal acts hand their run lists to .github/scripts/merge-group-cancels.sh,
 # which decides and prints one `cancel <run id>` line per run in the order to act on them, and
 # every GitHub call goes through .github/scripts/gh-read.sh. merge-group-removed.yaml checks out
@@ -25,7 +26,8 @@
 # the run it runs in.
 # Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
 #
-# Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
+# Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act
+# (GITHUB_EVENT_NAME=merge_group picks the started act):
 #   .github/scripts/cancel-started-act.sh
 # or, for the report, with an authenticated gh:
 #   GITHUB_REPOSITORY=<owner>/<repo> .github/scripts/cancel-started-act.sh report <since>
@@ -36,6 +38,14 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 # remote_url: the repository's git URL, which the removal act and the report read refs from.
 remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git"; }
 
+# force_cancel <run id> [--stderr <file>]: one force-cancel of the run through gh_wait_reset, which
+# writes gh's words of its last run to <file> when one is given; returns gh_wait_reset's status.
+force_cancel() {
+  local id=$1
+  shift
+  gh_wait_reset "$@" gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null
+}
+
 # -------------------------------------------------------------------------------------------------
 # started_act: the merge-group runs the queue has replaced, force-cancelled.
 #
@@ -43,7 +53,8 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 # map sets for `gh`, and HEAD_BRANCH and RUN_ID, the asking run's queue branch and id, which
 # merge-group-cancels.sh reads beside the RUNS this act exports. The step sets neither of those
 # two, so the act takes each that is unset from the runner's GITHUB_REF_NAME or GITHUB_RUN_ID,
-# which hold the same values, and exports it; a person or a test may still set them. The step's
+# which hold the same values, and exports it; a person or a test may still set them, and a person
+# who runs it by hand sets GITHUB_EVENT_NAME=merge_group, which picks this act. The step's
 # `# why:` line names the notes section that says what this act is for and the rules the step
 # follows. The list goes through gh-read.sh's gh_read, its three-attempt ladder over
 # gh_wait_reset, so one refusal GitHub lifts by itself is read again: merge-group run 45467602844
@@ -68,8 +79,7 @@ started_act() {
   acts=$(.github/scripts/merge-group-cancels.sh)
   while read -r act id; do
     [ "$act" = cancel ] || continue
-    if gh_wait_reset gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null; then
+    if force_cancel "$id"; then
       echo "cancelled $id"
     else
       echo "::warning::force-cancel of run $id failed; it may have completed already"
@@ -154,7 +164,7 @@ replacement_act() {
   fi
   echo "refs/heads/$ref is ${tip:+at }${tip:-gone}, not at this run's head $sha: the queue no longer holds the group, so run $id tests a tree that will not land: cancel it"
   echo "cancel $id"
-  if gh_wait_reset gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null; then
+  if force_cancel "$id"; then
     echo "cancelled $id"
   else
     replacement_warn "GitHub refused the force-cancel of run $id"
@@ -247,8 +257,7 @@ removal_cancel() {
     # <id>`, after GitHub accepted it, is the line the report attributes this act's cancels by.
     echo "cancel $id"
     refused=0
-    gh_wait_reset --stderr "$words" gh api --silent --method POST \
-      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" < /dev/null || refused=$?
+    force_cancel "$id" --stderr "$words" || refused=$?
     cat "$words" >&2
     if [ "$refused" = 0 ]; then
       echo "cancelled $id"

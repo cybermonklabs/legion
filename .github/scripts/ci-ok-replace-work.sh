@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The `verdict` and `wait` modes of ci-ok-replace.sh: what happens to the work of a merge-group job
-# that was cancelled from outside its run, or ended by a lost runner (rows WK1 to WK22 of the
-# plan's "The script's contract"), and the observer that the ci-ok job runs until the merge-group
-# verdict of its own replaces it.
+# that was cancelled from outside its run, or ended by a lost runner (rows WK1 to WK22 of
+# .github/ci-notes/ci.md#the-work-and-its-states), and the observer that the ci-ok job runs.
 #
 # Sourced, never run: ci-ok-replace.sh sources it after its rule that classes an ended job, and
 # its `_replace_main` runs `replace_verdict` and `replace_wait`. Sourcing defines functions and
@@ -37,37 +36,40 @@
 #   Its environment: GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID (the merge-group run, which
 #   is the replaced run), BASE_SHA, HEAD_SHA, HEAD_REF (the merge_group event's fields),
 #   CI_OK_REPLACE_STATE (a directory that lasts for the whole verdict job), MERGE_GROUP_WORK_UPLOAD
-#   (empty, success or failure) and CI_OK_WORKFLOW (optional, as for the classifier: the group's
-#   ci.yaml, by default the one beside this script). gh reads and dispatches with the identity it is
-#   given, in CI the job's GH_TOKEN with `actions: write` (the run's jobs and artifacts, the
-#   dispatch) and `checks: read` (the annotations); the group's branch is read with `git
-#   ls-remote` of the public repository. A read gh is refused is no class: the verdict exits 1. Its
-#   clock is `date -u +%s`. CI_OK_REPLACE_POST_SECONDS (30) bounds the one request of a dispatch.
+#   (empty, success or failure), CI_OK_WORKFLOW (optional, as for the classifier: the group's
+#   ci.yaml, by default the one beside this script) and RUNNER_SHUTDOWN_CACHE (optional: where the
+#   annotations and logs it reads are kept, replace/cache below says where else). gh reads and
+#   dispatches with the identity it is given, in CI the job's GH_TOKEN with `actions: write` (the
+#   run's jobs and artifacts, the dispatch) and `checks: read` (the annotations); the group's
+#   branch is read with `git ls-remote` of the public repository. A read gh is refused is no
+#   class: the verdict exits 1. Its clock is `date -u +%s`. CI_OK_REPLACE_POST_SECONDS (30) bounds
+#   the one request of a dispatch.
 #
 # wait
 #   The first step of the ci-ok job's action .github/actions/ci-ok-replace, called once before
-#   and once after the upload of merge-group-work, until the merge group's own verdict job replaces
-#   the ci-ok job there. It reads the run's jobs, every page, and calls `verdict` on them again every
-#   CI_OK_REPLACE_POLL_SECONDS (60) while a line says `replacing`. It stops at an `upload` line,
-#   at the first read with a `no-replacement` line (WK22 has then ended every other work on that
-#   read), when no line says `replacing`, when the group is CI_OK_HOLD_AGE_SECONDS old (from its
-#   run's creation, read as ci-ok-hold.sh reads it, else from the wait's own start less
-#   CI_OK_HOLD_RUN_SECONDS), when HEAD_REF no longer names HEAD_SHA, and at a read it could not
-#   make (the failing verdict goes up, as every refusal of the ci-ok steps prefers it). It then
-#   writes the lines of its last read to $RUNNER_TEMP/ci-ok-replace/replacements, in place of any
-#   earlier copy, and, when the work `changes` was replaced, the replacement's changes result and
-#   outputs to $RUNNER_TEMP/ci-ok-replace/replaced-changes.json (it removes that file otherwise),
-#   which ci-ok.sh reads; and gives the step outputs `upload` (the record's directory, at an
-#   upload line) and `lines` in $GITHUB_OUTPUT. It takes verdict's environment and RUNNER_TEMP.
+#   and once after the upload of merge-group-work. It reads the run's jobs, every page, and calls
+#   `verdict` on them again every CI_OK_REPLACE_POLL_SECONDS (60) while a line says `replacing`.
+#   It stops at an `upload` line, at the first read with a `no-replacement` line (WK22 has then
+#   ended every other work on that read), when no line says `replacing`, when the group is
+#   CI_OK_HOLD_AGE_SECONDS old (from its run's creation, read as ci-ok-hold.sh reads it, else from
+#   the wait's own start less CI_OK_HOLD_RUN_SECONDS), when HEAD_REF no longer names HEAD_SHA, and
+#   at a read it could not make (the failing verdict goes up, as every refusal of the ci-ok steps
+#   prefers it). It then writes the lines of its last read to
+#   $RUNNER_TEMP/ci-ok-replace/replacements, in place of any earlier copy, and, when the work
+#   `changes` was replaced, the replacement's changes result and outputs to
+#   $RUNNER_TEMP/ci-ok-replace/replaced-changes.json (it removes that file otherwise), which
+#   ci-ok.sh reads; and gives the step outputs `upload` (the record's directory, at an upload
+#   line) and `lines` in $GITHUB_OUTPUT. It takes verdict's environment and RUNNER_TEMP.
 #
 # The state directory, $CI_OK_REPLACE_STATE:
-#   merge-group-work/merge-group-work.json  the record of the group (the plan's "The record"):
+#   merge-group-work/merge-group-work.json  the record of the group
+#                        (.github/ci-notes/ci.md#the-callers-contract):
 #                        {"base_sha", "event_base_sha", "head_sha", "changes": {"result",
 #                        "outputs"}}, `outputs` only for a changes that succeeded, whole from its
 #                        changes-outputs.json. `base_sha` is the base the run before's changes
-#                        selected against and `event_base_sha` the merge_group event's base; at
-#                        this tree changes selects against the event's base, so both are
-#                        BASE_SHA, and the script reads neither.
+#                        selected against and `event_base_sha` the merge_group event's base;
+#                        changes selects against the event's base, so both are BASE_SHA, and the
+#                        script reads neither.
 #   replace/state.json   the upload's outcome, each work's dispatches (attempt, time, answer, run
 #                        id), its cause once it has none, the work a consumer's work was folded
 #                        into, and the cause the group fails on. A dispatch is written there as
@@ -75,30 +77,46 @@
 #                        leaves a pending dispatch, never a second POST.
 #   replace/runs/<id>.*  each replacement run's attempt 1 and its jobs, kept once it completed,
 #                        and the outputs of its changes-outputs artifact.
-#   replace/cache        RUNNER_SHUTDOWN_CACHE for the annotations and logs of ended jobs, unless
-#                        the caller names a cache of its own.
-#   replace/classes/<job id>  the classifier's row, kind and CL9 producer of each ended job.
+#   replace/cache        RUNNER_SHUTDOWN_CACHE, the annotations and logs of ended jobs, where the
+#                        verdict runs with no cache named. The ci-ok job names one cache for its
+#                        two wait steps and its verdict step instead, and a wait run with none
+#                        hands its own to each verdict it runs, for that wait alone.
+#   replace/classes/<job id>  the classifier's row, kind and CL9 producer of each ended job but
+#                        those that ended success or skipped, whose CL2 or CL3 the record gives.
 #   replace/tree         what the group's tree says, read once: the inventory, ci-ok's classes and
 #                        the inputs ci.yaml lacks, beside the path of the ci.yaml read.
 #   replace/replaced-changes.json  the replaced changes of the last read, for `wait`.
 #
 # Run as `ci-ok-replace.sh verdict <jobs file>` and `ci-ok-replace.sh wait`; tests in
-# ci-ok-replace-work.test.sh, which ci-ok-replace.test.sh runs in ci.yaml's test job.
+# ci-ok-replace-work.test.sh, which ci.yaml's test job runs.
 
 # The jq definitions every program below starts with, after `include "ci-ok";` (ci-ok.jq beside
-# this file, through `jq -L "$replace_dir"`). A job of a jobs file is first made a fact object
-# (rw_enrich): its index `i`, name, id, status, conclusion and times, its ci.yaml job id `cid`
-# (its caller's for a job of a called workflow), the index `def` of its definition in the
-# inventory, whether the verdict classes it (`classed`) and judges it (`judged`), and once
-# classed its `row`, `kind`, and for CL9 its producer and the producer's `pcid`.
+# this file, through `jq -L "$replace_dir"`) and runner-shutdown.sh's. A job of a jobs file is
+# first made a fact object (rw_enrich): its index `i`, name, id, status, conclusion and times, its
+# ci.yaml job id `cid` (its caller's for a job of a called workflow), the index `def` of its
+# definition in the inventory, whether the verdict classes it (`classed`) and judges it
+# (`judged`), and once classed its `row`, `kind`, and for CL9 its producer and the producer's
+# `pcid`.
 _replace_work_jq='
 include "ci-ok";
-def rw_in($set): . as $x | any($set[]; . == $x);
+'"$_runner_shutdown_jq"'
 def rw_arr: if . == null then [] elif type == "array" then . else [.] end;
-def rw_lost: (.row // "") | rw_in(["CL7", "CL8", "CL9", "CL9b"]);
-def rw_failure: (.row // "") | rw_in(["CL5", "CL6", "CL6b", "CL6c", "CL10"]);
-def rw_epoch: if . == null then null else sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 end;
+def rw_lost: .kind == "outside";
+def rw_failure: (.row // "") | IN("CL5", "CL6", "CL6b", "CL6c", "CL10");
+def rw_epoch: if . == null then null else runner_shutdown_seconds end;
 def rw_def($inv): if .def == null then null else $inv.defs[.def] end;
+# The set (the input) grown by f until f adds nothing to it.
+def rw_fix(f): f as $n | if ($n | length) == length then . else ($n | rw_fix(f)) end;
+# The first of the lines `[<name>, ...]` (the input) of each name, in their order.
+def rw_first_lines: reduce .[] as $l ([]; if any(.[]; .[0] == $l[0]) then . else . + [$l] end);
+# Whether the outputs $out of a changes that succeeded select the ci.yaml job (the input).
+def rw_selected($classes; $out):
+  selection(.; $classes.selected_by; $out; $classes.pull_request_only; "merge_group").selected;
+# The first name of each instance of the definitions $cdefs (each leg of a literal matrix) that no
+# name of $by lists, where a matrix job listed once under its bare id stands for every leg.
+def rw_missing($cdefs; $by):
+  [$cdefs[] | . as $cd | (.instances // [{names: .names}])[]
+   | select((any(.names[]; $by[.] != null) or any(($cd.extra // [])[]; $by[.] != null)) | not) | .names[0]];
 # The replacement title, as ci.yaml writes it and the removal act parses it.
 def rw_title: capture("^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40})$");
 # Every name a definition renders, the left-out ones too, to its ci.yaml job id and definition.
@@ -115,54 +133,51 @@ def rw_enrich($inv):
   | to_entries | map(.key as $i | .value as $j
     | ($names[$j.name] // null) as $n
     | ($n.cid // ($j.name | split(" / ") | .[0])) as $cid
-    | (($n.left_out // false) or ($cid | rw_in($exempt)) or $cid == "ci-ok-merge-group") as $out
+    | (($n.left_out // false) or ($cid | IN($exempt[])) or $cid == "ci-ok-merge-group") as $out
     | {i: $i, name: $j.name, id: $j.id, status: $j.status, conclusion: $j.conclusion,
        started_at: $j.started_at, completed_at: $j.completed_at, cid: $cid, def: ($n.def // null),
        classed: (($out | not) or $cid == "pr-title"), judged: (($out or $cid == "pr-title") | not)});
-def rw_needs($inv): [$inv.defs[] | select(.caller == null) | {key: .id, value: (.needs | rw_arr)}] | from_entries;
+def rw_needs($inv): [$inv.defs[] | select(.caller == null) | {key: .id, value: .needs}] | from_entries;
 def rw_waits($inv): ($inv.map // {}) | with_entries(.value |= rw_arr);
 # The ci.yaml jobs that the outputs of a changes that succeeded do not select (none without them).
 def rw_unselected($classes; $out):
   if $out == null then []
-  else [$classes.selected_by | keys[]
-        | select(selection(.; $classes.selected_by; $out; $classes.pull_request_only; "merge_group").selected | not)] end;
+  else [$classes.selected_by | keys[] | select(rw_selected($classes; $out) | not)] end;
 # The ids of a file that the needs of some of its definitions lead to, transitively.
 def rw_file_closure($inv; $caller; $ids):
   [$inv.defs[] | select(.caller == $caller)] as $defs
-  | def grow: . as $s | ($s + [$defs[] | select(.id | rw_in($s)) | (.needs | rw_arr)[]]) | unique;
-    def fix: grow as $n | if ($n | length) == (. | length) then . else ($n | fix) end;
-  $ids | unique | fix;
+  | def grow: . as $s | ($s + [$defs[] | select(.id | IN($s[])) | .needs[]]) | unique;
+  $ids | unique | rw_fix(grow);
 # The lost jobs of a jobs file, by index: each judged job that CL7, CL8, CL9 or CL9b classes, and
 # each judged job that ended skipped because of one of them: by the needs of its definition in its
 # caller file, or, for a job listed under its ci.yaml id, by the needs of ci.yaml or the producers
 # map, unless the outputs of the changes that succeeded do not select it (its own condition skips
-# it then, and today'"'"'s verdict accepts its skip).
+# it then, and ci-ok.sh accepts its skip).
 def rw_lost_set($jobs; $inv; $unselected):
   rw_needs($inv) as $needs | rw_waits($inv) as $waits
   | [$jobs[] | select(.judged)] as $judged
   | def step: . as $set
-      | [$judged[] | select(.i | rw_in($set))] as $lost
+      | [$judged[] | select(.i | IN($set[]))] as $lost
       | ($lost | map(.cid) | unique) as $lcids
-      | ($set + [$judged[] | select(.conclusion == "skipped" and (.i | rw_in($set) | not)) | . as $s
+      | ($set + [$judged[] | select(.conclusion == "skipped" and (.i | IN($set[]) | not)) | . as $s
           | ($s | rw_def($inv)) as $d
           | select(
               ($d != null and $d.caller != null
-               and (rw_file_closure($inv; $d.caller; ($d.needs | rw_arr)) as $cl
-                    | any($lost[]; (rw_def($inv)) as $ld | $ld != null and $ld.caller == $d.caller and ($ld.id | rw_in($cl)))))
-              or ($s.name == $s.cid and ($s.cid | rw_in($unselected) | not)
-                  and any(((($needs[$s.cid] // []) + ($waits[$s.cid] // []))[]); . != $s.cid and rw_in($lcids))))
+               and (rw_file_closure($inv; $d.caller; $d.needs) as $cl
+                    | any($lost[]; (rw_def($inv)) as $ld | $ld != null and $ld.caller == $d.caller and ($ld.id | IN($cl[])))))
+              or ($s.name == $s.cid and ($s.cid | IN($unselected[]) | not)
+                  and any(((($needs[$s.cid] // []) + ($waits[$s.cid] // []))[]); . != $s.cid and IN($lcids[]))))
           | .i]) | unique;
-    def fix: step as $n | if ($n | length) == (. | length) then . else ($n | fix) end;
-  [$judged[] | select(rw_lost) | .i] | unique | fix;
+  [$judged[] | select(rw_lost) | .i] | unique | rw_fix(step);
 # The producers of each lost ci.yaml job that are lost too: by ci.yaml needs, by the producers
 # map, and by a CL9 marker.
 def rw_producers($jobs; $inv; $lcids):
   rw_needs($inv) as $needs | rw_waits($inv) as $waits
   | reduce $lcids[] as $x ({};
       .[$x] = ([((($needs[$x] // []) + ($waits[$x] // []) + [$jobs[] | select(.cid == $x and .row == "CL9" and .pcid != null) | .pcid])[])
-                | select(. != $x and rw_in($lcids))] | unique));
+                | select(. != $x and IN($lcids[]))] | unique));
 def rw_root($x; $prod; $seen):
-  ([($prod[$x] // [])[] | select(rw_in($seen) | not)] | first) as $p
+  ([($prod[$x] // [])[] | select(IN($seen[]) | not)] | first) as $p
   | if $p == null then $x else rw_root($p; $prod; $seen + [$x]) end;
 # The owed ci.yaml jobs of a work from its own ids: every job that needs one of them in ci.yaml,
 # that the producers map maps to one of them, or whose CL9 marker names one of them,
@@ -172,9 +187,8 @@ def rw_owed($w; $start; $judged_ids; $inv; $cl9):
   | if $w == "changes" then $judged_ids
     else
       def grow: . as $s | ($s + [$judged_ids[] | . as $y
-        | select((($needs[$y] // []) + ($waits[$y] // []) + [$cl9[] | select(.[0] == $y) | .[1]]) | any(.[]; rw_in($s)))]) | unique;
-      def fix: grow as $n | if ($n | length) == (. | length) then . else ($n | fix) end;
-      $start | unique | fix
+        | select((($needs[$y] // []) + ($waits[$y] // []) + [$cl9[] | select(.[0] == $y) | .[1]]) | any(.[]; IN($s[])))]) | unique;
+      $start | unique | rw_fix(grow)
     end;
 # The works of the run before (its jobs, the input): the work of each lost job, in the order of
 # the jobs file, with its own ids, owed ids, owed jobs and lost jobs; the works of the state that
@@ -183,29 +197,28 @@ def rw_plan($inv; $classes; $out; $stored):
   . as $jobs
   | [$jobs[] | select(.judged)] as $judged
   | rw_lost_set($jobs; $inv; rw_unselected($classes; $out)) as $lostset
-  | [$judged[] | select(.i | rw_in($lostset))] as $lost
+  | [$judged[] | select(.i | IN($lostset[]))] as $lost
   | ($lost | map(.cid) | unique) as $lcids
   | rw_producers($jobs; $inv; $lcids) as $prod
   | (if any($lost[]; .name == "changes" and rw_lost) then ($lcids | map({key: ., value: "changes"}) | from_entries)
      else ($lcids | map({key: ., value: rw_root(.; $prod; [])}) | from_entries) end) as $work
   | ($judged | map(.cid) | unique) as $judged_ids
   | [$judged[] | select(.row == "CL9" and .pcid != null) | [.cid, .pcid]] as $cl9
-  | (reduce $lost[] as $l ([]; . as $seen | if ($work[$l.cid] | rw_in($seen)) then . else . + [$work[$l.cid]] end)) as $order
+  | (reduce $lost[] as $l ([]; . as $seen | if ($work[$l.cid] | IN($seen[])) then . else . + [$work[$l.cid]] end)) as $order
   | {works: [$order[] as $w
       | [$lcids[] | select($work[.] == $w)] as $ids
       | rw_owed($w; $ids + [$w]; $judged_ids; $inv; $cl9) as $owed_ids
       | {work: $w, ids: $ids, owed_ids: $owed_ids,
-         owed: [$judged[] | select(.cid | rw_in($owed_ids)) | .name],
+         owed: [$judged[] | select(.cid | IN($owed_ids[])) | .name],
          lost: [$lost[] | select($work[.cid] == $w) | .name],
-         running: [$judged[] | select((.cid | rw_in($owed_ids)) and .status != "completed") | .name]}],
+         running: [$judged[] | select((.cid | IN($owed_ids[])) and .status != "completed") | .name]}],
      folded: ($stored | with_entries(
        .key as $name
        | (.value.ids // [] | map($work[.] // empty) | first) as $into
-       | select(.value.dispatches != null and $into != null and $into != $name and ($name | rw_in($order) | not))
+       | select(.value.dispatches != null and $into != null and $into != $name and ($name | IN($order[]) | not))
        | .value = $into)),
      stored_owed: ($stored | with_entries(.value = rw_owed(.key; ((.value.ids // []) + [.key]); $judged_ids; $inv; $cl9))),
      failures: [$judged[] | select(rw_failure) | .name],
-     whole_run: any($judged[]; .row == "CL4"),
      changes: ([$jobs[] | select(.name == "changes")] | first)};
 # How the jobs of a replacement run stand for an owed job of the run before ($b): the job of the
 # same name; for a caller listed under its own id, its leaves, whose result is ended over them, and
@@ -220,11 +233,10 @@ def rw_match($b; $r; $inv):
       [$r[] | select(.name | startswith($b.cid + " / "))] as $leaves
       | ([$leaves[].conclusion] | ended) as $c
       | {listed: true, conclusion: $c, lines: ([$leaves[] | [.name, .conclusion]] + [[$b.name, $c]]),
-         missing: [$cdefs[] | . as $cd | ((.instances // [{names: .names}])[]
-           | select((any(.names[]; $by[.] != null) or any(($cd.extra // [])[]; $by[.] != null)) | not) | .names[0])]}
+         missing: rw_missing($cdefs; $by)}
     elif $by[$b.name] != null then
       {listed: true, conclusion: $by[$b.name].conclusion, lines: [[$b.name, $by[$b.name].conclusion]], missing: []}
-    elif $d != null and ($d.instances | type) == "array" and ($b.name | rw_in($d.extra // [])) then
+    elif $d != null and ($d.instances | type) == "array" and ($b.name | IN(($d.extra // [])[])) then
       [$d.instances[] | {names: .names, job: ([.names[] | $by[.] // empty] | first)}] as $legs
       | [$legs[] | select(.job != null) | .job] as $listed
       | if ($listed | length) == 0 then {listed: false, conclusion: null, lines: [], missing: [$legs[].names[0]]}
@@ -242,27 +254,23 @@ def rw_match($b; $r; $inv):
 # ran none of its leaves.
 def rw_ran($x; $r; $inv):
   (reduce $r[] as $j ({}; .[$j.name] //= $j)) as $by
-  | [$r[] | select(.name == $x or (.name | startswith($x + " / ")))] as $mine
+  | [$r[] | select(of_job($x))] as $mine
   | [$inv.defs[] | select(.caller == $x and (.left_out | not))] as $cdefs
   | if ($mine | length) == 0 then {listed: false, conclusion: null, missing: [$x]}
     else {listed: true, conclusion: ([$mine[].conclusion] | ended),
-          missing: (if ($cdefs | length) > 0 and any($mine[]; .name != $x) then
-                      [$cdefs[] | . as $cd | ((.instances // [{names: .names}])[]
-                        | select((any(.names[]; $by[.] != null) or any(($cd.extra // [])[]; $by[.] != null)) | not)
-                        | .names[0])]
-                    else [] end)} end;
+          missing: (if ($cdefs | length) > 0 and any($mine[]; .name != $x) then rw_missing($cdefs; $by) else [] end)} end;
 # What one replacement run (its jobs, the input) holds for a work: its first owed job, or changes,
 # that is lost (the run is spent, WK14 and WK15) and that failed as an entry (WK14b), its changes,
 # its lost jobs (for attempt 2), how it stands for each owed job of the run before, and how it ran
 # each owed ci.yaml job (rw_ran).
 def rw_analysis($inv; $owed_ids; $before; $owed; $classes; $out):
   . as $r
-  | [$r[] | select(.judged and ((.cid | rw_in($owed_ids)) or .name == "changes"))] as $rel
+  | [$r[] | select(.judged and ((.cid | IN($owed_ids[])) or .name == "changes"))] as $rel
   | rw_lost_set($r; $inv; rw_unselected($classes; $out)) as $rlost
   | {spent: ([$rel[] | select(.status == "completed" and rw_lost)] | first),
      failure: ([$rel[] | select(.status == "completed" and rw_failure)] | first),
      changes: ([$r[] | select(.name == "changes")] | first),
-     lost: [$rel[] | select(.i | rw_in($rlost)) | .name],
+     lost: [$rel[] | select(.i | IN($rlost[])) | .name],
      match: [$owed[] as $n | ([$before[] | select(.name == $n)] | first) as $b | select($b != null)
              | {name: $n, cid: $b.cid} + rw_match($b; $r; $inv)],
      ran: [$owed_ids[] as $x | {cid: $x} + rw_ran($x; $r; $inv)]};
@@ -273,10 +281,7 @@ def rw_unlisted($before; $inv; $owed_ids):
   (reduce $before[] as $j ({}; .[$j.name] = $j)) as $by
   | [$owed_ids[] as $x
      | select(any($before[]; .name | startswith($x + " / ")))
-     | $inv.defs[] | select(.caller == $x and (.left_out | not)) | . as $cd
-     | (.instances // [{names: .names}])[]
-     | select((any(.names[]; $by[.] != null) or any(($cd.extra // [])[]; $by[.] != null)) | not)
-     | .names[0]];
+     | rw_missing([$inv.defs[] | select(.caller == $x and (.left_out | not))]; $by)[]];
 '
 
 # _replace_work_say <text>...: one line of the verdict's own account on stderr. It never starts
@@ -304,9 +309,9 @@ _replace_work_need() {
 }
 
 # replace_work_cause <cause> <argument>...: the one line of text each cause of `no-replacement`
-# gives, so each cause has words of its own (`inventory: every cause of R2 has its own words`).
-# The four causes of R2 and the third cancel are `inputs`, `upload`, `outputs`, `refused` and
-# `third`. Returns 1, printing nothing, for a cause it has no words for.
+# gives, so each cause has words of its own. The causes of a replacement that cannot be made are
+# `inputs`, `upload`, `outputs` and `refused`, and the third cancel is `third`. Returns 1, printing
+# nothing, for a cause it has no words for.
 replace_work_cause() {
   case ${1:-} in
     inputs) echo "the group's ci.yaml declares no workflow_dispatch input $2, which a replacement run needs" ;;
@@ -328,15 +333,10 @@ replace_work_cause() {
   esac
 }
 
-# replace_title <replaced run id> <work> <attempt> <head sha>: the title of a replacement run, as
-# ci.yaml's run-name writes it.
-replace_title() { printf 'CI replacement: run %s, work %s, attempt %s, head %s\n' "$1" "$2" "$3" "$4"; }
-
 # replace_title_fields <title>: prints `<run> <work> <attempt> <head>` when the title is a
 # replacement title, and nothing otherwise (a dispatch's own run name, say).
 replace_title_fields() {
-  jq -n -r --arg title "$1" "$_replace_work_jq"'$title | rw_title? // empty | "\(.run) \(.work) \(.attempt) \(.head)"' \
-    -L "$replace_dir"
+  _replace_work_jqr '$title | rw_title? // empty | "\(.run) \(.work) \(.attempt) \(.head)"' -n -r --arg title "$1"
 }
 
 # replace_work_ids '<listed job name>': prints each ci.yaml job id a definition that renders the
@@ -350,13 +350,13 @@ replace_work_ids() {
 
 # replace_work_two_producers: prints each judged ci.yaml job with two producers or more other than
 # changes, by ci.yaml's needs and the producers map, with them (`inventory: no judged job is owed
-# by two works`): the rule "one work for each job" has no answer for such a job yet.
+# by two works`): the rule "one work for each job" has no answer for such a job.
 replace_work_two_producers() {
   local inv
   inv=$(replace_inventory) || return 1
   _replace_work_jqr '
     $inv[0] as $inv | rw_needs($inv) as $needs | rw_waits($inv) as $waits | ($inv.exempt // []) as $exempt
-    | $needs | keys[] | select(rw_in($exempt) | not) as $x
+    | $needs | keys[] | select(IN($exempt[]) | not) as $x
     | [(($needs[$x] // []) + ($waits[$x] // []))[] | select(. != "changes" and . != $x)] | unique
     | select(length > 1) | "\($x): \(join(", "))"' -r --slurpfile inv "$inv" -n
 }
@@ -369,29 +369,36 @@ _replace_work_put() {
 # _replace_work_classes <jobs file> <facts file> [<run id>]: the facts of every job of the file
 # (rw_enrich), each ended job that the verdict classes with its class. The class line of a job of
 # the run before goes to stderr; a replacement run's jobs (<run id>) get a line of the verdict's
-# own account instead. The class of an ended job does not change (a re-run gets a job id of its
-# own), so the classifier's answer for it (its row and kind, and a CL9 job's producer) is kept in
+# own account instead. A job that ended success or skipped is CL2 or CL3 by its record alone. The
+# class of any other ended job does not change (a re-run gets a job id of its own), so the
+# classifier's answer for it (its row and kind, and a CL9 job's producer) is kept in
 # replace/classes/<job id> for every later read, as the classifier keeps it within one. Returns 1
 # when the classifier could not read a job.
 _replace_work_classes() {
-  local file=$1 facts=$2 run=${3:-} i id name job class row kind producer pcid memo
+  local file=$1 facts=$2 run=${3:-} i id name conclusion job class row kind producer pcid memo
   local replace_jobs=$file
   local -a objects=()
   _replace_work_jqr 'rw_enrich($inv[0])' -c --slurpfile inv "$_rw_inv" "$file" > "$facts.base" || return 1
   mapfile -t objects < <(jq -c '.[]' "$file")
   mkdir -p "$_rw_dir/classes" || return 1
   : > "$facts.rows"
-  while IFS=$'\t' read -r i id name; do
+  while IFS=$'\t' read -r i id name conclusion; do
     memo=$_rw_dir/classes/$id
     producer=
-    if [ -s "$memo" ]; then
-      IFS=$'\t' read -r class producer < "$memo"
-    else
-      job=${objects[$i]}
-      class=$(replace_class "$job") || return 1
-      [ "${class%% *}" != CL9 ] || producer=$(replace_producer "$job") || return 1
-      [ "${class%% *}" = CL1 ] || printf '%s\t%s\n' "$class" "$producer" > "$memo" || return 1
-    fi
+    case $conclusion in
+      success) class='CL2 success' ;;
+      skipped) class='CL3 skipped' ;;
+      *)
+        if [ -s "$memo" ]; then
+          IFS=$'\t' read -r class producer < "$memo"
+        else
+          job=${objects[$i]}
+          class=$(replace_class "$job") || return 1
+          [ "${class%% *}" != CL9 ] || producer=$(replace_producer "$job") || return 1
+          printf '%s\t%s\n' "$class" "$producer" > "$memo" || return 1
+        fi
+        ;;
+    esac
     row=${class%% *} kind=${class#* }
     pcid=
     [ -z "$producer" ] || pcid=$(_replace_work_jqr '(rw_names($inv[0])[$p].cid) // ($p | split(" / ") | .[0])' \
@@ -402,7 +409,7 @@ _replace_work_classes() {
       _replace_work_say "replacement run $run: $name is $row ($kind)"
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$row" "$kind" "$producer" "$pcid" >> "$facts.rows"
-  done < <(jq -r '.[] | select(.classed and .status == "completed") | [.i, .id, .name] | @tsv' "$facts.base")
+  done < <(jq -r '.[] | select(.classed and .status == "completed") | [.i, .id, .name, (.conclusion // "")] | @tsv' "$facts.base")
   jq -c --rawfile rows "$facts.rows" '
     (reduce ($rows | split("\n")[] | select(. != "") | split("\t")) as $r ({};
       .[$r[0]] = {row: $r[1], kind: $r[2], producer: (if $r[3] == "" then null else $r[3] end),
@@ -425,11 +432,11 @@ _replace_work_outputs() {
     echo "::warning::GitHub refused the changes-outputs artifacts of run $run at every attempt gh-read.sh made" >&2
     return 1
   fi
-  url=$(jq -s -r --argjson job "$changes" -L "$replace_dir" "$_replace_work_jq"'
+  url=$(_replace_work_jqr '
     ($job.started_at | rw_epoch) as $from | ($job.completed_at | rw_epoch) as $to
     | [.[] | select(.name == "changes-outputs" and (.expired | not) and $from != null and $to != null
         and ((.created_at | rw_epoch) as $t | $t >= $from and $t <= $to))]
-    | first | .archive_download_url // empty' <<<"$list") || return 1
+    | first | .archive_download_url // empty' -s -r --argjson job "$changes" <<<"$list") || return 1
   if [ -z "$url" ]; then
     echo null
     return 0
@@ -494,12 +501,12 @@ _replace_work_find() {
     echo "::warning::GitHub refused the dispatch runs of ci.yaml on $branch at every attempt gh-read.sh made" >&2
     return 1
   fi
-  jq -s -r -L "$replace_dir" --arg run "$GITHUB_RUN_ID" --arg work "$1" --arg attempt "$2" --arg sha "$HEAD_SHA" \
-    --arg branch "$branch" "$_replace_work_jq"'
+  _replace_work_jqr '
     [.[] | select(.head_sha == $sha and .head_branch == $branch and .actor.login == "github-actions[bot]")
-     | (.display_title | rw_title?) as $t | select($t != null)
+     | (.display_title | rw_title?) as $t
      | select($t.run == $run and $t.work == $work and $t.attempt == $attempt and $t.head == $sha)]
-    | sort_by(.id) | first | .id // empty' <<<"$list"
+    | sort_by(.id) | first | .id // empty' -s -r --arg run "$GITHUB_RUN_ID" --arg work "$1" --arg attempt "$2" \
+    --arg sha "$HEAD_SHA" --arg branch "$branch" <<<"$list"
 }
 
 # _replace_work_head: prints the commit HEAD_REF names, or nothing when the branch is gone; 1 when
@@ -513,12 +520,13 @@ _replace_work_head() {
   awk -v ref="$HEAD_REF" '$2 == ref { print $1 }' <<<"$refs"
 }
 
-# _replace_work_post <work> <attempt>: the one dispatch of a replacement run (WK7, WK14), on
-# HEAD_REF, naming the replaced run, the work and the attempt. The dispatch is written to the state
-# as sent before the request goes, so it is made once whatever happens to its answer, and the
-# answer after it: `run` (200 with a run id), `accepted` (another 2xx: the run list shows the run
-# later, WK8), `refused` (4xx, WK9) or `unanswered` (5xx or no answer: the request may have made a
-# run, WK10). Never repeated: no ladder, and a refusal for the rate limit is a refusal.
+# _replace_work_post <work> <attempt> <ids JSON>: the one dispatch of a replacement run (WK7,
+# WK14), on HEAD_REF, naming the replaced run, the work and the attempt; <ids JSON> is the work's
+# own ci.yaml job ids, which the state keeps beside its dispatches. The dispatch is written to the
+# state as sent before the request goes, so it is made once whatever happens to its answer, and
+# the answer after it: `run` (200 with a run id), `accepted` (another 2xx: the run list shows the
+# run later, WK8), `refused` (4xx, WK9) or `unanswered` (5xx or no answer: the request may have
+# made a run, WK10). Never repeated: no ladder, and a refusal for the rate limit is a refusal.
 _replace_work_post() {
   local work=$1 attempt=$2 status=0 code body answer run='' message=''
   _replace_work_put --arg w "$work" --argjson a "$attempt" --argjson at "$_rw_now" --argjson ids "$3" \
@@ -547,6 +555,55 @@ _replace_work_post() {
   _replace_work_say "the dispatch of attempt $attempt of $work was answered ${code:-nothing} (exit $status): $answer${run:+, run $run}"
   _replace_work_put --arg w "$work" --arg answer "$answer" --arg code "$code" --arg message "$message" --arg run "$run" \
     '.works[$w].dispatches[-1] += {answer: $answer, status: $code, message: $message, run: (if $run == "" then null else ($run | tonumber) end)}'
+}
+
+# _replace_work_no <work> <cause>: the work has no replacement, for that cause, which the state
+# keeps as the work's cause and this read's results give as its result.
+_replace_work_no() {
+  _replace_work_put --arg w "$1" --arg c "$2" '.works[$w].cause = $c' || return 1
+  jq -n -c --arg w "$1" --arg c "$2" '{work: $w, state: "no", cause: $c}' >> "$_rw_tmp/results"
+}
+
+# _replace_work_first <work> <ids JSON> <state>: a work before its first dispatch, in
+# replace_verdict's scope: WK1, WK4, then WK5 and WK6; WK3 is read just before the dispatch
+# itself. Its result goes to this read's results, or its dispatch waits in `posts`.
+_replace_work_first() {
+  local work=$1 ids=$2 state=$3 cause upload_outcome record
+  if [ -n "$missing" ]; then
+    cause=$(replace_work_cause inputs "$missing")
+  elif [ "$changes_result" = success ] && [ "$outputs" = null ]; then
+    cause=$(replace_work_cause outputs "$GITHUB_RUN_ID")
+  else
+    upload_outcome=$(jq -r '.upload // empty' <<<"$state")
+    record=$(jq -r '.record // false' <<<"$state")
+    if [ -z "$upload_outcome" ] && [ -n "${MERGE_GROUP_WORK_UPLOAD:-}" ] && [ "$record" = true ]; then
+      upload_outcome=$MERGE_GROUP_WORK_UPLOAD
+      _replace_work_put --arg u "$upload_outcome" '.upload = $u' || return 1
+    fi
+    if [ "$record" != true ]; then
+      mkdir -p "$record_dir" || return 1
+      # base_sha is the base the run before's changes selected against, which is the event's own
+      # base: both fields are BASE_SHA (the header says why).
+      jq -n -c --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --arg result "$changes_result" --argjson out "$outputs" \
+        '{base_sha: $base, event_base_sha: $base, head_sha: $head,
+          changes: ({result: $result} + (if $result == "success" and $out != null then {outputs: $out} else {} end))}' \
+        > "$record_dir/merge-group-work.json" || return 1
+      _replace_work_put '.record = true' || return 1
+      upload_outcome=
+    fi
+    case $upload_outcome in
+      '')
+        jq -n -c --arg w "$work" '{work: $w, state: "upload"}' >> "$_rw_tmp/results"
+        return
+        ;;
+      failure) cause=$(replace_work_cause upload) ;;
+      success)
+        posts+=("$work"$'\t'1$'\t'"$ids")
+        return 0
+        ;;
+    esac
+  fi
+  _replace_work_no "$work" "$cause"
 }
 
 # replace_verdict <jobs file>: the `verdict` mode (the header says what it prints).
@@ -603,8 +660,10 @@ replace_verdict() {
   classes=$(<"$tree/classes.json")
   missing=$(<"$tree/missing")
   _rw_now=$(date -u +%s) || return 1
-  # Annotations and logs of ended jobs do not change, so they are read once for the whole verdict
-  # job, unless the caller named a cache of its own.
+  # Annotations and logs of ended jobs do not change, so a verdict keeps them for its later calls:
+  # in the cache its caller names (the ci-ok job names one for both waits and its verdict step, and
+  # a wait that names none hands each verdict it runs its own), else in replace/cache, since a cache
+  # under this run's own scratch would end with this call.
   case ${RUNNER_SHUTDOWN_CACHE:-} in
     '' | "$replace_scratch"/*) export RUNNER_SHUTDOWN_CACHE=$_rw_dir/cache ;;
   esac
@@ -673,8 +732,7 @@ replace_verdict() {
   local analyses='{}' owed_ids owed analysis
   while IFS=$'\t' read -r work run_id; do
     owed_ids=$(jq -c --arg w "$work" '([.works[] | select(.work == $w) | .owed_ids] | first) // .stored_owed[$w] // []' <<<"$plan")
-    owed=$(jq -c --arg w "$work" --argjson ids "$owed_ids" '([.works[] | select(.work == $w) | .owed] | first)
-      // [] ' <<<"$plan")
+    owed=$(jq -c --arg w "$work" '([.works[] | select(.work == $w) | .owed] | first) // []' <<<"$plan")
     if [ "$owed" = '[]' ]; then
       owed=$(jq -c --argjson ids "$owed_ids" '[.[] | select(.judged and (.cid as $c | $ids | index([$c]))) | .name]' "$_rw_tmp/before.json")
     fi
@@ -700,12 +758,13 @@ replace_verdict() {
     fi
   fi
 
-  # Each active work, in the order of its first lost job: the rows of "What happens to a work".
-  # A dispatch this read would make waits in `posts` until every work has been read, so that a
-  # cause found for one work stops every dispatch of this read (WK22).
+  # Each active work, in the order of its first lost job: the rows of
+  # .github/ci-notes/ci.md#the-work-and-its-states. A dispatch this read would make waits in
+  # `posts` until every work has been read, so that a cause found for one work stops every
+  # dispatch of this read (WK22).
   : > "$_rw_tmp/results"
   local -a posts=()
-  local entry cause dispatches upload_outcome wjson ids
+  local entry cause dispatches wjson ids
   while IFS= read -r wjson; do
     work=$(jq -r .work <<<"$wjson")
     ids=$(jq -c .ids <<<"$wjson")
@@ -720,43 +779,7 @@ replace_verdict() {
     fi
     dispatches=$(jq -c --arg w "$work" '.works[$w].dispatches // []' <<<"$state")
     if [ "$dispatches" = '[]' ]; then
-      # Before a work's first dispatch: WK1, WK4, then WK5 and WK6; WK3 is read just before the
-      # dispatch itself.
-      if [ -n "$missing" ]; then
-        cause=$(replace_work_cause inputs "$missing")
-      elif [ "$changes_result" = success ] && [ "$outputs" = null ]; then
-        cause=$(replace_work_cause outputs "$GITHUB_RUN_ID")
-      else
-        upload_outcome=$(jq -r '.upload // empty' <<<"$state")
-        if [ -z "$upload_outcome" ] && [ -n "${MERGE_GROUP_WORK_UPLOAD:-}" ] && [ "$(jq -r '.record // false' <<<"$state")" = true ]; then
-          upload_outcome=$MERGE_GROUP_WORK_UPLOAD
-          _replace_work_put --arg u "$upload_outcome" '.upload = $u' || return 1
-        fi
-        if [ "$(jq -r '.record // false' "$_rw_state")" != true ]; then
-          mkdir -p "$record_dir" || return 1
-          # base_sha is the base the run before's changes selected against, which at this tree is
-          # the event's own base: both fields are BASE_SHA (the header says why).
-          jq -n -c --arg base "$BASE_SHA" --arg head "$HEAD_SHA" --arg result "$changes_result" --argjson out "$outputs" \
-            '{base_sha: $base, event_base_sha: $base, head_sha: $head,
-              changes: ({result: $result} + (if $result == "success" and $out != null then {outputs: $out} else {} end))}' \
-            > "$record_dir/merge-group-work.json" || return 1
-          _replace_work_put '.record = true' || return 1
-          upload_outcome=
-        fi
-        case $upload_outcome in
-          '')
-            jq -n -c --arg w "$work" '{work: $w, state: "upload"}' >> "$_rw_tmp/results"
-            continue
-            ;;
-          failure) cause=$(replace_work_cause upload) ;;
-          success)
-            posts+=("$work"$'\t'1$'\t'"$ids")
-            continue
-            ;;
-        esac
-      fi
-      _replace_work_put --arg w "$work" --arg c "$cause" '.works[$w].cause = $c' || return 1
-      jq -n -c --arg w "$work" --arg c "$cause" '{work: $w, state: "no", cause: $c}' >> "$_rw_tmp/results"
+      _replace_work_first "$work" "$ids" "$state" || return 1
       continue
     fi
     entry=$(_replace_work_decide "$work" "$wjson" "$dispatches" "$analyses" "$classes") || return 1
@@ -787,16 +810,14 @@ replace_verdict() {
     if [ "$head" != "$HEAD_SHA" ]; then
       cause=$(replace_work_cause queue)
       _replace_work_say "$HEAD_REF is ${head:-gone}, not $HEAD_SHA: $cause (WK3)"
-      _replace_work_put --arg w "$work" --arg c "$cause" '.works[$w].cause = $c' || return 1
-      jq -n -c --arg w "$work" --arg c "$cause" '{work: $w, state: "no", cause: $c}' >> "$_rw_tmp/results"
+      _replace_work_no "$work" "$cause" || return 1
       continue
     fi
     _replace_work_post "$work" "$attempt" "$ids" || return 1
     answer_json=$(jq -c --arg w "$work" '.works[$w].dispatches[-1]' "$_rw_state")
     if [ "$(jq -r .answer <<<"$answer_json")" = refused ]; then
       cause=$(replace_work_cause refused "$(jq -r .status <<<"$answer_json")" "$(jq -r .message <<<"$answer_json")")
-      _replace_work_put --arg w "$work" --arg c "$cause" '.works[$w].cause = $c' || return 1
-      jq -n -c --arg w "$work" --arg c "$cause" '{work: $w, state: "no", cause: $c}' >> "$_rw_tmp/results"
+      _replace_work_no "$work" "$cause" || return 1
     else
       jq -n -c --arg w "$work" --arg run "$(jq -r '.run // "pending"' <<<"$answer_json")" \
         '{work: $w, state: "replacing", run: $run}' >> "$_rw_tmp/results"
@@ -807,9 +828,9 @@ replace_verdict() {
 }
 
 # _replace_work_decide <work> <plan work> <dispatches> <analyses> <classes>: prints the result of a
-# work with a dispatch, one JSON object ({work, state, run, cause, lines, bad}), or `post 2` for
-# attempt 2 (WK14). The rows: WK14 and WK15 while its latest run is spent; WK11 while it runs;
-# once it completed, WK12d, WK12c, WK13b, WK12b, WK13 and WK12, in that order.
+# work with a dispatch, one JSON object ({work, state, run, cause, lines, bad, replaced_changes}),
+# or `post 2` for attempt 2 (WK14). The rows: WK14 and WK15 while its latest run is spent; WK11
+# while it runs; once it completed, WK12d, WK12c, WK13b, WK12b, WK13 and WK12, in that order.
 _replace_work_decide() {
   local work=$1 wjson=$2 dispatches=$3 analyses=$4 classes=$5
   local last attempt run analysis spent runjson conclusion changes cause must waits='' extra outcome out_r
@@ -894,8 +915,7 @@ _replace_work_decide() {
   local must_ids='[]'
   must='[]'
   if [ "$work" = changes ]; then
-    must_ids=$(_replace_work_jqr '$classes.always_run + [$classes.selected_by | keys[]
-        | select(selection(.; $classes.selected_by; $out; $classes.pull_request_only; "merge_group").selected)]' \
+    must_ids=$(_replace_work_jqr '$classes.always_run + [$classes.selected_by | keys[] | select(rw_selected($classes; $out))]' \
       -c -n --argjson classes "$classes" --argjson out "$out_r") || return 1
   else
     extra='[]'
@@ -906,21 +926,25 @@ _replace_work_decide() {
     fi
     must=$(jq -c --argjson extra "$extra" '(.lost + $extra) | unique' <<<"$wjson")
   fi
-  outcome=$(jq -c --argjson must "$must" --argjson must_ids "$must_ids" -L "$replace_dir" "$_replace_work_jq"'
+  outcome=$(_replace_work_jqr '
     def notrun: select((.listed | not) or (.missing | length) > 0 or .conclusion == "skipped")
       | if (.missing | length) > 0 then .missing[] else (.name // .cid) end;
-    ([.match[] | select(.name | rw_in($must)) | notrun] + [.ran[] | select(.cid | rw_in($must_ids)) | notrun]) as $notrun
-    | (reduce ([.match[] | select(.listed) | .lines[]][]) as $l ([]; if any(.[]; .[0] == $l[0]) then . else . + [$l] end)) as $lines
+    ([.match[] | select(.name | IN($must[])) | notrun] + [.ran[] | select(.cid | IN($must_ids[])) | notrun]) as $notrun
+    | ([.match[] | select(.listed) | .lines[]] | rw_first_lines) as $lines
     | {notrun: $notrun, lines: $lines,
-       bad: ([$lines[] | select(.[1] != "success" and .[1] != "skipped")] | first)}' <<<"$analysis")
+       bad: ([$lines[] | select(.[1] != "success" and .[1] != "skipped")] | first)}' \
+    -c --argjson must "$must" --argjson must_ids "$must_ids" <<<"$analysis")
   if [ "$(jq '.notrun | length' <<<"$outcome")" -gt 0 ]; then
     jq -n -c --arg w "$work" --arg c "$(replace_work_cause not-run "$run" "$(jq -r '.notrun | join(", ")' <<<"$outcome")")" \
       '{work: $w, state: "no", cause: $c}'
     return 0
   fi
-  jq -c --arg w "$work" --arg run "$run" --argjson changes "$changes" --argjson out "$out_r" '
-    {work: $w, state: "replaced", run: $run, lines: .lines,
-     bad: (if .bad == null then null else "the group fails already: \(.bad[0]) of replacement run \($run) ended \(.bad[1])" end),
+  local bad=''
+  if [ "$(jq '.bad != null' <<<"$outcome")" = true ]; then
+    bad=$(replace_work_cause replacement-failed "$(jq -r '.bad[0]' <<<"$outcome")" "$run" "$(jq -r '.bad[1]' <<<"$outcome")")
+  fi
+  jq -c --arg w "$work" --arg run "$run" --argjson changes "$changes" --argjson out "$out_r" --arg bad "$bad" '
+    {work: $w, state: "replaced", run: $run, lines: .lines, bad: (if $bad == "" then null else $bad end),
      replaced_changes: (if $w == "changes" then {result: $changes.conclusion, outputs: $out} else null end)}' <<<"$outcome"
 }
 
@@ -931,17 +955,21 @@ _replace_work_decide() {
 # line. Otherwise each work's lines: `upload` and `replacing` for each owed job, `replaced` as its
 # replacement gives them. Writes or removes replace/replaced-changes.json for `wait`.
 _replace_work_render() {
-  local plan=$1 group lines
+  local plan=$1 group lines nowork lost=''
   group=$(jq -r '.group_cause // empty' "$_rw_state")
-  lines=$(jq -r -s -L "$replace_dir" --argjson plan "$plan" --arg group "$group" --arg dir "$CI_OK_REPLACE_STATE/merge-group-work" \
-    --slurpfile before "$_rw_tmp/before.json" "$_replace_work_jq"'
+  # The first work of the plan with no replacement, whose cause every line takes when the group
+  # has none of its own.
+  if [ -z "$group" ]; then
+    nowork=$(jq -c -s --argjson plan "$plan" '(map({key: .work, value: .}) | from_entries) as $of
+      | [$plan.works[] | select(($of[.work].state // "") == "no" and $of[.work].cause != null)] | first
+      | if . == null then null else [.lost[0] // .work, $of[.work].cause] end' "$_rw_tmp/results") || return 1
+    [ "$nowork" = null ] || lost=$(replace_work_cause lost "$(jq -r '.[0]' <<<"$nowork")" "$(jq -r '.[1]' <<<"$nowork")")
+  fi
+  lines=$(_replace_work_jqr '
     . as $results
     | ($before[0] | map({key: .name, value: .}) | from_entries) as $by
     | ($results | map({key: .work, value: .}) | from_entries) as $of
-    | ([$plan.works[] | select(($of[.work].state // "") == "no" and $of[.work].cause != null)] | first) as $nowork
-    | (if $group != "" then $group
-       elif $nowork != null then "the group fails already: \($nowork.lost[0] // $nowork.work) has no replacement: \($of[$nowork.work].cause)"
-       else null end) as $fails
+    | (if $group != "" then $group elif $lost != "" then $lost else null end) as $fails
     | [$plan.works[] | . as $w | ($of[$w.work] // {state: "replacing", run: "pending"}) as $r
        | if $fails != null then
            ((if $r.state == "no" and $r.cause != null then $r.cause else $fails end)) as $cause
@@ -949,8 +977,9 @@ _replace_work_render() {
          elif $r.state == "upload" then $w.owed[] | [., "upload", $dir]
          elif $r.state == "replacing" then $w.owed[] | [., "replacing", ($r.run | tostring)]
          else $r.lines[] | [.[0], "replaced", .[1], ($r.run | tostring)] end]
-    | reduce .[] as $l ([]; if any(.[]; .[0] == $l[0]) then . else . + [$l] end)
-    | .[] | @tsv' "$_rw_tmp/results") || return 1
+    | rw_first_lines
+    | .[] | @tsv' -r -s --argjson plan "$plan" --arg group "$group" --arg lost "$lost" --arg dir "$record_dir" \
+    --slurpfile before "$_rw_tmp/before.json" "$_rw_tmp/results") || return 1
   # The replaced changes, when the work changes was replaced on this read and no work has no
   # replacement: else ci-ok.sh would judge the group by a changes WK22 has just failed.
   if [ -z "$group" ] && ! jq -e -s 'any(.[]; .state == "no")' "$_rw_tmp/results" > /dev/null &&
@@ -993,13 +1022,13 @@ replace_wait() {
   while :; do
     if ! answer=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=30" \
       --jq '.jobs[]') || ! jq -s -c . <<<"$answer" > "$jobs"; then
-      echo "::warning::GitHub refused this run's jobs at every attempt gh-read.sh made, so the wait ends on the lines of its last read, and ci-ok.sh judges the rest as today" >&2
+      echo "::warning::GitHub refused this run's jobs at every attempt gh-read.sh made, so the wait ends on the lines of its last read, and ci-ok.sh judges each job they do not name by its result in this run" >&2
       break
     fi
     status=0
     "$replace_dir/ci-ok-replace.sh" verdict "$jobs" > "$new" || status=$?
     if [ "$status" -ne 0 ]; then
-      echo "::warning::ci-ok-replace.sh verdict exited $status, so the wait ends on the lines of its last read, and ci-ok.sh judges the rest as today" >&2
+      echo "::warning::ci-ok-replace.sh verdict exited $status, so the wait ends on the lines of its last read, and ci-ok.sh judges each job they do not name by its result in this run" >&2
       break
     fi
     lines=$(<"$new")

@@ -84,15 +84,14 @@
 # GitHub does not list. That is an open limit of form 1, and no claim is made that every failure
 # with no line of its own is seen.
 #
-# This reads the steps that failed, where the reading before it read every annotation's exit
-# code and refused any but 143, and that reading's limit is closed. A step allowed to fail leaves
-# `Process completed with exit code 1.` on a job that succeeds, and GitHub concludes that step
-# `success`, not `failure`: the `tool-fallback` job (.github/workflows/ci-job-tool-fallback.yaml)
+# This reads the steps that failed, never every annotation's exit code. A step allowed to fail
+# leaves `Process completed with exit code 1.` on a job that succeeds, and GitHub concludes that
+# step `success`, not `failure`: the `tool-fallback` job (.github/workflows/ci-job-tool-fallback.yaml)
 # drives tool installs against a corrupted payload or a held-down host with
 # `continue-on-error: true`, and on run 43168566331 its job 131016374047 ended `success` carrying
 # 50 failure annotations, 23 of them naming exit code 1, with none of its 106 steps concluded
-# `failure`. The old reading took a shutdown after such a step for a fault of the change; this one
-# reads it as the shutdown it is.
+# `failure`. A reading that refused every exit code but 143 would take a shutdown after such a
+# step for a fault of the change; this one reads it as the shutdown it is.
 #
 # Form 2, a shutdown the runner heard with no step's shell to end. The runner cancels the step
 # itself, which gets no exit status. Job 143030674554 (run 46755306161, `dispatch-browser / shard
@@ -185,8 +184,10 @@
 #   nothing.
 # runner_shutdown_annotations <job id>: prints one JSON array of the messages of the job's failure
 #   annotations, in GitHub's order, and returns 0.
-# runner_shutdown_log <job id>: prints the job's log and returns 0, or prints nothing and returns 2
-#   when GitHub answered 404, holding no log of the job.
+# runner_shutdown_log_file <job id>: prints the path of the job's log in RUNNER_SHUTDOWN_CACHE and
+#   returns 0, or prints nothing and returns 2 when GitHub answered 404, holding no log of the job.
+#   A caller that reads the file sets RUNNER_SHUTDOWN_CACHE: a cache of the call's own is removed,
+#   the log with it, before the call returns.
 # runner_shutdown_log_segments [<log file>]: reads a log (the file, else stdin) and prints one JSON
 #   object a line for each segment, in the log's order, and returns 0:
 #     {"first": <line>, "last": <line>, "code": <n>, "time": "<time>",
@@ -203,8 +204,10 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
 # The jq definitions the cutter and the tie are made of, put in front of each program that uses
-# them: a log line's time and text, a time in whole seconds, and whether a segment or a log line
-# is tied to a step by its time.
+# them: a log line's time and text, a time in whole seconds, whether a segment or a log line is
+# tied to a step by its time, and whether the text of an `##[error]` line or a failure annotation
+# is one a lost runner's forms write (form 1's shutdown message and exit-143 line, form 2's
+# shutdown message, form 3's lost communication).
 _runner_shutdown_jq='
 def runner_shutdown_line:
   ltrimstr("\ufeff") | rtrimstr("\r")
@@ -215,6 +218,10 @@ def runner_shutdown_tied($step):
   $step.started_at != null and $step.completed_at != null and .time != null
   and (.time | runner_shutdown_seconds) >= ($step.started_at | fromdateiso8601)
   and (.time | runner_shutdown_seconds) <= ($step.completed_at | fromdateiso8601);
+def runner_shutdown_form_line:
+  startswith("The runner has received a shutdown signal")
+  or . == "Process completed with exit code 143."
+  or startswith("The hosted runner lost communication with the server.");
 '
 
 # _runner_shutdown_need <variable>...: returns 1, having warned, when one of them is empty.
@@ -258,8 +265,8 @@ runner_shutdown_annotations() {
   _runner_shutdown_cached _runner_shutdown_annotations "$@"
 }
 
-runner_shutdown_log() {
-  _runner_shutdown_cached _runner_shutdown_log "$@"
+runner_shutdown_log_file() {
+  _runner_shutdown_cached _runner_shutdown_log_file "$@"
 }
 
 runner_shutdown_log_segments() {
@@ -352,17 +359,9 @@ _runner_shutdown_log_file() {
   printf '%s\n' "$file"
 }
 
-# _runner_shutdown_log <job id>: runner_shutdown_log, the cache set.
-_runner_shutdown_log() {
-  local file status=0
-  file=$(_runner_shutdown_log_file "$1") || status=$?
-  [ "$status" -eq 0 ] || return "$status"
-  cat "$file"
-}
-
 # _runner_shutdown_form <job>: runner_shutdown_form, the cache set.
 _runner_shutdown_form() {
-  local job=$1 facts id open_form status=0 log lines
+  local job=$1 facts id candidate status=0 log lines
   if ! facts=$(jq -c '{
       id: .id,
       failure: (.status == "completed" and .conclusion == "failure"),
@@ -377,18 +376,18 @@ _runner_shutdown_form() {
     return 0
   fi
   _runner_shutdown_annotations "$id" > /dev/null || return 1
-  # Form 3 is decided by the record and annotations alone; forms 1 and 2 need the log.
-  open_form=$(jq -r --slurpfile annotations "$RUNNER_SHUTDOWN_CACHE/$id.annotations.json" '
+  # The one form the record and the annotations allow. Form 3 is decided by them alone; forms 1
+  # and 2 need the log.
+  candidate=$(jq -r --slurpfile annotations "$RUNNER_SHUTDOWN_CACHE/$id.annotations.json" '
     $annotations[0] as $a
     | if .failure and .failed_steps == 0 and ($a | length) == 1
         and ($a[0] | startswith("The hosted runner lost communication with the server.")) then "3"
-      elif .failure and .failed_steps == 0 and $a == ["The operation was canceled."] then "2 log"
-      elif any($a[]; contains("has received a shutdown signal")) and any($a[]; contains("exit code 143")) then
-        "1 log"
+      elif .failure and .failed_steps == 0 and $a == ["The operation was canceled."] then "2"
+      elif any($a[]; contains("has received a shutdown signal")) and any($a[]; contains("exit code 143")) then "1"
       else "" end' <<<"$facts")
-  case $open_form in
+  case $candidate in
     "" | 3)
-      [ -z "$open_form" ] || echo "$open_form"
+      [ -z "$candidate" ] || echo "$candidate"
       return 0
       ;;
   esac
@@ -399,7 +398,7 @@ _runner_shutdown_form() {
     2) return 0 ;;
     *) return 1 ;;
   esac
-  if [ "$open_form" = "2 log" ]; then
+  if [ "$candidate" = 2 ]; then
     if [ "$(jq -R -n "$_runner_shutdown_jq"'
       any(inputs | runner_shutdown_line | .text; startswith("##[error]The runner has received a shutdown signal"))' \
       "$log")" = true ]; then

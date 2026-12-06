@@ -14,15 +14,12 @@
 # (job 143039316770) ended `failure` on lines that name that lost leg. Each change a case makes to
 # a fixture is named beside it as a stated mutation; no fixture file is edited.
 
-# F-b, F-t's merge job, F-t's dashboard, and F-h (a `test / test` that failed on its own).
-wb_fb=143030674554
+# F-t's merge job and F-t's dashboard; F-b and F-h are the library's wk_fb and wk_fh.
 wb_merge=143039316770
 wb_dashboard=143029640744
-wb_fh=143634541770
 
-# The causes of WK22 for a job of the run before that failed on its own: the plan's words for a
-# failed shard (5), and the same words for a failed merge job.
-wb_shard5_failed='the group fails already: dispatch-browser / shard (5) failed'
+# The cause of WK22 for a merge job of the run before that failed on its own, worded as
+# wk_shard5_failed words a failed shard (5).
 wb_merge_failed='the group fails already: dispatch-browser / merge failed'
 
 # wb_owed [<job name>]: the jobs of dispatch-browser in the case's run before, sorted as wk_lines
@@ -38,16 +35,6 @@ wb_owed() {
 wb_as() {
   jq -r -n --arg name "$2" --slurpfile job "$wk_fixtures/job-$1.json" \
     '"set(\($name | tojson); . as $j | \($job[0] | tojson) | .name = $j.name | .id = $j.id | .run_id = $j.run_id)"'
-}
-
-# wb_dispatched: the work dispatch-browser of the case's run before, whose changes selected it, read
-# twice at the first read, as wk_test_dispatched reads the work test: the record asked for, then
-# dispatched once its upload succeeded. GitHub answers the first dispatch 200 with replacement 1.
-wb_dispatched() {
-  wk_before_artifact dispatch_browser=true
-  wk_answer 1 200 $wk_r1
-  wk_verdict
-  wk_verdict success
 }
 
 # A replacement run that has started: binaries and dashboard run, and no job that needs them is
@@ -80,12 +67,11 @@ wb_lost_dashboard() {
       elif (.name | test("^dispatch-browser / (shard|alone|multiprocess|embedder|visual)")) then .conclusion = "skipped" | .steps = []
       elif .id == $merge then .steps |= map(if .number == 8 then .conclusion = "failure" else . end) else . end)
     | '"$program" --argjson merge $wb_merge \
-    --argjson fb "$(wk_record $wb_fb '.id = '$wb_dashboard' | .name = "dispatch-browser / dashboard"')"
-  wk_serve $wb_fb $wb_dashboard
-  printf '%s\n' 'dispatch-browser ended failure, but changes selected it (needs.changes.outputs.dispatch_browser is true); a selected job must succeed, and this one failed: its log says what broke' \
+    --argjson fb "$(wk_record $wk_fb '.id = '$wb_dashboard' | .name = "dispatch-browser / dashboard"')"
+  wk_serve $wk_fb $wb_dashboard
+  wk_annotations $wb_merge 'dispatch-browser ended failure, but changes selected it (needs.changes.outputs.dispatch_browser is true); a selected job must succeed, and this one failed: its log says what broke' \
     'Process completed with exit code 1.' "$merge" 'Process completed with exit code 1.' "$reading" \
-    'Process completed with exit code 1.' "$verdict" |
-    jq -R '{annotation_level: "failure", message: .}' | jq -s . > "$wk_root/gh/annotations/$wb_merge.json"
+    'Process completed with exit code 1.' "$verdict"
   awk -v merge="$merge" -v reading="$reading" -v verdict="$verdict" '
     NR == 3854 { print "2026-12-01T22:18:32.2990000Z ##[error]" merge; print "2026-12-01T22:18:32.2991000Z ##[error]Process completed with exit code 1." }
     NR == 3894 { print substr($0, 1, 29) "##[error]" reading; next }
@@ -101,11 +87,11 @@ wb_bare_shard='map(if .name == "dispatch-browser / shard (1)" then .name = "disp
 
 wk_case 'work: a lost shard and its merge job make one work that recovers' ft
 wk_before
-wk_serve $wb_fb
+wk_serve $wk_fb
 wk_serve $wb_merge
-wb_dispatched
+wk_dispatched dispatch_browser=true
 check "shard (3) is a lost runner and the merge job after it is CL9b" \
-  "$(is "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / shard (3): CL8 (outside)$') $(contains "$wk_err" '^ci-ok-replace: dispatch-browser / merge: CL9b (outside)$')" 'true true')"
+  "$(is "$(wk_is_class 'dispatch-browser / shard (3)' CL8) $(wk_is_class 'dispatch-browser / merge' CL9b)" 'true true')"
 check "one work: one dispatch, of the work dispatch-browser, attempt 1" \
   "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ') $(contains "$(wk_post 1)" '-f inputs\[attempt\]=1')" '1 true true')"
 check "every job of dispatch-browser is replacing replacement 1" \
@@ -126,9 +112,9 @@ check "the replacement was read at GitHub's attempt 1 alone" "$(wk_never_latest 
 
 wk_case 'work: a lost dashboard, its skipped legs and the merge job make one work that recovers' ft
 wb_lost_dashboard
-wb_dispatched
+wk_dispatched dispatch_browser=true
 check "the dashboard is a lost runner and the merge job after it is CL9b" \
-  "$(is "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / dashboard: CL8 (outside)$') $(contains "$wk_err" '^ci-ok-replace: dispatch-browser / merge: CL9b (outside)$')" 'true true')"
+  "$(is "$(wk_is_class 'dispatch-browser / dashboard' CL8) $(wk_is_class 'dispatch-browser / merge' CL9b)" 'true true')"
 check "one work: one dispatch, of the work dispatch-browser" \
   "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ')" '1 true')"
 check "every job of dispatch-browser, each skipped leg among them, is replacing replacement 1" \
@@ -149,9 +135,9 @@ check "every job of the work is replaced, and still one dispatch" \
 
 wk_case "work: WK12 a bare skipped shard of the run before takes its six legs' results" ft
 wb_lost_dashboard "$wb_bare_shard"
-wb_dispatched
+wk_dispatched dispatch_browser=true
 check "the dashboard is a lost runner and the merge job after it is CL9b" \
-  "$(is "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / dashboard: CL8 (outside)$') $(contains "$wk_err" '^ci-ok-replace: dispatch-browser / merge: CL9b (outside)$')" 'true true')"
+  "$(is "$(wk_is_class 'dispatch-browser / dashboard' CL8) $(wk_is_class 'dispatch-browser / merge' CL9b)" 'true true')"
 check "one dispatch; the bare shard is replacing replacement 1 with every job of the work" \
   "$(is "$wk_status|$(wk_posts)|$(wk_lines replacing)|$(wk_line 'dispatch-browser / shard')" "0|1|$(wb_owed)|replacing	$wk_r1")"
 wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_starting"
@@ -175,7 +161,7 @@ check "and one for every other owed job, the dashboard and the merge job among t
 
 wk_case 'work: WK13 a bare skipped shard with one leg missing in the replacement fails' ft
 wb_lost_dashboard "$wb_bare_shard"
-wb_dispatched
+wk_dispatched dispatch_browser=true
 check "one dispatch, of the work dispatch-browser" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ')" '1 true')"
 # The replacement of the case before with no shard (4).
 wk_run $wk_r1 dispatch-browser 1 completed success "$wb_passed"' | map(select(.name != "dispatch-browser / shard"))
@@ -194,9 +180,9 @@ check "a later read stays there and makes no further dispatch" \
 
 wk_case 'work: WK13 a lost leg whose replacement lists its job bare and skipped fails' ft
 wk_before
-wk_serve $wb_fb
+wk_serve $wk_fb
 wk_serve $wb_merge
-wb_dispatched
+wk_dispatched dispatch_browser=true
 check "one dispatch, of the work dispatch-browser" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ')" '1 true')"
 # Stated mutation, the listing shape of F-u: the replacement lists `dispatch-browser / shard` once,
 # under its bare id, skipped, and no leg of it; every other job of dispatch-browser succeeded.
@@ -217,18 +203,18 @@ check "the group fails: every job of the work is no-replacement, none replaced, 
 # read after that loss.
 wb_r1_spent() {
   wk_before "${1:-.}"
-  wk_serve $wb_fb
+  wk_serve $wk_fb
   wk_serve $wb_merge
   wk_answer 2 200 $wk_r2
-  wb_dispatched
+  wk_dispatched dispatch_browser=true
   wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_running"
   wk_tick
   wk_verdict success
   check "while replacement 1 runs with no lost job: replacing it, one dispatch" \
     "$(is "$wk_status|$(wk_states)|$(wk_posts)|$(wk_line 'dispatch-browser / shard (3)')" "0|replacing|1|replacing	$wk_r1")"
   wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_running"' | '"$wb_passed"' | job("dispatch-browser / shard (5)"; "in_progress")
-    | '"$(wb_as $wb_fb 'dispatch-browser / shard (3)')"
-  wk_serve $wb_fb "$(wk_id $wk_r1 'dispatch-browser / shard (3)')"
+    | '"$(wb_as $wk_fb 'dispatch-browser / shard (3)')"
+  wk_serve $wk_fb "$(wk_id $wk_r1 'dispatch-browser / shard (3)')"
   wk_tick
   wk_verdict success
 }
@@ -267,7 +253,7 @@ check "replacement 1 runs on: no call cancelled it" "$(is "$(grep -c -e '/cancel
 wk_also 'work: WK14 the results come from replacement 2'
 # Replacement 1 completes, failure: its shard (5) succeeded, and its merge job then ran and failed
 # on the lines of F-t's merge job (that record as its own, its answers served under its id).
-wk_run $wk_r1 dispatch-browser 1 completed failure "$wb_passed"' | '"$(wb_as $wb_fb 'dispatch-browser / shard (3)')"' | '"$(wb_as $wb_merge 'dispatch-browser / merge')"
+wk_run $wk_r1 dispatch-browser 1 completed failure "$wb_passed"' | '"$(wb_as $wk_fb 'dispatch-browser / shard (3)')"' | '"$(wb_as $wb_merge 'dispatch-browser / merge')"
 wk_serve $wb_merge "$(wk_id $wk_r1 'dispatch-browser / merge')"
 wk_tick
 wk_verdict success
@@ -277,7 +263,7 @@ check "both replacements completed while the run before's merge job runs: replac
 wk_before
 wk_tick
 wk_verdict success
-check "the run before's merge job is CL9b" "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / merge: CL9b (outside)$')"
+check "the run before's merge job is CL9b" "$(wk_is_class 'dispatch-browser / merge' CL9b)"
 check "once both replacements completed and every job of the run before ended: every job of the work replaced, still two dispatches" \
   "$(is "$wk_status|$(wk_lines replaced)|$(wk_states)|$(wk_posts)" "0|$(wb_owed)|replaced|2")"
 check "with replacement 2's results, shard (3) and the merge job among them" \
@@ -295,8 +281,8 @@ check "replacement 2 completed while replacement 1 runs on: replacing replacemen
   "$(is "$wk_status|$(wk_states)|$(wk_lines replaced)|$(wk_line 'dispatch-browser / merge')" "0|replacing||replacing	$wk_r2")"
 # Replacement 1's shard (5) then fails on its own: F-h's record as that job, its answers served under
 # its id; replacement 1 still runs, its merge job not listed yet.
-wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_running"' | '"$wb_passed"' | '"$(wb_as $wb_fb 'dispatch-browser / shard (3)')"' | '"$(wb_as $wb_fh 'dispatch-browser / shard (5)')"
-wk_serve $wb_fh "$(wk_id $wk_r1 'dispatch-browser / shard (5)')"
+wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_running"' | '"$wb_passed"' | '"$(wb_as $wk_fb 'dispatch-browser / shard (3)')"' | '"$(wb_as $wk_fh 'dispatch-browser / shard (5)')"
+wk_serve $wk_fh "$(wk_id $wk_r1 'dispatch-browser / shard (5)')"
 wk_tick
 wk_verdict success
 cause="the group fails already: dispatch-browser / shard (5) of replacement run $wk_r1 ended failure"
@@ -308,25 +294,16 @@ wk_verdict success
 check "a later read stays there and makes no further dispatch" \
   "$(is "$wk_status|$(wk_line 'dispatch-browser / merge')|$(wk_states)|$(wk_posts)" "0|no-replacement	$cause|no-replacement|2")"
 
-# wb_sibling_dispatched: F-t's run read while its shards still ran, the work dispatch-browser
-# dispatched. Stated mutations: shard (5) is running, and the merge job, whose needs have not all
-# ended, is not listed yet.
-wb_shard5_running='job("dispatch-browser / shard (5)"; "in_progress") | map(select(.name != "dispatch-browser / merge"))'
+# wb_sibling_dispatched: F-t's run read while its shards still ran (wk_shard5_running), the work
+# dispatch-browser dispatched. Its shard (5) then fails on its own: wk_shard5_fails.
 wb_sibling_dispatched() {
-  wk_before "$wb_shard5_running"
-  wk_serve $wb_fb
-  wb_dispatched
+  wk_before "$wk_shard5_running"
+  wk_serve $wk_fb
+  wk_dispatched dispatch_browser=true
   check "one dispatch, of the work dispatch-browser, beside the running sibling" \
     "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ')" '1 true')"
   check "every job of the work, the running sibling's too, is replacing replacement 1" \
     "$(is "$wk_status|$(wk_lines replacing)|$(wk_line 'dispatch-browser / shard (5)')" "0|$(wb_owed)|replacing	$wk_r1")"
-}
-# wb_shard5_fails: shard (5) of the run before then fails on its own: F-h's record as that job, its
-# answers served; the merge job is still not listed.
-wb_shard5_fails() {
-  wk_before 'set("dispatch-browser / shard (5)"; $fh) | map(select(.name != "dispatch-browser / merge"))' \
-    --argjson fh "$(wk_record $wb_fh '.name = "dispatch-browser / shard (5)"')"
-  wk_serve $wb_fh
 }
 
 wk_case 'work: WK22 a sibling that fails before the replacement passes still fails the group' ft
@@ -335,19 +312,19 @@ wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wb_starting"
 wk_tick
 wk_verdict success
 check "while replacement 1 runs: replacing, one dispatch" "$(is "$wk_status|$(wk_states)|$(wk_posts)" '0|replacing|1')"
-wb_shard5_fails
+wk_shard5_fails
 wk_tick
 wk_verdict success
 check "the sibling failed on its own: CL10" "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / shard (5): CL10 (failure)$')"
 check "on that read every line of an ended job is no-replacement naming the sibling" \
-  "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'dispatch-browser / shard (3)')" "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wb_shard5_failed")"
+  "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'dispatch-browser / shard (3)')" "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wk_shard5_failed")"
 check "the sibling keeps its own conclusion: no line" "$(is "$(wk_line 'dispatch-browser / shard (5)')" '')"
 wk_run $wk_r1 dispatch-browser 1 completed success "$wb_passed_merge"
 wk_tick
 wk_verdict success
 check "the replacement then passes every shard: still no-replacement for every ended job, none replaced, one dispatch" \
   "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_lines replaced)|$(wk_posts)" \
-    "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wb_shard5_failed||1")"
+    "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wk_shard5_failed||1")"
 check "and the sibling still has no line" "$(is "$(wk_line 'dispatch-browser / shard (5)')" '')"
 
 wk_case 'work: WK22 a replacement that passes before a sibling fails still fails the group' ft
@@ -360,11 +337,11 @@ for read in 1 2 3; do
 done
 check "the replacement passed every shard while the sibling runs: three reads replacing, no replaced line, one dispatch" \
   "$(is "$read|$wk_status|$(wk_states)|$(wk_lines replaced)|$(wk_posts)|$(wk_line 'dispatch-browser / shard (3)')" "3|0|replacing||1|replacing	$wk_r1")"
-wb_shard5_fails
+wk_shard5_fails
 wk_tick
 wk_verdict success
 check "the sibling then fails: on that read every line of an ended job is no-replacement naming it" \
-  "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'dispatch-browser / shard (3)')" "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wb_shard5_failed")"
+  "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line 'dispatch-browser / shard (3)')" "0|$(wb_owed 'dispatch-browser / shard (5)')|no-replacement	$wk_shard5_failed")"
 check "the sibling keeps its own conclusion, no line is replaced, one dispatch" \
   "$(is "$(wk_line 'dispatch-browser / shard (5)')|$(wk_states)|$(wk_lines replaced)|$(wk_posts)" '|no-replacement||1')"
 
@@ -374,8 +351,8 @@ check "the sibling keeps its own conclusion, no line is replaced, one dispatch" 
 # and the read after.
 wb_merge_running() {
   wk_before 'job("dispatch-browser / merge"; "in_progress")'
-  wk_serve $wb_fb
-  wb_dispatched
+  wk_serve $wk_fb
+  wk_dispatched dispatch_browser=true
   check "one dispatch, of the work dispatch-browser" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ')" '1 true')"
   wk_run $wk_r1 dispatch-browser 1 completed success "$wb_passed"
   wk_tick
@@ -397,7 +374,6 @@ wk_also 'work: WK12b the sibling then fails and every line becomes no-replacemen
 # merge job that also reports a failed row is a failure` (ci-ok-replace.test.sh), the line `the
 # merged report holds 1 failed rows; …` in step 14's segment and among its annotations.
 wk_before
-wk_serve $wb_merge
 row='the merged report holds 1 failed rows; reading three above says which legs they came from'
 awk -v row="$row" 'NR == 3929 { print "2026-12-01T22:18:39.4812500Z ##[error]" row } { print }' "$wk_fixtures/job-$wb_merge.log" \
   > "$wk_root/gh/logs/$wb_merge"

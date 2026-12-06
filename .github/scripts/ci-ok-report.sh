@@ -74,10 +74,10 @@
 #     before the cancel. The job's own log is not final while this step runs, so it is never read
 #     here: the verdict reads it once the job has ended (CL6c, CL7). A cancel at or past the limit
 #     is its own limit (CL6), and a job whose limit is unknown is no outside cancel (CL6b): both
-#     post as today.
+#     post the failing ci-ok.
 #   - `changes` ended `failure` or `cancelled`, and ci-ok-replace.sh classes it `outside` (CL7,
 #     CL8). This is read only when this job's own result decided nothing, so a job that failed on
-#     its own beside a lost `changes` posts at once, as today.
+#     its own beside a lost `changes` posts at once.
 #   - this job ended `failure`, or `cancelled` after that step failed, on its wait's marker: the
 #     action's input `upstream` names the producer the wait ended on, ci-ok-replace.sh classes
 #     that producer `outside`, and the one step of the job that failed is, by its definition in
@@ -88,7 +88,8 @@
 #     needs that ended neither `success` nor `skipped` is classed `outside`, one at least.
 # ci-ok-replace.sh's helpers give this job's limit, its cancel moment, its run time and its
 # definition, read from the same workflow files as its classes. Every read it cannot make, and
-# every job it cannot class, leaves the post as today, so this gives no job a pass.
+# every job it cannot class, leaves the failure standing and the post made, so this gives no job a
+# pass.
 #
 # A decided run is read once before the post, so the check's summary names every job's result: the
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
@@ -177,11 +178,15 @@ if ! jq -e 'type == "object" and (.result | type == "string")' <<<"$CHANGES" >/d
   echo "::error::CHANGES is not toJSON(needs.changes): $CHANGES"
   exit 1
 fi
-# This run's own files: the jobs read, the check's summary, and ci-ok-replace.sh's scratch
-# (replace_scratch), where its helpers keep what they read of the workflow files.
+changes_result=$(jq -r .result <<<"$CHANGES")
+# This run's own files: the jobs read, the check's summary, ci-ok-replace.sh's scratch
+# (replace_scratch), where its helpers keep what they read of the workflow files, and
+# runner-shutdown.sh's cache, which every classify below and the verdict share: a classify reads
+# only jobs that have ended, whose annotations and logs do not change.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 replace_scratch=$scratch
+export RUNNER_SHUTDOWN_CACHE=$scratch/cache
 
 # Whether this run's group is the front of the queue: true when the queue's branch is at the
 # group's base, so no group stands in front of it, and when GitHub refuses that read three times,
@@ -196,10 +201,10 @@ front_of_queue() {
   [ "$tip" = "$BASE_SHA" ]
 }
 if [ "$EVENT" = merge_group ]; then
-  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")" in
+  case "$JOB_STATUS/$changes_result" in
     failure/* | cancelled/* | */failure | */cancelled)
       if ! front_of_queue; then
-        echo "$JOB ended $JOB_STATUS (changes ended $(jq -r .result <<<"$CHANGES")) on a merge-group run whose group stands behind the front of the queue: its base $BASE_SHA is not $tip, the tip of $BASE_REF. The queue takes its pull request out only once the groups in front of it have ended, and an early post would let the queue build another group on this one, so nothing is posted from here; the ci-ok job reaches this run's verdict at the end of the run and holds a failing one until the group is the front"
+        echo "$JOB ended $JOB_STATUS (changes ended $changes_result) on a merge-group run whose group stands behind the front of the queue: its base $BASE_SHA is not $tip, the tip of $BASE_REF. The queue takes its pull request out only once the groups in front of it have ended, and an early post would let the queue build another group on this one, so nothing is posted from here; the ci-ok job reaches this run's verdict at the end of the run and holds a failing one until the group is the front"
         exit 0
       fi
       ;;
@@ -386,7 +391,7 @@ merge_outside() {
       echo "$name runs after $leaf, which ci-ok-replace.sh finds no one definition of, so its failure cannot be read as one that follows only from lost legs"
       return 1
     fi
-    jq -e --argjson needs "$needs" '.id as $id | any($needs[]; . == $id)' <<<"$leaf_def" > /dev/null || continue
+    jq -e --argjson needs "$needs" '.id | IN($needs[])' <<<"$leaf_def" > /dev/null || continue
     if ! class=$(classify "$leaf") || [ "$class" != outside ]; then
       echo "$name needs $leaf, which ci-ok-replace.sh classes ${class:-with no class}, not cancelled from outside its run, so its failure does not follow only from lost legs (CL9b)"
       return 1
@@ -422,7 +427,6 @@ if [ "$EVENT" = merge_group ]; then
   esac
   # changes is read only when this job's own result decided nothing, so a job that failed on its
   # own beside a lost changes posts at once.
-  changes_result=$(jq -r .result <<<"$CHANGES")
   if [ -z "$decided_by" ] && [ -z "$held" ]; then
     case $changes_result in
       failure | cancelled)
@@ -461,7 +465,7 @@ always_run=$(jq -c .always_run <<<"$classes")
 # ci-ok.jq's `ended` as ci-ok.sh takes a replaced job's, once every one of them has completed.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
-def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];
+def mine($job): [$jobs[] | select(of_job($job))];
 def completed($job):
   mine($job) as $mine
   | if ($mine | length) > 0 and all($mine[]; .status == "completed") then [$mine[].conclusion] | ended
@@ -489,11 +493,12 @@ summary=$scratch/summary.md
 # its lost-runner reading (ci-ok.sh asks runner-shutdown.sh about each failed job) is handed the
 # run's jobs without the jobs listed under JOB. This job's own annotations and log are not final
 # while this step runs, and a job beside it that lost its runner says nothing of this job's
-# failure, so no record of JOB is read there and JOB's failure stands. With no jobs read, the file
-# it is handed holds nothing, so runner-shutdown.sh leaves every failure standing and reads nothing.
+# failure, so no record of JOB is read there and JOB's failure stands. With no jobs read, that file
+# is never written, so runner-shutdown.sh warns that it holds no array of the run's jobs, a warning
+# the verdict and the posted summary carry, reads nothing and leaves every failure standing.
 lost_runner_jobs=$scratch/lost-runner-jobs.json
 if [ "$jobs_read" = success ]; then
-  jq -c --arg job "$JOB" 'map(select(.name != $job and (.name | startswith($job + " / ") | not)))' \
+  jq -c -L "$script_dir" --arg job "$JOB" 'include "ci-ok"; map(select(of_job($job) | not))' \
     "$jobs_file" > "$lost_runner_jobs"
 fi
 status=0

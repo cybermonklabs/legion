@@ -52,8 +52,11 @@
 #                optional: a JSON array of ci.yaml's workflow_dispatch runs of REMOVED_REF, each
 #                {"id": <n>, "head_branch": "…", "head_sha": "<sha>", "status": "…",
 #                "created_at": "<RFC3339>", "display_title": "…", "actor": {"login": "…"}}, the
-#                REST API's names, in any order (none when unset). From:
-#                  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$REMOVED_REF&per_page=100"
+#                REST API's names, in any order (none when unset). From, as
+#                cancel-started-act.sh's dispatch_runs reads it:
+#                  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$REMOVED_REF&per_page=100" \
+#                    --jq '.workflow_runs[] | {id, head_branch, head_sha, status, created_at, display_title: (.display_title // ""), actor: {login: (.actor.login // "")}}' |
+#                    jq -sc .
 #
 # The started mode's act: it cancels every run of RUNS of the same pull request that has not
 # completed and was created before this run (createdAt strictly earlier, the asking run excluded).

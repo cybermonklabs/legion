@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for ci-ok-replace.sh: the rule that classes an ended job of a run (rows CL1 to CL10 of the
-# plan's "The rule that classes an ended job"), its `classify` mode, and the inventories of the
+# Tests for ci-ok-replace.sh: the rule that classes an ended job of a run (rows CL1 to CL10 of
+# .github/ci-notes/ci.md#the-classification-rule), its `classify` mode, and the inventories of the
 # workflow files it reads.
 #
 # Every `class:` and `classify:` case runs the real script's `classify` mode on a jobs file and
@@ -12,17 +12,17 @@
 # mutation; no fixture file is edited.
 #
 # The cases of a wait step's marker (CL9) and of the merge job of dispatch-browser.yaml (CL9b) read
-# copies of the workflow files under a scratch tree, through CI_OK_WORKFLOW: no waiting job writes
-# the marker before the wait in place merges, so the copies give a job the wait step that its spec
-# places, and the tree a .github/wait-in-place-producers.yaml in the shape its spec gives (each
-# waiting ci.yaml job id mapped to the producer job ids it waits for). Every other case
+# copies of the workflow files under a scratch tree, through CI_OK_WORKFLOW: the checkout's files
+# hold no wait step that writes the marker, so the copies give a job such a wait step, and the tree
+# a .github/wait-in-place-producers.yaml (each waiting ci.yaml job id mapped to the producer job
+# ids it waits for), as .github/ci-notes/ci.md#the-classification-rule reads them. Every other case
 # reads the checkout's own workflow files.
 #
-# The first lost-runner form has no capture of its own yet: both of the probe's captures, F-q, read
+# No capture records the first lost-runner form: each of the probe's three captures, F-q, records
 # form 2. So form 1's cases take runner-shutdown.sh's two lines of it with job 145045733165's log,
-# whose failed step's lines are made those two (the architect's fallback). F-w, a pool wait that a
-# cancel stopped, is a cancel of its whole run (CL4) as captured; its cases of one job cancelled
-# from outside take that run's annotation of the whole run's cancel out, as a stated mutation.
+# whose failed step's lines are made those two (stated mutations). F-w, a pool wait that a cancel
+# stopped, is a cancel of its whole run (CL4) as captured; its cases of one job cancelled from
+# outside take that run's annotation of the whole run's cancel out, as a stated mutation.
 #
 # The inventories read the checkout's workflow files through the script's own reader, sourced, and
 # through `classify`: each name the reader renders, and each name of the whole run F-i, is classed
@@ -166,7 +166,7 @@ serve() {
 annotate() {
   local id=$1
   shift
-  printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' | jq -s . > "$stand_in/annotations/$id.json"
+  jq -n '[$ARGS.positional[] | {annotation_level: "failure", message: .}]' --args "$@" > "$stand_in/annotations/$id.json"
 }
 
 # log_lines <id> <awk program>: that job's served log, rewritten by the program (a stated mutation).
@@ -187,9 +187,6 @@ run_classify() {
 
 # calls <pattern>: how many of the case's GitHub calls carried the pattern.
 calls() { grep -c -F -- "$1" "$stand_in/calls" || true; }
-
-# has_line <text> <line>: true when the text holds that whole line, false otherwise.
-has_line() { grep -q -x -F -- "$2" <<<"$1" && echo true || echo false; }
 
 # says <text> <words>: true when the text holds those words, false otherwise.
 says() { grep -q -F -- "$2" <<<"$1" && echo true || echo false; }
@@ -460,6 +457,10 @@ jobs "$(record $fa '.steps |= map(if .number == 74 then .conclusion = "failure" 
 serve $fa
 expect 'test / test' CL6c failure
 
+# F-s, job 145045733165: a real step that wrote an `::error::` line and exited 1, its log's line 291
+# the error, 292 the exit-code line, and 293 the next step's start, 12 ms later.
+fs=145045733165
+
 echo "case: class: a step that failed in the second of the cancel is before it"
 # Stated mutations of F-s, job 145045733165, whose steps 2 to 4 share the second 12:45:15: it is
 # named `tool-fallback / tool-fallback` and concluded `cancelled`; its step 3 `failure` and its
@@ -467,11 +468,11 @@ echo "case: class: a step that failed in the second of the cancel is before it"
 # log's lines 291 and 292, step 3's error lines, are taken out, so only the steps' order says that
 # step 3 failed before the cancel.
 fresh
-jobs "$(jq -c '.name = "tool-fallback / tool-fallback" | .conclusion = "cancelled"
-  | .steps |= map(if .number == 4 then .conclusion = "cancelled" else . end)' "$fixtures/job-145045733165.json")"
-serve 145045733165
-annotate 145045733165 'The operation was canceled.'
-log_lines 145045733165 'NR != 291 && NR != 292'
+jobs "$(record $fs '.name = "tool-fallback / tool-fallback" | .conclusion = "cancelled"
+  | .steps |= map(if .number == 4 then .conclusion = "cancelled" else . end)')"
+serve $fs
+annotate $fs 'The operation was canceled.'
+log_lines $fs 'NR != 291 && NR != 292'
 expect 'tool-fallback / tool-fallback' CL6c failure
 
 echo "case: class: a cancel after a failing Bun summary is a failure"
@@ -547,9 +548,6 @@ cp "$fixtures/annotations-$fa.json" "$stand_in/annotations/$fa.json"
 cp "$fixtures/job-140956701409.log.answer" "$stand_in/logs/$fa.answer"
 expect 'test / test' CL6c failure
 
-# F-s, job 145045733165: a real step that wrote an `::error::` line and exited 1, its log's line 291
-# the error, 292 the exit-code line, and 293 the next step's start, 12 ms later.
-fs=145045733165
 marker_of() { printf 'cancelled from outside, upstream: %s' "$1"; }
 
 echo "case: class: a form-1 shutdown whose later step starts in the same second is a failure"
@@ -614,7 +612,7 @@ serve 131016374047
 jq --arg shutdown "${shutdown_lines[0]}" --arg exit "${shutdown_lines[1]}" \
   '. + [{annotation_level: "failure", message: $shutdown}, {annotation_level: "failure", message: $exit}]' \
   "$fixtures/annotations-131016374047.json" > "$stand_in/annotations/131016374047.json"
-last_line=$(grep -n -m 1 -F 'tool-fallback ended success on a pull_request run' "$fixtures/job-131016374047.log" | cut -d: -f1)
+last_line=$(grep -n -m 1 -F 'tool-fallback ended success on a pull_request run' "$fixtures/job-131016374047.log" | cut -d: -f1 || true)
 check "the stated mutation found the step's last line" "$(is "$([ -n "$last_line" ] && echo found)" found)"
 log_lines 131016374047 "NR == $last_line { print; print \"2026-11-12T06:35:04.2600000Z ##[error]${shutdown_lines[0]}\"; print \"2026-11-12T06:35:04.2601000Z ##[error]${shutdown_lines[1]}\"; next } { print }"
 expect 'tool-fallback / tool-fallback' CL8 outside
@@ -976,30 +974,6 @@ merge_case
 touch "$stand_in/logs/$ft.refused"
 expect_none 'dispatch-browser / merge' "GitHub refused the log of job $ft at every attempt"
 
-echo "case: classify: a success"
-fresh
-run_jobs $fi_jobs
-run_classify 'lint / lint'
-check "prints the one line" "$(is "$out" "$(printf 'lint / lint\tsuccess')")"
-check "and exits 0" "$(is "$status" 0)"
-
-echo "case: classify: an outside cancel"
-fresh
-run_jobs $fi_jobs
-serve $fa
-run_classify 'test / test'
-check "prints the one line" "$(is "$out" "$(printf 'test / test\toutside')")"
-check "and exits 0" "$(is "$status" 0)"
-check "it made no write" "$(is "$(writes)" 0)"
-
-echo "case: classify: a failure"
-fresh
-jobs "$(record 143634541770)"
-serve 143634541770
-run_classify 'test / test'
-check "prints the one line" "$(is "$out" "$(printf 'test / test\tfailure')")"
-check "and exits 0" "$(is "$status" 0)"
-
 echo "case: classify: an unknown name exits 1"
 fresh
 run_jobs $fi_jobs
@@ -1047,11 +1021,12 @@ source "$script_dir/ci-ok-replace.sh"
 inventory=$(replace_inventory)
 
 # waits <consumer> <step> <producer>: replace_waits_for of the sourced script, on the case's
-# workflow files, read into a scratch directory of the call's own.
+# workflow files, read into a scratch directory of the call's own, with the stand-in GitHub first
+# on PATH, so a call it made would show in the case's calls.
 waits() {
   (
     replace_scratch=$(mktemp -d "$work/reader.XXXXXX")
-    export CI_OK_WORKFLOW=$workflow
+    export CI_OK_WORKFLOW=$workflow PATH="$work/bin:$PATH" STAND_IN=$stand_in
     replace_waits_for "$@"
   )
 }
@@ -1065,17 +1040,19 @@ check "a fallback's wait step that names ci-images, which the map lists, waits f
   "$(is "$(waits 'tool-fallback / tool-fallback' "$wait_step" 'ci-images / ci-images')" true)"
 check "another of its steps does not" \
   "$(is "$(waits 'tool-fallback / tool-fallback' 'Refuse a draft pull request' 'ci-images / ci-images')" false)"
+check "it read nothing of GitHub" "$(is "$(wc -l < "$stand_in/calls")" 0)"
 fresh
 fallback_tree ci-images 'tool-fallback-arm: [ci-images]'
 check "nor does the wait step where the map does not list ci-images for it" \
   "$(is "$(waits 'tool-fallback / tool-fallback' "$wait_step" 'ci-images / ci-images')" false)"
+check "reading nothing of GitHub" "$(is "$(wc -l < "$stand_in/calls")" 0)"
 fresh
 browser_tree
 check "a shard's wait step waits for its dashboard, with no map" \
   "$(is "$(waits 'dispatch-browser / shard (1)' "$wait_step" 'dispatch-browser / dashboard')" true)"
 check "and not for a sibling leg" \
   "$(is "$(waits 'dispatch-browser / shard (1)' "$wait_step" 'dispatch-browser / shard (2)')" false)"
-check "it read nothing of GitHub" "$(is "$(wc -l < "$stand_in/calls")" 0)"
+check "nor reads it anything of GitHub for a shard" "$(is "$(wc -l < "$stand_in/calls")" 0)"
 
 echo "case: source: replace_producer names the producer of a consumer's marker"
 fresh
@@ -1125,7 +1102,8 @@ check "a failed step with no number beside a cancelled step counts by its unknow
 
 # The names the two inventories of limits class: the first name each job the reader keeps renders,
 # and each name of the whole run F-i, run 47251097814, that the reader does not leave out and that
-# is no job this tree removes (`cancel-started`, which R5 takes out of ci.yaml).
+# is no job this tree removes (`cancel-started`, whose cancel this tree's ci.yaml runs in a step of
+# changes).
 removed=(cancel-started)
 mapfile -t first_names < <(jq -r '.defs[] | select(.left_out | not) | .rendered[0]' "$inventory")
 mapfile -t run_names < <(jq -r --slurpfile inventory "$inventory" --args '
@@ -1134,15 +1112,32 @@ mapfile -t run_names < <(jq -r --slurpfile inventory "$inventory" --args '
   "${removed[@]}" < "$fixtures/$fi_jobs")
 
 # Each of those names classed once, by the real classify, as a job a cancel ended before it ran:
-# no runner, no step, `started_at` equal to `created_at`, and no annotation. Four run at a time,
-# each writing one line, `<name>\t<exit status>\t<stdout>`, to $work/never-ran.
-cat > "$work/bin/classify-one" <<'ONE'
+# no runner, no step, `started_at` equal to `created_at`, and no annotation. Four workers run at a
+# time, each on 40 names: it sources ci-ok-replace.sh once, so it reads the workflow files once,
+# and runs its classify for each name in a subshell with the options, scratch directory and cache
+# of reads that `ci-ok-replace.sh classify` runs with, writing one line,
+# `<name>\t<exit status>\t<stdout>`, to $work/never-ran. Each name has a job id of its own, so no
+# cached read of one is another's.
+cat > "$work/bin/classify-many" <<'MANY'
 #!/usr/bin/env bash
-status=0
-out=$("$1" classify "$2" "$3" 2> /dev/null) || status=$?
-printf '%s\t%s\t%s\n' "$3" "$status" "$out"
-ONE
-chmod +x "$work/bin/classify-one"
+set -euo pipefail
+shopt -s inherit_errexit
+script=$1 jobs=$2
+shift 2
+replace_scratch=$(mktemp -d)
+trap 'rm -rf "$replace_scratch"' EXIT
+export RUNNER_SHUTDOWN_CACHE=$replace_scratch/cache
+# shellcheck source=/dev/null
+source "$script"
+for name in "$@"; do
+  set +e
+  out=$(set -e; replace_classify "$jobs" "$name" 2> /dev/null)
+  status=$?
+  set -e
+  printf '%s\t%s\t%s\n' "$name" "$status" "$out"
+done
+MANY
+chmod +x "$work/bin/classify-many"
 fresh
 printf '%s\n' "${first_names[@]}" "${run_names[@]}" | sort -u |
   jq -R -s -c 'split("\n") | map(select(. != "")) | to_entries | map({id: (.key + 1), run_id: 1, name: .value,
@@ -1150,7 +1145,7 @@ printf '%s\n' "${first_names[@]}" "${run_names[@]}" | sort -u |
     completed_at: "2026-12-04T10:01:00Z", runner_name: "", steps: []})' > "$work/never-ran.json"
 jq -r '.[].name' "$work/never-ran.json" | tr '\n' '\0' |
   PATH="$work/bin:$PATH" STAND_IN=$stand_in GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 CI_OK_WORKFLOW=$checkout_workflow \
-  xargs -0 -n 1 -P 4 classify-one "$script_dir/ci-ok-replace.sh" "$work/never-ran.json" > "$work/never-ran"
+  xargs -0 -n 40 -P 4 classify-many "$script_dir/ci-ok-replace.sh" "$work/never-ran.json" > "$work/never-ran"
 
 # unlimited <name>...: those of the names that classify did not class as CL7, `<name>\toutside`
 # with exit status 0, among the jobs above.
@@ -1176,6 +1171,33 @@ check "a name that no job renders has no limit" "$(is "$(replace_limit 'test / n
 check "a job that CI_OK_EXEMPT names, but pr-title, has no limit" "$(is "$(replace_limit ci-ok)" "")"
 missing=$(unlimited "${first_names[@]}")
 check "classify finds one limit for each of the ${#first_names[@]} jobs${missing:+, but not for: $missing}" "$(is "$missing" "")"
+
+echo "case: class: the limit reader leaves out the verdict jobs"
+# Stated mutation: a copy of ci.yaml that adds a second verdict job, ci-ok-merge-group, whose name
+# renders `ci-ok` and whose limit is 359 minutes. The reader leaves it out, as it leaves out the
+# jobs CI_OK_EXEMPT names but pr-title, so no name leads to two definitions, and pr-title keeps its
+# own limit.
+fresh
+tree
+yq -i '.jobs["ci-ok-merge-group"] = {"name": "ci-ok", "runs-on": "ubuntu-24.04", "timeout-minutes": 359,
+  "steps": [{"run": "true"}]}' "$workflow"
+verdict_jobs=$(
+  replace_scratch=$(mktemp -d "$work/reader.XXXXXX")
+  export CI_OK_WORKFLOW=$workflow
+  inv=$(replace_inventory)
+  jq -r '. as $i | range(0; .defs | length) as $at | .defs[$at] | select(.left_out | not)
+    | select((.rendered | length) == 0 or (.limit | type) != "number" or any(.names[]; ($i.by_name[.] // []) != [$at]))
+    | "\(.caller // "ci.yaml") \(.id)"' "$inv"
+  printf 'left out: %s\n' "$(jq -r '[.defs[] | select(.id == "ci-ok-merge-group") | .left_out] | map(tostring) | join(",")' "$inv")"
+  printf 'pr-title: %s\n' "$(replace_limit pr-title)"
+  printf 'ci-ok: %s\n' "$(replace_limit ci-ok)"
+)
+check "the copy holds the second verdict job" "$(is "$(yq '.jobs["ci-ok-merge-group"]."timeout-minutes"' "$workflow")" 359)"
+check "the reader leaves ci-ok-merge-group out" "$(has_line "$verdict_jobs" 'left out: true')"
+check "every job it keeps still renders names that lead back to it alone, with one limit" \
+  "$(is "$(grep -v -E '^(left out|pr-title|ci-ok): ' <<<"$verdict_jobs")" "")"
+check "pr-title still maps to its own 10 minutes" "$(has_line "$verdict_jobs" 'pr-title: 10')"
+check "ci-ok maps to no limit" "$(has_line "$verdict_jobs" 'ci-ok: ')"
 
 echo "case: inventory: every job of a whole run has one limit"
 # F-i, run 47251097814, against the head's workflow files. The jobs this tree removes, whose names
@@ -1213,7 +1235,8 @@ check "the jobs of the called files that run after a failed need are: ${after//$
 echo "case: inventory: every ::error:: text of dispatch-browser-verdict.sh, dispatch-browser-reading-rows.sh and dispatch-browser-merge-reports.sh is a form of CL9b or a failure"
 # Each text as its script writes it, up to the end of its first quoted string. The forms are those
 # of CL9b, which its cases above class outside; each failure is classed CL10 below, as the one
-# error line of F-t's step 14.
+# error line of F-t's step 14 and its annotation (stated mutations of log line 3928 and of the
+# annotation that holds that line as captured).
 forms=('no blob report arrived from: $missing; $said'
   "this run's jobs hold no shard or alone leg, so there is nothing to"
   "the \${pair%%:*} job's result is \${pair#*:}, which is neither success nor skipped"
@@ -1234,12 +1257,18 @@ listed=$(printf '%s\n' "${forms[@]}" "${failures[@]}" | sort -u)
 check "every text is listed as a form or a failure" "$(is "$(comm -23 <(printf '%s\n' "$written") <(printf '%s\n' "$listed"))" "")"
 check "and every listed text is still written" "$(is "$(comm -13 <(printf '%s\n' "$written") <(printf '%s\n' "$listed"))" "")"
 check "no text is both" "$(is "$(comm -12 <(printf '%s\n' "${forms[@]}" | sort -u) <(printf '%s\n' "${failures[@]}" | sort -u))" "")"
+step14=$(sed -n '3928s/^[^ ]* ##\[error\]//p' "$fixtures/job-$ft.log")
+check "F-t's merge job files step 14's error line as one of its annotations" \
+  "$(is "$(jq --arg line "$step14" '[.[] | select(.message == $line)] | length' "$fixtures/annotations-$ft.json")" 1)"
 for text in "${failures[@]}"; do
   merge_case
   line=${text//\\\"/\"}
   awk -v text="$line" 'NR == 3928 { print substr($0, 1, 29) "##[error]" text; next } { print }' "$fixtures/job-$ft.log" > "$stand_in/logs/$ft"
+  jq --arg old "$step14" --arg new "$line" 'map(if .message == $old then .message = $new else . end)' \
+    "$fixtures/annotations-$ft.json" > "$stand_in/annotations/$ft.json"
   run_classify 'dispatch-browser / merge'
   check "a failed step that wrote \"$line\" is a failure" "$(is "$out $status" "$(printf 'dispatch-browser / merge\tfailure') 0")"
+  check "its class line names CL10" "$(has_line "$err" 'ci-ok-replace: dispatch-browser / merge: CL10 (failure)')"
 done
 
 echo "case: inventory: every class of the table has a case"
@@ -1247,8 +1276,5 @@ table=$(sed -n '/^# The rule\./,/^# The run time/p' "$script_dir/ci-ok-replace.s
 check "the table of ci-ok-replace.sh holds rows" "$(is "$(wc -l <<<"$table")" 13)"
 uncovered=$(comm -23 <(printf '%s\n' "$table") <(sort -u "$rows"))
 check "each row has a case that classify classed on it${uncovered:+; none for: $uncovered}" "$(is "$uncovered" "")"
-
-# shellcheck source=.github/scripts/ci-ok-replace-work.test.sh
-source "$script_dir/ci-ok-replace-work.test.sh"
 
 summary "ci-ok-replace.sh classes each ended job of a run by its one rule, and its inventories hold"

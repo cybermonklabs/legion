@@ -57,9 +57,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
     # nothing here needs another scope. The checkout needs no `contents: read`, because this
-    # repository is public and GitHub serves a public repository's git data to any valid token,
-    # and the check-runs read needs no more than the run list in the cancel step of changes
-    # (`.github/workflows/ci.yaml#Cancel replaced runs`), which uses that scope too.
+    # repository is public and GitHub serves a public repository's git data to any valid token.
     permissions:
       actions: write
     steps:

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for the `verdict` and `wait` modes of ci-ok-replace.sh (ci-ok-replace-work.sh): what happens
-# to the work of a merge-group job cancelled from outside its run or ended by a lost runner (rows
-# WK1 to WK22 of the plan's "The script's contract"), the record merge-group-work.json, the
-# replacement runs read at GitHub's run attempt 1, the files the wait writes, and the inventories of
-# works and causes.
+# to the work of a merge-group job cancelled from outside its run or ended by a lost runner (the rows
+# WK1 to WK22 of .github/ci-notes/ci.md#the-work-and-its-states), the record merge-group-work.json,
+# the replacement runs read at GitHub's run attempt 1, the files the wait writes, and the
+# inventories of works and causes.
 #
 # Every `work:` case runs the real script, `ci-ok-replace.sh verdict <jobs file>`, as separate
 # processes 60 stand-in seconds apart on one CI_OK_REPLACE_STATE, as the merge-group verdict calls
@@ -12,46 +12,38 @@
 # recorded (testdata/ci-ok-replace, whose README.md gives each file's command), never by an answer
 # the case gives. The run before is F-i, run 47251097814 (`test / test` cancelled from outside after
 # its tests passed, F-a), with two stated mutations unless a case says otherwise: `cancel-started`
-# taken out, as R5 takes it out of ci.yaml, and the force-cancel of 03:11:53Z taken out, the jobs it
-# cut ended `success`. A replacement run is a `workflow_dispatch` run of ci.yaml (F-j's run object,
-# its `actor` made github-actions[bot], the account of the dispatch, as a stated mutation) whose jobs
-# list is the run before's list as the selector of the work leaves it: its `changes` and the work's
-# jobs run, every other job skipped. Each change a case makes to a fixture is named there as a
-# stated mutation; no fixture file is edited.
+# taken out, as this tree's ci.yaml runs that cancel in a step of changes
+# (.github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top), and the
+# force-cancel of 03:11:53Z taken out, the jobs it cut ended `success`. A replacement run is a
+# `workflow_dispatch` run of ci.yaml (F-j's run object, its `actor` made github-actions[bot], the
+# account of the dispatch, as a stated mutation) whose jobs list is the run before's list as the
+# selector of the work leaves it: its `changes` and the work's jobs run, every other job skipped.
+# Each change a case makes to a fixture is named there as a stated mutation; no fixture file is
+# edited.
 #
 # GitHub is a stand-in `gh` first on PATH that logs every call and answers the routes the script
-# reads (below), a stand-in `git` for `git ls-remote` of the group's branch, and a stand-in clock: a
-# `date` that answers `date -u +%s` from a file and a `sleep` that moves that file on. The answers
-# of a dispatch are F-k's captures (dispatch-answer-200.http, -204.http and -422.http), and a 5xx
-# and a dropped answer come from the real gh against .github/scripts/gh-read-stand-in.py, as
-# gh-read.test.sh makes them.
+# reads (ci-ok-replace-work-test-lib.sh lists them), a stand-in `git` for `git ls-remote` of the
+# group's branch, and a stand-in clock: a `date` that answers `date -u +%s` from a file and a
+# `sleep` that moves that file on. The answers of a dispatch are F-k's captures
+# (dispatch-answer-200.http, -204.http and -422.http), and a 5xx and a dropped answer come from the
+# real gh against .github/scripts/gh-read-stand-in.py, as gh-read.test.sh makes them.
 #
 # The tree a case reads is a copy of the checkout's workflow files whose ci.yaml also declares the
 # inputs `replaces-run` and `job` beside `attempt`, as the selector of the replacement run declares
-# them; the WK1 cases read the checkout's own files, which do not declare them yet. The stand-ins,
-# the tree and the helpers are ci-ok-replace-work-test-lib.sh's.
+# them; the first WK1 case reads the checkout's own files, which declare `attempt` alone, and the
+# second a copy that declares none of the three. The stand-ins, the tree and the helpers are
+# ci-ok-replace-work-test-lib.sh's.
 #
-# Sourced by ci-ok-replace.test.sh, whose counters and checks it uses, or run alone:
-#   .github/scripts/ci-ok-replace-work.test.sh
-# CI runs it through ci-ok-replace.test.sh in the test job of .github/workflows/ci-job-test.yaml.
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  set -euo pipefail
-  shopt -s inherit_errexit
-  wk_alone=yes
-else
-  wk_alone=
-fi
+# Run from anywhere: .github/scripts/ci-ok-replace-work.test.sh
+# CI runs it in the test job of .github/workflows/ci-job-test.yaml.
+set -euo pipefail
+shopt -s inherit_errexit
 
 wk_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-if [ -n "$wk_alone" ]; then
-  # shellcheck source=.github/scripts/test-lib.sh
-  source "$wk_dir/test-lib.sh"
-  wk_root=$(mktemp -d)
-  trap 'rm -rf "$wk_root"' EXIT
-else
-  # The harness that sources this file removes its own work directory, this one's parent.
-  wk_root=$(mktemp -d "${work:?}/work-modes.XXXXXX")
-fi
+# shellcheck source=.github/scripts/test-lib.sh
+source "$wk_dir/test-lib.sh"
+wk_root=$(mktemp -d)
+trap 'rm -rf "$wk_root"' EXIT
 # shellcheck source=.github/scripts/ci-ok-replace-work-test-lib.sh
 source "$wk_dir/ci-ok-replace-work-test-lib.sh"
 
@@ -64,15 +56,13 @@ check "the read exits 0" "$(wk_ok)"
 check "upload for each owed job of the work test" "$(is "$(wk_lines upload)" "$wk_test_jobs")"
 check "the upload names the record's directory" "$(is "$(wk_line 'test / test')" "upload	$wk_root/state/merge-group-work")"
 check "no dispatch" "$(is "$(wk_posts)" 0)"
-check "the class line of test / test names CL7" "$(contains "$wk_err" '^ci-ok-replace: test / test: CL7 (outside)$')"
-# base_sha, the base changes selected against, and event_base_sha, the event's base: at this tree
-# both are the merge_group event's base_sha.
+check "the class line of test / test names CL7" "$(wk_is_class 'test / test' CL7)"
+# base_sha, the base changes selected against, and event_base_sha, the event's base: changes
+# selects against the event's base, so both are the merge_group event's base_sha.
 expected=$(jq -c -n --arg base "$wk_base_sha" --arg head "$wk_head_sha" --slurpfile outputs "$wk_root/gh/outputs/900001.json" \
   '{base_sha: $base, event_base_sha: $base, head_sha: $head, changes: {result: "success", outputs: $outputs[0]}}')
 check "the record holds the selection's base, the event's base, the head, changes' result and its outputs whole" \
   "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "$expected")"
-check "base_sha and event_base_sha are both the event's base" \
-  "$(is "$(jq -r '[.base_sha, .event_base_sha] | join(" ")' "$wk_root/state/merge-group-work/merge-group-work.json")" "$wk_base_sha $wk_base_sha")"
 check "and the outputs are the writer's own, every one a string" \
   "$(is "$(jq -r '[.changes.outputs[] | type] | unique | join(" ")' "$wk_root/state/merge-group-work/merge-group-work.json")" string)"
 
@@ -86,6 +76,7 @@ wk_answer 1 200 $wk_r1
 wk_verdict
 check "the first read asks for the record and dispatches nothing" "$(is "$(wk_states) $(wk_posts)" 'upload 0')"
 wk_verdict success
+wk_also "dispatch on the first read after the cancel while the other jobs run"
 check "the read after the upload succeeded makes one dispatch" "$(is "$(wk_posts)" 1)"
 post=$(wk_post 1)
 check "to ci.yaml's dispatches route" "$(contains "$post" 'repos/o/r/actions/workflows/ci.yaml/dispatches')"
@@ -96,9 +87,6 @@ check "attempt 1" "$(contains "$post" '-f inputs\[attempt\]=1')"
 check "and asking for the run's details" "$(contains "$post" '-F return_run_details=true')"
 check "replacing the run GitHub names, for each owed job" \
   "$(is "$(wk_lines replacing) $(wk_line 'test / test')" "$wk_test_jobs replacing	$wk_r1")"
-wk_also "dispatch on the first read after the cancel while the other jobs run"
-check "the dispatch came on the first read after test / test ended, while the other jobs run" \
-  "$(is "$(cat "$wk_root/gh/clock") $(wk_posts)" "$wk_t0 1")"
 wk_also "work: WK11"
 wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "in_progress")'
 for minute in $(seq 1 15); do
@@ -134,7 +122,7 @@ for read in 1 2 3; do
   wk_tick
 done
 check "no record was written to upload" "$(is "$(ls "$wk_root/state")" replace)"
-# The tree as at f3f6e061, which declares none of the three.
+# A tree whose ci.yaml declares none of the three (a stated mutation).
 wk_case "work: WK1 a tree that declares none of the three inputs"
 wk_tree
 yq -i 'del(.on.workflow_dispatch.inputs["replaces-run"], .on.workflow_dispatch.inputs.job, .on.workflow_dispatch.inputs.attempt)' "$wk_workflow"
@@ -147,9 +135,9 @@ check "the cause names replaces-run, job and attempt" \
 
 wk_case "work: WK2"
 # F-h's failed record as `typecheck / typecheck`, a stated mutation: a test failure of the group.
-wk_before 'small | map(if .name == "typecheck / typecheck" then $fh else . end)' --argjson fh "$(wk_record 143634541770 '.name = "typecheck / typecheck"')"
+wk_before 'small | map(if .name == "typecheck / typecheck" then $fh else . end)' --argjson fh "$(wk_record $wk_fh '.name = "typecheck / typecheck"')"
 wk_serve $wk_fa
-wk_serve 143634541770
+wk_serve $wk_fh
 wk_before_artifact
 wk_answer 1 200 $wk_r1
 for read in 1 2 3; do
@@ -194,6 +182,8 @@ check "no-replacement, the queue no longer holds this group, and still one dispa
 
 wk_case "work: WK14 attempt 2 goes on the first read when the head still matches"
 wk_test_dispatched
+# The record as uploaded, its time set to the epoch, so a write after the upload shows.
+touch -d @0 "$wk_root/state/merge-group-work/merge-group-work.json"
 wk_answer 2 200 $wk_r2
 wk_spent_r1
 wk_verdict success
@@ -202,7 +192,7 @@ post=$(wk_post 2)
 check "with attempt 2, the same replaced run and the same work" \
   "$(is "$(contains "$post" '-f inputs\[attempt\]=2') $(contains "$post" "-f inputs\[replaces-run\]=$wk_run_id") $(contains "$post" '-f inputs\[job\]=test ')" 'true true true')"
 check "uploading nothing again: replacing replacement 2" "$(is "$(wk_states) $(wk_line 'test / test')" "replacing replacing	$wk_r2")"
-check "the record was written once" "$(is "$(grep -c . "$wk_root/state/merge-group-work/merge-group-work.json")" 1)"
+check "the record was not written again" "$(is "$(stat -c %Y "$wk_root/state/merge-group-work/merge-group-work.json")" 0)"
 
 wk_case "work: WK4"
 wk_before small
@@ -306,18 +296,17 @@ check "and its re-run attempt was never read" "$(wk_never_latest $wk_r1)"
 
 wk_case "work: WK9"
 wk_test_dispatched 422
-cause='GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
 check "a 422: no-replacement naming GitHub's status and message, for each job of the work" \
-  "$(is "$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_posts)" "$wk_test_jobs|no-replacement	$cause|1")"
+  "$(is "$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_posts)" "$wk_test_jobs|no-replacement	$wk_refused|1")"
 for read in 2 3; do
   wk_tick
   wk_verdict success
 done
-check "two later reads stay there and make no further dispatch" "$(is "$(wk_line 'test / test')|$(wk_posts)" "no-replacement	$cause|1")"
+check "two later reads stay there and make no further dispatch" "$(is "$(wk_line 'test / test')|$(wk_posts)" "no-replacement	$wk_refused|1")"
 
 # wk_real_start: the stand-in GitHub of gh-read.test.sh, .github/scripts/gh-read-stand-in.py, on a
 # port of its own, and the first gh on PATH that reaches it (the real gh: a Legion pane's own gh
-# refuses a GH_HOST of another host). A dispatch whose answer file says `real` is made by it.
+# refuses a GH_HOST of another host). A dispatch that wk_answer answers `real` is made by it.
 wk_real_pid=
 wk_real_start() {
   local port candidate
@@ -349,12 +338,7 @@ wk_case "work: WK10"
 # A 502 from the real gh against gh-read-stand-in.py, which answers the dispatch's route so.
 echo '502 Bad Gateway' > "$wk_root/real/state/reply"
 : > "$wk_root/real/state/log"
-echo real > "$wk_root/gh/dispatch/1"
-wk_before small
-wk_serve $wk_fa
-wk_before_artifact
-wk_verdict
-wk_verdict success
+wk_test_dispatched real
 check "the request reached GitHub once, which answered 502" "$(is "$(wk_real_posts) $(contains "$wk_err" 'gh: Bad Gateway (HTTP 502)')" '1 true')"
 check "a 5xx: replacing pending, the request may have made a run" "$(is "$(wk_states)|$(wk_line 'test / test')" "replacing|replacing	pending")"
 wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "in_progress")'
@@ -374,12 +358,7 @@ wk_case "work: WK10 a dropped answer"
 rm -f "$wk_root/real/state/reply"
 echo 10 > "$wk_root/real/state/route-delay"
 : > "$wk_root/real/state/log"
-echo real > "$wk_root/gh/dispatch/1"
-wk_before small
-wk_serve $wk_fa
-wk_before_artifact
-wk_verdict
-wk_verdict success
+wk_test_dispatched real
 check "the request reached GitHub, and no answer came: replacing pending" \
   "$(is "$(wk_real_posts) $(wk_line 'test / test')" "1 replacing	pending")"
 check "the state holds the dispatch as unanswered" \
@@ -498,10 +477,7 @@ wk_case "work: WK17"
 wk_before 'small | job("test / test"; "success") | set("daemon-go / daemon-go (leg 1)"; never_ran) | set("daemon-go / daemon-go (leg 3)"; never_ran)'
 wk_annotate 144773560343 $wk_fa
 wk_annotate 144773560333 $wk_fa
-wk_before_artifact
-wk_answer 1 200 $wk_r1
-wk_verdict
-wk_verdict success
+wk_dispatched
 check "two lost leaves of one caller: one work, one dispatch" \
   "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=daemon-go ')" '1 true')"
 check "both legs replacing it" "$(is "$(wk_line 'daemon-go / daemon-go (leg 1)')|$(wk_line 'daemon-go / daemon-go (leg 3)')" "replacing	$wk_r1|replacing	$wk_r1")"
@@ -514,7 +490,7 @@ wk_annotate 144766717498 $wk_fa
 wk_before_artifact
 wk_verdict
 wk_verdict success
-check "pr-title is classed: CL7" "$(contains "$wk_err" '^ci-ok-replace: pr-title: CL7 (outside)$')"
+check "pr-title is classed: CL7" "$(wk_is_class pr-title CL7)"
 check "and gets no state line and no dispatch" "$(is "$wk_out|$(wk_posts)" '|0')"
 
 wk_case "work: WK18 an exempt job other than pr-title gets no line"
@@ -546,13 +522,17 @@ jq -c --arg sha "$wk_head_sha" 'map(.message = "Canceling since a higher priorit
   "$wk_fixtures/annotations-145783942678.json" > "$wk_root/gh/annotations/$(jq -r '.[] | select(.name == "browser-image / build") | .id' "$wk_jobs").json"
 wk_before_artifact
 wk_verdict
-check "the displaced build is cancelled from outside: CL7" "$(contains "$wk_err" '^ci-ok-replace: browser-image / build: CL7 (outside)$')"
+check "the displaced build is cancelled from outside: CL7" "$(wk_is_class 'browser-image / build' CL7)"
 check "and gets the rows of a work: upload" "$(is "$(wk_line 'browser-image / build')" "upload	$wk_root/state/merge-group-work")"
 wk_case "title: the script reads back the title it lists"
-title=$(wk_source replace_title $wk_run_id test 2 $wk_head_sha)
-check "the title names the run, the work, the attempt and the head" \
-  "$(is "$title" "CI replacement: run $wk_run_id, work test, attempt 2, head $wk_head_sha")"
-check "and reads back as those four" "$(is "$(wk_source replace_title_fields "$title")" "$wk_run_id test 2 $wk_head_sha")"
+# The title that ci.yaml's run-name lists for a replacement run, its format's four values those
+# the dispatch gives: the replaced run, the work, the attempt, and the head the run tests.
+title=$(wk_title test 2)
+listed=$(yq -r '."run-name"' "$wk_checkout" | jq -R -r --arg run "$wk_run_id" --arg sha "$wk_head_sha" \
+  'capture("format\\(\u0027(?<format>[^\u0027]*)\u0027").format
+   | sub("\\{0\\}"; $run) | sub("\\{1\\}"; "test") | sub("\\{2\\}"; "2") | sub("\\{3\\}"; $sha)')
+check "the title that ci.yaml lists is the cases' replacement title" "$(is "$listed" "$title")"
+check "and reads back as its four values" "$(is "$(wk_source replace_title_fields "$title")" "$wk_run_id test 2 $wk_head_sha")"
 # The verdict finds a dispatch's run by that title.
 wk_test_dispatched 204
 wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "in_progress")'
@@ -562,8 +542,8 @@ wk_verdict success
 check "a dispatch with no run id is answered by the run whose title it lists" "$(is "$(wk_line 'test / test')" "replacing	$wk_r1")"
 
 wk_case "title: a proof title is no replacement title"
-# A run whose title is the one a dispatch for job=test writes (dispatch://INFRA-7843's run name,
-# in the stand-in form of the plan's copy: the job and its four values).
+# A run whose title names a requested job, as a dispatch that requests the job test writes it (a
+# stand-in form: the job and its four values).
 proof="CI job test: pull request 6861, head $wk_head_sha, issue ACME-1, check test / test"
 check "the proof title reads as no replacement title" "$(is "$(wk_source replace_title_fields "$proof")" '')"
 wk_test_dispatched 204
@@ -578,12 +558,12 @@ check "a run of that title on the branch at the head is never taken for the repl
 wk_case "work: changes and test both lost make one work"
 # test / test ran, as it does when changes did not succeed, and lost its runner too: F-c's record as
 # test / test (form 3), a stated mutation.
-wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record 140956701409 '.name = "test / test"')"
-wk_serve 140956701409
+wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
+wk_serve $wk_fc
 wk_answer 1 200 $wk_r1
 wk_verdict
 check "changes and test / test are both lost runners" \
-  "$(is "$(contains "$wk_err" '^ci-ok-replace: changes: CL8 (outside)$') $(contains "$wk_err" '^ci-ok-replace: test / test: CL8 (outside)$')" 'true true')"
+  "$(is "$(wk_is_class changes CL8) $(wk_is_class 'test / test' CL8)" 'true true')"
 check "one work, changes: upload for every judged job of the run" "$(is "$(wk_lines upload)" "$(wk_owed_all)")"
 check "the record holds changes' result and no outputs" \
   "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "{\"base_sha\":\"$wk_base_sha\",\"event_base_sha\":\"$wk_base_sha\",\"head_sha\":\"$wk_head_sha\",\"changes\":{\"result\":\"failure\"}}")"
@@ -714,6 +694,7 @@ mkdir -p "$wk_root/runner-temp/ci-ok-replace"
 echo '{"result": "an earlier copy"}' > "$wk_root/runner-temp/ci-ok-replace/replaced-changes.json"
 wk_answer 1 200 $wk_r1
 wk_run $wk_r1 test 1 completed success 'job("test / test"; "success")'
+calls_before=$(wc -l < "$wk_root/gh/calls")
 wk_wait success
 check "the second wait dispatched, read on and stopped once no line says replacing" \
   "$(is "$(wk_posts) $(wk_states)" '1 replaced')"
@@ -722,7 +703,9 @@ check "its lines replace the first's in the replacements file: no upload line is
     "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|2")"
 check "and are the step's output lines" "$(contains "$wk_output" "^test / test	replaced	success	$wk_r1$")"
 wk_also "dispatch on the one read of today's verdict"
-check "with every job of the run ended, as today's ci-ok job reads it: one dispatch" "$(is "$(wk_posts)" 1)"
+check "with every job of the run ended, the second wait dispatched on its first read of the run's jobs" \
+  "$(is "$(awk -v from="$calls_before" -v route="repos/o/r/actions/runs/$wk_run_id/jobs?filter=latest&per_page=30" \
+    'NR <= from { next } /--method POST/ { exit } index($0, route) { n++ } END { print n + 0 }' "$wk_root/gh/calls") $(wk_posts)" '1 1')"
 wk_also "wait: a work that is not changes writes no replaced-changes file"
 check "the work test replaced, the earlier replaced-changes file is removed" \
   "$(is "$(wk_states)|$(ls "$wk_root/runner-temp/ci-ok-replace")" 'replaced|replacements')"
@@ -788,7 +771,6 @@ wk_two_works() {
   wk_answer 2 422
   wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "in_progress")'
 }
-wk_refused='GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
 
 wk_case "work: WK22 a 422 of one work ends a running replacement of another on that read"
 wk_two_works
@@ -814,12 +796,12 @@ check "the wait ended on the read that found the refused dispatch, three minutes
 check "its file holds that read's no-replacement lines" \
   "$(is "$(wk_states)|$(wk_line 'test / test')" "no-replacement|no-replacement	the group fails already: daemon-go / daemon-go (leg 3) has no replacement: $wk_refused")"
 
-# wk_first_read <work> <lost job> <jq program> [<jq option>...]: the rows of R1 for one job lost from
-# outside: the run before, F-i's small list with dispatch-browser's jobs, changed by the program
-# (the lost job's record), and every other job but changes and the lost one still running, as they
-# run for the 15 stand-in minutes after the loss (stated mutations). The first read after the job
-# ended asks for the record and, once its upload succeeded, dispatches the work; then a read every
-# 60 seconds for 15 minutes, with replacement 1 running, makes no other dispatch.
+# wk_first_read <work> <lost job> <jq program> [<jq option>...]: one job lost from outside while the
+# other jobs run: the run before, F-i's small list with dispatch-browser's jobs, changed by the
+# program (the lost job's record), and every other job but changes and the lost one still running,
+# as they run for the 15 stand-in minutes after the loss (stated mutations). The first read after
+# the job ended asks for the record and, once its upload succeeded, dispatches the work; then a
+# read every 60 seconds for 15 minutes, with replacement 1 running, makes no other dispatch.
 wk_first_read() {
   local work=$1 lost=$2 program=$3 minute
   shift 3
@@ -848,6 +830,7 @@ wk_case "dispatch on the first read after the cancel while the other jobs run: C
 wk_serve $wk_fa
 wk_first_read test 'test / test' \
   'set("test / test"; .steps |= map(if .number >= 2 and .number <= 97 then .status = "in_progress" | .conclusion = null | .completed_at = null else . end))'
+check "its class line names CL7" "$(wk_is_class 'test / test' CL7)"
 
 wk_case "dispatch on the first read after the cancel while the other jobs run: CL7 before it started"
 # F-o's record as captured, job 144781054449 (dispatch-browser / shard (3) of F-i: no runner, no
@@ -855,21 +838,22 @@ wk_case "dispatch on the first read after the cancel while the other jobs run: C
 wk_annotate 144781054449 $wk_fa
 wk_first_read dispatch-browser 'dispatch-browser / shard (3)' 'set("dispatch-browser / shard (3)"; $fo)' \
   --argjson fo "$(wk_record 144781054449)"
+check "its class line names CL7" "$(wk_is_class 'dispatch-browser / shard (3)' CL7)"
 
 wk_case "dispatch on the first read after the cancel while the other jobs run: a lost runner, form 2"
 # F-b's record, job 143030674554, in place of F-i's dispatch-browser / shard (3) (a stated mutation).
-wk_serve 143030674554
+wk_serve $wk_fb
 wk_first_read dispatch-browser 'dispatch-browser / shard (3)' 'set("dispatch-browser / shard (3)"; $fb)' \
-  --argjson fb "$(wk_record 143030674554)"
-check "its class line names CL8" "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / shard (3): CL8 (outside)$')"
+  --argjson fb "$(wk_record $wk_fb)"
+check "its class line names CL8" "$(wk_is_class 'dispatch-browser / shard (3)' CL8)"
 
 wk_case "dispatch on the first read after the cancel while the other jobs run: a lost runner, form 3"
 # F-c's record, job 140956701409, whose log answered 404, in place of F-i's daemon-go /
 # daemon-go-race (leg 4) (a stated mutation).
-wk_serve 140956701409
+wk_serve $wk_fc
 wk_first_read daemon-go 'daemon-go / daemon-go-race (leg 4)' 'set("daemon-go / daemon-go-race (leg 4)"; $fc)' \
-  --argjson fc "$(wk_record 140956701409)"
-check "its class line names CL8" "$(contains "$wk_err" '^ci-ok-replace: daemon-go / daemon-go-race (leg 4): CL8 (outside)$')"
+  --argjson fc "$(wk_record $wk_fc)"
+check "its class line names CL8" "$(wk_is_class 'daemon-go / daemon-go-race (leg 4)' CL8)"
 
 wk_case "changes-outputs: the writer keeps every output as a string"
 # The writer, run as the last step of changes runs it, on an environment holding each output of
@@ -902,17 +886,17 @@ wk_works_of_names() {
 
 wk_case "inventory: every job of a whole run has one work"
 # Each name of F-i, run 47251097814, against the head's workflow files, but the jobs this tree
-# removes (cancel-started, which R5 takes out of ci.yaml): a name of that list is passed over only
-# when the head defines no such job.
+# removes (cancel-started, whose cancel this tree's ci.yaml runs in a step of changes): a name of
+# that list is passed over only when the head defines no such job.
 wk_workflow=$wk_checkout
 removed=(cancel-started)
+ci_jobs=$(yq -o=json '.jobs | keys' "$wk_checkout")
 for name in "${removed[@]}"; do
   check "the head defines no job $name, which this tree removes" \
-    "$(is "$(yq -o=json '.jobs | keys' "$wk_checkout" | jq --arg name "$name" 'index($name) != null')" false)"
+    "$(is "$(jq --arg name "$name" 'index($name) != null' <<<"$ci_jobs")" false)"
 done
 works=$(jq -r --args '.[].name | select(. as $n | $ARGS.positional | index($n) | not)' "${removed[@]}" \
   < "$wk_fixtures/jobs-47251097814.json" | sort -u | wk_source wk_works_of_names)
-ci_jobs=$(yq -o=json '.jobs | keys' "$wk_checkout")
 astray=$(jq -R -r --argjson jobs "$ci_jobs" 'split("\t") | select((.[1] | split(" ") | map(select(. != ""))) as $ids
   | ($ids | length) != 1 or ($jobs | index($ids[0]) == null)) | .[0]' <<<"$works")
 check "each of F-i's $(grep -c . <<<"$works") names leads to one job of ci.yaml${astray:+, but: $astray}" "$(is "$astray" '')"
@@ -932,8 +916,9 @@ check "a job with two producers by needs, or by needs and the map, is named with
   "$(is "$(wk_source replace_work_two_producers | sort | tr '\n' '|')" 'tool-fallback-arm: ci-images, test|tool-fallback: ci-images, typecheck|')"
 
 wk_case "inventory: every cause of R2 has its own words"
-# The four causes of R2 (the inputs, the upload, the changes-outputs artifact, a refused dispatch)
-# and the third cancel: each has a line of its own, naming its own fact.
+# The four causes of a no-replacement line that the group's own facts give (the inputs, the upload,
+# the changes-outputs artifact, a refused dispatch) and the third cancel: each has a line of its
+# own, naming its own fact.
 causes=$(wk_source replace_work_cause inputs replaces-run; wk_source replace_work_cause upload
   wk_source replace_work_cause outputs $wk_run_id; wk_source replace_work_cause refused 422 'Unexpected inputs'
   wk_source replace_work_cause third test)
@@ -955,7 +940,6 @@ wk_db_jobs='. as $all | ($all | small) + ($all | keep("^dispatch-browser / "))'
 wk_db_running='map(select(.name != "dispatch-browser / merge")) | jobs("^dispatch-browser / "; "in_progress")'
 wk_db_pass='(if any(.[]; .name == "dispatch-browser / merge") then . else add("dispatch-browser / merge"; "success") end)
   | jobs("^dispatch-browser / "; "success")'
-wk_shard5=143030674560
 
 # wk_shard_lost [<jq program> [<jq option>...]]: F-t's run before so read, changed by the program,
 # its artifact selecting dispatch-browser, and GitHub answering the first dispatch with replacement
@@ -964,33 +948,15 @@ wk_shard_lost() {
   local program=${1:-.}
   [ "$#" -eq 0 ] || shift
   wk_before "$wk_db_jobs | $program" "$@"
-  wk_serve 143030674554
+  wk_serve $wk_fb
   wk_serve 143039316770
-  wk_before_artifact dispatch_browser=true
-  wk_answer 1 200 $wk_r1
-  wk_verdict
-  wk_verdict success
+  wk_dispatched dispatch_browser=true
   check "the work dispatch-browser is dispatched for its lost shard (3)" \
     "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=dispatch-browser ') $(wk_line 'dispatch-browser / shard (3)')" "1 true replacing	$wk_r1")"
 }
 
-# wk_sibling_runs: dispatch-browser / shard (5) of the run before still runs, so merge, which needs
-# it, is not listed yet (stated mutations).
-wk_sibling_runs='job("dispatch-browser / shard (5)"; "in_progress") | map(select(.name != "dispatch-browser / merge"))'
-
-# wk_sibling_fails: shard (5) of the run before has ended `failure`, F-h's record under its name and
-# id (the same job, ended), and merge is not listed yet (stated mutations).
-wk_sibling_fails() {
-  wk_before "$wk_db_jobs"' | set("dispatch-browser / shard (5)"; . as $job | $fh | .id = $job.id | .name = $job.name)
-    | map(select(.name != "dispatch-browser / merge"))' --argjson fh "$(wk_record 143634541770)"
-  wk_serve 143634541770 $wk_shard5
-}
-
-# The cause of every line once shard (5) of the run before failed.
-wk_shard5_failed="no-replacement	the group fails already: dispatch-browser / shard (5) failed"
-
-wk_case "work: WK12b a sibling of the run before still running keeps the lines replacing" 'ft'
-wk_shard_lost "$wk_sibling_runs"
+wk_case "work: WK12b a sibling of the run before still running keeps the lines replacing: shard (5)" 'ft'
+wk_shard_lost "$wk_shard5_running"
 wk_run $wk_r1 dispatch-browser 1 completed success "$wk_db_pass"
 for minute in 1 2 3; do
   wk_tick
@@ -999,21 +965,19 @@ done
 check "replacement 1 passed every job of the work, shard (5) of the run before runs: replacing" \
   "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_posts)" "replacing|replacing	$wk_r1|1")"
 check "the running sibling, an owed job of the work, is replacing too" "$(is "$(wk_line 'dispatch-browser / shard (5)')" "replacing	$wk_r1")"
-wk_also "work: WK12b the sibling then fails and every line becomes no-replacement"
-wk_sibling_fails
+wk_also "work: WK12b the sibling then fails and every line becomes no-replacement: shard (5)"
+wk_shard5_fails "$wk_db_jobs"
 wk_tick
 wk_verdict success
 check "every line is no-replacement, naming shard (5)" \
-  "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_line 'dispatch-browser / shard (1)')" "no-replacement|$wk_shard5_failed|$wk_shard5_failed")"
-wk_also "work: WK22 a replacement that passes before a sibling fails still fails the group"
-check "replacement 1 had passed every job of the work, and the group fails all the same" \
-  "$(is "$(wk_lines replaced)|$(wk_line 'dispatch-browser / shard (3)')" "|$wk_shard5_failed")"
+  "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_line 'dispatch-browser / shard (1)')" \
+    "no-replacement|no-replacement	$wk_shard5_failed|no-replacement	$wk_shard5_failed")"
 wk_tick
 wk_verdict success
 check "a later read keeps it, with no further dispatch" "$(is "$(wk_states)|$(wk_posts)" 'no-replacement|1')"
 
-wk_case "work: WK12b the sibling then passes and the lines become replaced" 'ft'
-wk_shard_lost "$wk_sibling_runs"
+wk_case "work: WK12b the sibling then passes and the lines become replaced: shard (5)" 'ft'
+wk_shard_lost "$wk_shard5_running"
 wk_run $wk_r1 dispatch-browser 1 completed success "$wk_db_pass"
 wk_tick
 wk_verdict success
@@ -1026,28 +990,22 @@ wk_verdict success
 check "the sibling passed: every line is replaced from replacement 1" \
   "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_line 'dispatch-browser / merge')" \
     "replaced|replaced	success	$wk_r1|replaced	success	$wk_r1")"
-check "and the merge job's class line says it followed the lost shard" "$(contains "$wk_err" '^ci-ok-replace: dispatch-browser / merge: CL9b (outside)$')"
+check "and the merge job's class line says it followed the lost shard" "$(wk_is_class 'dispatch-browser / merge' CL9b)"
 check "one dispatch" "$(is "$(wk_posts)" 1)"
 
 wk_case "work: WK22 a sibling that fails after the dispatch still fails the group" 'ft'
-wk_shard_lost "$wk_sibling_runs"
+wk_shard_lost "$wk_shard5_running"
 wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wk_db_running"
 wk_tick
 wk_verdict success
 check "replacing while both run" "$(is "$(wk_states)" replacing)"
-wk_sibling_fails
+wk_shard5_fails "$wk_db_jobs"
 wk_tick
 wk_verdict success
 check "shard (5) failed while replacement 1 runs: every line is no-replacement on that read" \
-  "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_posts)" "no-replacement|$wk_shard5_failed|1")"
-wk_also "work: WK22 a sibling that fails before the replacement passes still fails the group"
-wk_run $wk_r1 dispatch-browser 1 completed success "$wk_db_pass"
-wk_tick
-wk_verdict success
-check "replacement 1 then passed every job of the work: still no-replacement, naming shard (5)" \
-  "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_lines replaced)|$(wk_posts)" "no-replacement|$wk_shard5_failed||1")"
+  "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')|$(wk_posts)" "no-replacement|no-replacement	$wk_shard5_failed|1")"
 
-wk_case "work: WK14 attempt 2 goes on the first read after the cancel while replacement 1 runs on" 'ft'
+wk_case "work: WK14 attempt 2 goes on the first read after the cancel while replacement 1 runs on: a shard cancelled before it started" 'ft'
 wk_shard_lost
 wk_answer 2 200 $wk_r2
 wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wk_db_running"
@@ -1076,7 +1034,7 @@ wk_tick
 wk_verdict success
 check "replacement 2 completed while replacement 1 runs: the lines stay replacing" \
   "$(is "$(wk_states)|$(wk_line 'dispatch-browser / shard (3)')" "replacing|replacing	$wk_r2")"
-wk_also "work: WK14 the results come from replacement 2"
+wk_also "work: WK14 the results come from replacement 2: a shard cancelled before it started"
 # Stated mutation: replacement 1 ends, its sibling shards passed, its shard (3) cancelled and its
 # merge skipped.
 wk_run $wk_r1 dispatch-browser 1 completed cancelled 'jobs("^dispatch-browser / "; "success")
@@ -1088,7 +1046,7 @@ check "both completed: every line is replaced from replacement 2" \
     "replaced|replaced	success	$wk_r2|replaced	success	$wk_r2")"
 check "and replacement 1's cancel stays its own: two dispatches" "$(is "$(wk_posts)" 2)"
 
-wk_case "work: WK14b a failure that replacement 1 reports after attempt 2 still fails the group" 'ft'
+wk_case "work: WK14b a failure that replacement 1 reports after attempt 2 still fails the group: a shard cancelled before it started" 'ft'
 wk_shard_lost
 wk_answer 2 200 $wk_r2
 wk_run $wk_r1 dispatch-browser 1 in_progress '' "$wk_db_running"' | job("dispatch-browser / shard (3)"; "cancelled")'
@@ -1140,6 +1098,4 @@ source "$wk_dir/ci-ok-replace-consumer-cases.sh"
 # shellcheck source=.github/scripts/ci-ok-replace-matrix-cases.sh
 source "$wk_dir/ci-ok-replace-matrix-cases.sh"
 
-if [ -n "$wk_alone" ]; then
-  summary "ci-ok-replace.sh's verdict and wait modes replace the work of each job lost from outside its run"
-fi
+summary "ci-ok-replace.sh's verdict and wait modes replace the work of each job lost from outside its run"

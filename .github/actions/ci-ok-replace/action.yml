@@ -1,11 +1,10 @@
 name: Wait for the replacement runs of this merge group's lost jobs
 description: >-
   The step of ci.yaml's ci-ok job between "Read ci-ok's classes off each job's condition" and the
-  verdict, "Judge every job of this run", on a merge group's first attempt, until
-  the in-place verdict replaces that job there. A job of the run that was cancelled from
-  outside its run, or whose runner was lost, has no result: .github/scripts/ci-ok-replace.sh
-  classes each job, dispatches one replacement run of each such job's work on the group's branch,
-  and waits for it
+  verdict, "Judge every job of this run", on a merge group's first attempt. A job of the run that
+  was cancelled from outside its run, or whose runner was lost, has no result:
+  .github/scripts/ci-ok-replace.sh classes each job, dispatches one replacement run of each such
+  job's work on the group's branch, and waits for it
   (.github/ci-notes/ci.md#a-job-cancelled-from-outside-its-run-and-its-replacement-run).
   Its first step is that script's `wait`. When it asks for the group's record to be uploaded
   (the output `upload`, the record's directory), the second step uploads that directory as the
@@ -18,10 +17,18 @@ description: >-
   the lines as the output `lines`. The wait ends at the group's age that ends the hold step,
   CI_OK_HOLD_AGE_SECONDS from the run's creation (CI_OK_HOLD_RUN_SECONDS less when that cannot be
   read), so the two share one bound; ci-ok-report.test.sh holds both numbers to the hold step's.
+  Both waits keep the annotations and logs of the ended jobs they read in RUNNER_SHUTDOWN_CACHE,
+  the directory ci-ok-replace-cache under the runner's temporary directory, which the verdict step
+  names too, so the job reads each once.
   The action reads the job's own token, which dispatches with the job's `actions: write`, and the
   merge group's base, head and branch off the event; GITHUB_REPOSITORY, GITHUB_SERVER_URL and
   GITHUB_RUN_ID are the runner's own. The calling step sets STEP_TIMEOUT_MINUTES to its
   timeout-minutes, for gh-read.sh's wait.
+
+outputs:
+  lines:
+    description: The lines of the last wait's last read, as ci-ok-replace.sh's verdict printed them.
+    value: ${{ steps.again.outcome == 'skipped' && steps.wait.outputs.lines || steps.again.outputs.lines }}
 
 runs:
   using: composite
@@ -37,6 +44,7 @@ runs:
         CI_OK_REPLACE_STATE: ${{ runner.temp }}/ci-ok-replace-state
         CI_OK_HOLD_AGE_SECONDS: 10200
         CI_OK_HOLD_RUN_SECONDS: 3330
+        RUNNER_SHUTDOWN_CACHE: ${{ runner.temp }}/ci-ok-replace-cache
         MERGE_GROUP_WORK_UPLOAD: ''
       run: '"$GITHUB_ACTION_PATH/../../scripts/ci-ok-replace.sh" wait'
     # WK5: upload the record before a wait can dispatch; WK6: pass a failed upload to the next wait.
@@ -62,5 +70,6 @@ runs:
         CI_OK_REPLACE_STATE: ${{ runner.temp }}/ci-ok-replace-state
         CI_OK_HOLD_AGE_SECONDS: 10200
         CI_OK_HOLD_RUN_SECONDS: 3330
+        RUNNER_SHUTDOWN_CACHE: ${{ runner.temp }}/ci-ok-replace-cache
         MERGE_GROUP_WORK_UPLOAD: ${{ steps.upload.outcome }}
       run: '"$GITHUB_ACTION_PATH/../../scripts/ci-ok-replace.sh" wait'

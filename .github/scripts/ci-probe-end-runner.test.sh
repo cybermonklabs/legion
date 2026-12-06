@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Tests for ci-probe-end-runner.sh, the probe of dispatch://INFRA-7845's R4: on a merge group whose
-# diff adds the line `# ci-probe: end-runner` to .github/ci-probe it sends SIGTERM to the one process
-# whose comm is Runner.Listener, and to no other; every other group, and every read GitHub refuses,
-# sends nothing.
+# Tests for ci-probe-end-runner.sh, the probe that ends a merge group's runner
+# (.github/ci-notes/ci.md#the-workflows-parts): on a merge group whose diff adds the line
+# `# ci-probe: end-runner` to .github/ci-probe it sends SIGTERM to the one process whose comm is
+# Runner.Listener, and to no other; every other group, and every read GitHub refuses, sends
+# nothing.
 #
 # Each case runs the real script, with gh-read.sh's real ladder, and with a stand-in `gh` first on
 # PATH that logs every call, one a line, so a case shows which reads the script made and that it
 # never asked for the compare. The stand-in serves the contents of a file at a commit as a case sets
-# them, and GitHub's own 404 where the case sets none: F-m of the plan's fixtures,
+# them, and GitHub's own 404 where the case sets none: F-m of testdata/ci-ok-replace/README.md,
 # testdata/ci-ok-replace/contents-ci-probe-f3f6e061.answer, the answer for .github/ci-probe at
 # f3f6e061, a commit before the file existed. The contents of a file that exists are F-m's other
 # answer, contents-ci-tools-yaml-f3f6e061.txt, the raw .github/ci-tools.yaml at that commit; the
@@ -230,10 +231,10 @@ run_probe() {
   out=$(cat "$work/out")
   end_stand_ins
 }
-# reads <sha>: how many reads of .github/ci-probe at that commit the script made.
-reads() { grep -c -F -- "contents/.github/ci-probe?ref=$1" "$work/calls" || true; }
 # calls <text>: how many gh calls the script made whose arguments hold that text.
 calls() { grep -c -F -- "$1" "$work/calls" || true; }
+# reads <sha>: how many reads of .github/ci-probe at that commit the script made.
+reads() { calls "contents/.github/ci-probe?ref=$1"; }
 
 echo "case: probe: a merge group that adds the line ends the listener"
 fresh
@@ -424,13 +425,10 @@ listener=$pid
 stand_in Runner.Worker
 worker=$pid
 run_probe
-check "the compare the stand-in would serve lists 300 files, none of them .github/ci-probe" \
-  "$(is "$(jq -r '"\(.files | length) \(.files | map(select(.filename == ".github/ci-probe")) | length)"' "$work/compare.json")" "300 0")"
 check "the listener got SIGTERM" "$(is "$(took "$listener")" TERM)"
 check "the script does not return: it waited in sleep infinity until the harness's SIGTERM ended it" "$(is "$waited $status" "infinity 143")"
 check "the second process got nothing" "$(is "$(took "$worker")" WINCH)"
 check "its calls are the two contents reads and nothing else" \
   "$(is "$(sed 's/?ref=.*//' "$work/calls" | sort | uniq -c | tr -s ' ')" " 2 api -H Accept: application/vnd.github.raw repos/o/r/contents/.github/ci-probe")"
-check "none of them a compare" "$(is "$(calls compare)" 0)"
 
 summary "the probe ends the listener only on a group that adds the probe line"

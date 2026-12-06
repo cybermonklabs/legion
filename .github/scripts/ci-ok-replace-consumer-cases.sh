@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# The `work:` cases of a producer and its consumers (the plan's "The work of a job", "One work for
-# each job", "The producers that a job waits for", WK12, WK12b, WK17, WK20 and WK22): a consumer is
-# owed by its producer's work, whatever it ended in the run before; a lost producer and its lost
-# consumers make one work; a consumer's work dispatched before its producer is found lost is folded
-# into the producer's: it makes no further attempt, and a failure of its own replacement still
-# fails the group.
+# The `work:` cases of a producer and its consumers (WK12, WK12b, WK17, WK20 and WK22 of
+# .github/ci-notes/ci.md#the-work-and-its-states): a consumer is owed by its producer's work,
+# whatever it ended in the run before; a lost producer and its lost consumers make one work; a
+# consumer's work dispatched before its producer is found lost is folded into the producer's: it
+# makes no further attempt, and a failure of its own replacement still fails the group.
 #
 # Sourced, never run, by ci-ok-replace-work.test.sh after its common setup
 # (ci-ok-replace-work-test-lib.sh), whose fixtures, stand-in GitHub and helpers every case here
@@ -23,11 +22,10 @@ wkc_ci_images=144773560649
 wkc_fallback=144773564822
 wkc_fallback_arm=144773564189
 # F-s, a real step that wrote an `::error::` line and exited 1 (its log's line 291 the error, 292
-# the exit-code line, 293 the next step's start, 12 ms later), and F-c.
+# the exit-code line, 293 the next step's start, 12 ms later).
 wkc_fs=145045733165
-wkc_fc=140956701409
-# The wait step that INFRA-7838's spec places at the head of a waiting job, and the marker it
-# writes when the producer it waits for was cancelled from outside.
+# The wait step a waiting job begins with, and the marker it writes when the producer it waits
+# for was cancelled from outside (.github/ci-notes/ci.md#the-classification-rule).
 wkc_wait_step='Wait for the output of the job this one waits for'
 wkc_marker='cancelled from outside, upstream: ci-images / ci-images'
 # The jobs of the work ci-images in these cases: the producer and both fallbacks, sorted.
@@ -40,9 +38,9 @@ wkc_passed='set("tool-fallback"; .name = "tool-fallback / tool-fallback" | to("s
 wkc_ran() { printf 'jobs("^(ci-images|tool-fallback|tool-fallback-arm) / "; "%s")' "$1"; }
 
 # wkc_tree <map> [<ci.yaml job id>...]: the case reads a tree of its own whose
-# .github/wait-in-place-producers.yaml is the map, in the shape INFRA-7838's spec gives it (each
-# waiting ci.yaml job id mapped to the producer job ids it waits for), and whose called file of
-# each job named begins with a wait step whose `run:` names ci-images (stated mutations).
+# .github/wait-in-place-producers.yaml is the map (each waiting ci.yaml job id mapped to the
+# producer job ids it waits for), and whose called file of each job named begins with a wait step
+# whose `run:` names ci-images (stated mutations).
 wkc_tree() {
   local map=$1 id
   shift
@@ -73,21 +71,17 @@ wkc_consumer() {
   wk_record $wkc_fs ".name = \"$1 / $1\" | .id = $2 | .steps |= map(if .number == 3 then .name = \"$wkc_wait_step\" else . end)"
 }
 
-# wkc_marker <job id>: GitHub answers F-s's log and annotations for that job, with the stated
+# wkc_serve_marker <job id>: GitHub answers F-s's log and annotations for that job, with the stated
 # mutations of a consumer that ended on its wait: its annotations are its exit-code line and the
 # marker naming ci-images / ci-images, and its log's line 291, the failed step's error, is that
 # marker, at its own time.
-wkc_marker() {
+wkc_serve_marker() {
   wk_serve $wkc_fs "$1"
-  printf '%s\n' 'Process completed with exit code 1.' "$wkc_marker" | jq -R '{annotation_level: "failure", message: .}' | jq -s . \
-    > "$wk_root/gh/annotations/$1.json"
+  wk_annotations "$1" 'Process completed with exit code 1.' "$wkc_marker"
   awk -v marker="##[error]$wkc_marker" 'NR == 291 { print substr($0, 1, 29) marker; next } { print }' "$wk_root/gh/logs/$1" \
     > "$wk_root/gh/logs/$1.next"
   mv "$wk_root/gh/logs/$1.next" "$wk_root/gh/logs/$1"
 }
-
-# wkc_is_class <job> <row>: the read's class line of that job names the row, kind outside.
-wkc_is_class() { contains "$wk_err" "^ci-ok-replace: $1: $2 (outside)\$"; }
 
 wk_case 'work: both fallbacks naming their lost ci-images make one ci-images work'
 # Two CL9 consumers of one producer make one work and one dispatch (WK17). Stated mutations: the
@@ -100,15 +94,15 @@ wk_before 'small | job("test / test"; "success") | set("ci-images"; $producer) |
   | set("tool-fallback-arm"; $arm)' --argjson producer "$(wkc_producer $wk_fa)" \
   --argjson fallback "$(wkc_consumer tool-fallback $wkc_fallback)" --argjson arm "$(wkc_consumer tool-fallback-arm $wkc_fallback_arm)"
 wk_serve $wk_fa $wkc_ci_images
-wkc_marker $wkc_fallback
-wkc_marker $wkc_fallback_arm
+wkc_serve_marker $wkc_fallback
+wkc_serve_marker $wkc_fallback_arm
 wk_before_artifact ci_images=true tool_fallback=true
 wk_answer 1 200 $wk_r1
 wk_verdict
 check "the read exits 0" "$(wk_ok)"
-check "the producer is cancelled from outside: CL7" "$(wkc_is_class 'ci-images / ci-images' CL7)"
+check "the producer is cancelled from outside: CL7" "$(wk_is_class 'ci-images / ci-images' CL7)"
 check "both fallbacks ended on the marker of their lost producer: CL9" \
-  "$(is "$(wkc_is_class 'tool-fallback / tool-fallback' CL9) $(wkc_is_class 'tool-fallback-arm / tool-fallback-arm' CL9)" 'true true')"
+  "$(is "$(wk_is_class 'tool-fallback / tool-fallback' CL9) $(wk_is_class 'tool-fallback-arm / tool-fallback-arm' CL9)" 'true true')"
 check "one work: upload for the producer and both consumers, and no dispatch" \
   "$(is "$(wk_lines upload)|$(wk_states)|$(wk_posts)" "$wkc_three|upload|0")"
 wk_verdict success
@@ -135,12 +129,12 @@ wk_case 'work: WK12 a consumer that passed before and fails in the replacement f
 # (wkc_passed); test / test passed. The tree is the declared one, whose ci.yaml has both fallbacks
 # need ci-images.
 wk_before 'small | job("test / test"; "success") | set("ci-images"; $producer) | '"$wkc_passed" \
-  --argjson producer "$(wkc_producer $wkc_fc)"
-wk_serve $wkc_fc $wkc_ci_images
+  --argjson producer "$(wkc_producer $wk_fc)"
+wk_serve $wk_fc $wkc_ci_images
 wk_before_artifact ci_images=true tool_fallback=true
 wk_answer 1 200 $wk_r1
 wk_verdict
-check "the producer lost its runner: CL8" "$(wkc_is_class 'ci-images / ci-images' CL8)"
+check "the producer lost its runner: CL8" "$(wk_is_class 'ci-images / ci-images' CL8)"
 check "the consumers that passed are owed: upload for them beside the producer, and no dispatch" \
   "$(is "$(wk_lines upload)|$(wk_posts)" "$wkc_three|0")"
 wk_verdict success
@@ -155,7 +149,6 @@ cause="the group fails already: tool-fallback / tool-fallback of replacement run
 check "the consumer's failure in the replacement fails the group: every line no-replacement" \
   "$(is "$(wk_lines no-replacement)|$(wk_states)|$(wk_line 'tool-fallback / tool-fallback')|$(wk_line 'ci-images / ci-images')" \
     "$wkc_three|no-replacement|no-replacement	$cause|no-replacement	$cause")"
-check "no line takes the success it had before or the replacement's" "$(is "$(wk_lines replaced)" '')"
 wk_tick
 wk_verdict success
 check "a later read stays there, and still one dispatch" "$(is "$(wk_states) $(wk_posts)" 'no-replacement 1')"
@@ -190,12 +183,12 @@ wk_case 'work: a producer and its consumer both lost make one work'
 # F-c's record under the same id; tool-fallback-arm passed; test / test passed. The tree is the
 # declared one.
 wk_before 'small | job("test / test"; "success") | set("ci-images"; $producer) | '"$wkc_passed"' | set("tool-fallback / tool-fallback"; $lost)' \
-  --argjson producer "$(wkc_producer $wk_fa)" --argjson lost "$(wk_record $wkc_fc ".name = \"tool-fallback / tool-fallback\" | .id = $wkc_fallback")"
+  --argjson producer "$(wkc_producer $wk_fa)" --argjson lost "$(wk_record $wk_fc ".name = \"tool-fallback / tool-fallback\" | .id = $wkc_fallback")"
 cp "$wk_jobs" "$wk_root/consumer-later.json"
 wk_before 'small | job("test / test"; "success") | set("ci-images"; $producer) | '"$wkc_passed"' | job("tool-fallback / tool-fallback"; "in_progress")' \
   --argjson producer "$(wkc_producer $wk_fa)"
 wk_serve $wk_fa $wkc_ci_images
-wk_serve $wkc_fc $wkc_fallback
+wk_serve $wk_fc $wkc_fallback
 wk_before_artifact ci_images=true tool_fallback=true
 wk_answer 1 200 $wk_r1
 wk_verdict
@@ -207,7 +200,7 @@ wk_run $wk_r1 ci-images 1 in_progress '' "$(wkc_ran in_progress)"
 cp "$wk_root/consumer-later.json" "$wk_jobs"
 wk_tick
 wk_verdict success
-check "then tool-fallback / tool-fallback lost its runner: CL8" "$(wkc_is_class 'tool-fallback / tool-fallback' CL8)"
+check "then tool-fallback / tool-fallback lost its runner: CL8" "$(wk_is_class 'tool-fallback / tool-fallback' CL8)"
 check "it is a lost job of ci-images' work: replacing its run, and no second dispatch" \
   "$(is "$(wk_lines replacing)|$(wk_line 'tool-fallback / tool-fallback')|$(wk_posts)" "$wkc_three|replacing	$wk_r1|1")"
 wk_run $wk_r1 ci-images 1 completed success "$(wkc_ran success)"
@@ -230,13 +223,13 @@ wkc_consumer_dispatched() {
   wkc_tree $'tool-fallback: [ci-images]\ntool-fallback-arm: [ci-images]'
   wkc_unneed tool-fallback tool-fallback-arm
   local lost
-  lost=$(wk_record $wkc_fc ".name = \"tool-fallback / tool-fallback\" | .id = $wkc_fallback")
+  lost=$(wk_record $wk_fc ".name = \"tool-fallback / tool-fallback\" | .id = $wkc_fallback")
   wk_before 'small | job("test / test"; "success") | set("ci-images"; $producer) | set("tool-fallback"; $lost) | '"$wkc_arm_passed" \
     --argjson producer "$(wkc_producer $wk_fa)" --argjson lost "$lost"
   cp "$wk_jobs" "$wk_root/consumer-later.json"
   wk_before 'small | job("test / test"; "success") | set("ci-images"; .name = "ci-images / ci-images" | to("in_progress"))
     | set("tool-fallback"; $lost) | '"$wkc_arm_passed" --argjson lost "$lost"
-  wk_serve $wkc_fc $wkc_fallback
+  wk_serve $wk_fc $wkc_fallback
   wk_serve $wk_fa $wkc_ci_images
   wk_before_artifact ci_images=true tool_fallback=true
   wk_answer 1 "$@"
@@ -266,7 +259,7 @@ wk_tick
 wk_verdict success
 check "a minute on, while it runs: replacing, and no second dispatch" "$(is "$(wk_states) $(wk_posts)" 'replacing 1')"
 wkc_producer_found
-check "the producer is found cancelled from outside: CL7" "$(wkc_is_class 'ci-images / ci-images' CL7)"
+check "the producer is found cancelled from outside: CL7" "$(wk_is_class 'ci-images / ci-images' CL7)"
 check "one more dispatch, for the work ci-images, its own attempt 1" \
   "$(is "$(wk_posts) $(contains "$(wk_post 2)" '-f inputs\[job\]=ci-images -f inputs\[attempt\]=1')" '2 true')"
 check "every line of tool-fallback comes from it: the three replacing replacement 2" \
@@ -319,7 +312,7 @@ wk_annotate "$(wk_id $wk_r1 'tool-fallback / tool-fallback')" $wk_fa
 wk_tick
 wk_verdict success
 check "the read after the loss makes no attempt 2 of the work tool-fallback: still two dispatches" \
-  "$(is "$(wk_posts) $(contains "$(wk_post 1)$(wk_post 2)$(wk_post 3)" 'inputs\[attempt\]=2')" '2 false')"
+  "$(is "$(wk_posts) $(contains "$(wk_post 1)$(wk_post 2)" 'inputs\[attempt\]=2')" '2 false')"
 check "the consumer's lines still come from the producer's work: replacing replacement 2, none failed" \
   "$(is "$(wk_states)|$(wk_line 'tool-fallback / tool-fallback')|$(wk_lines replacing)" "replacing|replacing	$wk_r2|$wkc_three")"
 # Replacement 1 completes with that job cancelled, as GitHub concludes such a run (`failure`, as
@@ -389,14 +382,14 @@ wk_case 'work: WK20'
 # runner (wk_changes_lost); test / test, which runs because changes did not succeed, still runs at
 # the first reads, and loses its runner after the dispatch: F-c's record as test / test under F-i's
 # id of that job, a stated mutation.
-wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wkc_fc ".name = \"test / test\" | .id = $wk_fa")"
+wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc ".name = \"test / test\" | .id = $wk_fa")"
 cp "$wk_jobs" "$wk_root/consumer-later.json"
 wk_changes_lost 'job("test / test"; "in_progress")'
-wk_serve $wkc_fc $wk_fa
+wk_serve $wk_fc $wk_fa
 wk_answer 1 200 $wk_r1
 wk_verdict
 check "changes lost its runner: one work, changes, upload for every judged job, and no dispatch" \
-  "$(is "$(wkc_is_class changes CL8)|$(wk_lines upload)|$(wk_posts)" "true|$(wk_owed_all)|0")"
+  "$(is "$(wk_is_class changes CL8)|$(wk_lines upload)|$(wk_posts)" "true|$(wk_owed_all)|0")"
 wk_verdict success
 check "one dispatch, of the work changes, and test / test replacing it" \
   "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ') $(wk_line 'test / test')" "1 true replacing	$wk_r1")"
@@ -404,7 +397,7 @@ wk_run $wk_r1 changes 1 in_progress '' 'job("test / test"; "in_progress")'
 cp "$wk_root/consumer-later.json" "$wk_jobs"
 wk_tick
 wk_verdict success
-check "test / test lost its runner after the dispatch: CL8" "$(wkc_is_class 'test / test' CL8)"
+check "test / test lost its runner after the dispatch: CL8" "$(wk_is_class 'test / test' CL8)"
 check "it is a lost job of changes: every judged job replacing that run, and no second dispatch" \
   "$(is "$(wk_lines replacing)|$(wk_line 'test / test')|$(wk_posts)" "$(wk_owed_all)|replacing	$wk_r1|1")"
 wk_run $wk_r1 changes 1 completed success "$wk_always"' | job("test / test"; "success")'

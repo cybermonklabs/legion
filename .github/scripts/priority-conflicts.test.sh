@@ -36,8 +36,6 @@ script="$script_dir/priority-conflicts.sh"
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/temp"

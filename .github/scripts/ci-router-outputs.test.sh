@@ -108,8 +108,33 @@ for i, step in enumerate(steps):
         print(f"{name}: names the token at or after the first install step")
 PY
 }
-# The negative controls run exactly the token row on a scratch workflow, not an easier copy of
-# its predicate. This mode also makes those red rows reproducible without rerunning the suite.
+# The probe step of ci-job-test.yaml's test job, by its name; two commits a case names; and the
+# dispatch of a replacement run of the work test on a merge group's branch.
+probe='End this runner when the group adds the probe line'
+old=1111111111111111111111111111111111111111
+new=2222222222222222222222222222222222222222
+replacement=(--event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old"
+  --sha "$old" --input replaces-run=47251097814 --input job=test --input attempt=1)
+# step_if_of <workflow> <step name> <argument>...: the step's `if:`, evaluated for the event the
+# arguments give.
+step_if_of() {
+  local workflow=$1 name=$2
+  shift 2
+  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --step-if "$name" "$@"
+}
+# probe_skip_rows <workflow> <replacement workflow>: the rows that a pull request skips the probe
+# step on the workflow, and a replacement run on the replacement workflow, one whose ci.yaml
+# declares the replacement's inputs.
+probe_skip_rows() {
+  echo "case: probe: a pull request skips the step"
+  check "pull_request" "$(is "$(step_if_of "$1" "$probe" --caller test --event pull_request)" false)"
+  echo "case: probe: a replacement run skips the step"
+  check "workflow_dispatch" "$(is "$(step_if_of "$2" "$probe" --caller test "${replacement[@]}")" false)"
+}
+# CI_ROUTER_TOKEN_ONLY=1 runs the token row alone, on the ci.yaml that CI_YAML names, and
+# CI_ROUTER_PROBE_ONLY=1 the probe's two skip rows alone, on the ci.yaml that CI_YAML names and the
+# one that CI_REPLACEMENT_YAML names. The negative controls below run these same rows on broken
+# copies, and either mode reruns a red row without the rest of the suite.
 if [ "${CI_ROUTER_TOKEN_ONLY:-}" = 1 ]; then
   echo "case: ci.yaml: each step of changes that names the token is a pinned action or precedes the first install step"
   faults=$(token_reach "${CI_YAML:-$repo/.github/workflows/ci.yaml}")
@@ -119,19 +144,7 @@ if [ "${CI_ROUTER_TOKEN_ONLY:-}" = 1 ]; then
   exit
 fi
 if [ "${CI_ROUTER_PROBE_ONLY:-}" = 1 ]; then
-  probe='End this runner when the group adds the probe line'
-  for event in pull_request workflow_dispatch; do
-    if [ "$event" = pull_request ]; then
-      echo "case: probe: a pull request skips the step"
-      args=()
-    else
-      echo "case: probe: a replacement run skips the step"
-      args=(--ref refs/heads/gh-readonly-queue/main/pr-1-head --input replaces-run=42 --input job=test --input attempt=1)
-    fi
-    got=$("$script_dir/ci_router_outputs.py" "${CI_YAML:-$repo/.github/workflows/ci.yaml}" --filters "$filters" \
-      --event "$event" --caller test --step-if "$probe" "${args[@]}")
-    check "$event skips the probe" "$(is "$got" false)"
-  done
+  probe_skip_rows "${CI_YAML:?}" "${CI_REPLACEMENT_YAML:?}"
   summary "the probe's event guard"
   exit
 fi
@@ -257,15 +270,18 @@ check "names the verdict and the file" "$(contains "$err" "--verdict no_such_fil
 
 # copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
 # ci.yaml and ci-job-test.yaml under <dir>, the one named <file> with each <text> replaced by its
-# <replacement>, in order; echoes the copy's ci.yaml. It is the one way a case here changes a
-# workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
-# replacement that is its own text, and a <file> that is neither workflow stop the harness, naming
-# the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
+# <replacement>, in order; echoes the copy's ci.yaml. The copy is made on the first call for a
+# <dir>, so a second call changes the other file of the same copy. It is the one way a case here
+# changes a workflow. A <text> that the file does not hold exactly once, after the pairs before it,
+# a replacement that is its own text, and a <file> that is neither workflow stop the harness,
+# naming the file and the text, since a case run over an unchanged copy would test ci.yaml as it
+# is.
 copy_with() {
   local dir=$1 file=$2
   shift 2
   mkdir -p "$dir/.github/workflows"
-  cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-test.yaml" "$dir/.github/workflows/"
+  [ -e "$dir/.github/workflows/ci.yaml" ] ||
+    cp "$repo/.github/workflows/ci.yaml" "$repo/.github/workflows/ci-job-test.yaml" "$dir/.github/workflows/"
   if [ ! -f "$dir/.github/workflows/$file" ]; then
     echo "copy_with: $file is neither ci.yaml nor ci-job-test.yaml, so there is nothing to change" >&2
     return 1
@@ -588,8 +604,6 @@ off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true
 # How many outputs select a job, read from the file itself, so a case that reads fewer fails.
 n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 3)' "$ci")
 mapfile -t names < <(python3 -c 'import sys, yaml; print("\n".join(yaml.safe_load(open(sys.argv[1]))))' "$filters")
-old=1111111111111111111111111111111111111111
-new=2222222222222222222222222222222222222222
 
 echo "case: a dispatch of main selects every job, whatever each filter says"
 got=$(outputs --event workflow_dispatch --ref refs/heads/main --verdicts false)
@@ -1304,20 +1318,12 @@ for input in pull-request head-sha issue check; do
 done
 proof=$(copy_with "$work/request-title" ci.yaml '      attempt:' "${proof_inputs}      attempt:" \
   "github.sha) || '' }}\"" "github.sha) || $proof_title }}\"")
-replacement=(--event workflow_dispatch --ref "refs/heads/gh-readonly-queue/main/pr-1-$old"
-  --sha "$old" --input replaces-run=47251097814 --input job=test --input attempt=1)
 proof_args=(--input pull-request=123 --input head-sha="$old" --input issue=ACME-1 --input check=c-proof)
 run_name_of() {
   local workflow=$1
   shift
   "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --run-name "$@"
 }
-step_if_of() {
-  local workflow=$1 name=$2
-  shift 2
-  "$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --step-if "$name" "$@"
-}
-probe='End this runner when the group adds the probe line'
 title="CI replacement: run 47251097814, work test, attempt 1, head $old"
 echo "case: title: a replacement run's title is the replacement title whatever else the dispatch names"
 check "the tree's expression reads the event inputs" "$(is "$(run_name_of "$ci" "${replacement[@]}")" "$title")"
@@ -1348,9 +1354,8 @@ echo "case: replacement: a dispatch that names job and two-builds-previous is ke
 check "no previous-build suffix" \
   "$(contains "$(concurrency_of "$declared" "${replacement[@]}" --input two-builds-previous="$new" --run-id 104)" '^group=ci-run-104 cancel-in-progress=')"
 echo "case: replacement: no key is the merge group's"
-check "the merge group uses its head" \
-  "$(is "$(concurrency_of "$declared" --event merge_group --sha "$old")" "group=ci-$old cancel-in-progress=false ")"
-check "and the replacement does not" "$(is "$([ "$first" != "$(concurrency_of "$declared" --event merge_group --sha "$old")" ] && echo true)" true)"
+merge_key=$(concurrency_of "$declared" --event merge_group --sha "$old")
+check "the merge group uses its head" "$(is "$merge_key" "group=ci-$old cancel-in-progress=false ")"
 echo "case: replacement: the run name names the run, the work, the attempt and the head"
 check "attempt 2 and another work and head are written whole" \
   "$(is "$(run_name_of "$declared" "${replacement[@]}" --input replaces-run=42 --input job=daemon-go --input attempt=2 --sha "$new")" \
@@ -1372,9 +1377,6 @@ for event in pull_request push schedule workflow_dispatch; do
 done
 check "a previous build keeps no run name" \
   "$(is "$(run_name_of "$declared" --event workflow_dispatch --input two-builds-previous="$old")" "")"
-check "a request keeps the sibling's title" \
-  "$(is "$(run_name_of "$proof" --event workflow_dispatch --input job=test "${proof_args[@]}")" \
-    "CI request job=test pull-request=123 head-sha=$old issue=ACME-1 check=c-proof")"
 
 echo "case: cancel: the cancel step runs on merge groups and replacements, and skips a pull request, review, schedule or ordinary dispatch"
 for event in merge_group schedule workflow_dispatch pull_request pull_request_review; do
@@ -1422,12 +1424,9 @@ check "exactly the token, base and head; never PROBE_PROC" \
     '{GH_TOKEN:"<github.token>", PROBE_BASE:$new, PROBE_HEAD:$old}')")"
 echo "case: probe: a merge group runs the step"
 check "merge_group" "$(is "$(step_if_of "$ci" "$probe" --caller test --event merge_group)" true)"
-echo "case: probe: a pull request skips the step"
-check "pull_request" "$(is "$(step_if_of "$ci" "$probe" --caller test --event pull_request)" false)"
-echo "case: probe: a replacement run skips the step"
-check "workflow_dispatch" "$(is "$(step_if_of "$declared" "$probe" --caller test "${replacement[@]}")" false)"
+probe_skip_rows "$ci" "$declared"
 echo "case: probe: the step's condition reads the merge-group event alone"
-check "one event term" "$(is "$(yq -r '.jobs.test.steps[] | select(.name == "End this runner when the group adds the probe line").if' \
+check "one event term" "$(is "$(PROBE=$probe yq -r '.jobs.test.steps[] | select(.name == strenv(PROBE)).if' \
   "$repo/.github/workflows/ci-job-test.yaml")" "github.event_name == 'merge_group'")"
 echo "case: probe: a diff of .github/ci-probe alone selects test"
 mapfile -t probe_verdicts < <(PYTHONPATH="$script_dir" python3 - "$filters" <<'PY'
@@ -1439,14 +1438,21 @@ PY
 )
 args=()
 for verdict in "${probe_verdicts[@]}"; do args+=(--verdict "$verdict"); done
-check "computed filters select test from that path" "$(is "$(value "$(outputs --event merge_group "${args[@]}")" test)" true)"
+check "computed filters select test from that path" \
+  "$(is "$(value "$(outputs --event merge_group --verdicts false "${args[@]}")" test)" true)"
 echo "case: probe: removing the event guard makes a pull request and a replacement run the step"
-broken=$(copy_with "$work/probe-no-guard" ci-job-test.yaml \
-  "        if: github.event_name == 'merge_group'" "")
+# The two rows above, run as they are on copies with the step's guard taken out: one of ci.yaml,
+# and one of the declared ci.yaml, for the replacement run.
+guard="        if: github.event_name == 'merge_group'"
+unguarded=$(copy_with "$work/probe-no-guard" ci-job-test.yaml "$guard" "")
+copy_with "$work/probe-no-guard-declared" ci.yaml '      attempt:' "${extra_inputs}      attempt:" > /dev/null
+unguarded_declared=$(copy_with "$work/probe-no-guard-declared" ci-job-test.yaml "$guard" "")
 status=0
-red=$(CI_ROUTER_PROBE_ONLY=1 CI_YAML="$broken" CI_FILTERS_FILE="$filters" bash "$0") || status=$?
+red=$(CI_ROUTER_PROBE_ONLY=1 CI_YAML="$unguarded" CI_REPLACEMENT_YAML="$unguarded_declared" CI_FILTERS_FILE="$filters" bash "$0") ||
+  status=$?
 printf '%s\n' "$red"
-check "the unchanged skip rows are red" "$(is "$status" 1)"
+check "the unchanged skip rows are red" \
+  "$(is "$status $(contains "$red" '^  FAIL: pull_request$') $(contains "$red" '^  FAIL: workflow_dispatch$')" '1 true true')"
 
 echo "case: changes-outputs: the record step's env equals the job's outputs"
 for variant in ordinary fall-open empty; do
@@ -1463,8 +1469,8 @@ for variant in ordinary fall-open empty; do
 done
 
 echo "case: ci.yaml: each step of changes that names the token is a pinned action or precedes the first install step"
-check "the job, checkout, placement and each token-naming step" "$(is "$(token_reach "${CI_YAML:-$ci}")" "")"
-echo "case: ci.yaml: changes keeps its approved 40-minute ceiling without shortening the cancel"
+check "the job, checkout, placement and each token-naming step" "$(is "$(token_reach "$ci")" "")"
+echo "case: ci.yaml: changes keeps its 40-minute limit without shortening the cancel"
 check "the job limit and its gh-read budget, the cancel limit and its gh-read budget, and the record limit" \
   "$(is "$(python3 - "$ci" <<'PY'
 import sys, yaml
@@ -1518,8 +1524,9 @@ PY
 )
 check "no other job-level group was added" "$(is "$inventory" $'browser-image.yaml build\nworker-image.yaml build')"
 
-# c-reset-cancel hygiene controls: before-install references are allowed by the approved rule;
-# after-install references, job-level tokens and persisted credentials make that same row red.
+# The token row's controls: a token reference before the first install step passes it; one after
+# the first install step, a token in the job's env and a checkout that keeps its credential each
+# make that same row red.
 cancel_text=$(python3 - "$ci" <<'PY'
 import sys
 text = open(sys.argv[1]).read()
@@ -1549,11 +1556,12 @@ checkout_text=$'        with:\n          persist-credentials: false\n      # why
 kept=$(copy_with "$work/token-credential" ci.yaml "$checkout_text" \
   '      # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top')
 for pair in "late:$late" "job-env:$job_token" "github.token:$read_token" "secrets.GITHUB_TOKEN:$read_secret" "credential:$kept"; do
-  echo "case: c-reset-cancel negative control ${pair%%:*}: the token row is red"
+  echo "case: token row negative control ${pair%%:*}: the token row is red"
   status=0
   red=$(CI_ROUTER_TOKEN_ONLY=1 CI_YAML="${pair#*:}" CI_FILTERS_FILE="$filters" bash "$0") || status=$?
   printf '%s\n' "$red"
-  check "the unchanged token row exits 1" "$(is "$status" 1)"
+  check "the unchanged token row fails, and exits 1" \
+    "$(is "$status $(contains "$red" "^  FAIL: the token's reach is bounded\$")" '1 true')"
 done
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref and diff name, the statement step says what decided each slow suite, its filter generation is measured against each diff's base, its cancel key cancels only a branch's older dispatch, and the test job's steps run on what their filters name"

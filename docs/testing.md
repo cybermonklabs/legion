@@ -1741,9 +1741,9 @@ The record can also list no steps at all, as job 140956701409 did when read on 2
 Compare `created_at` with `completed_at` and with the job's own `timeout-minutes`:
 a job its ceiling ended stops at the ceiling, and one that stopped before it was ended by something else.
 
-The merge-group verdict now reads this as lost-runner form 3: a job that concluded `failure`, no listed step that concluded `failure`, and the one failure annotation quoted above.
+The merge-group verdict reads this as lost-runner form 3: a job that concluded `failure`, no listed step that concluded `failure`, and the one failure annotation quoted above.
 That form reads no log, so its 404 does not prevent the merge group from replacing the lost job.
-Outside a merge group, no replacement is started: `ci-ok` still fails a selected job that did not succeed, reads its runner loss as cancelled, and tells the author to re-run the job.
+Outside a merge group, no replacement is started: `ci-ok` fails a selected job that did not succeed, reads its runner loss as cancelled, and tells the author to re-run the job.
 
 Those three causes are what GitHub can say, and none of them is a reading of your job.
 A job that carries `.github/scripts/disk_watch.py` through its steps prints the free disk, the memory the kernel reports available and the one-minute load of every second it watched, which is what tells the second cause from the other two on the next run that does store a log.

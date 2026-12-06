@@ -53,14 +53,15 @@
 # that file's, so the selection is the replacement's. For each job of NEEDS, the lines whose name
 # is the job or starts with `<job> / ` (a called workflow's jobs reach ci-ok under their caller's
 # name) decide its result in place of NEEDS:
-#   - a `no-replacement` line makes it a failure whose error names the cause (R2, WK15, WK22);
+#   - a `no-replacement` line makes it a failure whose error names the cause
+#     (.github/ci-notes/ci.md#the-work-and-its-states);
 #   - a `replacing` or `upload` line leaves it unfinished, a failure whose error names the
 #     replacement that had not completed (WK21): a job that did not complete never counts as a
 #     pass;
 #   - a line of none of verdict's four shapes is no pass either, and neither are `changes` lines
 #     that all say `replaced` with no REPLACED_CHANGES to give the replacement's selection;
 #   - and only when every line of the job says `replaced` is its result their conclusions, taken
-#     as ci-ok.jq's `ended` takes a caller's jobs (WK12), so a cancelled one fails as today.
+#     as ci-ok.jq's `ended` takes a caller's jobs (WK12), so a cancelled one fails the job.
 # A job no line names is judged as above. ci-ok.sh reads no artifact and no replacement run.
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
@@ -189,14 +190,14 @@ def unfinished:
   if .state == "upload" then "the record of its group in \(.fields[0]) was not uploaded, so no replacement run of it was dispatched"
   elif .fields[0] == "pending" then "GitHub accepted the dispatch of its replacement run, and no listed run answered that dispatch"
   else "its replacement run \(.fields[0]) had not completed" end;
-[$text | split("\n")[] | select(. != "") | . as $raw | split("\t")
- | {raw: $raw, name: .[0], state: .[1], fields: .[2:]}] as $lines
+[$text | split("\n")[] | select(. != "") | split("\t")
+ | {parts: ., name: .[0], state: .[1], fields: .[2:]}] as $lines
 | with_entries(.key as $job
-  | [$lines[] | select(.name == $job or (.name | startswith($job + " / ")))] as $mine
+  | [$lines[] | select(of_job($job))] as $mine
   | if $mine == [] then . else
       ([$mine[] | select(readable and .state == "no-replacement") | .fields[0]] | unique) as $causes
       | ([$mine[] | select(readable and (.state == "replacing" or .state == "upload")) | unfinished] | unique) as $unfinished
-      | [$mine[] | select(readable | not) | .raw | split("\t") | tojson] as $unread
+      | [$mine[] | select(readable | not) | .parts | tojson] as $unread
       | ([$mine[] | select(readable and .state == "replaced") | .fields[1]] | unique) as $runs
       | [(select($causes != [])
           | "\($job) is a failure of this group, and no replacement run will judge it: \($causes | join("; "))"),
@@ -258,18 +259,20 @@ include "ci-ok";
     | (if $r == null then ""
        elif $blocked then "no replacement run gave it a result"
        else "the result of replacement run \($r.runs | join(" and "))" end) as $via
+    | (if $via == "" then "" else " (\($via))" end) as $in_parens
+    | (if $via == "" then "" else "; \($via)" end) as $after
     | (select($result == "success") | ["passed", $job]),
     if $job == "changes" then
-      ["info", "changes: \($result)\(if $via == "" then "" else " (\($via))" end)"],
+      ["info", "changes: \($result)\($in_parens)"],
       (select($result != "success" and ($blocked | not))
        | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"])
     elif ($always | any(. == $job)) then
-      ["info", "\($job): \($result)\(if $via == "" then "" else " (\($via))" end)"],
+      ["info", "\($job): \($result)\($in_parens)"],
       (select($result != "success" and ($blocked | not))
        | ["error", "\($job) ended \($result); \($job) runs on every change, so ci-ok passes only when it succeeded"])
     elif ($map | has($job)) then
       selection($job) as $s
-      | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why)\(if $via == "" then "" else "; \($via)" end))"],
+      | ["info", "\($job): \($result) (\(if $s.selected then "selected" else "not selected" end): \($s.why)\($after))"],
         (select($s.gated and $result == "skipped")
          | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and lane:\($map[$job]) runs it here only for a need the pull request names)"]),
         if $blocked then empty
@@ -281,7 +284,7 @@ include "ci-ok";
           ["error", "\($job) ended \($result); a job changes did not select must succeed or be skipped"]
         else empty end
     else
-      ["info", "\($job): \($result) (in none of ci-ok's three classes\(if $via == "" then "" else "; \($via)" end))"],
+      ["info", "\($job): \($result) (in none of ci-ok's three classes\($after))"],
       ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end,
     (select($blocked) | $r.errors[] | ["error", .]);

@@ -640,13 +640,18 @@ start_waiter() {
   done
   check "the wait says it is waiting" "$waiting"
 }
+# interrupt_waiter <file>: sends the wait's group the INT a cancel sends, waits for the wait to
+# end, and sets `status` to its exit status and `out` to the file.
+interrupt_waiter() {
+  kill -INT -- "-$waiter"
+  status=0
+  wait "$waiter" || status=$?
+  out=$(cat "$1")
+}
 # A cancel's INT alone first: the runner sends a step an INT first when it cancels it, when it
 # times out and when the runner itself shuts down, and the wait answers it with its report and 1.
 start_waiter "$m/int.out"
-kill -INT -- "-$waiter"
-status=0
-wait "$waiter" || status=$?
-out=$(cat "$m/int.out")
+interrupt_waiter "$m/int.out"
 check "an INT alone stops the wait, which exits 1" "$(is "$status" 1)"
 check "naming the harness still running" "$(contains "$out" '^::error title=hung::was still running after [0-9.]* s when the wait was stopped; ')"
 # A TERM alone ends the wait at once, with 143 and no report, as it ends the shell of a plain
@@ -741,10 +746,7 @@ check "the running harness started" "$(appears "$m/running")"
 # Only the completed record is stable: the queued harness's stamper can still create files.
 before=$(find "$HARNESS_POOL_DIR" -maxdepth 1 -type f -name '000.*' -exec sha256sum {} + | sort)
 start_waiter "$m/stopped.out"
-kill -INT -- "-$waiter"
-status=0
-wait "$waiter" || status=$?
-out=$(cat "$m/stopped.out")
+interrupt_waiter "$m/stopped.out"
 report=${out#*$'\n'}
 check "the first report line counts 1 of 3 before any log group" \
   "$(is "${report%%$'\n'*}" 'harness-pool: 1 of 3 harnesses had failed when the report began')"

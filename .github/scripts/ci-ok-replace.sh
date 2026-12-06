@@ -2,10 +2,10 @@
 # The replacement of a merge-group job lost from outside its run: the one rule that classes an
 # ended job of a run, and the modes that act on its classes. A job cancelled
 # from outside its run, or ended by a lost runner, is run again in a replacement run rather than
-# removing the group's entry; every other ended job is judged as today.
+# removing the group's entry; every other ended job keeps the result it ended with.
 #
 # The rule. Each job of a jobs file that has ended is classed by the first of these rows that fits,
-# in this order (the plan's table, "The rule that classes an ended job"). The class line names the
+# in this order (.github/ci-notes/ci.md#the-classification-rule). The class line names the
 # row and its kind; `classify` answers the kind as success, outside or failure.
 #
 #   CL1   the job has not ended                                    unfinished: no class
@@ -13,7 +13,7 @@
 #   CL3   conclusion skipped                                       skipped (classify: failure)
 #   CL4   a failure annotation starts "The run was canceled", or is
 #         "Canceling since a higher priority waiting request for <group> exists" with a <group> of
-#         ci.yaml's own, which starts `ci-`: the whole run was cancelled, judged as today  failure
+#         ci.yaml's own, which starts `ci-`: the whole run was cancelled  failure
 #   CL5   cancelled, and an annotation starts "The job has exceeded the maximum execution time of"
 #                                                                  its own limit: failure
 #   CL6   cancelled, it ran on a runner, and its run time reaches its limit
@@ -44,8 +44,8 @@
 #     `##[error]` line that is none of: the lines of the three lost-runner forms, and, in the step
 #     of a harness-pool wait after its wait line, the three lines that name a harness the cancel
 #     stopped (harness-pool.sh's wait). The runner writes each of those `::error title=<name>::`
-#     lines as `##[error]<text>`, its seconds with one decimal, as F-w's two legs record it
-#     (jobs 145810107177 and 145810107466 of run 47563557141);
+#     lines as `##[error]<text>`, its seconds with one decimal, as F-w's two legs record it (jobs
+#     145810107177 and 145810107466 of run 47563557141, .github/scripts/testdata/ci-ok-replace/README.md);
 #   - before the cancel's own line, a Bun summary line `<n> fail` with <n> of 1 or more;
 #   - anywhere in the log, a harness-pool count line with 1 or more failed.
 # A job that never ran on a runner (no `runner_name`, no step) has no log to read. A cancelled job
@@ -144,7 +144,7 @@
 # Run from anywhere: .github/scripts/ci-ok-replace.sh classify <jobs file> <producer job name>
 #   (and `verdict <jobs file>`, `wait`, with the environment ci-ok-replace-work.sh names)
 # Its tests are in ci-ok-replace.test.sh, which ci.yaml's test job runs; the verdict's and the
-# wait's are in ci-ok-replace-work.test.sh, which it runs.
+# wait's are in ci-ok-replace-work.test.sh, which that job runs too.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
   shopt -s inherit_errexit
@@ -154,27 +154,25 @@ replace_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/runner-shutdown.sh
 source "$replace_dir/runner-shutdown.sh"
 
-# The jq definitions every program below shares: a time in whole seconds, whether a job ran on a
-# runner, the cancel moment of a job and the run time of a cancelled job (null where the job has
-# no cancel moment yet), and whether a step failed before the cancel moment.
-_replace_jq='
-def replace_seconds: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+# The jq definitions every program below shares, after runner-shutdown.sh's (its
+# runner_shutdown_seconds is a time in whole seconds): whether a job ran on a runner, the cancel
+# moment of a job and the run time of a cancelled job (null where the job has no cancel moment
+# yet), and whether a step failed before the cancel moment.
+_replace_jq="$_runner_shutdown_jq"'
 def replace_ran: ((.runner_name // "") != "") or (((.steps // []) | length) > 0);
 def replace_cancel_moment($now):
   (first((.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled") | .completed_at // empty)
-    // .completed_at) | if . == null then $now else replace_seconds end;
-def replace_cancel_moment: replace_cancel_moment(null);
+    // .completed_at) | if . == null then $now else runner_shutdown_seconds end;
 def replace_run_seconds($now):
   replace_cancel_moment($now) as $moment
-  | if $moment == null or .started_at == null then null else $moment - (.started_at | replace_seconds) end;
+  | if $moment == null or .started_at == null then null else $moment - (.started_at | runner_shutdown_seconds) end;
 def replace_run_seconds: replace_run_seconds(null);
 def replace_failed_before_cancel($now):
   (first((.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled") | .number | numbers) // null) as $cancelled
   | replace_cancel_moment($now) as $moment
   | any((.steps // [])[]; .conclusion == "failure"
       and (if $cancelled != null and (.number | type) == "number" then .number < $cancelled
-           else .started_at == null or $moment == null or (.started_at | replace_seconds) < $moment end));
-def replace_failed_before_cancel: replace_failed_before_cancel(null);
+           else .started_at == null or $moment == null or (.started_at | runner_shutdown_seconds) < $moment end));
 '
 
 # _replace_now <now or empty>: the jq value of an optional <now>, null where none is given.
@@ -199,11 +197,11 @@ replace_failed_before_cancel() {
 # the producers map (null where the tree holds none), it prints the inventory:
 #   defs      one object for each job: its caller (the ci.yaml id of the job that calls its file,
 #             null for a job of ci.yaml), file, id, the names it renders as (`rendered`) and every
-#             name it is listed under (`names`), its limit (null for an expression), its matrix
-#             legs (null for none, "unexpandable" for a matrix that is not literal), its instances
-#             (one, or one for each leg, each with the names it is listed under), its needs,
-#             whether it runs after a failed need, its job-level concurrency group, its steps
-#             (name and definition text) and whether the reader leaves it out;
+#             name it is listed under (`names`), its limit (null for an expression), its instances
+#             (one, or one for each leg of a literal matrix, each with the names it is listed
+#             under; null for a matrix that is not literal), its needs, whether it runs after a
+#             failed need, its job-level concurrency group, its steps (name and definition text)
+#             and whether the reader leaves it out;
 #   by_name   each name of a job the reader keeps, mapped to the indices of the defs it names;
 #   map       the producers map; ci_jobs, the ids of ci.yaml's jobs; exempt, CI_OK_EXEMPT.
 _replace_inventory_jq='
@@ -253,7 +251,6 @@ def def_of($caller; $file; $id; $job; $left_out):
      rendered: rendered($id; $job; $legs),
      extra: ([if (($job.name // "") | tostring | contains("${{")) then $job.name else empty end]
        + [if $legs != null then $id else empty end]),
-     legs: $legs,
      instances: (if $legs == null then [{names: rendered($id; $job; null)}]
        elif ($legs | type) == "array" then
          [$legs[] as $leg | {names: ([rendered($id; $job; [$leg])[], "\($id) (\($leg | to_entries | map(.value) | join(", ")))"] | unique)}]
@@ -262,8 +259,7 @@ def def_of($caller; $file; $id; $job; $left_out):
      needs: ($job | needs_of),
      after_failed_need: ($job | after_failed_need),
      group: (($job.concurrency // null) | if type == "object" then .group elif type == "string" then . else null end),
-     steps: [($job.steps // [])[] | {name: (.name // null), text: step_text}],
-     uses: ($job.uses // null)};
+     steps: [($job.steps // [])[] | {name: (.name // null), text: step_text}]};
 def under($prefixes):
   .rendered = [$prefixes[] as $p | .rendered[] | "\($p) / \(.)"]
   | .extra = [$prefixes[] as $p | .extra[] | "\($p) / \(.)"]
@@ -458,7 +454,6 @@ _replace_cancelled() {
     echo CL6c
     return 0
   fi
-  # CL7.
   echo CL7
 }
 
@@ -481,17 +476,7 @@ _replace_failure() {
     echo CL9b
     return 0
   fi
-  # CL10.
   echo CL10
-}
-
-# _replace_log <job id>: prints the path of the job's log, read once through runner-shutdown.sh;
-# returns 2 when GitHub answered 404, and 1 when it refused the read at every attempt.
-_replace_log() {
-  local status=0
-  runner_shutdown_log "$1" > /dev/null || status=$?
-  [ "$status" -eq 0 ] || return "$status"
-  printf '%s\n' "$RUNNER_SHUTDOWN_CACHE/$1.log"
 }
 
 # _replace_segments <job id> <log>: prints the path of the log's segments as
@@ -536,7 +521,7 @@ _replace_waited() {
   # The step that wrote the marker is the failed step: one marker line, the job's one exit-code
   # line after it with no step's start between them, at a time inside the failed step.
   id=$(jq -r '.id' <<<"$job")
-  log=$(_replace_log "$id") || status=$?
+  log=$(runner_shutdown_log_file "$id") || status=$?
   case $status in
     0) ;;
     2)
@@ -623,7 +608,7 @@ _replace_markers() {
     return 0
   fi
   id=$(jq -r '.id' <<<"$job")
-  log=$(_replace_log "$id") || status=$?
+  log=$(runner_shutdown_log_file "$id") || status=$?
   case $status in
     0) ;;
     2)
@@ -634,10 +619,7 @@ _replace_markers() {
   esac
   answer=$(jq -R -n "$_runner_shutdown_jq"'
     def allowed($wait):
-      . == "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
-      or . == "Process completed with exit code 143."
-      or startswith("The runner has received a shutdown signal")
-      or startswith("The hosted runner lost communication with the server.")
+      runner_shutdown_form_line
       or ($wait and (test("^was still waiting for a slot when the wait was stopped, and never ran$")
         or test("^ended after ([0-9]+(\\.[0-9]+)?|\\?) s, but its recorder had not yet written its status when the wait was stopped; ")
         or test("^was still running after ([0-9]+(\\.[0-9]+)?|\\?) s when the wait was stopped; ")));
@@ -740,7 +722,7 @@ _replace_lost_legs() {
     return 0
   fi
   id=$(jq -r '.id' <<<"$job")
-  log=$(_replace_log "$id") || status=$?
+  log=$(runner_shutdown_log_file "$id") || status=$?
   case $status in
     0) ;;
     2)

@@ -54,7 +54,7 @@ after that and so on, `{{` and `}}` are a brace each, and any other brace, or a 
 arguments given, is refused.
 `fromJSON` reads JSON back into an expression value, whose object properties may be read by a dot
 or a literal string index. The whole `github.event.inputs` object is modelled for that round trip:
-it preserves payload values while letting a workflow read inputs that a later selector declares.
+it preserves payload values while letting a workflow read an input it does not declare.
 The paths-filter step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write is empty, as GitHub reads one. Anything else, an
@@ -182,7 +182,7 @@ def truthy(value):
     return value not in (False, None, "", 0) and value == value
 
 
-def kind(value):
+def type_of(value):
     """The type of an expression's value, as GitHub names its types."""
     if value is None:
         return "null"
@@ -199,7 +199,7 @@ def number(value):
     """A value as GitHub coerces it to a number to compare it with a value of another type: null
     0, a boolean 1 or 0, a string its JSON number (an empty one 0, any other NaN), and an array or
     an object NaN."""
-    what = kind(value)
+    what = type_of(value)
     if what in ("null", "boolean", "number"):
         return float(value or 0)
     if what == "string":
@@ -214,12 +214,18 @@ def equal(a, b):
     """`==` as GitHub's expressions read it: two strings without regard to case, two values of
     one other type as they are (an array or an object only as the same one), and two values of
     different types as numbers, so null equals '' and false, and NaN equals nothing."""
-    a_kind, b_kind = kind(a), kind(b)
+    a_kind, b_kind = type_of(a), type_of(b)
     if a_kind == b_kind == "string":
         return a.lower() == b.lower()
     if a_kind == b_kind:
         return a is b if a_kind in ("array", "object") else a == b
     return number(a) == number(b)
+
+
+def property_key(value, part):
+    """The key of the dictionary `value` that names the property `part`, found in any case as
+    GitHub's context dictionaries find one, or None."""
+    return next((key for key in value if str(key).lower() == part.lower()), None)
 
 
 class Evaluator:
@@ -320,8 +326,8 @@ class Evaluator:
                 if value is None:
                     continue
                 if not isinstance(value, dict):
-                    raise Refused(f"property {part!r} of {kind(value)} is not modelled")
-                key = next((key for key in value if str(key).lower() == part.lower()), None)
+                    raise Refused(f"property {part!r} of {type_of(value)} is not modelled")
+                key = property_key(value, part)
                 value = value[key] if key is not None else None
         return value
 
@@ -349,8 +355,8 @@ class Evaluator:
             return formatted(args[0], args[1:])
         if function == "startswith" and len(args) == 2:
             # Each argument written as text, as GitHub casts them, and compared without regard to case.
-            if any(kind(arg) in ("array", "object") for arg in args):
-                raise Refused(f"startsWith of an {' and an '.join(kind(arg) for arg in args)} is not modelled")
+            if any(type_of(arg) in ("array", "object") for arg in args):
+                raise Refused(f"startsWith of an {' and an '.join(type_of(arg) for arg in args)} is not modelled")
             return text_of(args[0]).lower().startswith(text_of(args[1]).lower())
         raise Refused(f"function {function} with {len(args)} arguments is not modelled")
 
@@ -366,7 +372,7 @@ class Evaluator:
             if isinstance(value, Skipped):
                 return None
             # A property is found in any case, as GitHub's context dictionaries find it.
-            key = next((k for k in value if str(k).lower() == part.lower()), None) if isinstance(value, dict) else None
+            key = property_key(value, part) if isinstance(value, dict) else None
             if key is None:
                 # An output a step of the job never wrote reads as empty, as GitHub reads one.
                 if at == 3 and len(parts) == 4 and parts[0].lower() == "steps" and parts[2].lower() == "outputs":
@@ -523,6 +529,18 @@ def step_env(started, chosen, what):
     if not ran:
         raise Refused(f"the {what} is skipped, so it is handed no env")
     return evaluated_env(step, Evaluator(at_start))
+
+
+def print_step(step, evaluator, ran, step_if, what):
+    """--step-if's answer, whether the step runs, or else --step-env's, the step's whole `env:`
+    evaluated by `evaluator`, its context when the step starts; a skipped step is refused, since it
+    is handed no env."""
+    if step_if:
+        print(text_of(ran))
+    elif not ran:
+        raise Refused(f"{what} is skipped, so it is handed no env")
+    else:
+        print(json.dumps(evaluated_env(step, evaluator)))
 
 
 def dispatch_inputs(document, event, given):
@@ -690,7 +708,8 @@ def main():
     ref = args.ref or ("refs/pull/1/merge" if pull_request else
                        {"merge_group": f"refs/heads/gh-readonly-queue/main/pr-1-{args.sha}"}.get(args.event, "refs/heads/main"))
     try:
-        # Each --input once, as `<name>=<value>` or a bare `<name>` with an empty value.
+        # Each --input as `<name>=<value>` or a bare `<name>` with an empty value; a later --input
+        # of a name overrides an earlier one.
         input_pairs = [pair.partition("=")[::2] for pair in args.input]
         inputs = dispatch_inputs(document, args.event, input_pairs)
         # The payload holds each declared input as text, as GitHub writes one there, and each other
@@ -736,12 +755,9 @@ def main():
             return 0
         if (args.step_env or args.step_if) and not args.caller:
             name = args.step_env or args.step_if
-            chosen = lambda step: matches_step(step, name)
             what = f"step named or using {name!r}"
-            if args.step_if:
-                print(text_of(started_step(started, chosen, what)[2]))
-            else:
-                print(json.dumps(step_env(started, chosen, what)))
+            step, at_start, ran = started_step(started, lambda step: matches_step(step, name), what)
+            print_step(step, Evaluator(at_start), ran, args.step_if, f"the {what}")
             return 0
     except Refused as refusal:
         print(f"ci_router_outputs: {refusal}", file=sys.stderr)
@@ -761,12 +777,7 @@ def main():
         try:
             step, evaluator, ran = called_step(args.workflow, document, args.caller, values, context,
                                                args.changes_result, args.step_env or args.step_if)
-            if args.step_if:
-                print(text_of(ran))
-            elif not ran:
-                raise Refused(f"step {args.step_env!r} is skipped, so it is handed no env")
-            else:
-                print(json.dumps(evaluated_env(step, evaluator)))
+            print_step(step, evaluator, ran, args.step_if, f"step {args.step_env!r}")
         except Refused as refusal:
             print(f"ci_router_outputs: --caller {args.caller}: {refusal}", file=sys.stderr)
             return 2

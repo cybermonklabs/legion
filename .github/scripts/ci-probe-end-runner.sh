@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# The probe of dispatch://INFRA-7845's R4: a merge group can lose a runner on purpose, for the live
-# check of the replacement of a job that lost its runner. The step "End this runner when the group
-# adds the probe line", the second step of the test job of .github/workflows/ci-job-test.yaml, runs
-# it right after the checkout that holds it, on a merge group alone (the step's `if:`). When the
-# group's diff against its base adds the line `# ci-probe: end-runner` to .github/ci-probe, it ends
-# its own runner as a shutdown of the machine does: it sends SIGTERM to the runner's listener
-# process and then waits for the runner to cancel this step, so every later step of the job is left
-# undone. A probe pull request that adds only that line gives the live check a merge group whose
-# test job loses its runner; once it merges, the line is on main, so no later group adds it again.
+# The runner-loss probe: a merge group can lose a runner on purpose, for the live check of the
+# replacement of a job that lost its runner (.github/ci-notes/ci.md#the-workflows-parts). The step
+# "End this runner when the group adds the probe line", the second step of the test job of
+# .github/workflows/ci-job-test.yaml, runs it right after the checkout that holds it, on a merge
+# group alone (the step's `if:`). When the group's diff against its base adds the line
+# `# ci-probe: end-runner` to .github/ci-probe, it ends its own runner as a shutdown of the machine
+# does: it sends SIGTERM to the runner's listener process and then waits for the runner to cancel
+# this step, so every later step of the job is left undone. A probe pull request that adds only
+# that line gives the live check a merge group whose test job loses its runner; once it merges, the
+# line is on main, so no later group adds it again.
 #
 # What it reads. The file .github/ci-probe itself, through the contents API with the raw media type
 # (`gh api -H 'Accept: application/vnd.github.raw' 'repos/<repo>/contents/.github/ci-probe?ref=<sha>'`),
@@ -33,7 +34,8 @@
 # reaches the worker.
 #
 # It reads no event: the event guard is the step's `if:` alone and the diff guard this script alone, so
-# each can be taken out by itself to show what it decides (the negative controls of c-probe-step).
+# each can be taken out by itself to show what it decides: ci-router-outputs.test.sh takes the `if:`
+# out of a copy of the workflow, and its skip rows go red.
 #
 # Its inputs, from the step's env:
 #   GH_TOKEN     the job's github.token, with `contents: read`: the two reads.
@@ -43,8 +45,8 @@
 #                tests set a scratch tree of their stand-in processes, so the real listener of the
 #                runner that runs them is never in its sight.
 #   GITHUB_REPOSITORY, as Actions sets it.
-# With GH_TOKEN, PROBE_BASE or PROBE_HEAD empty it reads nothing, sends nothing, names each one that is
-# empty and fails.
+# With GH_TOKEN, PROBE_BASE, PROBE_HEAD or GITHUB_REPOSITORY empty it reads nothing, sends nothing,
+# names each one that is empty and fails.
 #
 # Exit status: none once it has sent the signal, since it waits until a signal ends it; 0 when the
 # group does not add the line, and when GitHub refused a read at every attempt; 1 when an input is

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The `work:` cases of ci-ok-replace.sh's verdict for the instances of a job and for the lost jobs
-# of a work across two replacement runs: the three instance cases of the plan's "The instances of
-# a job" on F-u (WK12b), an original leaf that GitHub lists late (WK12b), a lost leg that its
-# replacement skipped (WK13), a leg that replacement 1 lost ("The lost jobs of a work", WK14), and
-# the builds of the job-level group browser-image-<sha> that two replacements of one work keep,
-# with the displaced build of a third (WK14, WK15, the plan's "Fixtures").
+# of a work across two replacement runs (.github/ci-notes/ci.md#the-work-and-its-states): three
+# instance cases on F-u (WK12b), an original leaf that GitHub lists late (WK12b), a lost leg that
+# its replacement skipped (WK13), a leg that replacement 1 lost (WK14), and the builds of the
+# job-level group browser-image-<sha> that two replacements of one work keep, with the displaced
+# build of a third (WK14, WK15).
 #
 # Sourced, never run, by ci-ok-replace-work.test.sh after its common setup: the stand-ins, the tree
 # and the helpers are ci-ok-replace-work-test-lib.sh's, the checks test-lib.sh's. Each case runs
@@ -13,7 +13,7 @@
 # lists later gets an id of its own, and a job that has ended never changes its conclusion.
 
 # F-c's record (form 3, a lost runner with no log), which a case takes as a job of a replacement.
-wkm_fc=$(jq -c . "$wk_fixtures/job-140956701409.json")
+wkm_fc=$(jq -c . "$wk_fixtures/job-$wk_fc.json")
 
 # The run before of the F-u cases is F-u's list as a merge group's (wk_group fu), with
 # dispatch-browser-pr / merge cancelled from outside before it started, as F-o's record shows such
@@ -27,10 +27,7 @@ wkm_merge_lost='set("dispatch-browser-pr / merge"; never_ran)'
 wkm_fu_dispatched() {
   wk_before "$wkm_merge_lost | ${1:-.}"
   wk_annotate 145204295791 $wk_fa
-  wk_before_artifact dispatch_browser_pr=true
-  wk_answer 1 200 $wk_r1
-  wk_verdict
-  wk_verdict success
+  wk_dispatched dispatch_browser_pr=true
 }
 
 # The jobs that replacement 1 of the work dispatch-browser-pr runs as F-u ran them: binaries,
@@ -108,10 +105,7 @@ wkm_worker='small | job("test / test"; "success")
   | map(if .name == "worker-image" then .name = "worker-image / build" | never_ran else . end)'
 wk_before "$wkm_worker"
 wk_annotate 144773563109 $wk_fa
-wk_before_artifact worker_image=true
-wk_answer 1 200 $wk_r1
-wk_verdict
-wk_verdict success
+wk_dispatched worker_image=true
 check "the work worker-image is dispatched once" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=worker-image ')" '1 true')"
 wk_run $wk_r1 worker-image 1 completed success 'job("worker-image / build"; "success") | add("worker-image / attest"; "success")'
 for read in 1 2; do
@@ -122,8 +116,8 @@ for read in 1 2; do
 done
 # GitHub lists worker-image / attest, a job of its own id that failed on its own: F-h's failed test
 # record as that leaf (a stated mutation).
-wk_before "$wkm_worker"' + [$fh]' --argjson fh "$(wk_record 143634541770 '.name = "worker-image / attest"')"
-wk_serve 143634541770
+wk_before "$wkm_worker"' + [$fh]' --argjson fh "$(wk_record $wk_fh '.name = "worker-image / attest"')"
+wk_serve $wk_fh
 wk_tick
 wk_verdict success
 cause="the group fails already: worker-image / attest failed"
@@ -139,10 +133,7 @@ wk_case "work: WK13 a skipped lost leg beside a passing sibling"
 # F-o's record shows such a job, with F-a's annotations; test / test passed.
 wk_before 'small | job("test / test"; "success") | set("daemon-go / daemon-go (leg 3)"; never_ran)'
 wk_annotate 144773560333 $wk_fa
-wk_before_artifact daemon_go_tests=true
-wk_answer 1 200 $wk_r1
-wk_verdict
-wk_verdict success
+wk_dispatched daemon_go_tests=true
 wk_run $wk_r1 daemon-go 1 completed success 'jobs("^daemon-go / "; "success") | job("daemon-go / daemon-go (leg 3)"; "skipped")'
 cause="replacement run $wk_r1 did not run daemon-go / daemon-go (leg 3)"
 for read in 1 2; do
@@ -161,14 +152,11 @@ done
 wkm_leg_spent() {
   wk_before 'small | job("test / test"; "success") | set("daemon-go / daemon-go (leg 1)"; never_ran)'
   wk_annotate 144773560343 $wk_fa
-  wk_before_artifact daemon_go_tests=true
-  wk_answer 1 200 $wk_r1
   wk_answer 2 200 $wk_r2
-  wk_verdict
-  wk_verdict success
+  wk_dispatched daemon_go_tests=true
   wk_run $wk_r1 daemon-go 1 completed failure 'jobs("^daemon-go / "; "success")
     | set("daemon-go / daemon-go (leg 2)"; '"$wkm_fc"' + {run_id, name})'
-  wk_serve 140956701409
+  wk_serve $wk_fc
   wk_tick
   wk_verdict success
 }
@@ -218,7 +206,7 @@ wkm_changes_builds() {
   wk_changes_dispatched
   wk_answer 2 200 $wk_r2
   wk_run $wk_r1 changes 1 in_progress '' "$wkm_r1_running"
-  wk_serve 140956701409
+  wk_serve $wk_fc
   wk_tick
   wk_verdict success
   wk_run $wk_r2 changes 2 in_progress '' "$wkm_r2_queued"
@@ -292,15 +280,12 @@ wkm_latest() {
 wkm_image_spent() {
   wk_before "$wkm_image"
   wk_annotate 144773561760 $wk_fa
-  wk_before_artifact browser_image=true
-  wk_answer 1 200 $wk_r1
   wk_answer 2 200 $wk_r2
-  wk_verdict
-  wk_verdict success
+  wk_dispatched browser_image=true
   wk_run $wk_r1 browser-image 1 completed failure 'job("browser-image / build"; "success")
     | set("browser-image / attest"; '"$wkm_fc"' + {run_id, name})'
   wkm_latest $wk_r1
-  wk_serve 140956701409
+  wk_serve $wk_fc
   wk_tick
   wk_verdict success
 }

@@ -7,11 +7,11 @@
 # file's command); each change a case makes to one is named beside it as a stated mutation, and no
 # fixture file is edited.
 #
-# Sourced, never run, by ci-ok-replace-work.test.sh and the case files it sources. The caller sets
-# wk_dir to its .github/scripts directory and wk_root to a scratch directory of its own, and has
-# sourced test-lib.sh (check, is, contains). Sourcing writes the stand-in programs and the tree
-# under wk_root and sets no trap and no shell option; the caller removes wk_root. With WK_DEBUG set,
-# wk_verdict and wk_wait also print each read's status, stderr and lines on stderr.
+# Sourced, never run, by ci-ok-replace-work.test.sh, before the case files it sources, which use it
+# too. The caller sets wk_dir to its .github/scripts directory and wk_root to a scratch directory of
+# its own, and has sourced test-lib.sh (check, is, contains). Sourcing writes the stand-in programs
+# and the tree under wk_root and sets no trap and no shell option; the caller removes wk_root. With
+# WK_DEBUG set, wk_verdict and wk_wait also print each read's status, stderr and lines on stderr.
 
 wk_fixtures=$wk_dir/testdata/ci-ok-replace
 
@@ -36,6 +36,12 @@ wk_group() {
 wk_group 'fi'
 # F-a, `test / test` of F-i, cancelled from outside at 02:56:01Z; the first read is at 02:57:00Z.
 wk_fa=144773559520
+# F-b, `dispatch-browser / shard (3)` of F-t, a lost runner (form 2); F-c, `daemon-go /
+# daemon-go-race (leg 4)`, a lost runner whose log answered 404 (form 3); and F-h, a `test / test`
+# that failed on its own.
+wk_fb=143030674554
+wk_fc=140956701409
+wk_fh=143634541770
 wk_t0=$(date -u -d 2026-12-04T02:57:00Z +%s)
 wk_real_date=$(command -v date)
 
@@ -59,7 +65,7 @@ cat > "$wk_root/bin/gh" <<'GH'
 #                                                         `gh api -i` prints it), or `real`: the
 #                                                         real gh against gh-read-stand-in.py
 #   rate_limit                                            every budget far from spent
-# A file of the route's name with `.refused` after it answers 502; any other call fails by name.
+# Any other call fails by name.
 # The jobs, run and list files are read as of the stand-in clock: a file `<file>.at-<epoch>` with
 # the latest epoch at or before the clock is answered in place of the file itself, so one process
 # that reads again and again (the wait) sees a run go on.
@@ -83,7 +89,6 @@ for argument in "${@:2}"; do
 done
 route=${route#https://api.github.com/}
 path=${route%%\?*}
-refuse() { if [ -e "$1.refused" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi; }
 # pick <file>: the file as of the stand-in clock.
 pick() {
   local now best='' f at
@@ -111,13 +116,11 @@ case $1:$method:$path in
   api:GET:repos/o/r/actions/runs/*/attempts/1/jobs)
     id=${path#repos/o/r/actions/runs/}
     id=${id%%/*}
-    refuse "$WK_GH/attempt1/$id"
     list "$WK_GH/attempt1-jobs/$id.json" jobs
     ;;
   api:GET:repos/o/r/actions/runs/*/attempts/1)
     id=${path#repos/o/r/actions/runs/}
     id=${id%%/*}
-    refuse "$WK_GH/attempt1/$id"
     file=$(pick "$WK_GH/attempt1/$id.json")
     if [ ! -e "$file" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     answer < "$file"
@@ -125,35 +128,29 @@ case $1:$method:$path in
   api:GET:repos/o/r/actions/runs/*/jobs)
     id=${path#repos/o/r/actions/runs/}
     id=${id%%/*}
-    refuse "$WK_GH/latest-jobs/$id"
     list "$WK_GH/latest-jobs/$id.json" jobs
     ;;
   api:GET:repos/o/r/actions/runs/*/artifacts)
     id=${path#repos/o/r/actions/runs/}
     id=${id%%/*}
-    refuse "$WK_GH/artifacts/$id"
     list "$WK_GH/artifacts/$id.json" artifacts
     ;;
   api:GET:repos/o/r/actions/runs/*)
     id=${path#repos/o/r/actions/runs/}
-    refuse "$WK_GH/run/$id"
     if [ ! -e "$WK_GH/run/$id.json" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     answer < "$WK_GH/run/$id.json"
     ;;
   api:GET:repos/*/actions/artifacts/*/zip)
     id=${path#*/actions/artifacts/}
     id=${id%%/*}
-    refuse "$WK_GH/zips/$id"
     cat "$WK_GH/zips/$id.zip"
     ;;
   api:GET:repos/o/r/actions/workflows/ci.yaml/runs)
-    refuse "$WK_GH/runlist"
     list "$WK_GH/runlist.json" workflow_runs
     ;;
   api:GET:repos/o/r/check-runs/*/annotations)
     id=${path#repos/o/r/check-runs/}
     id=${id%%/*}
-    refuse "$WK_GH/annotations/$id"
     if [ -e "$WK_GH/annotations/$id.json" ]; then jq -c "${filter:-.}" "$WK_GH/annotations/$id.json"; fi
     ;;
   api:GET:repos/o/r/actions/jobs/*/logs)
@@ -166,7 +163,6 @@ case $1:$method:$path in
     esac
     id=${path#repos/o/r/actions/jobs/}
     id=${id%%/*}
-    refuse "$WK_GH/logs/$id"
     if [ -e "$WK_GH/logs/$id" ]; then cat "$WK_GH/logs/$id"; exit 0; fi
     if [ -e "$WK_GH/logs/$id.answer" ]; then
       echo "gh: HTTP $(sed -n '1s|^HTTP/[0-9.]* \([0-9]*\).*|\1|p' "$WK_GH/logs/$id.answer")" >&2
@@ -203,12 +199,10 @@ esac
 GH
 cat > "$wk_root/bin/git" <<'GIT'
 #!/usr/bin/env bash
-# The stand-in `git ls-remote`: the lines of $WK_GH/refs (`<sha>\t<ref>`) for the refs asked, or a
-# refusal where refs.refused is.
+# The stand-in `git ls-remote`: the lines of $WK_GH/refs (`<sha>\t<ref>`) for the refs asked.
 set -euo pipefail
 printf 'git %s\n' "$*" >> "$WK_GH/calls"
 [ "${1:-}" = ls-remote ] || { echo "stand-in git: an unexpected call: git $*" >&2; exit 2; }
-if [ -e "$WK_GH/refs.refused" ]; then echo "fatal: unable to access '$2': The requested URL returned error: 502" >&2; exit 128; fi
 for ref in "${@:3}"; do awk -F '\t' -v ref="$ref" '$2 == ref' "$WK_GH/refs"; done
 GIT
 cat > "$wk_root/bin/date" <<DATE
@@ -281,9 +275,9 @@ def small: keep("^(changes|pr-title|priority-conflicts|ci-images|tool-fallback|t
 '
 
 # wk_before [<jq program> [<jq option>...]]: the case's run before, its group's jobs list with
-# `cancel-started` taken out, and for F-i the force-cancel of 03:11:53Z taken out (the header's two
-# mutations), then changed by the program (a stated mutation where a case gives one). The jobs
-# route of the run answers the same list.
+# `cancel-started` taken out, and for F-i the force-cancel of 03:11:53Z taken out (the two
+# mutations the header of ci-ok-replace-work.test.sh names), then changed by the program (a stated
+# mutation where a case gives one). The jobs route of the run answers the same list.
 wk_before() {
   local program=${1:-.}
   [ "$#" -eq 0 ] || shift
@@ -300,6 +294,14 @@ wk_record() { jq -c --argjson run "$wk_run_id" "$wk_jq"".run_id = \$run | ${2:-.
 # wk_annotate <job id> <captured job id>: GitHub answers that captured job's annotations, and no
 # log, for the job.
 wk_annotate() { cp "$wk_fixtures/annotations-$2.json" "$wk_root/gh/annotations/$1.json"; }
+
+# wk_annotations <job id> <message>...: GitHub answers those failure annotations, and no other, for
+# the job.
+wk_annotations() {
+  local id=$1
+  shift
+  jq -n '[$ARGS.positional[] | {annotation_level: "failure", message: .}]' --args "$@" > "$wk_root/gh/annotations/$id.json"
+}
 
 # wk_serve <captured job id> [<as id>]: GitHub answers that job's captured annotations and log (or
 # its log's answer), under the other id where one is given.
@@ -399,27 +401,38 @@ wk_list() {
   done
 }
 
-# wk_answer <n> <200 <run id>|204|422>: GitHub's answer to the n-th dispatch, F-k's capture; a 200
-# names the run (a stated mutation of its workflow_run_id and URLs).
+# wk_answer <n> <200 <run id>|204|422|real>: GitHub's answer to the n-th dispatch, F-k's capture; a
+# 200 names the run (a stated mutation of its workflow_run_id and URLs); `real` is the answer of the
+# real gh against gh-read-stand-in.py (wk_real_start in ci-ok-replace-work.test.sh).
 wk_answer() {
   case $2 in
     200)
       sed "s/47556656231/$3/g" "$wk_fixtures/dispatch-answer-200.http" > "$wk_root/gh/dispatch/answer-$1.http"
       echo "http $wk_root/gh/dispatch/answer-$1.http" > "$wk_root/gh/dispatch/$1"
       ;;
+    real) echo real > "$wk_root/gh/dispatch/$1" ;;
     *) echo "http $wk_fixtures/dispatch-answer-$2.http" > "$wk_root/gh/dispatch/$1" ;;
   esac
+}
+# The cause of a dispatch GitHub refused with F-k's 422.
+wk_refused='GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
+
+# wk_env <NAME=value>... <command>...: the command in the environment both modes run in, with the
+# variables given: the stand-ins first on PATH, the case's run before, group and tree, its state
+# directory, no retry delay, and none of the runner's limits or its cache of reads.
+wk_env() {
+  env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u RUNNER_SHUTDOWN_CACHE PATH="$wk_root/bin:$PATH" \
+    WK_GH="$wk_root/gh" WK_REAL="$wk_root/real" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com \
+    GITHUB_RUN_ID=$wk_run_id BASE_SHA=$wk_base_sha HEAD_SHA=$wk_head_sha HEAD_REF=$wk_head_ref \
+    CI_OK_REPLACE_STATE="$wk_root/state" GH_RETRY_SECONDS=0 CI_OK_WORKFLOW="$wk_workflow" "$@"
 }
 
 # wk_verdict [<MERGE_GROUP_WORK_UPLOAD>]: one read: `ci-ok-replace.sh verdict` on the run before,
 # as the merge-group verdict calls it. Sets wk_out, wk_err and wk_status.
 wk_verdict() {
   set +e
-  wk_out=$(env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u RUNNER_SHUTDOWN_CACHE PATH="$wk_root/bin:$PATH" \
-    WK_GH="$wk_root/gh" WK_REAL="$wk_root/real" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com \
-    GITHUB_RUN_ID=$wk_run_id BASE_SHA=$wk_base_sha HEAD_SHA=$wk_head_sha HEAD_REF=$wk_head_ref \
-    CI_OK_REPLACE_STATE="$wk_root/state" MERGE_GROUP_WORK_UPLOAD="${1:-}" GH_RETRY_SECONDS=0 CI_OK_WORKFLOW="$wk_workflow" \
-    CI_OK_REPLACE_POST_SECONDS=3 "$wk_dir/ci-ok-replace.sh" verdict "$wk_jobs" 2> "$wk_root/err")
+  wk_out=$(wk_env MERGE_GROUP_WORK_UPLOAD="${1:-}" CI_OK_REPLACE_POST_SECONDS=3 \
+    "$wk_dir/ci-ok-replace.sh" verdict "$wk_jobs" 2> "$wk_root/err")
   wk_status=$?
   set -e
   wk_err=$(<"$wk_root/err")
@@ -447,6 +460,9 @@ wk_states() { awk -F '\t' '{ print $2 }' <<<"$wk_out" | sed '/^$/d' | sort -u | 
 
 # wk_ok: the read exited 0.
 wk_ok() { is "$wk_status" 0; }
+
+# wk_is_class <job> <row>: the read's class line of that job names the row, kind outside.
+wk_is_class() { contains "$wk_err" "^ci-ok-replace: $1: $2 (outside)\$"; }
 
 # wk_never_latest <run id>: true when the case read no attempt of that run but its attempt 1: no
 # `actions/runs/<id>` and no `actions/runs/<id>/jobs` of its latest attempt.
@@ -482,8 +498,18 @@ wk_test_dispatched() {
   wk_verdict success
 }
 
+# wk_dispatched [<output>=<value>...]: the run before's changes-outputs artifact with those outputs
+# (wk_before_artifact), GitHub answering the first dispatch 200 with replacement 1, and the two
+# reads of the first minute around the upload: the record asked for, then the work dispatched.
+wk_dispatched() {
+  wk_before_artifact "$@"
+  wk_answer 1 200 $wk_r1
+  wk_verdict
+  wk_verdict success
+}
+
 # wk_spent_r1: replacement 1 of the work test runs on with its test / test cancelled from outside
-# before it started (CL7), and the read that follows.
+# before it started (CL7), and the clock a minute on, at the read that follows.
 wk_spent_r1() {
   wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "cancelled") | job("test / tooling-checks"; "in_progress")'
   wk_tick
@@ -512,8 +538,8 @@ wk_changes_lost() {
   wk_before '(map(select(.name == "dispatch-browser / binaries")) | map(.name = "dispatch-browser" | .id = 144781054000)) as $db
     | small + $db
     | map(if .name == "changes" then $fb elif .name == "ci-ok" or .name == "pr-title" then . else to("skipped") end)
-    | '"$program" --argjson fb "$(wk_record 143030674554 '.name = "changes"')" "$@"
-  wk_serve 143030674554
+    | '"$program" --argjson fb "$(wk_record $wk_fb '.name = "changes"')" "$@"
+  wk_serve $wk_fb
 }
 # The jobs a replacement of the work changes runs on every change: ci.yaml's ALWAYS_RUN, changes
 # among them, which wk_run already ends `success`.
@@ -531,18 +557,33 @@ wk_changes_dispatched() {
 # wk_owed_all: every job of the run before the verdict judges, sorted: what the work changes owes.
 wk_owed_all() { jq -r '[.[] | select(.name != "ci-ok" and .name != "pr-title") | .name] | sort[]' "$wk_jobs"; }
 
+# The sibling of F-t's lost shard (3), dispatch-browser / shard (5), job 143030674560 of F-t.
+wk_shard5=143030674560
+# wk_shard5_running: a jq program of F-t's run before: shard (5) still runs, so merge, which needs
+# it, is not listed yet (stated mutations).
+wk_shard5_running='job("dispatch-browser / shard (5)"; "in_progress") | map(select(.name != "dispatch-browser / merge"))'
+# The cause of every line once shard (5) of the run before failed on its own.
+wk_shard5_failed='the group fails already: dispatch-browser / shard (5) failed'
+# wk_shard5_fails [<jq program>]: F-t's run before, changed by the program, once shard (5) has ended
+# `failure` on its own: F-h's record under shard (5)'s name and id (the same job, ended), its
+# answers served under that id, and merge not listed yet (stated mutations).
+wk_shard5_fails() {
+  wk_before "${1:-.}"' | set("dispatch-browser / shard (5)"; . as $job | $fh | .id = $job.id | .name = $job.name)
+    | map(select(.name != "dispatch-browser / merge"))' --argjson fh "$(wk_record $wk_fh)"
+  wk_serve $wk_fh $wk_shard5
+}
+
 # wk_wait [<MERGE_GROUP_WORK_UPLOAD>]: one step of the action .github/actions/ci-ok-replace:
-# `ci-ok-replace.sh wait`, with the action's environment, a stand-in RUNNER_TEMP and GITHUB_OUTPUT.
-# Sets wk_out (the replacements file it wrote), wk_output (its step outputs), wk_err and wk_status.
+# `ci-ok-replace.sh wait`, with the action's environment, a stand-in RUNNER_TEMP and GITHUB_OUTPUT,
+# and the cache of reads the action's two wait steps share under that RUNNER_TEMP. Sets wk_out (the
+# replacements file it wrote), wk_output (its step outputs), wk_err and wk_status.
 wk_wait() {
   : > "$wk_root/runner-temp/github-output"
   set +e
-  env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES -u RUNNER_SHUTDOWN_CACHE PATH="$wk_root/bin:$PATH" \
-    WK_GH="$wk_root/gh" WK_REAL="$wk_root/real" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL=https://github.com \
-    GITHUB_RUN_ID=$wk_run_id BASE_SHA=$wk_base_sha HEAD_SHA=$wk_head_sha HEAD_REF=$wk_head_ref \
-    CI_OK_REPLACE_STATE="$wk_root/state" MERGE_GROUP_WORK_UPLOAD="${1:-}" CI_OK_HOLD_AGE_SECONDS=10200 \
-    CI_OK_HOLD_RUN_SECONDS=3330 RUNNER_TEMP="$wk_root/runner-temp" GITHUB_OUTPUT="$wk_root/runner-temp/github-output" \
-    GH_RETRY_SECONDS=0 CI_OK_WORKFLOW="$wk_workflow" "$wk_dir/ci-ok-replace.sh" wait > /dev/null 2> "$wk_root/err"
+  wk_env MERGE_GROUP_WORK_UPLOAD="${1:-}" CI_OK_HOLD_AGE_SECONDS=10200 CI_OK_HOLD_RUN_SECONDS=3330 \
+    RUNNER_TEMP="$wk_root/runner-temp" GITHUB_OUTPUT="$wk_root/runner-temp/github-output" \
+    RUNNER_SHUTDOWN_CACHE="$wk_root/runner-temp/ci-ok-replace-cache" \
+    "$wk_dir/ci-ok-replace.sh" wait > /dev/null 2> "$wk_root/err"
   wk_status=$?
   set -e
   wk_out=$(cat "$wk_root/runner-temp/ci-ok-replace/replacements" 2> /dev/null || true)

@@ -16,8 +16,8 @@
 # verdict go up at once on every refusal. A job cancelled from outside its run, a lost `changes`,
 # a consumer that ended on its wait's marker for a producer cancelled from outside, and the merge
 # job after lost legs post nothing (the `report:` cases), while a failure of the change beside any
-# of them posts as today; and a no-replacement verdict goes up through the hold as any failing
-# verdict does.
+# of them posts as it posts with none of them; and a no-replacement verdict goes up through the
+# hold as any failing verdict does.
 #
 # Each case writes the run's jobs as the jobs route lists them and the `changes` and `job.status`
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
@@ -192,33 +192,37 @@ calls() {
   grep -c -- "$1" "$work/calls" || true
 }
 
+# id_of <job>: that job's id in the run's jobs.
+id_of() { jq -r --arg job "$1" 'select(.name == $job) | .id' "$work/jobs"; }
+
 # annotations <job> <message>...: the failure annotations GitHub filed on that job's check run,
 # which is where the runner's shutdown shows (runner-shutdown.sh).
 annotations() {
-  local job=$1 id
+  local id
+  id=$(id_of "$1")
   shift
-  id=$(jq -r --arg job "$job" 'select(.name == $job) | .id' "$work/jobs")
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
 }
 
-# shutdown_record <job>: the failed step and log that form 1 now reads, in the runner's line
-# shape (CL8). The reporting job itself remains in_progress while its report step runs.
+# Form 1's two lines, as the runner writes them in the log and GitHub files them as annotations.
+shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
+  'Process completed with exit code 143.')
+
+# shutdown_record <job>: the failed step and log that form 1 reads, in the runner's line shape
+# (CL8). The reporting job itself remains in_progress while its report step runs.
 shutdown_record() {
   local id
-  id=$(jq -r --arg job "$1" 'select(.name == $job) | .id' "$work/jobs")
-  jq -c --arg job "$1" '
-    if .name == $job then .steps = [
-      {number: 1, name: "Set up job", conclusion: "success",
-       started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:00:01Z"},
-      {number: 2, name: "Run the tests", conclusion: "failure",
-       started_at: "2026-12-04T10:00:01Z", completed_at: "2026-12-04T10:00:04Z"}]
-    else . end' "$work/jobs" > "$work/jobs.next"
-  mv "$work/jobs.next" "$work/jobs"
-  cat > "$work/log.$id" <<'LOG'
+  id=$(id_of "$1")
+  mutate "$id" '.steps = [
+    {number: 1, name: "Set up job", conclusion: "success",
+     started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:00:01Z"},
+    {number: 2, name: "Run the tests", conclusion: "failure",
+     started_at: "2026-12-04T10:00:01Z", completed_at: "2026-12-04T10:00:04Z"}]'
+  cat > "$work/log.$id" <<LOG
 2026-12-04T10:00:01.0100000Z ##[group]Run bun test
 2026-12-04T10:00:01.0101000Z ##[endgroup]
-2026-12-04T10:00:04.6000000Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
-2026-12-04T10:00:04.6007000Z ##[error]Process completed with exit code 143.
+2026-12-04T10:00:04.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:04.6007000Z ##[error]${shutdown_lines[1]}
 LOG
 }
 
@@ -451,9 +455,7 @@ echo "case: a merge_group run whose reporting job's own unfinished record shows 
 # (`if: always()`) were skipped, the checkout's post step 10 was skipped, and step 11 `Complete
 # job` succeeded. The verdict reads such a job once it has ended, as a lost runner (CL8).
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+annotations typecheck "${shutdown_lines[@]}"
 shutdown_record typecheck
 run_report "$selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
@@ -470,9 +472,7 @@ echo "case: a merge_group run whose changes failed only on a runner shutdown"
 # so the killed job's own report step rarely runs, while the job reporting after it was handed
 # that result in `toJSON(needs.changes)`.
 jobs typecheck=in_progress lint=in_progress changes=completed/failure
-annotations changes \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+annotations changes "${shutdown_lines[@]}"
 shutdown_record changes
 run_report '{"result": "failure", "outputs": {}}' merge_group success
 check "exits 0" "$(is "$status" 0)"
@@ -560,8 +560,8 @@ check "and the reporting job at its own status" \
   "$(contains "$(field .output.summary)" '^typecheck: failure (selected')"
 check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
-check "warns that it could not tell a runner shutdown from a failure either" \
-  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made')"
+check "warns that it cannot read its own steps either" \
+  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made, so this job.s own steps cannot be read')"
 
 echo "case: a decided merge_group run of more jobs than a page reads every page, thirty to a page"
 # A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull request labelled full-ci,
@@ -646,14 +646,13 @@ check "a job two outputs gate, or one tested for not 'true', is in no class, its
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 
 echo "case: the real ci.yaml's jobs, each in exactly one class"
-real_workflow="$script_dir/../workflows/ci.yaml"
-classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+classes=$("$script_dir/ci-ok-classes.sh" "$real_ci")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 check "runs changes and lint on every change" \
   "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
-    "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+    "$(yq -o=json '.' "$real_ci" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
 
 # The captured jobs of the report: cases, each with the runner GitHub ran it on (its RUNNER_NAME).
 # F-a: test / test of merge-group run 47251097814, cancelled from outside after its tests passed.
@@ -803,13 +802,12 @@ check "titled with test, the job whose failure decided the run" \
 # log, as a runner shutdown writes them (stated mutations): what the shared reader would read as a
 # lost runner, were it to read them.
 form1_own() {
-  printf '%s\n' 'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-    'Process completed with exit code 143.' | jq -cR '{annotation_level: "failure", message: .}' > "$work/annotations.$1"
-  cat > "$work/log.$1" <<'LOG'
+  printf '%s\n' "${shutdown_lines[@]}" | jq -cR '{annotation_level: "failure", message: .}' > "$work/annotations.$1"
+  cat > "$work/log.$1" <<LOG
 2026-12-02T16:55:57.0100000Z ##[group]Run .github/scripts/live-proof-libraries.test.sh
 2026-12-02T16:55:57.0101000Z ##[endgroup]
-2026-12-02T16:56:43.6000000Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
-2026-12-02T16:56:43.6007000Z ##[error]Process completed with exit code 143.
+2026-12-02T16:56:43.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-02T16:56:43.6007000Z ##[error]${shutdown_lines[1]}
 LOG
 }
 
@@ -836,7 +834,7 @@ check "nor its log" "$(is "$(calls "actions/jobs/$fh/logs")" 0)"
 echo "case: report: the report reads no annotation or log of its own unfinished job"
 # F-h as test / test in its report step, its check run already carrying form 1's annotations and
 # its log form 1's lines. They are not final while the job runs, and neither this script nor the
-# verdict it runs reads them: the failure posts as today.
+# verdict it runs reads them: the failure posts as any failure of the job does.
 jobs
 fixture_job "$fh"
 reporting "$fh"
@@ -906,7 +904,7 @@ check "posts nothing" "$(is "$(posted)" 0)"
 check "says changes was lost with its runner" \
   "$(contains "$out" '^changes ended failure on this merge-group run, and ci-ok-replace.sh classes it')"
 
-# The group's tree of the consumer cases, which no tree holds before INFRA-7838 merges: a copy of
+# The group's tree of the consumer cases, which the checkout's files do not hold: a copy of
 # the checkout's workflows whose tool-fallback job has a wait step for ci-images, a job of another
 # caller that its run: names by its ci.yaml id, and the map of the producers each waiting job of
 # ci.yaml waits for, listing ci-images for tool-fallback (stated mutations of the checkout's files,
@@ -996,14 +994,14 @@ check "says the producer has no class" \
   "$(contains "$out" '^tool-fallback / tool-fallback ended on its wait.s marker for ci-images / ci-images, which ci-ok-replace.sh could not class')"
 
 echo "case: report: a producer whose build failed posts as today"
-# The producer is F-h, which failed, and the consumer's wait wrote no marker: its annotations are
-# the captured ones and it gives no upstream.
+# The producer is F-h, which failed, and the consumer gives no upstream: its failure is its own,
+# and the producer is never classed, whatever its marker annotation names.
 consumer "$fh"
-serve "$fs"
 job=tool-fallback runner=$fs_runner run_report "$selects" merge_group failure "$tree_ci"
 check "posts one check run" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
 check "titled with the consumer" "$(contains "$(field .output.title)" '^tool-fallback decided this merge-group run: ')"
+check "and classes no producer" "$(is "$(contains "$out" '^ci-ok-replace: ci-images / ci-images:')" false)"
 
 # merge_run: F-t's run in timestamp order: its jobs as listed, shard (3) as F-b with its
 # annotations and log, and the merge job in its report step with steps 10 and 14 failed as
@@ -1180,7 +1178,7 @@ run_hold() {
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
     GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 BASE_SHA=${base_sha-base123} BASE_REF=refs/heads/main \
     HEAD_SHA=${head_sha-abc123} HEAD_REF=refs/heads/gh-readonly-queue/main/pr-1-base123 \
-    CI_OK_HOLD_AGE_SECONDS=${1:-3600} CI_OK_HOLD_RUN_SECONDS=${run_s-600} RUNNER_TEMP="$work/runner-temp" \
+    CI_OK_HOLD_AGE_SECONDS=${1:-3600} CI_OK_HOLD_RUN_SECONDS=${run_s-600} \
     CI_OK_HOLD_POLL_SECONDS=${poll-0} timeout 60 "$script_dir/ci-ok-hold.sh" 2>&1)
   status=$?
   set -e
