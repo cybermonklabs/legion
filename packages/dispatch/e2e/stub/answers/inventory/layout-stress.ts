@@ -44,8 +44,8 @@ import { layoutStressState } from "../states/layout-stress";
 import { type StubTreeName, textWithTree } from "../trees";
 import type { AnswerComparison, IdMap, InventoryEntry, JsonCompareKind } from "../types";
 
-const FIXED = layoutStressState.fixed;
-const alice = { kind: "user", id: "alice", proven: true } as const;
+export const FIXED = layoutStressState.fixed;
+export const alice = { kind: "user", id: "alice", proven: true } as const;
 
 /** A time of the fixed run, which the server mints: `at("17:56:30.5902")`. */
 export const at = (time: string): string => `2026-12-04T${time}Z`;
@@ -542,7 +542,7 @@ const STRESS_REPLIES = [
 ];
 
 /** The workflow issue's spec decision's question and its two options. */
-const signIn = () => ({
+export const signIn = () => ({
   ...textWithTree("question", "layout-stress-sign-in-question"),
   options: [
     {
@@ -707,7 +707,7 @@ export const layoutStressInbox = defineGetEntry(layoutStressState, {
 // --- The stress issue ----------------------------------------------------------------------
 
 /** A document of an issue, by default written once by the reader and still a draft. */
-const issueDocument = (
+export const issueDocument = (
   id: string,
   issue: string,
   slug: string,

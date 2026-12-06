@@ -193,6 +193,33 @@ export const issueCoverage = defineBuilder(
   }
 );
 
+/** `GET /api/v1/issues/{key}/results`: the checks of the issue's Verification document, each
+ *  with its results; by default a Verification document with no check. */
+export const issueResults = defineTextBuilder(
+  {
+    name: "issueResults",
+    route: "/api/v1/issues/{key}/results",
+    method: "GET",
+    status: 200,
+  },
+  {
+    issue: "CORE-1",
+    verification_artifact_id: "00000000-0000-4000-8000-000000000202",
+    checks: [],
+  }
+);
+
+/** `GET /api/v1/issues/{key}/steps`: the plan's tasks with their steps; by default none. */
+export const issueSteps = defineBuilder(
+  {
+    name: "issueSteps",
+    route: "/api/v1/issues/{key}/steps",
+    method: "GET",
+    status: 200,
+  },
+  { issue: "CORE-1", tasks: [] }
+);
+
 export const issueDecisions = defineBuilder(
   {
     name: "issueDecisions",

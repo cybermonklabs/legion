@@ -9,6 +9,7 @@ export * from "./builders/asks";
 export * from "./builders/comments";
 export * from "./builders/credentials";
 export * from "./builders/doc";
+export * from "./builders/github";
 export * from "./builders/inbox";
 export * from "./builders/issues";
 export * from "./builders/live";

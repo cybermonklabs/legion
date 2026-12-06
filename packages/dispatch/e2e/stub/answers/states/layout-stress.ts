@@ -309,6 +309,7 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     howFarReply: "c681bf54-fe5b-4451-bab5-7687d9b9c316",
     standDownTester: "05759262-cf2c-46b7-bc69-e9e6a2ef3281",
     standDownObserver: "4a186210-87ba-4801-abd9-99e568829528",
+    headSeqCore1: "21",
   },
   scene: (ids): LayoutSeed => ({
     agentArtifactSlug: ids.agentArtifactSlug,
@@ -334,6 +335,13 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
   }),
   make: async (harness) => {
     const seed = await harness.layoutSeed.seedLayoutStress({ boundMs: expectTimeout });
-    return readLayoutStressIds(harness.api, seed);
+    const ids = await readLayoutStressIds(harness.api, seed);
+    // The stress issue's read mark at its head, which the Conversation's dwell would send, made
+    // first so the page sends none (plan section 6, `issue-conversation`). It is the reader's
+    // own state, so it moves no issue and no list another row reads.
+    const [head] = await harness.api.getIssueEvents(seed.issue, { limit: 1, order: "desc" });
+    if (head === undefined) throw new Error(`layout-stress: ${seed.issue} answered no event`);
+    await harness.api.putIssueState(seed.issue, { last_read_seq: head.seq });
+    return { ...ids, headSeqCore1: String(head.seq) };
   },
 });

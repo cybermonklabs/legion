@@ -1170,5 +1170,200 @@
     "name": "layout-stress-tester-mention-subject",
     "markdown": "@Tester please re-run the broadcast spec",
     "reading": "DisplayBody"
+  },
+  {
+    "name": "issue-header-layout-plan-text",
+    "markdown": "How CORE-1 is built.\n\n:::plan_task{#t0 serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\"}\nWrite the route table.\n:::\n\n:::plan_task{#t1 serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t0\"}\nDraw each page and read the locator that says it is drawn.\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-text",
+    "markdown": "# Local testing workflow\n\nOne command, a seeded corpus, a signed-in browser.\n\n:::ask{#bfee3c08-b629-4978-9093-dce6ff18d2d3 urgency=\"high\" multiple=\"false\"}\nWhich sign-in path?\n\n- Cookie: the production identity, issued by the sign-in pool\n- Header: a test/local harness identity\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-verification-text",
+    "markdown": "How CORE-1 is proved.\n\n:::check{#c-routes serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\" surface=\"cli\" run=\"bun test e2e/__tests__/review-routes.test.ts\" when=\"before_merge\" negative_control=\"Drop a row and the test names the route it no longer covers.\"}\nEvery route of the router is reviewed or excluded.\n:::\n\n:::check{#c-ready serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"browser\" run=\"bunx playwright test --config e2e/playwright.config.ts\" when=\"before_merge\" negative_control=\"Point a row at a skeleton and the run times out on it.\"}\nEach page is read once it is drawn.\n:::\n\n:::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-table-question",
+    "markdown": "Which pull request on acme/layout-stress do you review first as code owner?\n\nFive pull requests there change a page's layout, and each waits for your review on GitHub. Your rule is that one such pull request is open at a time.\n\n| PR | Change | Size | Opened | State |\n|---|---|---|---|---|\n| #301 | issue header: a claim chip that cannot fit moves to the next line whole, and its warning stays in the header | +27/−14, 10 files | 2026-11-19 | side reviewer approved 5c2e07d1 |\n| #263 | inbox: the reading pane keeps its width when an option is 160 characters | +1/−1, 1 file | 2026-11-09 | not reviewed |\n| #284 | settings: a project name of 80 characters wraps inside its picker | +6/−2, 3 files | 2026-11-17 | not reviewed |\n| #276 | agents: the roles list shows ten roles and then +N | +31/−8, 3 files | 2026-11-15 | not reviewed |\n| #298 | the layout test reads every page at five widths, a new browser layer | +139,412/−581, 417 files | 2026-11-19 | not reviewed |",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-table-option-1",
+    "markdown": "Review #301 first",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-table-option-2",
+    "markdown": "Review #263 and #284 first",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-table-option-3",
+    "markdown": "Fold #301, #284 and #276 into one pull request and review that one",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-decision-text",
+    "markdown": "## Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-routes",
+    "markdown": "Every route of the router is reviewed or excluded.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-observed",
+    "markdown": "every route of the router reviewed or excluded",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-ready",
+    "markdown": "Each page is read once it is drawn.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-long-path",
+    "markdown": "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-1",
+    "markdown": "Every change that reaches the build fleet is verified before a person is asked to read it, so a reviewer opens work that already builds, passes its checks and says what it proves.\n\nThe work under it is the verification run each change starts, the record it leaves beside the change, and the pages both review layers read, from [the priorities page](/priorities). It is finished when no reviewer reads a change whose checks have not run, and when a check that failed says which line of the change it read.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-2",
+    "markdown": "The docs site says what the product does today, in the words a new reader looks for. Each page names the version it was checked against, and a page nobody has checked in a quarter says so at its top rather than reading as current. The work is a pass over every page, a check that fails the docs build when a page names a command that no longer exists, and a short list of the pages readers open most, which are read first.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-3",
+    "markdown": "A release leaves the build fleet when its checks are green, as dispatch://OPS-8 begins to make it, and nobody waits on a person to press a button for it.\n\nToday a release waits for someone to read the run, compare it with the last one and start the rollout by hand. Most of that reading is the same every time: the same checks, the same thresholds, the same three dashboards. The work under this priority writes those readings down as checks the release run makes itself, so a release that meets them goes out and one that misses them stops and says which reading it missed.\n\nIt is not finished while any release needs a person to start it. It is finished when the last ten releases went out on their own, and the ones that stopped stopped for a reason a person agreed with on reading it. A release that stopped is started again by the change that fixes what it missed, never by a person pressing the button anyway, so the readings stay the only way out of the fleet.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-4",
+    "markdown": "The release notes are written as the work lands rather than on the day of the release. Each change that a reader of the notes would notice carries a line for them, written by whoever made the change, in the words a reader uses. The release gathers those lines, orders them by what a reader does first, and leaves out what no reader sees.\n\nIt is finished when a release's notes are ready the moment its run is green, and nobody spends the release day reading a month of changes to find out what went into it. A change with no line for its readers says why it needs none.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-5",
+    "markdown": "The first step is dispatch://OPS-10. The build fleet runs on hosts that are replaced as a matter of course: an image is built, a host takes it, and the host before it is drained and returned. Today a host that is drained in the middle of a build loses the build, and the build starts again from the beginning on another host.\n\nThe work under this priority makes a build survive its host. A build writes what it has done so far where the next host can read it, the drain waits for that write, and the next host starts from it rather than from nothing. It is finished when a week of host replacements costs no build more than the minute its new host takes to start, and the fleet's dashboard shows no build lost to a drain.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-6",
+    "markdown": "One record of verification per change.\n\nVerification reads every change the same way, whoever made it and however large it is, and says in one place what it found.\n\nToday there are four places a change is checked: the unit suites, the browser suites, the review of its plan and the reading of its result. Each reports on its own page, in its own words, and a reader who wants to know whether a change is ready opens all four and puts the answer together themselves. Two of them can disagree, and when they do the reader has no way to tell which one read the newer state of the change.\n\nThe work under this priority gives a change one record of its verification. Each check writes its result there, with the commit it read, the command it ran and what it found, and the record says which results are current and which were read from an older commit. A change is ready when every check it names has a current result and each result is a pass, and the record says so in those words.\n\nIt also covers what happens when a check is wrong. A check that fails on a change that is right is a defect of the check, and the record keeps the reason a person gave for reading past it, so the next reader sees the same reason rather than the same failure with nothing beside it. A check that passes on a change that is wrong is found by the change that fixes it, and that change names the check, so the record of the check shows it once let a defect through.\n\nIt is finished when a reader answers whether a change is ready from one page, in under a minute, without opening a log, and when the four places a change was checked before no longer report anything the record does not already hold. The pages those four places drew stay readable for the changes they recorded, and each one says, at its top, where the record of a newer change is read instead, so a reader who follows an old link is sent to the place that answers.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-7",
+    "markdown": "A search over the docs site finds the page a reader means, by the words they use for it rather than the words the page was written in. The work is a list of the hundred searches readers made last month that opened no page, each with the page that should have answered it, and a change to the search that makes each of them open that page. It is finished when that list, read again a month later, holds fewer than ten searches.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-8",
+    "markdown": "Start with dispatch://CORE-21.\n\nThe test suites that fail on a change and then pass on the same change, with nothing changed between the two runs, are found and fixed rather than run again until they pass.\n\nEach run of the suites records which rows failed and on which commit. A row that fails and then passes on one commit is a flaky row, and it is listed with the runs it failed in. The work under this priority reads that list every week, fixes the row at the top of it, and writes down what made it flaky, so the next row that fails for the same reason is fixed the same way.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-9",
+    "markdown": "Every host of the build fleet takes a security patch within a day of its release. Today a patch waits for the next image, which is built weekly, so a host can run for six days with a patch it does not have. The work is a patch run that builds an image the day a patch is released and replaces the hosts with it, one at a time, without losing a build; and a page that lists each host with the newest patch it runs.\n\nIt is finished when that page shows no host more than a day behind, for a month.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-10",
+    "markdown": "Nobody asks anybody for anything.\n\nA person who opens the product for the first time reaches a working setup in one sitting, without asking anybody for anything.\n\nThe work under it is the first page a new reader sees, the one command that starts the stack on their machine, the sample data that command loads, and the short tour that walks them from that data to their own. Each step says what it is waiting on while it waits, and a step that fails says what to do next in the words of the page it failed on. It is finished when five people who have never used the product each reach their own first page in under half an hour, reading nothing but what the product shows them on the way.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-11",
+    "markdown": "The cost of a merged change is read every day, from what the build fleet and the checks spent on it, and the reading falls from one week to the next.\n\nThe work under it is the reading itself, which today is put together by hand once a month; a page that shows it each day with the week before it; and the changes that make it fall, chosen from what the reading shows is most of the cost. The first of those is the browser suite, which every change runs in full although most changes touch none of the pages it reads. A change that touches no page runs the rows that read the pages it touches and no other.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-12",
+    "markdown": "dispatch://CORE-24 keeps what a person types. A session that stops, because its host was replaced or its connection dropped, resumes where it stopped, with nothing a person typed into it lost.\n\nToday a stopped session starts again from its last saved turn, and whatever the person wrote after that turn is gone. Most of the time that is a sentence or two; once a week or so it is a long message written over several minutes, and the person writes it again from memory. The work under this priority keeps what a person types where the session's next host can read it, as they type it, and the next host offers it back to them the moment the session resumes.\n\nIt is finished when a month of host replacements and dropped connections loses no word anybody typed, and when the page that resumes a session says it did so in one line rather than leaving the person to notice that nothing changed.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-priority-13",
+    "markdown": "Every page a reader opens answers in under a second, at the load the product is heading to rather than the load it has today.\n\nThe work under this priority is a load run that opens each page the way a reader does, at ten times today's traffic, and records how long each one took to answer; a list of the pages that took longer than a second, slowest first; and a change for each page on that list that brings it under. The run is part of every release, so a change that makes a page slower stops the release that carries it and names the page.\n\nIt is finished when the run's list is empty for three releases in a row, and when the slowest page of each run is shown on the release's own page beside its checks, so a reader of the release sees how near the bound the slowest page stood.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-heading",
+    "markdown": "# Local testing workflow",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-ask-block",
+    "markdown": ":::ask{#bfee3c08-b629-4978-9093-dce6ff18d2d3 urgency=\"high\" multiple=\"false\"}\nWhich sign-in path?\n\n- Cookie: the production identity, issued by the sign-in pool\n- Header: a test/local harness identity\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-header-item",
+    "markdown": "Header: a test/local harness identity",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-intro",
+    "markdown": "One command, a seeded corpus, a signed-in browser.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-options-list",
+    "markdown": "- Cookie: the production identity, issued by the sign-in pool\n- Header: a test/local harness identity",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-spec-cookie-item",
+    "markdown": "Cookie: the production identity, issued by the sign-in pool",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-plan-task-t0",
+    "markdown": ":::plan_task{#t0 serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\"}\nWrite the route table.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-plan-task-t1",
+    "markdown": ":::plan_task{#t1 serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t0\"}\nDraw each page and read the locator that says it is drawn.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-requirement-r1",
+    "markdown": ":::requirement{#r1}\nEvery route of the router is reviewed, or excluded with a reason.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-routes-block",
+    "markdown": ":::check{#c-routes serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\" surface=\"cli\" run=\"bun test e2e/__tests__/review-routes.test.ts\" when=\"before_merge\" negative_control=\"Drop a row and the test names the route it no longer covers.\"}\nEvery route of the router is reviewed or excluded.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-requirement-r2",
+    "markdown": ":::requirement{#r2}\nA page is read once it is drawn, never as a loading skeleton.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-long-path-block",
+    "markdown": ":::check{#c-long-path serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"cli\" run=\"bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\" when=\"before_merge\" negative_control=\"Point it at a skeleton and it fails.\"}\nBefore READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-check-ready-block",
+    "markdown": ":::check{#c-ready serves=\"dispatch://CORE-1/artifact/requirements-md#b-r2\" surface=\"browser\" run=\"bunx playwright test --config e2e/playwright.config.ts\" when=\"before_merge\" negative_control=\"Point a row at a skeleton and the run times out on it.\"}\nEach page is read once it is drawn.\n:::",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "issue-header-layout-decision-paragraph",
+    "markdown": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}.",
+    "reading": "DisplayLatest"
   }
 ]

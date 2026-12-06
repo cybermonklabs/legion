@@ -1,5 +1,5 @@
 /** Builders for the reference graph's reads. */
-import { defineTextBuilder } from "../answer";
+import { defineBuilder, defineTextBuilder } from "../answer";
 
 /** `GET /api/v1/references`: one node and its edges; by default an issue's spec with no edge. */
 export const references = defineTextBuilder(
@@ -25,4 +25,28 @@ export const references = defineTextBuilder(
     },
     edges: [],
   }
+);
+
+/** `GET /api/v1/reference-targets`: what each `ref` of a text names, as its reference chip draws
+ *  it; by default none. */
+export const referenceTargets = defineTextBuilder(
+  {
+    name: "referenceTargets",
+    route: "/api/v1/reference-targets",
+    method: "GET",
+    status: 200,
+  },
+  { targets: [] }
+);
+
+/** `GET /api/v1/references/questions`: the ask blocks of a document and the asks they hold; by
+ *  default a spec with none. */
+export const referenceQuestions = defineBuilder(
+  {
+    name: "referenceQuestions",
+    route: "/api/v1/references/questions",
+    method: "GET",
+    status: 200,
+  },
+  { document: "00000000-0000-4000-8000-000000000201", questions: [] }
 );
