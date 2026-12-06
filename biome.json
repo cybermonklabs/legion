@@ -28,6 +28,7 @@
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",
+      "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",
       "!!packages/envoy/internal/dispatch/evals/charts/testdata",
       "!!packages/envoy/internal/dispatch/legion/testdata",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
