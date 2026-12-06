@@ -179,8 +179,8 @@ for (const landed of [false, true]) {
         const line = `![shot.png](${stored})`;
         const addresses: string[] = [];
         aliceHandle.setInsertHost({
-          receiveFiles(_files, pictures) {
-            addresses.push(...pictures.map(({ address }) => address));
+          receiveFiles(insertions) {
+            addresses.push(...insertions.map(({ picture }) => picture.address));
           },
         });
         const at = endOfParagraph(alice.state.doc, 0);

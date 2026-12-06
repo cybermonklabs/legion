@@ -1,14 +1,13 @@
 import { expect, jest, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { pendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
-import type { PendingPicture, RetryPlace } from "@legion/proof-editor";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import type { FileInsertion, PendingPicture, RetryPlace } from "@legion/proof-editor";
+import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { StrictMode } from "react";
-import * as Y from "yjs";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
@@ -149,10 +148,10 @@ async function fakeEditor() {
       void handle.destroy();
       ydoc.destroy();
     },
-    receive(files: readonly File[], pictures: readonly PendingPicture[]) {
+    receive(insertions: readonly FileInsertion[]) {
       const host = fake.editors[0].insertHost;
       expect(host).toBeTruthy();
-      act(() => host?.receiveFiles(files, pictures));
+      act(() => host?.receiveFiles(insertions));
     },
   };
 }
@@ -163,7 +162,7 @@ async function start(owner: ArtifactOwner = ISSUE) {
   const view = renderInsertions(fake.handle, owner);
   const file = png();
   const picture = pending(file);
-  fake.receive([file], [picture]);
+  fake.receive([{ file, picture }]);
   const attempt = await route.at(0);
   return { ...fake, attempt, picture, route, view, address: picture.address };
 }
@@ -314,7 +313,7 @@ test.each([
     try {
       const file = png();
       const picture = pending(file);
-      fake.receive([file], [picture]);
+      fake.receive([{ file, picture }]);
       const first = await route.at(0);
       if (expired) {
         jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
@@ -397,7 +396,10 @@ test("P17: with two files of the same name, Retry sends only the refused one und
     const b = png("file B");
     const aPicture = pending(a);
     const bPicture = pending(b, 2);
-    fake.receive([a, b], [aPicture, bPicture]);
+    fake.receive([
+      { file: a, picture: aPicture },
+      { file: b, picture: bPicture },
+    ]);
     const requests = [await route.at(0), await route.at(1)];
     const firstA = requests.find(({ bytes }) => bytes === "file A");
     const firstB = requests.find(({ bytes }) => bytes === "file B");
@@ -443,7 +445,7 @@ test.each([
   try {
     const file = new File(["not a picture"], name, { type });
     const picture = pending(file);
-    fake.receive([file], [picture]);
+    fake.receive([{ file, picture }]);
     const request = await route.at(0);
     expect(request).toMatchObject({ name, path: "/api/v1/projects/CORE/artifacts" });
     await respond(request, artifactAnswer("file"));

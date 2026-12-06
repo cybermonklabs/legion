@@ -1,5 +1,8 @@
 /** These rows read the files and numbered document versions Dispatch stores, the pending picture
- *  it relays to another reader, and its answer to the retry of an upload whose answer was lost. */
+ *  it relays to another reader, and its answer to the retry of an upload whose answer was lost.
+ *
+ *  @stack real uploads, numbered versions and the pending picture's relay to another reader are
+ *  the server's, which no recording answers */
 import type { Artifact } from "../web/src/api/types";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
@@ -21,7 +24,15 @@ import {
   withinFive,
   withPeer,
 } from "./document-pages";
-import { copy, documentEditor, openSpec, paste, placeCaret, selectTextIn } from "./editor";
+import {
+  copy,
+  documentEditor,
+  openSpec,
+  paste,
+  pickVersion,
+  placeCaret,
+  selectTextIn,
+} from "./editor";
 import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
@@ -277,9 +288,93 @@ async function removePendingWithBackspace(page: Page) {
   // Start from the paragraph end: the first `t` is before the picture.
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowLeft");
+  // ProseMirror reads a caret move on the selectionchange after it, as a person's pause before
+  // the next key lets the browser fire it. Before that read, Backspace beside the picture runs the
+  // browser's own delete, which removes the other reader's caret label instead of the picture.
+  await documentEditor(page).evaluate(() => document.dispatchEvent(new Event("selectionchange")));
   await page.keyboard.press("Backspace");
   await expect(pendingPicture(page)).toHaveCount(0);
 }
+
+// SLOW(>=2s): paste a spreadsheet clipboard and read the stored table and issue artifacts.
+test("office paste: a 2x2 HTML table beside a PNG stores the cells without uploading", async ({
+  page,
+}) => {
+  const document = await spec.seed("Before\n\nReplace\n\nAfter\n");
+  await openSpec(page, document.owner.issue, "Replace");
+  const before = (await artifacts(page, document)).map(({ id }) => id).sort();
+  const uploads = await holdUploads(page, uploadPath(document));
+  await selectTextIn(page, paragraph(page, "Replace"), "Replace");
+  await pasteFiles(documentEditor(page), [shot], {
+    html: "<table><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>",
+  });
+  const table = documentEditor(page).locator("table");
+  await expect(table).toHaveCount(1);
+  await expect(table.locator("tr").nth(0).locator("th, td")).toHaveText(["A1", "B1"]);
+  await expect(table.locator("tr").nth(1).locator("th, td")).toHaveText(["A2", "B2"]);
+  await expectSaved(
+    page,
+    document,
+    "Before\n\n| A1 | B1 |\n| :--- | :--- |\n| A2 | B2 |\n\nAfter\n"
+  );
+  await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
+  expect(uploads.posts()).toBe(0);
+  expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);
+});
+
+// SLOW(>=2s): paste Word body text and read the saved document and unchanged issue artifacts.
+test("office paste: an Office body paragraph beside a PNG stores text without uploading", async ({
+  page,
+}) => {
+  const document = await spec.seed("Before\n\nReplace\n\nAfter\n");
+  await openSpec(page, document.owner.issue, "Replace");
+  const before = (await artifacts(page, document)).map(({ id }) => id).sort();
+  const uploads = await holdUploads(page, uploadPath(document));
+  await selectTextIn(page, paragraph(page, "Replace"), "Replace");
+  await pasteFiles(documentEditor(page), [shot], {
+    html: `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head>
+      <meta name="Generator" content="Microsoft Word">
+      <style>p.MsoNormal { margin: 0; }</style>
+    </head><body><p class="MsoNormal">Office paragraph.</p></body></html>`,
+  });
+  await expectSaved(page, document, "Before\n\nOffice paragraph.\n\nAfter\n");
+  await expect(paragraph(page, "Office paragraph.")).toBeVisible();
+  await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
+  expect(uploads.posts()).toBe(0);
+  expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);
+});
+
+// SLOW(>=2s): hold the Word image upload, read its pending version, then store the image and edit.
+test("office paste: an image-only whitespace body uploads the PNG despite Office header text", async ({
+  page,
+}) => {
+  const { document, uploads } = await openPendingSpec(page);
+  const before = (await artifacts(page, document)).map(({ id }) => id).sort();
+  await placeCaret(page, "after", "catXha");
+  await pasteFiles(documentEditor(page), [shot], {
+    html: `<html xmlns:o="urn:schemas-microsoft-com:office:office"><head>
+      <title>Office clipboard metadata</title>
+      <meta name="Generator" content="Microsoft Word">
+      <style>p.MsoNormal { margin: 0; }</style>
+    </head><body> \n<p class="MsoNormal">&nbsp;<img src="file:///clipboard.png"> \t</p>\n </body></html>`,
+  });
+  await expect(pendingPicture(page)).toBeVisible();
+  await expect(pendingPicture(page)).toHaveAttribute("data-dispatch-pending-picture", "");
+  await expect(uploading(page)).toBeVisible();
+  await expect.poll(uploads.posts).toBe(1);
+  const pending = await savedPending(page, document);
+  expect(pending).not.toContain("dispatch://");
+  expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(before);
+  uploads.release(1);
+  const pic = await uploaded(page, document, shot);
+  await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
+  await expect(pendingPicture(page)).toHaveCount(0);
+  await expectPixels(page, document, shot, pic.slug, 1);
+  expect(uploads.posts()).toBe(1);
+  expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(
+    [...before, pic.id].sort()
+  );
+});
 
 // SLOW(>=2s): two browsers share live edits; one also opens the version saved during the upload.
 test("pending picture: follows a peer's split and edit and draws in a saved version", async ({
@@ -295,8 +390,7 @@ test("pending picture: follows a peer's split and edit and draws in a saved vers
     const pending = await savedPending(page, document);
     expect(pending).not.toContain("dispatch://");
     const numbered = await latestVersion(document.id);
-    const version = peer.getByRole("combobox", { name: "Version" });
-    await version.selectOption(String(numbered));
+    await pickVersion(peer, numbered);
     const past = peer.getByTestId("version-view").getByRole("img", { name: pendingName });
     await expect(past).toBeVisible();
     await expect(past).toHaveAttribute("data-dispatch-pending-picture", "");

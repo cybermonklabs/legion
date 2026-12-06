@@ -19,8 +19,13 @@ export interface PendingPicture {
   name: string;
 }
 
+export interface FileInsertion {
+  file: File;
+  picture: PendingPicture;
+}
+
 export interface EditorInsertHost {
-  receiveFiles(files: readonly File[], pictures: readonly PendingPicture[]): void;
+  receiveFiles(insertions: readonly FileInsertion[]): void;
 }
 
 /** The JSON of one Yjs relative position, kept only for Retry after a refusal. */
@@ -65,21 +70,33 @@ function insertPendingPictures(view: EditorView, pos: number, files: readonly Fi
   const host = insertHostOf(view);
   if (!host) return;
   const { doc, schema, tr } = view.state;
-  const pictures: PendingPicture[] = [];
-  const nodes = files.map((file) => {
-    const address = pendingPictureAddress(uuidV4());
-    pictures.push({ address, name: file.name });
-    return schema.nodes.image.create({ src: address, alt: file.name, title: "" });
-  });
+  const insertions: FileInsertion[] = files.map((file) => ({
+    file,
+    picture: { address: pendingPictureAddress(uuidV4()), name: file.name },
+  }));
+  const nodes = insertions.map(({ picture }) =>
+    schema.nodes.image.create({ src: picture.address, alt: picture.name, title: "" })
+  );
   const content = Fragment.fromArray(nodes);
   const insertion = acceptsImage(doc.resolve(pos))
     ? content
     : schema.nodes.paragraph.create(null, content);
-  if (dispatchInsertion(view, tr.insert(pos, insertion))) host.receiveFiles(files, pictures);
+  if (dispatchInsertion(view, tr.insert(pos, insertion))) host.receiveFiles(insertions);
 }
 
 export function takeChosenFiles(view: EditorView, files: readonly File[]): void {
   insertPendingPictures(view, view.state.selection.from, files);
+}
+
+function prefersClipboardHtml(html: string): boolean {
+  if (!html) return false;
+  // Parse in an inert document: clipboard markup must never enter the live DOM here.
+  const parsed = new window.DOMParser().parseFromString(html, "text/html");
+  if (parsed.querySelector("table")) return true;
+  // Office's head can hold styles and metadata even when only a picture was copied.
+  return (
+    /urn:schemas-microsoft-com:office/iu.test(html) && /\S/u.test(parsed.body.textContent ?? "")
+  );
 }
 
 export const fileIntakePlugin = $prose(
@@ -92,6 +109,7 @@ export const fileIntakePlugin = $prose(
             if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
               return false;
             }
+            if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
             const { $to } = view.state.selection;
             if (!acceptsImage($to)) return false;
             event.preventDefault();

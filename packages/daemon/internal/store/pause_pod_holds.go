@@ -128,7 +128,7 @@ type PausePodHold struct {
 	// (pausePodRolesNeeded); zero otherwise. RolesOnly lists those roles in order.
 	// PausePodHoldsSince and PausePodHoldOf fill both fields, and every other read of a hold
 	// leaves them zero; where the issue's live pod was built without every role in RolesOnly
-	// (runtime.IssuePodRoles.PodLacksRole), the hold reads as unused from RolesOnlySince.
+	// (runtime.IssuePodRoles.PodLacks), the hold reads as unused from RolesOnlySince.
 	RolesOnlySince time.Time
 	RolesOnly      []claim.Role
 }
@@ -303,15 +303,15 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 //     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
 //   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
 //     kind. For a held row that the idle rules' waiting rows (idleWaitingRow) leave out — a start
-//     for news alone or one that waits for its slot, a hook prompt or a phase-ended message whose
-//     role no claim answers, and a row of a kind outside idleWaitingKinds, a role message among
-//     them — this is the one rule that keeps the pod; a held notice or a plain held start keeps it
-//     by both;
+//     for news alone or one that waits for its slot, a kept role message whose claim is no claim
+//     this pod answers (heldMessageForNoClaimThisPodAnswers), and a row of a kind outside
+//     idleWaitingKinds, a role message among them — this is the one rule that keeps the pod; a
+//     held notice or a plain held start keeps it by both;
 //   - no resume of any pause still owes a role of the issue a launch (pauseOwesLaunch).
 //
 // Where nothing else needs the pod, pausePodNeededOnlyByRoles and pausePodRolesNeeded report the
 // roles that still need it, so the daemon reads a standing hold as unused from the latest pause's
-// end where the pod was built without every such role (runtime.IssuePodRoles.PodLacksRole),
+// end where the pod was built without every such role (runtime.IssuePodRoles.PodLacks),
 // while the hold still stands for the all-heads read.
 func unusedPausePod(project, issue string) string {
 	return pausePodNeededOnlyByClaims(project, issue, "false") + `

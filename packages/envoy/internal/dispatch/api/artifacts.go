@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -98,6 +99,8 @@ type artifactUploadInput struct {
 	// document's are checked as bytes for U+0000 and for a byte that is not UTF-8
 	// (documentTextRefusal), which a JSON body's content, read as a string, holds neither of.
 	file bool
+	// filePicker reports the exact source marker in the parsed multipart form.
+	filePicker bool
 }
 
 // artifactTarget is the owner an upload or a slug lookup names: an issue (IssueKey), a project
@@ -249,16 +252,11 @@ type uploadRecovery struct {
 	Version    int    `json:"version"`
 }
 
-// replayUpload gives back the kept answer or reads the upload's artifact and version without
-// writing another version. Only a kept answer carries write advice.
+// replayUpload reads the upload's committed artifact and version without writing another version.
+// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
+// advice.
 func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
-	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
-		if stored != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write(stored)
-			return
-		}
+	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
 		ctx, pool := r.Context(), s.deps.Store.Pool
 		artifact, err := s.loadArtifact(ctx, pool, point.ArtifactID)
 		if err != nil {
@@ -591,6 +589,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
+	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		content:      content,
@@ -599,6 +598,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
+		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, true
 }
 
@@ -1180,6 +1180,9 @@ func (s *server) storeArtifact(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if input.filePicker && target.Session != "" {
+		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+	}
 	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
 	if !created && !converted && input.precondition == nil {
 		if kind == "doc" {
@@ -1613,7 +1616,12 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
 // `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
-// that document (storeArtifact), and that version is served as the file it was.
+// that document (storeArtifact), and that version is served as the file it was. The version of the
+// route that called it (requestAPIVersion) decides the validator of a download and of a file's
+// bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's answers do not
+// change (a file keeps its bare stored hash, a download carries no ETag, and neither reads
+// If-None-Match). A document version's JSON on /api/v2 is tagged by the conditional-read layer
+// (tagAnswers).
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
@@ -1637,7 +1645,17 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		markdown := *stored
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
-			// JSON's `markdown` field holds, with no display tree read.
+			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
+			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
+			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
+			// change.
+			if requestAPIVersion(r) == apiV2 {
+				tag := versionETag(markdown, filename)
+				if versionNotModified(w, r, tag, downloadCacheControl) {
+					return
+				}
+				w.Header().Set("ETag", tag)
+			}
 			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
@@ -2136,7 +2154,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// code and containers, which a caller's own reading of that markdown would only approximate.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, wantsDisplayTrees(r)),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
