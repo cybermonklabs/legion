@@ -29,17 +29,20 @@ const entry = fixture("table-header-only");
 /** A document of paragraphs alone, which an open writes nothing to: no heading takes an id. */
 const paragraphs = fixture("paragraphs");
 
-/** Seeds an issue whose spec is the header-only table, and answers it. */
-async function seedHeaderOnlyTable() {
+/** Seeds an issue of the project CORE whose spec is `spec`, and answers it. */
+async function seedSpec(spec: string, title: string) {
   await createProject({ key: "CORE", name: "Core" });
-  return createIssue({ project: "CORE", spec: entry.markdown, title: "Header-only table" });
+  return createIssue({ project: "CORE", spec, title });
 }
 
 test.describe("opening a document whose table has a header row alone", () => {
-  // SLOW(>=2s): the row holds the open document through a 5 s absence window, in which the open
-  // must write nothing, on top of the open itself.
-  test("writes no version and leaves its stored text as it was", async ({ browser }) => {
-    const issue = await seedHeaderOnlyTable();
+  // SLOW(>=2s): about 9 s in an issue pod's Chromium runs: two opens of the live document, a 5 s
+  // absence window in which the first open must write nothing, a keystroke, and the poll of the
+  // stored text until the server holds the repaired table (as two rows, 6.7-7.1 s and 1.5-3.7 s).
+  test("writes no version at the open, and the reader's first edit inside it still repairs the table", async ({
+    browser,
+  }) => {
+    const issue = await seedSpec(entry.markdown, "Header-only table");
     const id = issue.primary_artifact_id;
     const text = (await getArtifactText(id)).markdown;
     const version = await latestVersion(id);
@@ -47,16 +50,16 @@ test.describe("opening a document whose table has a header row alone", () => {
       entry.markdown
     );
 
-    const context = await asUser(browser, "alice");
+    const opened = await asUser(browser, "alice");
     try {
-      const page = await context.newPage();
+      const page = await opened.newPage();
       await openSpec(page, issue.key, "h1");
       // An absence window, in which the open must write nothing: a repair the open made is written
       // within a task of the open, and the room settles it 250 ms after its last update, so five
       // seconds hold both with room to spare on a loaded machine.
       await page.waitForTimeout(5_000);
     } finally {
-      await context.close();
+      await opened.close();
     }
 
     expect(
@@ -64,26 +67,21 @@ test.describe("opening a document whose table has a header row alone", () => {
       "opening the document changed its stored text"
     ).toBe(text);
     expect(await latestVersion(id), "opening the document wrote a version").toBe(version);
-  });
 
-  // SLOW(>=2s): 1.5 s to 3.7 s over seven Chromium runs in an issue pod: one open of the live
-  // document, a keystroke, and the poll of the stored text until the server holds the repaired
-  // table.
-  test("still repairs the table at the reader's first edit inside it", async ({ browser }) => {
-    const issue = await seedHeaderOnlyTable();
-    const context = await asUser(browser, "alice");
+    // The same document opened again: the first edit inside the table gives its empty body row a
+    // cell for each column, which the server writes as a row of empty cells under the header the
+    // reader typed in.
+    const editing = await asUser(browser, "alice");
     try {
-      const page = await context.newPage();
+      const page = await editing.newPage();
       await openSpec(page, issue.key, "h1");
       await placeCaret(page, "after", "h1");
       await page.keyboard.type("x");
-      // The edit gives the empty body row a cell for each column, which the server writes as a
-      // row of empty cells under the header the reader typed in.
       await expect
-        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+        .poll(async () => (await getArtifactText(id)).markdown)
         .toBe("| h1x | h2 |\n| --- | --- |\n|  |  |\n");
     } finally {
-      await context.close();
+      await editing.close();
     }
   });
 });
@@ -94,12 +92,7 @@ test.describe("another writer's change that brings a table with a header row alo
   test("writes no version from the open editor and leaves the stored text as that change made it", async ({
     browser,
   }) => {
-    await createProject({ key: "CORE", name: "Core" });
-    const issue = await createIssue({
-      project: "CORE",
-      spec: paragraphs.markdown,
-      title: "Paragraphs",
-    });
+    const issue = await seedSpec(paragraphs.markdown, "Paragraphs");
     const id = issue.primary_artifact_id;
 
     const context = await asUser(browser, "alice");

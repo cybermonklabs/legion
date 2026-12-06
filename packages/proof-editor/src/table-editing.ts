@@ -7,9 +7,9 @@
  * `tableEditing` runs `fixTables` after every transaction that changes a table, and a table with a
  * header row alone reads, in the headless engine and in Go's parse
  * (`packages/envoy/internal/dispatch/pmdoc/parse.go`, `parseTable`), as that row and one empty
- * body row, which `fixTables` fills with a cell for each column. So the live editor read such a
- * table otherwise than every other reader of the same document, and its binding wrote that
- * repair to the Yjs document as a version no one made.
+ * body row, which `fixTables` fills with a cell for each column. So, unwrapped, the live editor
+ * would read such a table otherwise than every other reader of the same document, and its
+ * binding would write that repair to the Yjs document as a version no one made.
  *
  * The repair runs after a local edit, a paste, a local undo and a redo, and skips a load and
  * another writer's change, so a table another writer sent waits for this reader's first edit of

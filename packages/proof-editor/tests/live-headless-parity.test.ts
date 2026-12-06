@@ -12,15 +12,16 @@
  * sync, which `createProofEditor` builds a batch of blocks at a time from the Yjs document the
  * server holds (`src/table-editing.ts`, `src/progressive-build.ts`). The next rows load the
  * corpus's `table-header-only` fixture each of those three ways and hold that the load leaves the
- * table as the engine reads it and writes it as the engine writes it, that the first sync writes
- * nothing to the Yjs document, and that the repair then runs at the table's first edit. Another
- * writer's change is no edit of this reader's either: the two rows after them send the same table
- * to an open editor as a peer's Yjs update, and hold that the editor writes nothing back and that
- * the table's first edit repairs it, and that the reader's undo of deleting that table, through
- * y-prosemirror's own undo manager, brings it back repaired. The next holds that the wrapped
- * `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds the
- * writer: what the live editor writes is what the engine writes, so a document it saves and loads
- * again reads as the engine reads it.
+ * table as the engine reads it; that `setMarkdown` and `setDocumentJSON` write it as the engine
+ * writes it, and that the first sync writes no body row of empty cells and nothing to the Yjs
+ * document; and that the repair then runs at the table's first edit. Another writer's change is
+ * no edit of this reader's either: the two rows after them send the same table to an open editor
+ * as a peer's Yjs update, and hold that the editor writes nothing back and that the table's first
+ * edit repairs it, and that the reader's undo of deleting that table, through y-prosemirror's own
+ * undo manager, brings it back repaired. The next holds that the wrapped `tableEditing` keeps a
+ * whole table node-selected as the preset's own did. The last holds the writer: what the live
+ * editor writes is what the engine writes, so a document it saves and loads again reads as the
+ * engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -249,8 +250,8 @@ test("first edit inside a header-only table after setDocumentJSON repairs the em
       ).toEqual(UNREPAIRED);
       expect(
         handle.getMarkdown(),
-        "after setDocumentJSON the live editor writes the table otherwise than the engine writes its own reading"
-      ).toBe(engine.serializeMarkdown(engine.parseMarkdown(markdown)));
+        "after setDocumentJSON the live editor writes the table otherwise than the engine writes the tree it loaded"
+      ).toBe(engine.serializeMarkdown(tree));
 
       typeInTheFirstHeaderCell(view);
 
@@ -400,7 +401,7 @@ test("a reader's undo, through y-prosemirror's undo manager, of deleting a heade
 
       // y-prosemirror's undo puts the table back in the Yjs document as the other writer sent it,
       // and brings it to the editor as a change marked `isUndoRedoOperation`: the reader's own,
-      // which the repair follows, as it did before another writer's change was skipped.
+      // which the repair follows.
       expect(undo(view.state), "y-prosemirror's undo manager undid nothing").toBe(true);
       expect(
         rows(firstTable(view.state.doc).table),
