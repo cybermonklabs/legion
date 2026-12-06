@@ -22,15 +22,24 @@
  *  sign-in refuses a `DATABASE_URL` whose host is neither loopback nor a unix socket
  *  (`e2e/run-server.sh`).
  *
- *  The binaries provider runs `initdb` once per run and copies the data directory it made per
- *  stack, because `initdb` is the cost that grows with the stacks: measured in an issue pod, from
- *  nothing to every stack answering `select 1`, `initdb` per stack took 3.7-4.1 s at 2 stacks and
- *  7.1-8.3 s at 4, against 4.5-6.0 s and 5.9-6.2 s for one `initdb` and a copy per stack, which
- *  is flat in the stacks because only the copies grow. The template carries the stack's database
- *  and its pgvector extension, which migration 0072 needs, and not the migrations: the server
- *  applies those at boot, as it does today against a fresh database, and a template the same pod
- *  measured with them applied cost 5.7-6.2 s at 2 stacks and 7.7-8.7 s at 4 — more than it saves,
- *  since the 1.0 s of migrations it takes out of a stack's boot runs in every stack at once.
+ *  The binaries provider runs `initdb` once per run and gives the data directory it made to each
+ *  stack, by a rename to a run's one stack and a copy to each of more (`stackDataDirectory`,
+ *  e2e/harness-shape.ts), because `initdb` is the cost that grows with the stacks: measured in an
+ *  issue pod, from nothing to every stack answering `select 1`, `initdb` per stack took 3.7-4.1 s
+ *  at 2 stacks and 7.1-8.3 s at 4, against 4.5-6.0 s and 5.9-6.2 s for one `initdb` and a copy per
+ *  stack, which is flat in the stacks because only the copies grow. The template carries the
+ *  stack's database and its pgvector extension, which migration 0072 needs, and not the
+ *  migrations: the server applies those at boot, as it does today against a fresh database, and a
+ *  template the same pod measured with them applied cost 5.7-6.2 s at 2 stacks and 7.7-8.7 s at
+ *  4 — more than it saves, since the 1.0 s of migrations it takes out of a stack's boot runs in
+ *  every stack at once.
+ *
+ *  Under a shape (`DISPATCH_E2E_SHAPE`, e2e/harness-shape.ts) the binaries provider also runs
+ *  `dispatch-seed`'s template step on its template cluster once that cluster holds the stack
+ *  database, so the cluster every stack takes holds the shape's template, which the pool then
+ *  clones into each stack's database. The image provider is refused under a shape: no measure or
+ *  check runs it on one, and neither an issue pod nor a builds Job, where the shapes run, has
+ *  Docker.
  *
  *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
@@ -43,8 +52,16 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
+import {
+  makeShapeTemplate,
+  namedShape,
+  type ShapeTemplate,
+  shapeVariable,
+  stackDataDirectory,
+} from "./harness-shape";
 import { Interrupted } from "./local-instance-support";
 import { sqlAt } from "./psql";
+import type { ShapeName } from "./shapes";
 
 const execFileAsync = promisify(execFile);
 
@@ -185,6 +202,9 @@ export interface StackDatabase {
   /** The directory of the unix socket it serves on, which the harness logs and no other stack
    *  shares. */
   readonly socketDirectory: string;
+  /** The shape's template the stack's server holds, which the pool clones into `url`'s database
+   *  before the stack's Dispatch starts: the binaries provider's, under a shape. */
+  readonly shape?: ShapeTemplate;
   /** Stops the server. `keepLog` asks the image provider to print the container's whole log on
    *  stderr before the container goes, since it is the one record of what that server said: the
    *  pool asks for it for a run whose logs it keeps, a failed one, and for a start that failed or
@@ -358,11 +378,20 @@ function stallOf(env: NodeJS.ProcessEnv): Stall | undefined {
   };
 }
 
+/** The binaries provider's template cluster, stopped: its data directory, and the shape's
+ *  template it holds, under a shape. */
+interface TemplateCluster {
+  readonly data: string;
+  readonly shape: ShapeTemplate | undefined;
+}
+
 function binariesProvider(
   dir: string,
   bin: string,
   env: NodeJS.ProcessEnv,
-  stall: Stall | undefined
+  stall: Stall | undefined,
+  shape: ShapeName | undefined,
+  stacks: number
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
     if (!existsSync(join(bin, tool))) {
@@ -375,10 +404,11 @@ function binariesProvider(
   /** What pg_ctl, and so each postmaster, runs with. */
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
-  /** The one `initdb` of the run, with the stack database and its pgvector extension, copied per
-   *  stack. Started once however many stacks ask for it. */
-  let template: Promise<string> | undefined;
-  const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
+  /** The one `initdb` of the run, with the stack database and its pgvector extension, and under a
+   *  shape the shape's template, which each stack takes (`stackDataDirectory`). Started once
+   *  however many stacks ask for it. */
+  let template: Promise<TemplateCluster> | undefined;
+  const makeTemplate = async (signal?: AbortSignal): Promise<TemplateCluster> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
@@ -394,6 +424,7 @@ function binariesProvider(
     ]);
     await stall?.built();
     await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    let shaped: ShapeTemplate | undefined;
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
       await ready(admin, "the stacks' Postgres template", signal);
@@ -403,13 +434,18 @@ function binariesProvider(
         ["create extension vector"],
         signal
       );
+      // The shape's template, made on this cluster while it runs, so the data directory every
+      // stack takes holds it, and `dispatch-seed` clones it into each stack's database.
+      if (shape !== undefined) {
+        shaped = await makeShapeTemplate(shape, admin, dir, env, signal);
+      }
     } finally {
       // Whatever happened above: the postmaster is up from `startCluster` on, and a throw that
       // left it running would leave it serving while the pool removes the data directory under
       // it.
       await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
     }
-    return data;
+    return { data, shape: shaped };
   };
   return {
     name: `the Postgres binaries in ${bin}`,
@@ -419,8 +455,8 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        // `cp -a` keeps the 0700 a data directory's server refuses to start without.
-        await execFileAsync("cp", ["-a", await template, data]);
+        const cluster = await template;
+        await stackDataDirectory(cluster.data, data, stacks);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server);
         const stop = async (): Promise<void> => {
@@ -438,7 +474,7 @@ function binariesProvider(
           await stop().catch(() => {});
           throw error;
         }
-        return { socketDirectory: stackDir, url, stop };
+        return { shape: cluster.shape, socketDirectory: stackDir, url, stop };
       }),
   };
 }
@@ -596,13 +632,18 @@ function imageProvider(
 /** The provider this run starts its stacks' Postgres from, or undefined when the caller named
  *  none, which is a run against the `DATABASE_URL` it was given. A disk stall the run asked for
  *  goes to whichever provider it names; a run against a `DATABASE_URL` starts no server to give it
- *  to (e2e/disk-stall.ts). */
+ *  to (e2e/disk-stall.ts). Under a shape (`DISPATCH_E2E_SHAPE`, e2e/harness-shape.ts) the image
+ *  provider is refused, naming the binaries provider, the one that makes the shape's template. */
 export function stackPostgres(options: {
   /** The run's own temporary directory, which it removes when it ends. */
   readonly dir: string;
   /** What names this run's containers apart from another run's on one machine. */
   readonly run: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** How many stacks the run starts, each asking for one server: the binaries provider renames
+   *  its template's data directory into a run's one stack and copies it into each of more. 1 when
+   *  absent. */
+  readonly stacks?: number;
 }): StackPostgres | undefined {
   const env = options.env ?? process.env;
   const image = (env[pgImageVariable] ?? "").trim();
@@ -615,7 +656,18 @@ export function stackPostgres(options: {
     );
   }
   const stall = stallOf(env);
+  const shape = namedShape(env);
+  if (image !== "" && shape !== undefined) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: ${shapeVariable}=${shape} starts each stack on a ` +
+        "clone of the shape's template, which the Postgres binaries provider makes: name the " +
+        `directory of a Postgres installation, the one holding initdb and pg_ctl, in ` +
+        `${pgBinVariable}, and unset ${pgImageVariable}. The image provider takes no shape: no ` +
+        "measure or check runs it on one, and neither an issue pod nor a builds Job, where the " +
+        "shapes run, has Docker."
+    );
+  }
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
+  if (bin !== "") return binariesProvider(options.dir, bin, env, stall, shape, options.stacks ?? 1);
   return undefined;
 }

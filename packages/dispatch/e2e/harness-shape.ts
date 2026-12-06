@@ -1,0 +1,262 @@
+/** A run's stacks on a named data shape (dispatch://INFRA-7740/spec R4): with
+ *  `DISPATCH_E2E_SHAPE=<name>`, each stack's Dispatch server starts on a clone of the shape's
+ *  template, a database `dispatch-seed` makes from the server's one migrated template, and no row
+ *  resets it (`freshDatabase`, `e2e/test.ts`).
+ *
+ *  Every step of that is `dispatch-seed`'s, run here as a process, and none is this module's own
+ *  statement to the database: the template step (`--counts <file> --template-on <server url>
+ *  --shape <name> --template-out <file> --subjects <file>`) finds or makes the shape's template on
+ *  a server, and the clone step (`--clone-from <template> --database-url <url> --replace`) drops
+ *  the stack's database and makes it a copy of that template, before the stack's server starts.
+ *  `packages/envoy/cmd/dispatch-seed` (`template.go`, `clone.go`) says what each step does on the
+ *  server and what it prints. Every line the seed writes is copied onto this process's stderr, the
+ *  harness's own lines' stream, so a run's log holds the migrated template line and each
+ *  `shape-seed {json}` line, and `e2e/harness-up.ts`'s standard output stays its exports alone.
+ *
+ *  Where each step runs is the pool's and the provider's: the binaries provider runs the template
+ *  step on its template cluster, inside `makeTemplate`, and each stack takes that cluster's data
+ *  directory (`stackDataDirectory`); a run of one stack against a `DATABASE_URL` it was given runs
+ *  the template step on that URL's server, where a second run finds the template again; and the
+ *  pool runs the clone step into each stack's database (`e2e/harness-postgres.ts`,
+ *  `e2e/harness-pool.ts`). The image provider is refused under a shape
+ *  (`stackPostgres`, `e2e/harness-postgres.ts`).
+ *
+ *  The template step writes the shape's subjects file on every run, found or made, since every
+ *  value of it is a function of the counts. Each stack carries its path in
+ *  `DISPATCH_E2E_SHAPE_SUBJECTS` beside `DISPATCH_E2E_SHAPE`, where `shapeSubjects()`
+ *  (`e2e/shapes.ts`) reads it, and the shape's roster, which Dispatch holds only as the fake
+ *  Envoy's session list, is loaded into the stack's fake listener by `loadShapeRoster`. */
+
+import { execFile } from "node:child_process";
+import { accessSync, constants, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import type { FakeSession } from "./agents";
+import type { Stack } from "./harness-pool";
+import { harnessPort, harnessVariables, stackValue } from "./harness-ports";
+import { Interrupted, Supervisor, startRefusal, watchOutput } from "./local-instance-support";
+import { isShapeName, type ShapeName, shapeNamed, shapeNames, shapeSubjects } from "./shapes";
+
+const execFileAsync = promisify(execFile);
+
+/** The shape every stack of the run starts on, by its name in `e2e/shapes.ts`. */
+export const shapeVariable = "DISPATCH_E2E_SHAPE";
+/** A built `dispatch-seed` the run executes in place of `go run ./cmd/dispatch-seed`, as
+ *  `e2e/run-server.sh` takes `DISPATCH_E2E_SERVER_BIN` for the server. */
+export const seedBinVariable = "DISPATCH_E2E_SEED_BIN";
+/** A counts file the template step takes in place of the shape's own counts, so a run can seed a
+ *  shape whose counts differ from the module's. */
+export const shapeCountsVariable = "DISPATCH_E2E_SHAPE_COUNTS";
+
+/** packages/envoy, the Go module `dispatch-seed` runs in. */
+const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
+
+/** The shape's template a template step found or made: its name, which the clone step copies,
+ *  and the subjects file the step wrote. */
+export interface ShapeTemplate {
+  readonly shape: ShapeName;
+  readonly template: string;
+  readonly subjects: string;
+}
+
+/** The shape `env`'s stack names in `DISPATCH_E2E_SHAPE`, or undefined where it names none. A
+ *  value that is no shape of `e2e/shapes.ts` is refused, naming the shapes. It reads the stack's
+ *  own variables (`stackValue`), so a Playwright worker reads the shape its stack started on and
+ *  the pool the one its caller named. */
+export function namedShape(env: NodeJS.ProcessEnv = process.env): ShapeName | undefined {
+  const given = (stackValue(env, shapeVariable) ?? "").trim();
+  if (given === "") return undefined;
+  if (!isShapeName(given)) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: ${shapeVariable}=${JSON.stringify(given)} names no ` +
+        `shape; the shapes are ${shapeNames.join(", ")}.`
+    );
+  }
+  return given;
+}
+
+/** The command that runs `dispatch-seed`: the executable `DISPATCH_E2E_SEED_BIN` names, made
+ *  absolute against this process's directory, else `go run ./cmd/dispatch-seed`, which runs in
+ *  packages/envoy. A `DISPATCH_E2E_SEED_BIN` that names no executable file is refused. */
+function seedCommand(env: NodeJS.ProcessEnv): readonly string[] {
+  const given = (env[seedBinVariable] ?? "").trim();
+  if (given === "") return ["go", "run", "./cmd/dispatch-seed"];
+  const path = resolve(given);
+  try {
+    accessSync(path, constants.X_OK);
+    if (statSync(path).isFile()) return [path];
+  } catch {
+    // Refused below, as a path that is not there or that this user may not execute.
+  }
+  throw new Error(
+    `The Dispatch e2e harness cannot start: ${seedBinVariable}=${given} is not an executable file.`
+  );
+}
+
+/** Runs `dispatch-seed` with `args` in `env`, as the leader of a process group of its own, and
+ *  copies everything it writes onto this process's stderr. `signal` stops the whole group, a
+ *  `go run` and the seed it started both, and the run then reads as interrupted. A step that
+ *  exits non-zero is refused, naming the step and quoting its last lines. */
+async function runSeed(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  step: string,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const supervisor = new Supervisor();
+  const running = supervisor.startPiped(
+    `dispatch-seed's ${step}`,
+    [...seedCommand(env), ...args],
+    envoyDirectory,
+    env
+  );
+  const watched = watchOutput(running, undefined, () => {});
+  const stop = (): void => {
+    void supervisor.stop();
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const code = await running.exited;
+    await watched.drained;
+    if (signal?.aborted === true) throw new Interrupted();
+    if (code !== 0) throw startRefusal(watched, `dispatch-seed's ${step} exited ${code}`);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** The counts file the template step reads: the one `DISPATCH_E2E_SHAPE_COUNTS` names, made
+ *  absolute, since the seed runs in packages/envoy, else `shape`'s counts written into `dir` with
+ *  the bytes `bun run shapes:counts` writes (`e2e/shapes/counts.ts`), which are what name the
+ *  template the step finds again. */
+function countsFile(shape: ShapeName, dir: string, env: NodeJS.ProcessEnv): string {
+  const given = (env[shapeCountsVariable] ?? "").trim();
+  if (given !== "") return resolve(given);
+  const file = join(dir, `shape-${shape}.counts.json`);
+  writeFileSync(file, `${JSON.stringify(shapeNamed(shape), null, 2)}\n`);
+  return file;
+}
+
+/** The template step on the server `server` names (a `postgres://` URL; the step uses the
+ *  server's own `postgres` database, whatever database the URL names): it finds or makes
+ *  `shape`'s template there and writes its hand-off file and the shape's subjects file into
+ *  `dir`, the run's own directory. */
+export async function makeShapeTemplate(
+  shape: ShapeName,
+  server: string,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<ShapeTemplate> {
+  const handOff = join(dir, `shape-${shape}.template.json`);
+  const subjects = join(dir, `shape-${shape}.subjects.json`);
+  await runSeed(
+    [
+      "--counts",
+      countsFile(shape, dir, env),
+      "--template-on",
+      server,
+      "--shape",
+      shape,
+      "--template-out",
+      handOff,
+      "--subjects",
+      subjects,
+    ],
+    env,
+    "template step",
+    signal
+  );
+  return { shape, subjects, template: handOffTemplate(handOff) };
+}
+
+/** The clone step: drops the database `databaseUrl` names and makes it a copy of `template`,
+ *  which the template step made on the same server. */
+export async function cloneShapeTemplate(
+  template: string,
+  databaseUrl: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+): Promise<void> {
+  await runSeed(
+    ["--clone-from", template, "--database-url", databaseUrl, "--replace"],
+    env,
+    "clone step",
+    signal
+  );
+}
+
+/** The shape's template the template step's hand-off file names (`--template-out`), its
+ *  `template`, which the clone step copies. A file that is no JSON, or whose `template` is not a
+ *  name, is refused, naming the file and the field. */
+export function handOffTemplate(file: string): string {
+  const text = readFileSync(file, "utf8");
+  let read: unknown;
+  try {
+    read = JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: dispatch-seed's hand-off file ${file} is no JSON, ` +
+        `so it names no \`template\` to clone: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const template =
+    typeof read === "object" && read !== null && "template" in read ? read.template : undefined;
+  if (typeof template !== "string" || template === "") {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: dispatch-seed's hand-off file ${file} holds no ` +
+        "`template`, the shape's template a stack's database is cloned from."
+    );
+  }
+  return template;
+}
+
+/** Gives a stack the template cluster's data directory `template` as its own, `stack`: with one
+ *  stack, `template` itself, renamed, so the disk holds one shape template and, once the stack's
+ *  database is cloned, one clone, which a copy of a large shape would double; with more, a copy
+ *  for each, and `template` stays for the next. */
+export async function stackDataDirectory(
+  template: string,
+  stack: string,
+  stacks: number
+): Promise<void> {
+  if (stacks === 1) {
+    renameSync(template, stack);
+    return;
+  }
+  // `cp -a` keeps the 0700 a data directory's server refuses to start without.
+  await execFileAsync("cp", ["-a", template, stack]);
+}
+
+/** Loads the shape's roster into `stack`'s fake Envoy listener: one listed session for each id of
+ *  the subjects file's `roster_sessions`, as the tab-work row lists them, so the server's agents
+ *  list answers the shape's `roster_agents`. A stack on no shape is left as it is. The pool calls
+ *  it as each stack starts (`e2e/harness-pool.ts`), and the preflight again after the reset that
+ *  empties the listener (`checkStack`, `e2e/global-setup.ts`).
+ *
+ *  The sessions go to the listener's fixture route here, rather than through `setLiveSessions`
+ *  of `e2e/agents.ts`: that module imports `e2e/api.ts`, whose module scope fixes the server's
+ *  address from this process's variables the first time it is imported, and a process that starts
+ *  a stack (`e2e/tools/capture-live.ts`) imports it only once it has the stack's ports. */
+export async function loadShapeRoster(stack: Stack): Promise<void> {
+  if (stack.env[shapeVariable] === undefined) return;
+  const roster = shapeSubjects(stack.env).roster_sessions;
+  const sessions: FakeSession[] = roster.map((id, at) => ({
+    session_id: id,
+    title: `Roster ${at + 1}`,
+  }));
+  const { port } = harnessPort(stack.env, harnessVariables.fakeEnvoy);
+  const loaded = await fetch(`http://127.0.0.1:${port}/__fixture/sessions`, {
+    body: JSON.stringify(sessions),
+    headers: { "Content-Type": "application/json" },
+    method: "PUT",
+  });
+  if (!loaded.ok) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: stack ${stack.index}'s fake Envoy refused the ` +
+        `shape's roster: ${loaded.status} ${await loaded.text()}`
+    );
+  }
+}

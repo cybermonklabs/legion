@@ -62,6 +62,7 @@ import {
   harnessProcessCount,
   pinnedTo,
 } from "./harness-processes";
+import { loadShapeRoster } from "./harness-shape";
 import { harnessSignIn } from "./harness-signin";
 import { stubSelection } from "./stub/selection";
 
@@ -153,7 +154,8 @@ function environmentOf(stack: Stack): NodeJS.ProcessEnv {
 }
 
 /** Puts a session in the stack's fake Envoy, asks the stack's server for it, and empties the fake
- *  again, whatever the answer was. */
+ *  again, whatever the answer was. A stack on a shape then gets the shape's roster back, which the
+ *  pool loaded as the stack started and the emptying took away (`loadShapeRoster`). */
 async function checkStack(stack: Stack, count: number): Promise<void> {
   const env = environmentOf(stack);
   const ports = harnessPorts(env);
@@ -191,6 +193,9 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
   } finally {
     await resetFakeEnvoy(ports.fakeEnvoy.port);
   }
+  // Under a shape no row resets the fake listener (`freshDatabase`, e2e/test.ts), so the roster
+  // put back here is the one every row reads.
+  await loadShapeRoster(stack);
 }
 
 /** Signs a person in on A and asks B who they are. The person row it writes is emptied by the

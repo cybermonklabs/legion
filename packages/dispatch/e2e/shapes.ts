@@ -39,6 +39,7 @@
 
 import { readFileSync } from "node:fs";
 
+import { stackValue } from "./harness-ports";
 import { validateCensus } from "./shapes/census";
 
 /** The kinds of the INFRA-3862-shaped subject issue. */
@@ -428,4 +429,54 @@ export function shapeNamed(name: string): ShapeCounts {
  *  throws. */
 export function eventRateOf(name: string): number {
   return shapeNamed(name).event_rate;
+}
+
+/** The variable that names the subjects file of the shape a stack runs on, which the pool sets
+ *  beside `DISPATCH_E2E_SHAPE` (e2e/harness-shape.ts). */
+export const shapeSubjectsVariable = "DISPATCH_E2E_SHAPE_SUBJECTS";
+
+/** What the harness and the restore rows read of a shape's subjects file, which `dispatch-seed`'s
+ *  template step writes from the counts (`ShapeSubjects` of
+ *  packages/envoy/cmd/dispatch-seed/shape.go): A, the INFRA-3862-shaped subject issue, and the
+ *  session ids of the roster. At `empty` A is "" and the roster holds none. */
+export interface ShapeSubjects {
+  readonly subject_issue: string;
+  readonly roster_sessions: readonly string[];
+}
+
+/** The subjects of the shape `env`'s stack runs on, read from the file its
+ *  `DISPATCH_E2E_SHAPE_SUBJECTS` names: a Playwright worker's from its stack's record, a process
+ *  that started the stack from the stack's own variables. A stack that names no such file, and a
+ *  file that holds no subject issue or roster as the seed writes them, are refused. */
+export function shapeSubjects(env: NodeJS.ProcessEnv = process.env): ShapeSubjects {
+  const file = stackValue(env, shapeSubjectsVariable) ?? "";
+  if (file === "") {
+    throw new Error(
+      `${shapeSubjectsVariable} names no subjects file: a stack carries it only when it runs on a ` +
+        "shape (DISPATCH_E2E_SHAPE, e2e/harness-shape.ts)"
+    );
+  }
+  const read: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (
+    typeof read !== "object" ||
+    read === null ||
+    !("subject_issue" in read) ||
+    !("roster_sessions" in read)
+  ) {
+    throw new Error(`the subjects file ${file} holds no subject_issue and roster_sessions`);
+  }
+  const { roster_sessions: roster, subject_issue: issue } = read;
+  // The seed writes the roster of `empty`, a Go slice it never filled, as null.
+  const sessions = roster === null ? [] : roster;
+  if (
+    typeof issue !== "string" ||
+    !Array.isArray(sessions) ||
+    !sessions.every((id): id is string => typeof id === "string")
+  ) {
+    throw new Error(
+      `the subjects file ${file} holds a subject_issue that is no key or roster_sessions that ` +
+        "are no list of session ids"
+    );
+  }
+  return { roster_sessions: sessions, subject_issue: issue };
 }
