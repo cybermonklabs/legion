@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   at,
   base,
@@ -16,11 +17,14 @@ import {
   head,
   later,
   laterHead,
+  requiredFixture,
   reviewerCase,
 } from "./own-work-search-fixtures";
 import { restRead } from "./own-work-search-github";
 import { SearchIndex } from "./own-work-search-index";
 import { type Case, repository } from "./own-work-search-model";
+import { observationsAtCut } from "./own-work-search-observations";
+import { historicalReads } from "./own-work-search-reads";
 import { encodeCase } from "./own-work-search-record";
 import { caseFor, Replay } from "./own-work-search-replay";
 import { ReadFailure } from "./own-work-search-sources";
@@ -482,3 +486,479 @@ it(
   replayRefusedDiffs,
   rowLimit(SCRIPT_RUN)
 );
+
+const historicalDir = temporaryDirectories("own-work-historical-reads");
+const externalRepo = "example/tools";
+const fixed = "7".repeat(40);
+const futureCommit = "8".repeat(40);
+const immutableFile = {
+  type: "file",
+  path: "src/tool.ts",
+  encoding: "base64",
+  content: Buffer.from("export const tool = 1;\n").toString("base64"),
+};
+
+class HistoricalSources extends FixtureSources {
+  workflowPages: object[][] = [[]];
+  attempts = new Map<string, object>();
+  events: object[] = [];
+  liveVersion = "first";
+  repositoryLabelReads = 0;
+  repositoryLabels = [
+    {
+      id: 11,
+      node_id: "LA_11",
+      name: "old",
+      color: "123456",
+      url: `https://api.github.com/repos/${repository}/labels/old`,
+      description: "Today's description is not historical",
+      default: true,
+    },
+  ];
+
+  override async command(argv: string[]) {
+    const endpoint = argv.at(-1);
+    if (endpoint === `repos/${repository}/labels?per_page=100`) {
+      this.repositoryLabelReads++;
+      expect(argv).toContain("--paginate");
+      return JSON.stringify([this.repositoryLabels]);
+    }
+    if (endpoint === `repos/${repository}/actions/runs?head_sha=${head}&per_page=100`) {
+      expect(argv).toContain("--paginate");
+      expect(argv).toContain("--slurp");
+      return JSON.stringify(this.workflowPages.map((workflow_runs) => ({ workflow_runs })));
+    }
+    if (endpoint?.startsWith(`repos/${repository}/actions/runs/`)) {
+      const attempt = this.attempts.get(endpoint);
+      if (!attempt) throw new ReadFailure(argv, 1, "gh: HTTP 404");
+      return JSON.stringify(attempt);
+    }
+    if (endpoint === `repos/${repository}/issues/12/events?per_page=100`)
+      return JSON.stringify([this.events]);
+    if (endpoint === `repos/${externalRepo}/commits/${fixed}`)
+      return JSON.stringify(branchCommit(fixed, earlier));
+    if (endpoint === `repos/${externalRepo}/commits/${futureCommit}`)
+      return JSON.stringify(branchCommit(futureCommit, later));
+    if (endpoint === `repos/${externalRepo}/git/tags/${"9".repeat(40)}`)
+      return JSON.stringify({
+        tag: "tool-v1",
+        tagger: { date: earlier },
+        object: { type: "commit", sha: fixed },
+      });
+    if (endpoint === `repos/${externalRepo}/contents/src/tool.ts?ref=${fixed}`)
+      return JSON.stringify(immutableFile);
+    if (endpoint === `repos/${externalRepo}/compare/${base}...${fixed}`)
+      return JSON.stringify([
+        {
+          total_commits: 1,
+          commits: [
+            {
+              ...branchCommit(fixed, earlier),
+              author: { login: "example", avatar_url: this.liveVersion },
+            },
+          ],
+        },
+      ]);
+    if (endpoint === `repos/${externalRepo}/commits?sha=${fixed}&path=src&per_page=100`)
+      return JSON.stringify([[branchCommit(fixed, earlier)]]);
+    if (endpoint?.startsWith(`repos/${externalRepo}`))
+      throw new Error("Mutable external state must not be read live");
+    return super.command(argv);
+  }
+}
+
+function workflowRun(id: number, overrides: object = {}) {
+  return {
+    id,
+    created_at: earlier,
+    run_started_at: earlier,
+    updated_at: edited,
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    head_sha: head,
+    ...overrides,
+  };
+}
+
+function readRoute(routes: Case["world"]["github"], endpoint: string) {
+  return routes.find(({ match }) => new RegExp(match, "s").test(`gh api ${endpoint} -X GET`));
+}
+
+it("captures every Actions page, leaves post-cut runs out, clears in-flight outcomes and restores the attempt before a later rerun", async () => {
+  const sources = new HistoricalSources(historicalDir(), []);
+  sources.workflowPages = [
+    [
+      workflowRun(1, {
+        run_attempt: 2,
+        run_started_at: earlier,
+        updated_at: later,
+        conclusion: "failure",
+      }),
+    ],
+    [
+      workflowRun(2, { updated_at: later, conclusion: "failure", output: "later output" }),
+      workflowRun(3, { created_at: later, run_started_at: later }),
+      workflowRun(4, { run_started_at: later }),
+    ],
+  ];
+  sources.attempts.set(
+    `repos/${repository}/actions/runs/1/attempts/2`,
+    workflowRun(1, {
+      run_attempt: 2,
+      run_started_at: later,
+      updated_at: later,
+      conclusion: "failure",
+    })
+  );
+  sources.attempts.set(`repos/${repository}/actions/runs/1/attempts/1`, workflowRun(1));
+  const source = example(12);
+  const index = new SearchIndex(sources);
+  const turn = requiredFixture(source.transcript.turns[0]);
+  const facts = { pull: source.pull, head, baseCommit: base, turn };
+  const result = await historicalReads(
+    index,
+    facts,
+    [],
+    await observationsAtCut(index, { ...facts, sessionPath: source.transcript.path })
+  );
+  const route = readRoute(
+    result.routes,
+    `repos/${repository}/actions/runs?per_page=30&head_sha=${head}`
+  );
+  expect(route?.stdout).toEqual({
+    total_count: 2,
+    workflow_runs: [
+      workflowRun(1),
+      workflowRun(2, { updated_at: earlier, status: "in_progress", conclusion: null }),
+    ],
+  });
+  expect(JSON.stringify(route)).not.toContain("later output");
+});
+
+it("keeps a case with an unavailable Actions attempt instead of inventing an empty run list", async () => {
+  const sources = new HistoricalSources(historicalDir(), [example(12)]);
+  sources.workflowPages = [[workflowRun(1, { run_attempt: 2, run_started_at: later })]];
+  const stages: string[] = [];
+  const kase = requiredFixture(await reviewerCase(sources, (stage) => stages.push(stage), true));
+  expect(stages).toEqual([]);
+  const route = readRoute(kase.world.github, `repos/${repository}/actions/runs?head_sha=${head}`);
+  expect(route?.unavailable).toEqual({
+    kind: "actions-run-attempt",
+    reason: "attempt-history-not-recorded",
+  });
+  expect(route).not.toHaveProperty("stdout");
+});
+
+it("serves the historical base's commit and immutable contents, without reading live main", async () => {
+  const sources = new HistoricalSources(historicalDir(), [example(12)]);
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  expect(readRoute(kase.world.github, `repos/${repository}/commits/main`)?.stdout).toMatchObject({
+    sha: base,
+  });
+  const content = readRoute(
+    kase.world.github,
+    `repos/${repository}/contents/AGENTS.md?ref=main`
+  )?.stdout;
+  expect(content).toMatchObject({
+    content: Buffer.from("Synthetic base guidance\n").toString("base64"),
+  });
+  expect(sources.commands.flat()).not.toContain(`repos/${repository}/contents/AGENTS.md?ref=main`);
+});
+
+it("serves external immutable contents and names mutable tag reads even when their current targets could predate the cut", async () => {
+  const source = example(12);
+  const turn = requiredFixture(source.transcript.turns[0]);
+  const endpoints = [
+    `repos/${externalRepo}`,
+    `repos/${externalRepo}/git/matching-refs/tags/tool-v`,
+    `repos/${externalRepo}/contents/src/tool.ts?ref=tool-v1`,
+    `repos/${externalRepo}/compare/${base}...tool-v1`,
+    `repos/${externalRepo}/commits?sha=tool-v1&path=src&per_page=100`,
+    `repos/${externalRepo}/contents/src/tool.ts?ref=${fixed}`,
+    `repos/${externalRepo}/contents/src/tool.ts?ref=${futureCommit}`,
+  ] as const;
+  turn.commands.unshift(
+    ...endpoints.map((endpoint) => ({ at: later, command: `gh api '${endpoint}'` }))
+  );
+  const sources = new HistoricalSources(historicalDir(), [source]);
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  expect(readRoute(kase.world.github, endpoints[5])?.stdout).toEqual(immutableFile);
+  expect(readRoute(kase.world.github, endpoints[6])?.unavailable).toEqual({
+    kind: "commit-object",
+    reason: "commit-not-at-cut",
+  });
+  for (const endpoint of endpoints.slice(0, 5)) {
+    expect(readRoute(kase.world.github, endpoint)?.unavailable).toBeDefined();
+    expect(readRoute(kase.world.github, endpoint)).not.toHaveProperty("stdout");
+  }
+  expect(
+    readRoute(kase.world.github, `repos/${externalRepo}/contents/unrecorded.ts?ref=${fixed}`)
+  ).toBeUndefined();
+  expect(
+    readRoute(kase.world.github, `repos/${externalRepo}/compare/${base}...${fixed}`)
+  ).toBeUndefined();
+  expect(readRoute(kase.world.github, `repos/${externalRepo}/ordinary-unknown`)).toBeUndefined();
+  expect(
+    kase.world.github.find(({ match }) => new RegExp(match).test("gh auth git-credential get"))
+      ?.unavailable
+  ).toEqual({ kind: "git-credential", reason: "credentials-not-replayed" });
+});
+
+it.each(["commit", "tag"])(
+  "uses a pre-write %s tag observation with a later tool timestamp for immutable file, compare and path-filtered reads",
+  async (type) => {
+    const source = example(12);
+    const turn = requiredFixture(source.transcript.turns[0]);
+    turn.commands.unshift(
+      {
+        at: "2026-01-01T12:00:01Z",
+        command: `gh api repos/${externalRepo}/git/ref/tags/tool-v1`,
+        output: JSON.stringify({
+          ref: "refs/tags/tool-v1",
+          object: { type, sha: type === "tag" ? "9".repeat(40) : fixed },
+        }),
+      },
+      ...[
+        `contents/src/tool.ts?ref=tool-v1`,
+        `compare/${base}...tool-v1`,
+        "commits?sha=tool-v1&path=src&per_page=100",
+      ].map((suffix) => ({ at: later, command: `gh api 'repos/${externalRepo}/${suffix}'` }))
+    );
+    const sources = new HistoricalSources(historicalDir(), [source]);
+    const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+    expect(
+      readRoute(kase.world.github, `repos/${externalRepo}/contents/src/tool.ts?ref=tool-v1`)?.stdout
+    ).toEqual(immutableFile);
+    expect(
+      readRoute(kase.world.github, `repos/${externalRepo}/compare/${base}...tool-v1`)?.stdout
+    ).toMatchObject({ total_commits: 1, commits: [{ sha: fixed, author: { login: "example" } }] });
+    expect(
+      readRoute(kase.world.github, `repos/${externalRepo}/commits?path=src&sha=tool-v1&per_page=30`)
+        ?.stdout
+    ).toEqual([branchCommit(fixed, earlier)]);
+  }
+);
+
+it("names unknown old label metadata without replacing REST labels with gh-view labels or dropping the case", async () => {
+  const source = example(12);
+  requiredFixture(source.transcript.turns[0]).commands.unshift({
+    at: later,
+    command: "gh pr view 12 --json labels",
+    output: '{"labels":[{"name":"renamed","color":"ffffff"}]}',
+  });
+  const sources = new HistoricalSources(historicalDir(), [source]);
+  sources.events = [
+    { event: "labeled", created_at: earlier, label: { name: "old" } },
+    { event: "unlabeled", created_at: later, label: { name: "old" } },
+  ];
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  const route = readRoute(kase.world.github, `repos/${repository}/issues/12/labels`);
+  expect(route?.unavailable).toEqual({
+    kind: "labels",
+    reason: "label-metadata-not-recorded-at-cut",
+  });
+  expect(route).not.toHaveProperty("stdout");
+  expect(readRoute(kase.world.github, `repos/${repository}/pulls/12`)).not.toHaveProperty("stdout");
+});
+
+it("keeps REST label objects in agreement on the label endpoint and the captured pull request", async () => {
+  const source = example(12);
+  const labels = [
+    {
+      id: 11,
+      node_id: "LA_11",
+      name: "old",
+      color: "123456",
+      description: "Synthetic label",
+      default: false,
+      url: `https://api.github.com/repos/${repository}/labels/old`,
+    },
+  ];
+  requiredFixture(source.transcript.turns[0]).commands.unshift({
+    at: "2026-01-01T12:00:01Z",
+    command: "gh api repos/{owner}/{repo}/issues/12/labels",
+    output: JSON.stringify(labels),
+  });
+  const kase = requiredFixture(
+    await reviewerCase(new HistoricalSources(historicalDir(), [source]), undefined, true)
+  );
+  expect(readRoute(kase.world.github, `repos/${repository}/issues/12/labels`)?.stdout).toEqual(
+    labels
+  );
+  expect(readRoute(kase.world.github, `repos/${repository}/pulls/12`)?.stdout).toMatchObject({
+    labels,
+  });
+});
+
+it("rebuilds equal bytes when Actions outcomes, tag targets and external profiles change after the cut", async () => {
+  const bytes: string[] = [];
+  for (const completed of [false, true]) {
+    const source = example(12);
+    requiredFixture(source.transcript.turns[0]).commands.unshift({
+      at: later,
+      command: `gh api repos/${externalRepo}/contents/src/tool.ts?ref=tool-v1`,
+    });
+    const sources = new HistoricalSources(historicalDir(), [source]);
+    sources.liveVersion = completed ? "later profile" : "first profile";
+    sources.workflowPages = [
+      [
+        workflowRun(2, {
+          status: completed ? "completed" : "in_progress",
+          updated_at: completed ? later : at,
+          conclusion: completed ? "failure" : null,
+        }),
+      ],
+    ];
+    const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+    bytes.push(encodeCase(kase).bytes);
+  }
+  expect(bytes[1]).toBe(bytes[0]);
+});
+
+it("reconstructs label names and colors from events, reuses repository identities, and omits description and default", async () => {
+  const source = example(12);
+  const sources = new HistoricalSources(historicalDir(), [source]);
+  sources.events = [
+    { event: "labeled", created_at: earlier, label: { name: "old", color: "123456" } },
+    { event: "unlabeled", created_at: later, label: { name: "old", color: "123456" } },
+    { event: "labeled", created_at: later, label: { name: "future", color: "ffffff" } },
+  ];
+  const index = new SearchIndex(sources);
+  const input = {
+    pull: source.pull,
+    head,
+    baseCommit: base,
+    turn: requiredFixture(source.transcript.turns[0]),
+  };
+  const events = await index.issueEvents(12);
+  const observations = await observationsAtCut(index, {
+    ...input,
+    sessionPath: source.transcript.path,
+  });
+  const first = await historicalReads(index, input, events, observations);
+  const second = await historicalReads(index, input, events, observations);
+  const expected = [
+    {
+      id: 11,
+      node_id: "LA_11",
+      name: "old",
+      color: "123456",
+      url: `https://api.github.com/repos/${repository}/labels/old`,
+    },
+  ];
+  expect(first.labels.rest).toEqual({ value: expected });
+  expect(second.labels.rest).toEqual(first.labels.rest);
+  expect(sources.repositoryLabelReads).toBe(1);
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  expect(readRoute(kase.world.github, `repos/${repository}/issues/12/labels`)?.stdout).toEqual(
+    expected
+  );
+  expect(readRoute(kase.world.github, `repos/${repository}/pulls/12`)?.stdout).toMatchObject({
+    labels: expected,
+  });
+  expect(
+    kase.world.github.find(
+      ({ historicalRead, stdout }) => historicalRead === "view-fields" && stdout
+    )?.stdout
+  ).toMatchObject({ labels: [{ id: "LA_11", name: "old", color: "123456" }] });
+  expect(JSON.stringify(kase)).not.toContain("Today's description is not historical");
+  for (const label of expected) {
+    expect(label).not.toHaveProperty("description");
+    expect(label).not.toHaveProperty("default");
+  }
+  expect(sources.repositoryLabelReads).toBe(1);
+});
+
+it("names a label recolored after its labeled event unavailable instead of serving today's color", async () => {
+  const sources = new HistoricalSources(historicalDir(), [example(12)]);
+  sources.events = [
+    { event: "labeled", created_at: earlier, label: { name: "old", color: "123456" } },
+  ];
+  requiredFixture(sources.repositoryLabels[0]).color = "abcdef";
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  const labels = readRoute(kase.world.github, `repos/${repository}/issues/12/labels`);
+  expect(labels?.unavailable).toEqual({ kind: "labels", reason: "label-color-changed" });
+  expect(labels).not.toHaveProperty("stdout");
+  expect(readRoute(kase.world.github, `repos/${repository}/pulls/12`)?.unavailable?.reason).toBe(
+    "label-color-changed"
+  );
+  const native = kase.world.github.find(
+    ({ historicalRead, unavailable }) => historicalRead === "graphql-source" && !unavailable
+  );
+  expect(native?.stdout).toMatchObject({
+    data: {
+      repository: {
+        pullRequest: {
+          labels: {
+            nodes: [
+              {
+                id: "LA_11",
+                name: "old",
+                "@unavailable": { kind: "labels", fields: { color: "label-color-changed" } },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  expect(JSON.stringify(kase)).not.toContain("abcdef");
+});
+
+it("does not take a REST label read or external metadata read after the turn's first write", async () => {
+  const source = example(12);
+  const turn = requiredFixture(source.transcript.turns[0]);
+  turn.commands.push(
+    {
+      at: later,
+      command: `gh api repos/${repository}/issues/12/labels`,
+      output: '[{"id":99,"name":"old","color":"ffffff"}]',
+    },
+    {
+      at: later,
+      command: `gh api repos/${externalRepo}`,
+      output: '{"name":"after-write-metadata"}',
+    }
+  );
+  const sources = new HistoricalSources(historicalDir(), [source]);
+  sources.events = [
+    { event: "labeled", created_at: earlier, label: { name: "old", color: "123456" } },
+  ];
+  const kase = requiredFixture(await reviewerCase(sources, undefined, true));
+  expect(
+    readRoute(kase.world.github, `repos/${repository}/issues/12/labels`)?.stdout
+  ).toMatchObject([{ id: 11, color: "123456" }]);
+  expect(readRoute(kase.world.github, `repos/${externalRepo}`)?.unavailable?.kind).toBe(
+    "repository-metadata"
+  );
+  expect(JSON.stringify(kase)).not.toContain("after-write-metadata");
+});
+
+it("tags each added route with the read kind it was built for, whatever another repository is named", async () => {
+  // An external repository whose owner and name are themselves route words.
+  const ambiguous = "commits/labels";
+  const source = example(12);
+  requiredFixture(source.transcript.turns[0]).commands.unshift(
+    {
+      at: "2026-01-01T12:00:01Z",
+      command: `gh api repos/${ambiguous}`,
+      output: '{"name":"labels"}',
+    },
+    {
+      at: "2026-01-01T12:00:01Z",
+      command: `gh api repos/${ambiguous}/git/ref/tags/v1`,
+      output: JSON.stringify({ ref: "refs/tags/v1", object: { type: "commit", sha: fixed } }),
+    }
+  );
+  const kase = requiredFixture(
+    await reviewerCase(new HistoricalSources(historicalDir(), [source]), undefined, true)
+  );
+  const kind = (endpoint: string) => readRoute(kase.world.github, endpoint)?.historicalRead;
+  expect(readRoute(kase.world.github, `repos/${ambiguous}`)?.stdout).toEqual({ name: "labels" });
+  expect(kind(`repos/${ambiguous}`)).toBe("repository-metadata");
+  expect(kind(`repos/${ambiguous}/git/ref/tags/v1`)).toBe("mutable-ref");
+  expect(kind(`repos/${repository}/issues/12/labels`)).toBe("labels");
+  expect(kind(`repos/${repository}/actions/runs?head_sha=${head}`)).toBe("actions-run-attempt");
+  expect(kind(`repos/${repository}/commits/${base}`)).toBe("commit-object");
+});

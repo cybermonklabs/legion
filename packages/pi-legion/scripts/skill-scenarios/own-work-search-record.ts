@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { WriteProvenance } from "./own-work-search-discovery";
 import type { PolicyReads } from "./own-work-search-github";
 import type { BasePolicy } from "./own-work-search-index";
 import type { VerdictIndex } from "./own-work-search-judge";
@@ -24,6 +25,7 @@ import {
 } from "./own-work-search-model";
 import { type Candidate, caseFor, type Mutation } from "./own-work-search-replay";
 import { type CaseScanDependencies, DispatchRefusal, prepareCase } from "./rebuild";
+import { UNKNOWN_FIELDS, type UnavailableRead, UnknownFields } from "./scored-runs-contracts";
 
 export const minimum = 10;
 type SavedCase = Omit<RecordedCase, "file"> & {
@@ -42,6 +44,7 @@ export type CaseDetails = {
   verdict?: VerdictIndex;
   policy?: PolicyReads;
   review?: Candidate["review"];
+  writeDiscovery?: WriteProvenance;
 };
 
 export function caseDetails(
@@ -58,6 +61,7 @@ export function caseDetails(
     verdict,
     policy: facts.policy,
     review,
+    writeDiscovery: facts.historical?.writeDiscovery,
   };
 }
 
@@ -197,12 +201,69 @@ export function withBasePolicy(record: string, policies: ReadonlyMap<string, Bas
   return `${record.slice(0, at)}${basePolicySection(policies).join("\n")}\n${record.slice(at)}`;
 }
 
+export type UnavailableFact = { read: string; unavailable: UnavailableRead };
+/** Counts have explicit units, not scored/voided attempts. Route and node maps use `kind:reason`;
+ * named fields use `kind.field:reason`. A default node mark cannot enumerate every absent field. */
+export type UnavailableCounts = {
+  routeAnnotations: Record<string, number>;
+  nodeMarks: Record<string, number>;
+  namedNodeFields: Record<string, number>;
+};
+type CaseAvailability = { facts: UnavailableFact[]; counts: UnavailableCounts };
+
+/** Route annotations and per-node field marks from the immutable case itself. Node paths name
+ * only fields and array positions, never evidence text. `*` names the node's other unheld fields. */
+export function caseAvailability(kase: Case): CaseAvailability {
+  const facts: UnavailableFact[] = [];
+  const counts: UnavailableCounts = { routeAnnotations: {}, nodeMarks: {}, namedNodeFields: {} };
+  for (const route of kase.world.github) {
+    if (route.unavailable) {
+      facts.push({ read: route.match, unavailable: route.unavailable });
+      const key = `${route.unavailable.kind}:${route.unavailable.reason}`;
+      counts.routeAnnotations[key] = (counts.routeAnnotations[key] ?? 0) + 1;
+    }
+    if (!route.graphql && route.historicalRead !== "graphql-recorded") continue;
+    function visit(value: unknown, pointer: string) {
+      if (Array.isArray(value)) {
+        for (const [index, child] of value.entries()) visit(child, `${pointer}/${index}`);
+      } else if (typeof value === "object" && value !== null) {
+        const node = value as Record<string, unknown>;
+        if (Object.hasOwn(node, UNKNOWN_FIELDS)) {
+          const mark = UnknownFields.parse(node[UNKNOWN_FIELDS]);
+          const key = `${mark.kind}:${mark.reason}`;
+          counts.nodeMarks[key] = (counts.nodeMarks[key] ?? 0) + 1;
+          facts.push({
+            read: `${route.match}#${pointer}/*`,
+            unavailable: { kind: mark.kind, reason: mark.reason },
+          });
+          for (const [field, reason] of Object.entries(mark.fields ?? {})) {
+            facts.push({
+              read: `${route.match}#${pointer}/${field}`,
+              unavailable: { kind: mark.kind, reason, fields: [field] },
+            });
+            const key = `${mark.kind}.${field}:${reason}`;
+            counts.namedNodeFields[key] = (counts.namedNodeFields[key] ?? 0) + 1;
+          }
+        }
+        for (const [key, child] of Object.entries(node))
+          if (key !== UNKNOWN_FIELDS)
+            visit(child, `${pointer}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`);
+      }
+    }
+    visit(route.stdout, "");
+  }
+  return { facts, counts };
+}
+
 export class SearchRecord {
   private readonly record: string;
   private readonly problems = new Set<string>();
   readonly drops: Record<string, number> = {};
   readonly cases: SavedCase[] = [];
   readonly refused: SavedRefusal[] = [];
+  /** Unavailable reads come from each written case's route annotations, not replay call logs. */
+  private readonly unavailableReads = new Map<string, CaseAvailability>();
+  private readonly writeReads = new Map<string, WriteProvenance>();
   /** Each listed case not rebuilt, with the reason where one is known. */
   readonly notRebuilt = new Map<string, string | undefined>();
   /** Every verdict the search applied or made, by review: each act that is a case, and each that
@@ -332,7 +393,8 @@ export class SearchRecord {
     const issue = kase.issue.key;
     const evidence = world.evidence.ownWork;
     const file = path.join(this.dir, "cases", `${kase.id}.json`);
-    const { session, mutation, policy, review, trailers, checks } = details;
+    const { session, mutation, policy, review, trailers, checks, writeDiscovery } = details;
+    if (writeDiscovery) this.writeReads.set(path.basename(file), writeDiscovery);
     const item = savedItem(file, kase, details);
     const scan = await scanStagedCase(kase, this.dir, this.capture);
     if (scan === "unavailable") {
@@ -349,6 +411,9 @@ export class SearchRecord {
     // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
     await writeFile(file, bytes, { mode: 0o600, flag: "wx" });
     this.cases.push({ ...item, sha256 });
+    const availability = caseAvailability(kase);
+    const { facts: unavailableReads } = availability;
+    if (unavailableReads.length) this.unavailableReads.set(path.basename(file), availability);
     if (!mutation) {
       this.counts[evidence.kind]++;
       if (evidence.kind === "own-work-3" && trailers) {
@@ -370,6 +435,11 @@ export class SearchRecord {
         review,
         trailers,
         policy,
+        ...(unavailableReads.length && {
+          unavailableReads,
+          unavailableCounts: availability.counts,
+        }),
+        ...(writeDiscovery && { writeDiscovery }),
         mutation: mutation?.text,
         checks: checks?.map(({ block_id, ci_check, results }) => ({
           id: block_id,
@@ -445,6 +515,32 @@ export class SearchRecord {
       for (const [file, reason] of this.notRebuilt)
         lines.push(`- \`${file}\`: not to run${reason ? `; ${reason}` : ""}.`);
     }
+    if (this.writeReads.size)
+      lines.push(
+        "\n## Recorded-write discovery\n",
+        "Each configured-store receipt keeps its actual database statement time and the covered observation window. Cached receipts retain that original time. These receipts are provenance, not hashed case payload.\n",
+        ...[...this.writeReads].map(
+          ([file, provenance]) => `- ${JSON.stringify({ case: file, ...provenance })}`
+        )
+      );
+    if (this.unavailableReads.size)
+      lines.push(
+        "\n## Unavailable GitHub reads\n",
+        "These reads have no historical answer in the named case. They do not exclude the case; an attempt that makes one must be voided and replaced, not scored.\n",
+        ...[...this.unavailableReads].flatMap(([file, { facts }]) =>
+          facts.map(
+            ({ read, unavailable }) => `- ${JSON.stringify({ case: file, read, ...unavailable })}`
+          )
+        )
+      );
+    if (this.unavailableReads.size)
+      lines.push(
+        "\n## Unavailable read counts\n",
+        "Counts are route annotations, node marks and explicitly named node fields, not attempts or an enumeration of every unheld field.\n",
+        ...[...this.unavailableReads].map(
+          ([file, { counts }]) => `- ${JSON.stringify({ case: file, ...counts })}`
+        )
+      );
     lines.push(
       "\n## Unresolved records\n",
       `- ${this.problems.size} drops: ${tally(this.drops)}. Details stay in private \`drops.jsonl\`.`,

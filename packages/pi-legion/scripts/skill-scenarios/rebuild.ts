@@ -760,7 +760,7 @@ SELECT content || COALESCE((
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
 export type SessionStoreEnvironment = { PATH?: string; PGSERVICEFILE: string; PGPASSFILE: string };
-export type SessionStoreVariable = "session_path" | "session_suffix";
+export type SessionStoreVariable = "session_path" | "session_suffix" | "capture_window";
 export const sessionStoreServiceName = /^[a-zA-Z0-9_.-]+$/;
 
 /** psql's whole environment for a session-store read: PATH and the libpq service and password

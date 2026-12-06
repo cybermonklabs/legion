@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ import {
   fixtureCapture,
   head,
   later,
+  requiredFixture,
 } from "./own-work-search-fixtures";
 import { Judge, JudgeFailure } from "./own-work-search-judge";
 import {
@@ -26,7 +27,7 @@ import {
   type RecordedJudge,
   type RecordedRow,
 } from "./own-work-search-manifest";
-import { caseId, type Kind, repository } from "./own-work-search-model";
+import { type Case, caseId, type Kind, repository } from "./own-work-search-model";
 import {
   type HashCheck,
   pickRecorderVariants,
@@ -34,7 +35,8 @@ import {
   rebuildFromRecord,
   type VariantLine,
 } from "./own-work-search-rebuild";
-import { basePolicySection, withBasePolicy } from "./own-work-search-record";
+import { basePolicySection, encodeCase, withBasePolicy } from "./own-work-search-record";
+import { Replay } from "./own-work-search-replay";
 import { DispatchRefusal, scanForCredentials } from "./rebuild";
 
 const date = "2026-01-02";
@@ -1326,4 +1328,255 @@ test("the base branch a record's row needs is the one its pull request changed f
     value: { name: "release", commit: { sha: sources.baseTip.sha }, protected: true },
   });
   expect(unknown).toEqual(rows.filter(({ pull }) => pull === 14).map(({ file }) => file));
+});
+
+class HistoricalRebuildSources extends FixtureSources {
+  conclusion = "success";
+  actionReads = 0;
+  changedLegacyDiff = false;
+
+  override async command(argv: string[]) {
+    if (argv.at(-1) === `repos/${repository}/actions/runs?head_sha=${head}&per_page=100`) {
+      this.actionReads++;
+      return JSON.stringify([
+        {
+          workflow_runs: [
+            {
+              id: 51,
+              created_at: "2026-01-01T11:00:00Z",
+              run_started_at: "2026-01-01T11:00:00Z",
+              updated_at: "2026-01-01T11:30:00Z",
+              status: "completed",
+              conclusion: this.conclusion,
+              run_attempt: 1,
+              head_sha: head,
+            },
+          ],
+        },
+      ]);
+    }
+    if (
+      this.changedLegacyDiff &&
+      argv.includes("Accept: application/vnd.github.diff") &&
+      argv.at(-1) === `repos/${repository}/compare/${base}...${head}`
+    ) {
+      this.commands.push(argv);
+      return "diff --git a/src/one.ts b/src/one.ts\n+ changed previously recorded data\n";
+    }
+    return super.command(argv);
+  }
+}
+
+test("historical capture migrates only added read kinds, retains the v8 full hash, and lists the actual new hash", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const row = requiredFixture(rows[0]);
+  const defaultOutput = fresh();
+  const defaultSources = new HistoricalRebuildSources(defaultOutput, [example(12)]);
+  defaultSources.conclusion = "failure";
+  const unchanged = await rebuildFromRecord(defaultOutput, defaultSources, rows, {
+    capture: fixtureCapture(),
+    policies,
+  });
+  expect(unchanged.results[0]).toMatchObject({
+    status: "match",
+    run: true,
+    rebuiltSha256: row.sha256,
+  });
+  expect(defaultSources.actionReads).toBe(0);
+  expect(await fileHash(defaultOutput, "cases", row.file)).toBe(row.sha256);
+  const emitted: string[] = [];
+  for (const conclusion of ["success", "failure"]) {
+    const output = fresh();
+    const sources = new HistoricalRebuildSources(output, [example(12)]);
+    sources.conclusion = conclusion;
+    const { results } = await rebuildFromRecord(output, sources, rows, {
+      capture: fixtureCapture(),
+      policies,
+      historicalReads: true,
+    });
+    const result = requiredFixture(results[0]);
+    expect(result).toMatchObject({
+      status: "match",
+      run: true,
+      recordedSha256: row.sha256,
+      legacySha256: row.sha256,
+      normalizedSha256: row.sha256,
+      comparison: "historical-reads",
+    });
+    const actual = JSON.parse(await readFile(path.join(output, "cases", row.file), "utf8")) as Case;
+    expect(result.rebuiltSha256).toBe(encodeCase(actual).sha256);
+    expect(result.rebuiltSha256).not.toBe(row.sha256);
+    const normalized = {
+      ...actual,
+      world: {
+        ...actual.world,
+        github: actual.world.github.filter(({ historicalRead }) => !historicalRead),
+      },
+    };
+    expect(encodeCase(normalized).sha256).toBe(row.sha256);
+    const listed = parseCaseManifest(`## Case files and their verdicts\n\n${result.line}\n`);
+    expect(listed[0]?.sha256).toBe(requiredFixture(result.rebuiltSha256));
+    expect(await readdir(path.join(output, "not-to-run"))).toEqual([]);
+    expect(sources.actionReads).toBe(1);
+    for (const route of [`commits/${base}`, `commits/${head}/check-runs?filter=all&per_page=100`])
+      expect(
+        sources.commands.filter((args) => args.at(-1) === `repos/${repository}/${route}`)
+      ).toHaveLength(1);
+    emitted.push(requiredFixture(result.rebuiltSha256));
+  }
+  expect(emitted[0]).not.toBe(emitted[1]);
+});
+
+test("a record that already contains historical reads uses a normal exact full-hash match", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const firstOutput = fresh();
+  const first = await rebuildFromRecord(
+    firstOutput,
+    new HistoricalRebuildSources(firstOutput, [example(12)]),
+    rows,
+    {
+      capture: fixtureCapture(),
+      policies,
+      historicalReads: true,
+    }
+  );
+  const sha256 = requiredFixture(first.results[0]?.rebuiltSha256);
+  const version9 = rows.map((row) => ({ ...row, sha256 }));
+  const secondOutput = fresh();
+  const second = await rebuildFromRecord(
+    secondOutput,
+    new HistoricalRebuildSources(secondOutput, [example(12)]),
+    version9,
+    {
+      capture: fixtureCapture(),
+      policies,
+      historicalReads: true,
+    }
+  );
+  expect(second.results[0]).toMatchObject({
+    status: "match",
+    run: true,
+    recordedSha256: sha256,
+    rebuiltSha256: sha256,
+    comparison: "exact",
+  });
+  expect(second.results[0]?.normalizedSha256).toBeUndefined();
+  expect(await fileHash(secondOutput, "cases", requiredFixture(rows[0]).file)).toBe(sha256);
+});
+
+test("historical capture rejects changed legacy GitHub data rather than broadly excluding world.github", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const output = fresh();
+  const sources = new HistoricalRebuildSources(output, [example(12)]);
+  sources.changedLegacyDiff = true;
+  let scans = 0;
+  const { results } = await rebuildFromRecord(output, sources, rows, {
+    capture: fixtureCapture(async () => {
+      scans++;
+      return "clean";
+    }),
+    policies,
+    historicalReads: true,
+  });
+  expect(results[0]).toMatchObject({ status: "mismatch", run: false });
+  expect(results[0]?.legacySha256).not.toBe(rows[0]?.sha256);
+  expect(results[0]?.comparison).toBeUndefined();
+  expect(await readdir(path.join(output, "cases"))).toEqual([]);
+  expect(scans).toBe(0);
+});
+
+test("an off-build hash match cannot conceal enrichment changing a previously held route field", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const original = Replay.prototype.captureHistorical;
+  const broken = spyOn(Replay.prototype, "captureHistorical").mockImplementation(async function (
+    this: Replay,
+    facts
+  ) {
+    await original.call(this, facts);
+    requiredFixture(facts.snapshot).view.body = "Enrichment changed a previously held field";
+  });
+  try {
+    const output = fresh();
+    let scans = 0;
+    const { results } = await rebuildFromRecord(
+      output,
+      new HistoricalRebuildSources(output, [example(12)]),
+      rows,
+      {
+        capture: fixtureCapture(async () => {
+          scans++;
+          return "clean";
+        }),
+        policies,
+        historicalReads: true,
+      }
+    );
+    expect(results[0]?.legacySha256).toBe(rows[0]?.sha256);
+    expect(results[0]).toMatchObject({ status: "mismatch", run: false });
+    expect(results[0]?.normalizedSha256).not.toBe(rows[0]?.sha256);
+    expect(results[0]?.line).toBeUndefined();
+    expect(await readdir(path.join(output, "cases"))).toEqual([]);
+    expect(scans).toBe(0);
+  } finally {
+    broken.mockRestore();
+  }
+});
+
+test("a held field that eligible reads now disagree on is a mismatch, even where the isolated v8 baseline matches", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const source = example(12);
+  // The v8 capture never took a pull request GraphQL answer, so its baseline is unchanged.
+  requiredFixture(source.transcript.turns[0]).commands.splice(1, 0, {
+    at: "2026-01-01T12:00:01.000Z",
+    outputAt: "2026-01-01T12:00:01.100Z",
+    command: `gh api graphql -f 'query=query { repository(owner:"cybermonklabs",name:"legion") { pullRequest(number:12) { body } } }'`,
+    output: '{"data":{"repository":{"pullRequest":{"body":"A different body"}}}}',
+  });
+  const output = fresh();
+  const { results } = await rebuildFromRecord(
+    output,
+    new HistoricalRebuildSources(output, [source]),
+    rows,
+    {
+      capture: fixtureCapture(),
+      policies,
+      historicalReads: true,
+    }
+  );
+  expect(results[0]?.legacySha256).toBe(rows[0]?.sha256);
+  expect(results[0]).toMatchObject({ status: "mismatch", run: false });
+  expect(results[0]?.comparison).toBeUndefined();
+  expect(results[0]?.writeDiscovery?.reads[0]?.readAt).toBe("2026-01-02T12:00:00.000Z");
+  expect(await readdir(path.join(output, "cases"))).toEqual([]);
+});
+
+test("printed non-executing gh text cannot establish a review and is reported as a listed case not rebuilt", async () => {
+  const input = fresh();
+  const { rows, policies } = await initialRecord(input, [example(12)]);
+  const source = example(12);
+  const turn = requiredFixture(source.transcript.turns[0]);
+  turn.commands.splice(1, 1, {
+    at: "2026-01-01T12:00:10.000Z",
+    command: "printf 'gh pr view 12 --json body,headRefOid'",
+    output: source.review.html_url,
+  });
+  const output = fresh();
+  const { results } = await rebuildFromRecord(
+    output,
+    new HistoricalRebuildSources(output, [source]),
+    rows,
+    {
+      capture: fixtureCapture(),
+      policies,
+      historicalReads: true,
+    }
+  );
+  expect(results[0]).toMatchObject({ status: "unavailable", run: false });
+  expect(results[0]?.reason).toBe("the recorded act is not found at its cut");
+  expect(await readdir(path.join(output, "cases"))).toEqual([]);
 });

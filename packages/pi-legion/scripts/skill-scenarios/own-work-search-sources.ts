@@ -1,15 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type { z } from "zod";
 import {
+  basename,
   detachedExpansions,
   SHELL_ASSIGNMENT,
   type ShellScript,
   scanShell,
+  shellRuns,
+  UNKNOWN_WORD,
 } from "./controller-shell-scan";
 import { parseGhApi } from "./gh-api";
+import {
+  type CaptureWindow,
+  discoveryLimits,
+  incompleteCauses,
+  retentionDays,
+  type StoreAnswer,
+  type StoreRead,
+  type WriteCandidate,
+  type WriteDiscovery,
+  windowCovered,
+  writeCandidatesQuery,
+} from "./own-work-search-discovery";
 import { type Finding, repository, type Step, uuid } from "./own-work-search-model";
 import {
   readSessionStore,
@@ -93,6 +109,21 @@ type BodyEdit = { editedAt: string; diff: string | null };
 type ReviewEdit = { id: string; databaseId: number; lastEditedAt: string | null };
 type EditNodes = { userContentEdits?: { nodes: BodyEdit[] } };
 type GraphQLPage<T> = { errors?: { type?: string; message?: string }[]; data?: T };
+/** A review thread as GitHub gives it now, with the ids of its first hundred comments. Its id, path
+ * and original placement never change; `line`, `startLine`, `isOutdated` and `isResolved` do. */
+export type ReviewThread = {
+  id: string;
+  isOutdated: boolean;
+  path: string;
+  line: number | null;
+  startLine: number | null;
+  originalLine: number | null;
+  originalStartLine: number | null;
+  diffSide: string;
+  startDiffSide: string | null;
+  subjectType: string;
+  comments: { nodes: { databaseId: number }[] };
+};
 const [repositoryOwner, repositoryName] = repository.split("/");
 const repositoryArguments = `owner:"${repositoryOwner}",name:"${repositoryName}"`;
 
@@ -130,6 +161,8 @@ export class ReadFailure extends Error {
 }
 
 class GraphQLRateLimit extends Error {}
+/** GitHub's GraphQL errors, or an answer without the connection a read asked for. */
+export class GitHubGraphQLFailure extends Error {}
 
 type CommandOptions = { stdin?: string; cwd?: string };
 const readBackoffMs = [5_000, 15_000, 45_000, 90_000, 180_000];
@@ -174,9 +207,14 @@ function advertisedRetryMs(diagnostic: string) {
 }
 
 const parseJson = (s: string): unknown => JSON.parse(s);
+// The discovery statement and its limits, by hash: a change of either is another read.
+const discoveryStatement = createHash("sha256")
+  .update(JSON.stringify({ query: writeCandidatesQuery, limits: discoveryLimits }))
+  .digest("hex");
 
 type GitHubOptions = { headers?: string[] };
 export class Sources {
+  private readonly writeDiscoveries = new Map<string, Promise<WriteDiscovery>>();
   constructor(
     private readonly dir: string,
     private readonly stores: SessionStores,
@@ -293,7 +331,7 @@ export class Sources {
       "gh",
       "api",
       ...(options.headers?.flatMap((header) => ["-H", header]) ?? []),
-      `repos/${repository}/${route}`,
+      /^\/?repos\//.test(route) ? route.replace(/^\//, "") : `repos/${repository}/${route}`,
     ]);
   }
 
@@ -333,10 +371,12 @@ export class Sources {
       return pages.flatMap((page) => {
         if (page.errors?.length) {
           const message = page.errors.map((error) => `${error.type}: ${error.message}`).join("; ");
-          throw rateLimit.test(message) ? new GraphQLRateLimit(message) : new Error(message);
+          throw rateLimit.test(message)
+            ? new GraphQLRateLimit(message)
+            : new GitHubGraphQLFailure(message);
         }
         const found = nodes(page.data);
-        if (!found) throw new Error(`GitHub did not supply ${missing}`);
+        if (!found) throw new GitHubGraphQLFailure(`GitHub did not supply ${missing}`);
         return found;
       });
     }, "graphql");
@@ -380,21 +420,39 @@ export class Sources {
     );
   }
 
-  async githubPages<T>(route: string): Promise<T[]> {
-    return this.cached(`github-pages:${route}`, async () =>
-      (await this.githubObjectPages<T[]>(route)).flat()
+  /** Every review thread of the pull request, as GitHub gives it now. */
+  reviewThreads(number: number): Promise<ReviewThread[]> {
+    return this.cached(`review-threads:${number}`, () =>
+      this.graphqlNodes<
+        { repository?: { pullRequest?: { reviewThreads?: { nodes: ReviewThread[] } } } },
+        ReviewThread
+      >(
+        ["-F", `number=${number}`],
+        `query($number:Int!,$endCursor:String){repository(${repositoryArguments}){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{id isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType comments(first:100){nodes{databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        (data) => data?.repository?.pullRequest?.reviewThreads?.nodes,
+        `the review threads of PR ${number}`
+      )
     );
   }
 
+  /** The items of every page in one list, from the cached raw pages. */
+  async githubPages<T>(route: string): Promise<T[]> {
+    return (await this.githubObjectPages<T[]>(route)).flat();
+  }
+
   async githubObjectPages<T>(route: string): Promise<T[]> {
-    const raw = await this.readCommand([
-      "gh",
-      "api",
-      "--paginate",
-      "--slurp",
-      `repos/${repository}/${route}`,
-    ]);
-    return parseJson(raw) as T[];
+    // A second case build must not re-read a page after SearchIndex's bounded memory cache evicts
+    // it. Keep the original wire shape on disk, as the edit histories are.
+    return this.cached(`github-object-pages:${route}`, async () => {
+      const raw = await this.readCommand([
+        "gh",
+        "api",
+        "--paginate",
+        "--slurp",
+        /^\/?repos\//.test(route) ? route.replace(/^\//, "") : `repos/${repository}/${route}`,
+      ]);
+      return parseJson(raw) as T[];
+    });
   }
 
   async dispatch<T>(route: string): Promise<T> {
@@ -468,6 +526,78 @@ export class Sources {
       if (turns) return { path: sessionPath, turns };
     }
     return undefined;
+  }
+
+  /** Recorded writes in `window` from every configured store, not only the case's role sessions:
+   * the stores send only bounded candidates, never whole transcripts. The private read cache keeps
+   * each store's first answer, with the time the store gave it, for every later build of the
+   * window from the same stores, service file, statement and limits; any other is a new
+   * discovery, never an earlier, narrower one. One discovery of a window runs at a time. */
+  async recordedWrites(window: CaptureWindow): Promise<WriteDiscovery> {
+    const key = `write-candidates:${JSON.stringify({
+      window,
+      services: this.stores.services,
+      serviceFile: this.stores.env.PGSERVICEFILE,
+      statement: discoveryStatement,
+    })}`;
+    const pending = this.writeDiscoveries.get(key);
+    if (pending) return pending;
+    const discovery = this.cached(key, async (): Promise<WriteDiscovery> => {
+      const reads: StoreRead[] = [];
+      const candidates: WriteCandidate[] = [];
+      for (const store of this.stores.services) {
+        let answer: StoreAnswer;
+        try {
+          answer = await this.sessionQuery(
+            store,
+            "capture_window",
+            JSON.stringify({ ...window, ...discoveryLimits }),
+            writeCandidatesQuery,
+            this.stores.env,
+            async (stdout) => parseJson(await new Response(stdout).text()) as StoreAnswer
+          );
+        } catch (error) {
+          // A failed or unreadable read covers nothing.
+          if (!(error instanceof SessionStoreFailure) && !(error instanceof SyntaxError))
+            throw error;
+          const cause = error instanceof SyntaxError ? "answer-unreadable" : "store-read-failed";
+          reads.push({
+            store,
+            window,
+            retentionDays,
+            complete: false,
+            causes: [cause],
+            covered: false,
+          });
+          continue;
+        }
+        const readAt = typeof answer?.readAt === "string" ? answer.readAt : undefined;
+        const causes = incompleteCauses(answer ?? {});
+        reads.push({
+          store,
+          window,
+          ...(readAt && { readAt }),
+          retentionDays,
+          complete: !causes.length,
+          ...(causes.length && { causes }),
+          covered: !causes.length && readAt !== undefined && windowCovered(window, readAt),
+        });
+        if (Array.isArray(answer?.candidates))
+          candidates.push(...(answer.candidates as WriteCandidate[]));
+      }
+      return {
+        source: "configured-session-store-corpus",
+        covered: reads.length > 0 && reads.every(({ covered }) => covered),
+        reads,
+        candidates,
+      };
+    });
+    this.writeDiscoveries.set(key, discovery);
+    try {
+      return await discovery;
+    } finally {
+      this.writeDiscoveries.delete(key);
+    }
   }
 
   private async sessionQuery<T>(
@@ -553,7 +683,16 @@ type Entry = {
   };
 };
 export type Turn = { at: string; entry: string; text: string; commands: Call[] };
-type Call = { command: string; at: string; output?: string };
+/** A GitHub call of a turn, with its output where its result was kept, and `failed` where the
+ * call's result was an error. */
+type Call = {
+  command: string;
+  at: string;
+  outputAt?: string;
+  output?: string;
+  failed?: true;
+  error?: string;
+};
 export type Transcript = { path: string; turns: Turn[] };
 
 function parts(content: unknown): Part[] {
@@ -576,11 +715,13 @@ function githubCall(part: Part): part is Part & { id: string; arguments: { comma
     typeof part.arguments === "object" &&
     "command" in part.arguments &&
     typeof part.arguments.command === "string" &&
-    /\bgh\s+(?:pr\s+(?:view|review|edit|merge|close|reopen|ready|comment)\b|api\b)/.test(
-      part.arguments.command
-    )
+    !executedGithubSegments(part.arguments.command).next().done
   );
 }
+
+// The calls whose outputs the search read before historical reads; a review's turn is found from
+// these outputs alone.
+const legacyOutput = /\bpr\s+(?:view|review)\b|\/pulls\/|\/branches\/|reviewThreads\b/;
 
 class TranscriptProjection {
   private readonly entries: Entry[] = [];
@@ -599,13 +740,8 @@ class TranscriptProjection {
       this.entries.push(entry);
     } else if (entry.message?.role === "assistant") {
       const content = parts(entry.message.content).filter(githubCall);
-      for (const part of content)
-        if (
-          /\bpr\s+(?:view|review)\b|\/pulls\/|\/branches\/|reviewThreads\b/.test(
-            part.arguments.command
-          )
-        )
-          this.calls.add(part.id);
+      // githubCall has checked the shell's executed commands, not text that merely mentions gh.
+      for (const part of content) this.calls.add(part.id);
       const { role, stopReason } = entry.message;
       this.entries.push({
         id: entry.id,
@@ -696,14 +832,14 @@ function projectedTurns(entries: Entry[], id: string): Turn[] {
         message.stopReason === "aborted"
       )
         active = false;
-    } else if (
-      message?.role === "toolResult" &&
-      message.toolCallId &&
-      !message.isError &&
-      !message.prunedAt
-    ) {
+    } else if (message?.role === "toolResult" && message.toolCallId && !message.prunedAt) {
       const call = calls.get(message.toolCallId);
-      if (call) call.output = text(message.content);
+      if (!call) continue;
+      call.outputAt = entry.timestamp;
+      if (message.isError) {
+        call.failed = true;
+        call.error = text(message.content);
+      } else call.output = text(message.content);
     }
   }
   return turns;
@@ -755,9 +891,56 @@ export function reviewFooter(review: Review): { session: string; head: string } 
 
 /** Each `gh` command of a recorded shell command, as its words, in the order the shell runs them:
  * the commands of a command's substitutions before the command. Nothing is expanded or run: each
- * expansion is the scanner's unknown character, and a here-document's lines are input. */
+ * expansion is the scanner's unknown character, and a here-document's lines are input. Only a
+ * command named `gh` itself counts: the snapshot projection the record's hashes hold reads these. */
 export function* githubSegments(command: string): Generator<string[]> {
   yield* githubCommands(scanShell(command));
+}
+
+/** Each `gh` command a recorded shell command certainly runs, as its words from `gh`: by name or
+ * path, after known wrappers such as `env` and `timeout`, in code a shell or `eval` runs, in
+ * ssh's remote command, or in a here-document fed to a shell. Printed text, an unknown program's
+ * arguments and an expanded command are none. */
+export function* executedGithubSegments(command: string): Generator<string[]> {
+  for (const run of shellRuns(scanShell(command), true)) {
+    if (!("argv" in run)) continue;
+    const [program, ...rest] = run.argv;
+    if (program !== undefined && !program.includes(UNKNOWN_WORD) && basename(program) === "gh")
+      yield ["gh", ...rest];
+  }
+}
+
+/** Whether a recorded shell command's output is its one gh command `argv`'s own: that command is
+ * the script's only one, in no pipeline, list, group or background job, runs no command
+ * substitution, and sends its stdout nowhere else. Any other output may be replaced, transformed
+ * or interleaved, so it is no read of `argv`. */
+export function githubOutput(command: string, argv: readonly string[]) {
+  const script = scanShell(command);
+  const [pipeline] = script.pipelines;
+  const [only] = pipeline?.commands ?? [];
+  if (
+    script.opaque.length ||
+    script.expansions.length ||
+    script.pipelines.length !== 1 ||
+    !pipeline?.unconditional ||
+    pipeline.commands.length !== 1 ||
+    !only ||
+    only.group ||
+    only.targets.some(({ stdout }) => stdout)
+  )
+    return false;
+  const substitutions: ShellScript[] = [];
+  for (const holder of [...only.words, ...only.targets.map(({ word }) => word), ...only.inputs])
+    detachedExpansions(holder, substitutions);
+  if (substitutions.length) return false;
+  const name = only.words.findIndex(({ raw }) => raw !== "time" && !SHELL_ASSIGNMENT.test(raw));
+  return (
+    name >= 0 &&
+    isDeepStrictEqual(
+      only.words.slice(name).map(({ value }) => value),
+      argv
+    )
+  );
 }
 
 function* githubCommands(script: ShellScript): Generator<string[]> {
@@ -810,8 +993,12 @@ export function reviewTurn(turns: readonly Turn[], review: Review, number: numbe
     if (
       turn.commands.some(({ command, at, output }) => {
         if (Math.abs(Date.parse(at) - submitted) > 120_000) return false;
-        if (output?.includes(review.html_url)) return true;
-        for (const argv of githubSegments(command)) {
+        const segments = [...executedGithubSegments(command)];
+        // New retained outputs do not widen the old URL witness, and printed command text is
+        // never executable evidence of a review.
+        if (segments.length && legacyOutput.test(command) && output?.includes(review.html_url))
+          return true;
+        for (const argv of segments) {
           if (argv[1] === "pr" && argv[2] === "review" && argv.includes(String(number)))
             return true;
           const api = githubApiRequest(argv);
@@ -887,46 +1074,81 @@ export function outputJson(stdout: string): unknown {
   return undefined;
 }
 
+/** A read the turn made before its first GitHub write, with its JSON output: the state at the
+ * cut. A call holding several gh commands gives no read, since their outputs share its stdout.
+ * `projected` marks a read gh filtered (`--jq`, `--template`), whose output is not GitHub's
+ * answer. */
+export type TurnRead = {
+  argv: string[];
+  value: unknown;
+  projected: boolean;
+  at: string;
+  outputAt?: string;
+};
+
+export function turnReads(turn: Turn): TurnRead[] {
+  const reads: TurnRead[] = [];
+  for (const call of turn.commands) {
+    const segments = [...githubSegments(call.command)];
+    if (segments.some(githubWrite)) break;
+    const [argv] = segments;
+    if (segments.length !== 1 || !argv || call.failed || !call.output) continue;
+    const value = outputJson(call.output);
+    if (value !== undefined)
+      reads.push({
+        argv,
+        value,
+        at: call.at,
+        ...(call.outputAt && { outputAt: call.outputAt }),
+        projected: argv.some((arg) => /^(?:--(?:jq|template)\b|-[qt])/.test(arg)),
+      });
+  }
+  return reads;
+}
+
+/** The route a turn's review-thread read gives before historical reads: any such query. */
+export const recordedThreadsRoute = "^gh api graphql .*reviewThreads";
+
+/** Whether `gh pr view` output is a read the original snapshot takes as pull request `number`'s
+ * view: its third word a flag or the number. The historical capture checks identity itself. */
+export function isLegacyViewRead(argv: readonly string[], data: unknown, number: number) {
+  return (
+    argv[1] === "pr" &&
+    argv[2] === "view" &&
+    argv.includes("--json") &&
+    (argv[3]?.startsWith("-") || argv[3] === String(number)) &&
+    !!data &&
+    typeof data === "object" &&
+    !Array.isArray(data)
+  );
+}
+
 export function pullSnapshot(turn: Turn, number: number, head?: string): PullSnapshot | undefined {
   const viewFields: Record<string, unknown> = {};
   const routes: PullSnapshot["routes"] = [];
-  for (const call of turn.commands) {
-    const segments = [...githubSegments(call.command)];
-    // Results of multiple gh commands share stdout and cannot in general be assigned to a read.
-    const data = call.output && segments.length === 1 ? outputJson(call.output) : undefined;
-    for (const argv of segments) {
-      if (githubWrite(argv)) return snapshotFrom(viewFields, routes, head);
-      if (!data || typeof data !== "object") continue;
-      const api = githubApiRequest(argv);
-      if (
-        argv[1] === "pr" &&
-        argv[2] === "view" &&
-        argv.includes("--json") &&
-        (argv[3]?.startsWith("-") || argv[3] === String(number)) &&
-        !Array.isArray(data)
-      ) {
-        const object = data as Record<string, unknown>;
-        if (object.headRefOid && head && object.headRefOid !== head) continue;
-        Object.assign(viewFields, object);
-      } else if (api?.endpoint.match(new RegExp(`/pulls/${number}(?:\\?|$)`))) {
-        const object = data as Partial<Pull> & { body?: string };
-        if (object.number === number && object.head?.sha && (!head || object.head.sha === head)) {
-          Object.assign(viewFields, {
-            body: object.body,
-            headRefOid: object.head.sha,
-            baseRefOid: object.base?.sha,
-            baseRefName: object.base?.ref,
-            headRefName: object.head.ref,
-          });
-        }
-      } else if (
-        api?.endpoint === "graphql" &&
-        api.fields.some(
-          ({ key, value }) => key === "query" && /\breviewThreads\b/.test(value ?? "")
-        )
-      ) {
-        routes.push({ match: "^gh api graphql .*reviewThreads", stdout: data });
+  for (const { argv, value: data } of turnReads(turn)) {
+    if (!data || typeof data !== "object") continue;
+    const api = githubApiRequest(argv);
+    if (isLegacyViewRead(argv, data, number)) {
+      const object = data as Record<string, unknown>;
+      if (object.headRefOid && head && object.headRefOid !== head) continue;
+      Object.assign(viewFields, object);
+    } else if (api?.endpoint.match(new RegExp(`/pulls/${number}(?:\\?|$)`))) {
+      const object = data as Partial<Pull> & { body?: string };
+      if (object.number === number && object.head?.sha && (!head || object.head.sha === head)) {
+        Object.assign(viewFields, {
+          body: object.body,
+          headRefOid: object.head.sha,
+          baseRefOid: object.base?.sha,
+          baseRefName: object.base?.ref,
+          headRefName: object.head.ref,
+        });
       }
+    } else if (
+      api?.endpoint === "graphql" &&
+      api.fields.some(({ key, value }) => key === "query" && /\breviewThreads\b/.test(value ?? ""))
+    ) {
+      routes.push({ match: recordedThreadsRoute, stdout: data });
     }
   }
   return snapshotFrom(viewFields, routes, head);

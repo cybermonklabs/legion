@@ -80,6 +80,8 @@ type SearchOptions = {
   /** The previous record's `## Base policy` section, whose answers the refresh serves for each
    * base branch it holds; a listed case of a base it does not hold is not rebuilt. */
   policies?: ReadonlyMap<string, BasePolicy>;
+  /** Add the historical GitHub read kinds; off preserves the recorded pre-capture case bytes. */
+  historicalReads?: boolean;
 };
 
 export async function search(dir: string, date: string, options: SearchOptions) {
@@ -101,7 +103,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   const found = new Set<string>();
   const index = new SearchIndex(sources, policies);
   const record = new SearchRecord(dir, left, capture);
-  const replay = new Replay(index, record.note);
+  const replay = new Replay(index, record.note, options.historicalReads);
   const actKey = ({ facts, role }: Candidate) =>
     recordedActKey({
       issue: facts.issue,
@@ -334,6 +336,7 @@ if (import.meta.main) {
       date: { type: "string" },
       record: { type: "string" },
       "add-base-policy": { type: "boolean" },
+      "historical-reads": { type: "boolean" },
     },
   });
   const [dir] = positionals;
@@ -343,10 +346,11 @@ if (import.meta.main) {
     positionals.length !== 1 ||
     values.date === "" ||
     values.record === "" ||
-    (addBasePolicy && (values.record === undefined || values.date !== undefined))
+    (addBasePolicy &&
+      (values.record === undefined || values.date !== undefined || values["historical-reads"]))
   ) {
     throw new Error(
-      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--record record.md] [--date YYYY-MM-DD], or <out dir> --record record.md --add-base-policy; OWN_WORK_SESSION_STORES is required"
+      "Usage: bun scripts/skill-scenarios/own-work-search.ts <out dir> [--record record.md] [--date YYYY-MM-DD] [--historical-reads], or <out dir> --record record.md --add-base-policy; OWN_WORK_SESSION_STORES is required"
     );
   }
   const output = await privateOutput(dir);
@@ -356,6 +360,7 @@ if (import.meta.main) {
     await search(output, values.date ?? new Date().toISOString().slice(0, 10), {
       capture: stageCapture(stores.services, stores.env),
       sources,
+      historicalReads: values["historical-reads"],
     });
   } else {
     const text = await readFile(values.record, "utf8");
@@ -381,6 +386,7 @@ if (import.meta.main) {
           policies,
           refused,
           left,
+          historicalReads: values["historical-reads"],
         });
         console.log(
           JSON.stringify({
@@ -398,6 +404,7 @@ if (import.meta.main) {
           judges: parseRecordedJudges(text),
           left,
           policies,
+          historicalReads: values["historical-reads"],
         });
       }
     }

@@ -228,6 +228,9 @@ export class SearchIndex {
   readonly commentEdits = memo((node: string) =>
     this.editReads(() => this.sources.commentEdits(node))
   );
+  readonly reviewThreads = memo((number: number) =>
+    this.editReads(() => this.sources.reviewThreads(number))
+  );
   readonly pull = memo((number: number) => this.sources.gh<PullDetails>(`pulls/${number}`));
   readonly pullNow = async (number: number) => {
     const { updated_at, body, head } = await this.pull(number);
@@ -302,6 +305,19 @@ export class SearchIndex {
     return new Map(held.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])));
   }
 
+  // The historical branch tip and its REST commit route share the same immutable object read.
+  private readonly commitObject = memo((sha: string) =>
+    this.sources.gh<BranchCommit>(`commits/${sha}`)
+  );
+
+  /** One JSON answer, including a read in another repository named by its full REST path. */
+  github<T>(route: string) {
+    const commit = /^commits\/([0-9a-f]{40})$/.exec(route)?.[1];
+    return this.once(this.headReads, `json\0${route}`, () =>
+      commit ? (this.commitObject(commit) as Promise<T>) : this.sources.gh<T>(route)
+    );
+  }
+
   /** Every page as GitHub answers it, among the reads at a head. */
   githubObjectPages<T>(route: string) {
     return this.once(this.headReads, `pages\0${route}\0`, () =>
@@ -350,11 +366,7 @@ export class SearchIndex {
   );
   // One commit, without its stats or files, as a branch answer's `commit` item holds it.
   private readonly branchCommit = memo(async (sha: string): Promise<BranchCommit> => {
-    const {
-      stats: _stats,
-      files: _files,
-      ...commit
-    } = await this.sources.gh<BranchCommit>(`commits/${sha}`);
+    const { stats: _stats, files: _files, ...commit } = await this.commitObject(sha);
     return commit;
   });
   // The base branch's tip at the cut: its commit sha for the compare, and the whole item for the

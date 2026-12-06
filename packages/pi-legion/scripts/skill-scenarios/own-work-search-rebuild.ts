@@ -1,5 +1,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { WriteProvenance } from "./own-work-search-discovery";
 import { type BasePolicy, SearchIndex } from "./own-work-search-index";
 import { applyVerdict, type VerdictIndex } from "./own-work-search-judge";
 import {
@@ -12,15 +14,17 @@ import {
 import { type Case, caseId, type Kind, kindCounts } from "./own-work-search-model";
 import {
   type CaseDetails,
+  caseAvailability,
   caseDetails,
   caseRow,
   encodeCase,
   minimum,
   SearchRecord,
   scanStagedCase,
+  type UnavailableCounts,
 } from "./own-work-search-record";
 import { baseRefAtCut, type Candidate, caseFor, type Note, Replay } from "./own-work-search-replay";
-import type { Sources } from "./own-work-search-sources";
+import { recordedThreadsRoute, type Sources, type Turn } from "./own-work-search-sources";
 import {
   nearMissRecorder,
   RecordedVariantCache,
@@ -93,11 +97,11 @@ export async function buildRecordedCase(
 
 /** Rebuild one act's listed cases, in the record's order, each with the recorded judge's indexes,
  * and give each case built to `write`. `find` gives the act's candidate, which is returned. None
- * where the act is not found or its reads fail, which is noted as `recorded-read`; a row whose
- * case fails to build is noted as `recorded-case`. Where the record's `## Base policy` section
- * (the index's `recordedPolicies`) holds no policy of the act's base branch at its cut, none of
- * its rows is rebuilt and no policy is read: `unrebuilt` names each with that reason, noted as
- * `base-policy`. Write and scanner failures stop the caller. */
+ * where the act is not found, which `unrebuilt` names for each row, or where its reads fail,
+ * noted as `recorded-read`; a row whose case fails to build is noted as `recorded-case`. Where the
+ * record's `## Base policy` section (the index's `recordedPolicies`) holds no policy of the act's
+ * base branch at its cut, none of its rows is rebuilt and no policy is read: `unrebuilt` names
+ * each with that reason, noted as `base-policy`. Write and scanner failures stop the caller. */
 export async function rebuildListed<T extends RecordedRow>(
   index: SearchIndex,
   replay: Replay,
@@ -110,7 +114,10 @@ export async function rebuildListed<T extends RecordedRow>(
   let candidate: Candidate | undefined;
   try {
     candidate = await find();
-    if (!candidate) return undefined;
+    if (!candidate) {
+      for (const row of rows) unrebuilt(row, "the recorded act is not found at its cut");
+      return undefined;
+    }
     const base = candidate.facts.pull.base.ref;
     if (!index.recordedPolicies.has(base)) {
       const reason = `the record holds no policy of its base branch \`${base}\``;
@@ -159,15 +166,42 @@ function nearMissVariant(
   };
 }
 
+/** Only the ephemeral v8 hash baseline uses the old command/output filter. Current capture
+ * never restores regex-only review evidence; an act it cannot establish is not rebuilt. */
+function legacyTurn(turn: Turn): Turn {
+  return {
+    ...turn,
+    commands: turn.commands
+      .filter(({ command }) =>
+        /\bgh\s+(?:pr\s+(?:view|review|edit|merge|close|reopen|ready|comment)\b|api\b)/.test(
+          command
+        )
+      )
+      .map(({ command, at, output }) => ({
+        command,
+        at,
+        ...(/\bpr\s+(?:view|review)\b|\/pulls\/|\/branches\/|reviewThreads\b/.test(command) &&
+          output !== undefined && { output }),
+      })),
+  };
+}
+
 async function rebuildGroup(
   index: SearchIndex,
   replay: Replay,
   group: ChunkRow[],
   left: ReadonlyMap<string, string>,
-  note: Note
+  note: Note,
+  legacyBaseline: boolean
 ) {
   const first = group[0];
-  if (!first) return { built: [] };
+  if (!first)
+    return {
+      built: [],
+      candidate: undefined,
+      variant: undefined,
+      legacy: new Map<ChunkRow, Case>(),
+    };
   const kases = new Map<ChunkRow, Case>();
   const reasons = new Map<ChunkRow, string>();
   const candidate = await rebuildListed(
@@ -183,6 +217,22 @@ async function rebuildGroup(
       reasons.set(row, reason);
     }
   );
+  const legacy = new Map<ChunkRow, Case>();
+  // A fresh find of the same act, so the current reconstruction's facts are not reused.
+  const old =
+    candidate && legacyBaseline
+      ? await replay.forRecorded(first, group.find((row) => row.verdict)?.verdict?.id)
+      : undefined;
+  if (old) {
+    old.facts.turn = legacyTurn(old.facts.turn);
+    if (await replay.reconstruct(old.facts)) {
+      const cache = new RecordedVariantCache(old);
+      for (const row of group) {
+        const built = await buildRecordedCase(index, old, row, cache, note);
+        if (built) legacy.set(row, built.kase);
+      }
+    }
+  }
   let variant: RecordedBuild | undefined;
   if (candidate) {
     try {
@@ -193,7 +243,9 @@ async function rebuildGroup(
   }
   return {
     built: group.map((row) => ({ row, kase: kases.get(row), reason: reasons.get(row) })),
+    candidate,
     variant,
+    legacy,
   };
 }
 
@@ -205,6 +257,15 @@ export type HashCheck = {
   file: string;
   recordedSha256?: string;
   rebuiltSha256?: string;
+  /** Hashes proving an exact historical match or a read-kind-only migration. */
+  legacySha256?: string;
+  normalizedSha256?: string;
+  comparison?: "exact" | "historical-reads";
+  /** The case's record row with the hash of the historical-reads file actually written. */
+  line?: string;
+  /** Remaining unavailable annotations/fields, for the pre-draw measurement. */
+  unavailableCounts?: UnavailableCounts;
+  writeDiscovery?: WriteProvenance;
   status: "match" | "mismatch" | "clean" | "refused" | "unavailable";
   reason?: string;
   run: boolean;
@@ -223,6 +284,53 @@ export type VariantLine = {
   line?: string;
 };
 
+/** Remove only typed added read routes. Each overlaid view/pull answer must preserve every
+ * legacy field it repeats. The caller supplies a baseline whose complete hash matched the
+ * record; the returned complete case is hashed too, including all remaining GitHub routes. */
+function normalizedHistoricalCase(kase: Case, baseline: Case): Case | undefined {
+  const routes = baseline.world.github;
+  const view = routes.find(({ match }) => match === "^gh pr view(?: |$)")?.stdout;
+  const object = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  const threads = routes.find(
+    (route) => route.match === recordedThreadsRoute && route.stdout !== undefined
+  );
+  if (
+    threads &&
+    !kase.world.github.some(
+      (route) =>
+        route.historicalRead === "graphql-recorded" &&
+        route.unavailable === undefined &&
+        isDeepStrictEqual(route.stdout, threads.stdout)
+    )
+  )
+    return undefined;
+  for (const route of kase.world.github) {
+    if (route.historicalRead === "view-fields" && object(view)) {
+      if (route.unavailable?.fields?.some((field) => Object.hasOwn(view, field))) return undefined;
+      if (route.stdout !== undefined) {
+        if (!object(route.stdout)) return undefined;
+        for (const [field, value] of Object.entries(view))
+          if (!Object.hasOwn(route.stdout, field) || !isDeepStrictEqual(route.stdout[field], value))
+            return undefined;
+      }
+    }
+    // The pull request's held REST answer may lose its labels, never its other fields.
+    if (route.historicalRead === "pull-labels" && route.unavailable?.kind === "pull-request-fields")
+      return undefined;
+    if (route.historicalRead === "pull-labels" && route.stdout !== undefined) {
+      const original = routes.find(({ match }) => match === route.match);
+      if (!original || !object(route.stdout)) return undefined;
+      const { labels: _labels, ...held } = route.stdout;
+      if (!isDeepStrictEqual(held, original.stdout)) return undefined;
+    }
+  }
+  return {
+    ...kase,
+    world: { ...kase.world, github: kase.world.github.filter((route) => !route.historicalRead) },
+  };
+}
+
 type RecordRebuildOptions = {
   /** The stage's capture and credential scan, as the search uses them. */
   capture: CaseScanDependencies;
@@ -232,6 +340,8 @@ type RecordRebuildOptions = {
   refused?: readonly RefusedCase[];
   /** The record's `## Left the record` section. */
   left?: ReadonlyMap<string, string>;
+  /** Compare the unchanged legacy capture first; only matches receive the added GitHub reads. */
+  historicalReads?: boolean;
 };
 
 /** Rebuild every named case at its exact cut, serving each base branch's policy from the record,
@@ -244,7 +354,13 @@ export async function rebuildFromRecord(
   dir: string,
   sources: Sources,
   cases: readonly RecordedCase[],
-  { capture, policies, refused = [], left = new Map() }: RecordRebuildOptions
+  {
+    capture,
+    policies,
+    refused = [],
+    left = new Map(),
+    historicalReads = false,
+  }: RecordRebuildOptions
 ) {
   const record = new SearchRecord(dir, left, capture);
   const index = new SearchIndex(sources, policies);
@@ -268,10 +384,19 @@ export async function rebuildFromRecord(
     const batch = await Promise.all(
       groups
         .slice(offset, offset + 4)
-        .map((group) => rebuildGroup(index, replay, group, left, record.note))
+        .map((group) => rebuildGroup(index, replay, group, left, record.note, historicalReads))
     );
     // Read a bounded batch concurrently; preserve manifest group order on disk.
-    for (const { built, variant } of batch) {
+    for (const { built, variant, candidate, legacy: baselines } of batch) {
+      let extended: { candidate: Candidate; cache: RecordedVariantCache } | undefined;
+      const historical = async () => {
+        if (extended) return extended;
+        if (!candidate) throw new Error("A historical build needs its recorded candidate");
+        const captured = { ...candidate, facts: { ...candidate.facts } };
+        await replay.captureHistorical(captured.facts);
+        extended = { candidate: captured, cache: new RecordedVariantCache(captured) };
+        return extended;
+      };
       for (const { row, kase, reason } of built) {
         const recordedSha256 = "sha256" in row ? row.sha256 : undefined;
         let result: HashCheck = {
@@ -282,18 +407,69 @@ export async function rebuildFromRecord(
           run: false,
         };
         if (kase) {
-          const { bytes, sha256 } = encodeCase(kase);
-          result = { ...result, rebuiltSha256: sha256 };
-          if (recordedSha256 !== undefined && sha256 !== recordedSha256) {
+          // Only the historical build compares a legacy baseline; each case is encoded once.
+          const legacyCase = historicalReads ? baselines.get(row) : undefined;
+          const legacy = legacyCase && encodeCase(legacyCase);
+          let actual: { kase: Case; bytes: string; sha256: string };
+          let line: string | undefined;
+          let writeDiscovery: WriteProvenance | undefined;
+          if (historicalReads) {
+            const captured = await historical();
+            writeDiscovery = captured.candidate.facts.historical?.writeDiscovery;
+            const build = await buildRecordedCase(
+              index,
+              captured.candidate,
+              row,
+              captured.cache,
+              record.note
+            );
+            if (!build) throw new Error("A case could not be rendered with historical reads");
+            actual = { kase: build.kase, ...encodeCase(build.kase) };
+            line = caseRow(build.kase, build.details, { sha256: actual.sha256 });
+          } else actual = { kase, ...encodeCase(kase) };
+          let matches = recordedSha256 === undefined || actual.sha256 === recordedSha256;
+          result = {
+            ...result,
+            rebuiltSha256: actual.sha256,
+            ...(historicalReads && {
+              legacySha256: legacy?.sha256,
+              unavailableCounts: caseAvailability(actual.kase).counts,
+              writeDiscovery,
+            }),
+          };
+          if (historicalReads && recordedSha256 !== undefined) {
+            if (matches) result.comparison = "exact";
+            else if (legacy?.sha256 === recordedSha256) {
+              // Parse only after the complete baseline matched. Its saved bytes cannot change
+              // when an enrichment accidentally mutates a shared legacy route object.
+              const baseline = JSON.parse(legacy.bytes) as Case;
+              const normalized = normalizedHistoricalCase(actual.kase, baseline);
+              if (normalized) result.normalizedSha256 = encodeCase(normalized).sha256;
+              matches = result.normalizedSha256 === recordedSha256;
+              if (matches) result.comparison = "historical-reads";
+            }
+          }
+          if (!matches) {
             result = { ...result, status: "mismatch" };
             // fixture-secret-next-line: a private case, not a provisioned credential.
-            await writeFile(path.join(rejected, row.file), bytes, { flag: "wx", mode: 0o600 });
+            await writeFile(path.join(rejected, row.file), actual.bytes, {
+              flag: "wx",
+              mode: 0o600,
+            });
           } else {
-            const scan = await scanStagedCase(kase, dir, capture);
+            const scan = await scanStagedCase(actual.kase, dir, capture);
             if (scan === "clean") {
-              result = { ...result, status: recordedSha256 ? "match" : "clean", run: true };
+              result = {
+                ...result,
+                ...(line && { line }),
+                status: recordedSha256 ? "match" : "clean",
+                run: true,
+              };
               // fixture-secret-next-line: a private case, not a provisioned credential.
-              await writeFile(path.join(runnable, row.file), bytes, { flag: "wx", mode: 0o600 });
+              await writeFile(path.join(runnable, row.file), actual.bytes, {
+                flag: "wx",
+                mode: 0o600,
+              });
             } else if (scan !== "unavailable") {
               result = { ...result, status: "refused", reason: scan.reason };
             }
@@ -304,7 +480,17 @@ export async function rebuildFromRecord(
       }
       const first = built[0]?.row;
       if (!variant || !first) continue;
-      const { kase, details } = variant;
+      let capturedVariant: RecordedBuild | undefined = variant;
+      if (historicalReads) {
+        const captured = await historical();
+        capturedVariant = nearMissVariant(
+          captured.candidate,
+          built.map(({ row }) => row),
+          left
+        );
+      }
+      if (!capturedVariant) throw new Error("A recorder variant disappeared in historical capture");
+      const { kase, details } = capturedVariant;
       const source = caseId(details.session, kase.at);
       if (variantSources.has(source)) continue;
       variantSources.add(source);

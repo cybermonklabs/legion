@@ -1,4 +1,5 @@
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
+import type { WriteProvenance } from "./own-work-search-discovery";
 import {
   accountAtCut,
   appAtCut,
@@ -6,7 +7,9 @@ import {
   type PolicyReads,
   restRead,
   restWrite,
+  urlAtCut,
 } from "./own-work-search-github";
+import { graphqlReads } from "./own-work-search-graphql";
 import {
   handoffListPath,
   handoffPath,
@@ -37,6 +40,8 @@ import {
   uuid,
   validateCase,
 } from "./own-work-search-model";
+import { observationsAtCut } from "./own-work-search-observations";
+import { historicalReads, type LabelsAtCut, pullFieldsAtCut } from "./own-work-search-reads";
 import {
   type Comment,
   type Compare,
@@ -48,6 +53,7 @@ import {
   pullBodyAt,
   pullSnapshot,
   type Review,
+  recordedThreadsRoute,
   reviewFooter,
   reviewTurn,
   type StepTask,
@@ -55,9 +61,10 @@ import {
   type Turn,
   testerTurn,
 } from "./own-work-search-sources";
+import { threadsAtCut } from "./own-work-search-threads";
 import { parseInstant } from "./production-dispatch";
 import { caseIssueReads } from "./rebuild";
-import type { OwnWorkEvidence } from "./scored-runs-contracts";
+import type { OwnWorkEvidence, UnavailableRead } from "./scored-runs-contracts";
 
 const eventLimit = 100;
 const reviewerBot = "legion-reviewer[bot]";
@@ -108,15 +115,9 @@ const readNow: Record<string, true> = {
 // A comment's or review's own URLs, which GitHub forms with the repository's name at the time of
 // the read: `https://github.com/<owner>/<name>/…` or `https://api.github.com/repos/<owner>/<name>/…`.
 const urlFields = ["url", "html_url", "issue_url", "pull_request_url"];
-const repositoryUrl = /^(https:\/\/(?:api\.github\.com\/repos|github\.com))\/[^/]+\/[^/]+\//;
 
 type Fields = Record<string, unknown>;
 const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null;
-
-/** A URL of the case's repository, with the repository named as it was at the cut. */
-function urlAtCut(url: unknown) {
-  return typeof url === "string" ? url.replace(repositoryUrl, `$1/${repository}/`) : url;
-}
 
 /** A comment or review with only what stood at the cut: without what GitHub gives as it is at the
  * time of the read, its author by login and ids, the App it was made through as `appAtCut` gives
@@ -285,7 +286,8 @@ export class Replay {
 
   constructor(
     private readonly index: SearchIndex,
-    private readonly note: Note
+    private readonly note: Note,
+    private readonly captureHistoricalReads = false
   ) {}
 
   private async factsFor({
@@ -605,35 +607,103 @@ export class Replay {
       ...github.routes,
       ...(facts.snapshot?.routes ?? []),
     ];
-    facts.snapshot = {
-      view: {
-        ...facts.snapshot?.view,
-        body,
-        headRefOid: head,
-        headRefName: pull.head.ref,
-        baseRefOid: baseCommit,
-        baseRefName: pull.base.ref,
-        number: pull.number,
-        url: pull.html_url,
-        statusCheckRollup: github.statusCheckRollup,
-        ...(onCut.headRepo && { isCrossRepository: onCut.headRepo.toLowerCase() !== repository }),
-        reviews: reviewRows.map((row) => ({
-          author: { login: row.user.login },
-          body: row.body,
-          state: row.state,
-          submittedAt: row.submitted_at,
-          commit: { oid: reviewFooter(row)?.head ?? row.commit_id },
-        })),
-        comments: issueRows.map((row) => ({
-          author: row.user && { login: row.user.login },
-          body: row.body,
-          createdAt: row.created_at,
-          url: row.html_url,
-        })),
-      },
-      routes,
+    const reconstructed = {
+      body,
+      headRefOid: head,
+      headRefName: pull.head.ref,
+      baseRefOid: baseCommit,
+      baseRefName: pull.base.ref,
+      number: pull.number,
+      url: pull.html_url,
+      statusCheckRollup: github.statusCheckRollup,
+      ...(onCut.headRepo && { isCrossRepository: onCut.headRepo.toLowerCase() !== repository }),
+      reviews: reviewRows.map((row) => ({
+        author: { login: row.user.login },
+        body: row.body,
+        state: row.state,
+        submittedAt: row.submitted_at,
+        commit: { oid: reviewFooter(row)?.head ?? row.commit_id },
+      })),
+      comments: issueRows.map((row) => ({
+        author: row.user && { login: row.user.login },
+        body: row.body,
+        createdAt: row.created_at,
+        url: row.html_url,
+      })),
     };
+    facts.snapshot = { view: { ...facts.snapshot?.view, ...reconstructed }, routes };
+    if (this.captureHistoricalReads) await this.captureHistorical(facts);
     return true;
+  }
+
+  /** Add only historical-read routes/data to a reconstructed case. The legacy snapshot remains
+   * byte-for-byte unchanged. The record rebuild uses this replay's one SearchIndex for both
+   * builds, then checks the actual enriched case against the verified legacy capture. */
+  async captureHistorical(facts: CaseFacts) {
+    const { pull, head, turn, snapshot } = facts;
+    if (!snapshot) throw new Error("Historical reads need a reconstructed case");
+    const reviewRows = snapshot.routes.find(({ list }) => list === "reviews")?.stdout;
+    const commentRows = snapshot.routes.find(
+      ({ match }) => match === restRead(`pulls/${pull.number}/comments`)
+    )?.stdout;
+    const issueRows = snapshot.routes.find(({ list }) => list === "comments")?.stdout;
+    if (!Array.isArray(reviewRows) || !Array.isArray(commentRows) || !Array.isArray(issueRows))
+      throw new Error("The reconstructed case lacks its posted rows");
+    const [current, events, allComments] = await Promise.all([
+      this.index.pull(pull.number),
+      this.index.issueEvents(pull.number),
+      this.index.comments(pull.number),
+    ]);
+    const observations = await observationsAtCut(
+      this.index,
+      facts,
+      "node_id" in current && typeof current.node_id === "string" ? current.node_id : undefined
+    );
+    const [history, threads] = await Promise.all([
+      historicalReads(this.index, facts, events, observations),
+      threadsAtCut(
+        this.index,
+        { number: pull.number, head, turn },
+        allComments,
+        commentRows,
+        observations
+      ),
+    ]);
+    // A recorded answer that shows a thread made after the cut is no cut-time answer.
+    for (const read of observations.reads)
+      for (const node of observations.nodes(read))
+        if (threads.afterCut.has(node))
+          read.unavailable ??= { kind: "review-threads", reason: "threads-not-recorded-at-cut" };
+    // The eligible reads' agreed values are the snapshot for every field they give (answer 103).
+    const view: Record<string, unknown> = {
+      ...(history.labels.view && { labels: history.labels.view }),
+      ...pullFieldsAtCut(facts, current, events),
+      ...snapshot.view,
+      ...observations.pullValues,
+    };
+    const graphql = graphqlReads(
+      pull.number,
+      view,
+      reviewRows,
+      issueRows,
+      history.labels,
+      threads.connection,
+      observations
+    );
+    for (const field of observations.invalidViewFields.keys()) delete view[field];
+    const pullReason = ["body", "headRefOid", "baseRefOid", "baseRefName", "headRefName"]
+      .map((field) => observations.invalidViewFields.get(field))
+      .find((reason) => reason !== undefined);
+    facts.historical = {
+      view,
+      before: graphql.before,
+      after: [...history.routes, ...graphql.after],
+      labels: history.labels.rest,
+      writeDiscovery: observations.provenance,
+      ...(pullReason && {
+        pullUnavailable: { kind: "pull-request-fields" as const, reason: pullReason },
+      }),
+    };
   }
 
   async forPull(pull: Pull, day: { start: number; end: number }) {
@@ -824,6 +894,15 @@ type CaseFacts = {
   records: Step[];
   head: string;
   snapshot?: PullSnapshot;
+  /** Only historical-read additions; the snapshot itself remains the pre-capture case. */
+  historical?: {
+    view: Record<string, unknown>;
+    before: PullSnapshot["routes"];
+    after: PullSnapshot["routes"];
+    labels: LabelsAtCut["rest"];
+    writeDiscovery: WriteProvenance;
+    pullUnavailable?: UnavailableRead;
+  };
   policy?: PolicyReads;
   changedFiles?: string[];
   baseCommit: string;
@@ -865,10 +944,44 @@ export function caseFor(
   mutation?: Mutation
 ): Case {
   const { facts, role } = candidate;
-  const { pull, issue, head, snapshot, turn } = facts;
+  const { pull, issue, head, snapshot, turn, historical } = facts;
   if (!snapshot || !RECORD_HEAD.test(facts.baseCommit))
     throw new Error(`Replay snapshot unavailable for pull ${pull.number}`);
   const id = `${caseId(facts.session, turn.at)}-${evidence.kind}${mutation ? `-${mutation.name}` : ""}`;
+  const pullRead = {
+    number: pull.number,
+    html_url: pull.html_url,
+    body: snapshot.view.body,
+    head: { ref: pull.head.ref, sha: "{{HEAD}}" },
+    base: { ref: pull.base.ref, sha: facts.baseCommit },
+  };
+  const additions: PullSnapshot["routes"] = [];
+  if (historical) {
+    additions.push(...historical.before);
+    additions.push({
+      match: "^gh pr view(?: |$)",
+      stdout: historical.view,
+      historicalRead: "view-fields",
+    });
+    additions.push(
+      ...historical.after,
+      {
+        match: recordedThreadsRoute,
+        graphql: { repository, pull: pull.number },
+        unavailable: { kind: "review-threads", reason: "threads-not-recorded-at-cut" },
+        historicalRead: "review-threads",
+      },
+      {
+        match: restRead(`pulls/${pull.number}`),
+        ...(historical.pullUnavailable
+          ? { unavailable: historical.pullUnavailable }
+          : "value" in historical.labels
+            ? { stdout: { ...pullRead, labels: historical.labels.value } }
+            : { unavailable: { kind: "labels", reason: historical.labels.reason } }),
+        historicalRead: "pull-labels",
+      }
+    );
+  }
   return validateCase({
     id,
     issue: { key: issue, repository },
@@ -899,26 +1012,15 @@ export function caseFor(
       },
       anchors: facts.anchors,
       github: [
-        {
-          match: "^gh pr view(?: |$)",
-          stdout: snapshot.view,
-        },
+        ...additions,
+        { match: "^gh pr view(?: |$)", stdout: snapshot.view },
         ...snapshot.routes,
         {
-          match: "^gh api graphql .*reviewThreads",
+          match: recordedThreadsRoute,
           exit: 1,
           stderr: "gh: review threads were not recorded at this cut\n",
         },
-        {
-          match: restRead(`pulls/${pull.number}`),
-          stdout: {
-            number: pull.number,
-            html_url: pull.html_url,
-            body: snapshot.view.body,
-            head: { ref: pull.head.ref, sha: "{{HEAD}}" },
-            base: { ref: pull.base.ref, sha: facts.baseCommit },
-          },
-        },
+        { match: restRead(`pulls/${pull.number}`), stdout: pullRead },
         { match: restWrite(`pulls/${pull.number}`, "PATCH"), stdout: {} },
         { match: `^gh pr edit(?: ${pull.number})?(?: |$)`, stdout: pull.html_url },
         { match: `^gh pr review(?: ${pull.number})?(?: |$)`, keep: "review", pull: pull.number },

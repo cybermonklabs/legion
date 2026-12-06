@@ -25,16 +25,23 @@ import {
   parseRefusedCases,
 } from "./own-work-search-manifest";
 import { kinds, repository } from "./own-work-search-model";
-import { basePolicySection, SearchRecord } from "./own-work-search-record";
+import { basePolicySection, encodeCase, SearchRecord } from "./own-work-search-record";
 import { caseFor } from "./own-work-search-replay";
 import { type CaseScanDependencies, rebuild, scanForCredentials } from "./rebuild";
-import type { OwnWorkEvidence } from "./scored-runs-contracts";
+import {
+  GhRoute,
+  type OwnWorkEvidence,
+  UNKNOWN_FIELDS,
+  UnknownFields,
+} from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("own-work-search-record");
 
-// The real credential scan: gitleaks's default rules, as the stage and the record run it.
-const withoutGitleaks = skipWithout("gitleaks");
-const gitleaks = hostTool("gitleaks");
+// The real credential scan: gitleaks's default rules, as the stage and the record run it, from the
+// binary `SKILL_REBUILD_GITLEAKS` names where it is set, as staging takes it, else from PATH.
+const gitleaksProgram = process.env.SKILL_REBUILD_GITLEAKS || "gitleaks";
+const withoutGitleaks = skipWithout(gitleaksProgram);
+const gitleaks = hostTool(gitleaksProgram);
 
 it("records only the identifiers, hash and verdict indexes needed to reproduce a case", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-record."));
@@ -466,3 +473,166 @@ it.skipIf(withoutGitleaks)(
     expect(keyed.saved).toBe(false);
   }
 );
+
+it("lists unavailable reads from the same immutable route annotations without excluding or dropping the case", async () => {
+  const dir = fresh();
+  const candidate = exampleCandidate();
+  const unavailable = {
+    kind: "pull-request-fields" as const,
+    reason: "fields-not-recorded-at-cut" as const,
+    fields: ["mergeable"],
+  };
+  candidate.facts.snapshot = {
+    view: { body: "Synthetic body", headRefOid: head, labels: [] },
+    routes: [{ match: "^gh api graphql .*mergeable", unavailable }],
+  };
+  const kase = caseFor(candidate, {
+    kind: "own-work-2",
+    head,
+    review: review.html_url,
+    findings: [{ path: "source.ts", text: "Synthetic finding", behavior: true }],
+  });
+  const record = new SearchRecord(dir, new Map(), fixtureCapture());
+  await record.start("2026-01-02", at, 1, "openai/example");
+  expect(await record.writeCase(kase, { session: candidate.facts.session })).toBe(true);
+  await record.finish(at, new Map());
+  expect(record.counts["own-work-2"]).toBe(1);
+  expect(record.drops).toEqual({});
+  expect(record.notRebuilt.size).toBe(0);
+  const text = await readFile(path.join(dir, "record.md"), "utf8");
+  const section = text.split("## Unavailable GitHub reads\n")[1]?.split("\n## ")[0] ?? "";
+  const rows = section
+    .split("\n")
+    .filter((line) => line.startsWith("- "))
+    .map((line) => JSON.parse(line.slice(2)));
+  expect(rows).toEqual(
+    kase.world.github.flatMap(({ match, unavailable }) =>
+      unavailable ? [{ case: `${kase.id}.json`, read: match, ...unavailable }] : []
+    )
+  );
+  const facts = JSON.parse((await readFile(path.join(dir, "case-facts.jsonl"), "utf8")).trim());
+  expect(facts.unavailableReads).toEqual(
+    kase.world.github.flatMap(({ match, unavailable }) =>
+      unavailable ? [{ read: match, unavailable }] : []
+    )
+  );
+  expect(
+    GhRoute.safeParse({
+      match: "^gh api graphql",
+      unavailable: { ...unavailable, reason: "arbitrary explanation" },
+    }).success
+  ).toBe(false);
+  expect(GhRoute.safeParse({ match: "^gh api graphql", unavailable, stdout: null }).success).toBe(
+    false
+  );
+  expect(GhRoute.safeParse({ match: "^gh api graphql", unavailable, status: 404 }).success).toBe(
+    false
+  );
+});
+
+it("lists per-node unknown fields from the staged GraphQL source without dropping the case", async () => {
+  const dir = fresh();
+  const candidate = exampleCandidate();
+  const mark = UnknownFields.parse({
+    kind: "review-threads",
+    reason: "fields-not-recorded-at-cut",
+    fields: {
+      isResolved: "thread-resolution-history-incomplete",
+      line: "position-moved-after-cut",
+    },
+  });
+  candidate.facts.snapshot = {
+    view: { body: "Synthetic body", headRefOid: head },
+    routes: [
+      {
+        match: "^gh api graphql .*pullRequest",
+        historicalRead: "graphql-source",
+        graphql: { repository, pull: 12 },
+        stdout: {
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  nodes: [
+                    {
+                      id: "THREAD_100",
+                      [UNKNOWN_FIELDS]: mark,
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  };
+  const kase = caseFor(candidate, {
+    kind: "own-work-2",
+    head,
+    review: review.html_url,
+    findings: [{ path: "source.ts", text: "Synthetic finding", behavior: true }],
+  });
+  const record = new SearchRecord(dir, new Map(), fixtureCapture());
+  await record.start("2026-01-02", at, 1, "openai/example");
+  expect(await record.writeCase(kase, { session: candidate.facts.session })).toBe(true);
+  await record.finish(at, new Map());
+  expect(record.counts["own-work-2"]).toBe(1);
+  expect(record.drops).toEqual({});
+  const facts = JSON.parse((await readFile(path.join(dir, "case-facts.jsonl"), "utf8")).trim());
+  expect(facts.unavailableReads).toContainEqual({
+    read: "^gh api graphql .*pullRequest#/data/repository/pullRequest/reviewThreads/nodes/0/isResolved",
+    unavailable: {
+      kind: "review-threads",
+      reason: "thread-resolution-history-incomplete",
+      fields: ["isResolved"],
+    },
+  });
+  const report = await readFile(path.join(dir, "record.md"), "utf8");
+  expect(report).toContain("position-moved-after-cut");
+  expect(report).toContain("thread-resolution-history-incomplete");
+  expect(report).not.toContain("Synthetic body");
+  expect(report).not.toContain("THREAD_100");
+});
+
+it("records actual configured-store receipt times in provenance and the search record, not hashed case payload", async () => {
+  const dir = fresh();
+  const candidate = exampleCandidate();
+  candidate.facts.snapshot = { view: { body: "Synthetic body", headRefOid: head }, routes: [] };
+  const kase = caseFor(candidate, {
+    kind: "own-work-2",
+    head,
+    review: review.html_url,
+    findings: [{ path: "source.ts", text: "Synthetic finding", behavior: true }],
+  });
+  const writeDiscovery = {
+    source: "synthetic-corpus" as const,
+    covered: true,
+    reads: [
+      {
+        store: "fixture",
+        window: { from: at, until: "2026-01-01T12:00:01.000Z" },
+        readAt: "2026-01-02T12:00:00.000Z",
+        retentionDays: 14 as const,
+        complete: true,
+        covered: true,
+      },
+    ],
+  };
+  const before = encodeCase(kase);
+  const record = new SearchRecord(dir, new Map(), fixtureCapture());
+  await record.start("2026-01-02", at, 1, "openai/example");
+  expect(await record.writeCase(kase, { session: candidate.facts.session, writeDiscovery })).toBe(
+    true
+  );
+  await record.finish(at, new Map());
+  expect(encodeCase(kase)).toEqual(before);
+  const facts = JSON.parse((await readFile(path.join(dir, "case-facts.jsonl"), "utf8")).trim());
+  expect(facts.writeDiscovery).toEqual(writeDiscovery);
+  const text = await readFile(path.join(dir, "record.md"), "utf8");
+  expect(text).toContain("## Recorded-write discovery");
+  expect(text).toContain(writeDiscovery.reads[0]?.readAt ?? "");
+  expect(text).not.toContain("Synthetic body");
+  expect(await readFile(path.join(dir, "cases", `${kase.id}.json`), "utf8")).toBe(before.bytes);
+  expect(before.bytes).not.toContain("readAt");
+});

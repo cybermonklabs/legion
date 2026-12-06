@@ -39,7 +39,7 @@ function pagedRuns(pages: object[][]) {
       return JSON.stringify(pages.map((check_runs) => ({ check_runs })));
     }
   }
-  return new SearchIndex(new PagedRuns("", noStores));
+  return new SearchIndex(new PagedRuns(fresh(), noStores));
 }
 
 it("finds a CI job among the check runs of every page", async () => {

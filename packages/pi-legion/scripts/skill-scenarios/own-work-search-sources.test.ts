@@ -14,6 +14,7 @@ import {
   step,
 } from "./own-work-search-fixtures";
 import {
+  executedGithubSegments,
   githubApiMethod,
   githubSegments,
   pullBodyAt,
@@ -26,6 +27,7 @@ import {
   type Turn,
   testerTurn,
   transcriptTurns,
+  turnReads,
 } from "./own-work-search-sources";
 
 const timeout = "gh: dial tcp 192.0.2.1:443: i/o timeout";
@@ -302,7 +304,10 @@ it("pages a compare beyond a hundred commits and keeps the first page's changed 
       ]);
     }
   }
-  const result = await new CompareSources("", noStores).compare(range);
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-compare."));
+  const result = await new CompareSources(dir, noStores)
+    .compare(range)
+    .finally(() => rm(dir, { recursive: true }));
   expect(result).toEqual({ total_commits: 119, commits, files: [{ filename: "example.ts" }] });
 });
 
@@ -356,4 +361,211 @@ test.each([
     commands: [{ command, at }],
   };
   expect(reviewTurn([turn], review, 12)?.entry).toBe("submit");
+});
+
+it("keeps outputs only for calls holding a GitHub segment, not ordinary tools or text mentioning gh", () => {
+  const after = "2026-01-01T12:00:01.000Z";
+  const commands = [
+    "gh api repos/example/tools/actions/runs",
+    "printf 'gh api repos/example/tools/pulls/12'",
+    "printf 'a non-GitHub command'",
+  ];
+  const entries = [
+    { type: "session", id: reader },
+    {
+      id: "task",
+      type: "message",
+      timestamp: at,
+      message: { role: "user", content: "Read the synthetic workflow run." },
+    },
+    ...commands.flatMap((command, index) => [
+      {
+        id: `call-${index}`,
+        type: "message",
+        timestamp: after,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", name: "bash", id: `read-${index}`, arguments: { command } },
+          ],
+        },
+      },
+      {
+        id: `result-${index}`,
+        type: "message",
+        timestamp: after,
+        message: {
+          role: "toolResult",
+          toolCallId: `read-${index}`,
+          content: [
+            {
+              type: "text",
+              text: index === 0 ? '{"workflow_runs":[]}' : "ordinary output".repeat(10_000),
+            },
+          ],
+        },
+      },
+    ]),
+  ];
+  const turns = transcriptTurns(entries.map((entry) => JSON.stringify(entry)).join("\n"), reader);
+  expect(turns[0]?.commands).toEqual([
+    { command: commands[0], at: after, outputAt: after, output: '{"workflow_runs":[]}' },
+  ]);
+});
+
+it("takes a later-timestamped unprojected read before the first GitHub write, and no read after it", () => {
+  const beforeWrite = "2026-01-01T12:00:01.000Z";
+  const afterWrite = "2026-01-01T12:00:03.000Z";
+  const turn: Turn = {
+    at,
+    entry: "task",
+    text: "Read the synthetic pull request",
+    commands: [
+      {
+        at: beforeWrite,
+        command: "gh pr view 12 --json body,headRefOid",
+        output: JSON.stringify({ body: "Synthetic body", headRefOid: head }),
+      },
+      {
+        at: beforeWrite,
+        command: "gh api graphql -f 'query={reviewThreads{nodes{id}}}'",
+        output: '{"data":{"reviewThreads":{"nodes":[{"id":"kept"}]}}}',
+      },
+      { at: "2026-01-01T12:00:02.000Z", command: "gh pr review 12 --approve" },
+      {
+        at: afterWrite,
+        command: "gh api graphql -f 'query={reviewThreads{nodes{id}}}'",
+        output: '{"data":{"reviewThreads":{"nodes":[{"id":"not-kept"}]}}}',
+      },
+    ],
+  };
+  expect(pullSnapshot(turn, 12, head)?.routes).toEqual([
+    {
+      match: "^gh api graphql .*reviewThreads",
+      stdout: { data: { reviewThreads: { nodes: [{ id: "kept" }] } } },
+    },
+  ]);
+});
+
+it("shares the pre-write single-segment unprojected rule across every recorded read kind", () => {
+  const value = '{"name":"recorded"}';
+  const turn: Turn = {
+    at,
+    entry: "task",
+    text: "Synthetic task",
+    commands: [
+      { at: "2026-01-01T12:00:01Z", command: "gh api repos/example/tools", output: value },
+      { at, command: "gh api repos/example/tools --jq .", output: value },
+      { at, command: "gh api repos/example/tools -q.name", output: value },
+      { at, command: "gh api repos/example/tools --template '{{.name}}'", output: value },
+      { at, command: "gh api repos/example/tools -t'{{.name}}'", output: value },
+      { at, command: "gh api repos/example/tools; gh api repos/example/other", output: value },
+      { at, command: "gh pr review 12 --approve" },
+      { at, command: "gh api repos/example/after-write", output: value },
+    ],
+  };
+  const reads = turnReads(turn);
+  expect(reads).toHaveLength(5);
+  expect(
+    reads.filter(({ projected }) => !projected).map(({ argv, value }) => ({ argv, value }))
+  ).toEqual([{ argv: ["gh", "api", "repos/example/tools"], value: { name: "recorded" } }]);
+});
+
+it("does not credit a review to printed text that only mentions a gh command", () => {
+  const printed: Turn = {
+    at,
+    entry: "printed",
+    text: "Review the pull request.",
+    commands: [
+      {
+        command: "printf 'gh pr view 12 --json body'",
+        at: review.submitted_at ?? at,
+        output: review.html_url,
+      },
+    ],
+  };
+  expect(reviewTurn([printed], review, 12)).toBeUndefined();
+  const executed: Turn = {
+    ...printed,
+    commands: [
+      { ...printed.commands[0], command: "gh pr view 12 --json body" } as Turn["commands"][number],
+    ],
+  };
+  expect(reviewTurn([executed], review, 12)?.entry).toBe("printed");
+});
+
+test.each([
+  [
+    "env X=1 gh pr review 12 --request-changes",
+    [["gh", "pr", "review", "12", "--request-changes"]],
+  ],
+  [
+    "timeout -s KILL 60 nice -n 5 gh api repos/example/tools",
+    [["gh", "api", "repos/example/tools"]],
+  ],
+  ["env -i timeout --foreground 60 gh pr view 12", [["gh", "pr", "view", "12"]]],
+  ["bash -lc 'gh pr view 12'", [["gh", "pr", "view", "12"]]],
+  [`sh -c "eval 'gh pr view 12'"`, [["gh", "pr", "view", "12"]]],
+  ["/usr/local/bin/gh pr view 12", [["gh", "pr", "view", "12"]]],
+  ["bash <<'EOF'\ngh pr view 12\nEOF", [["gh", "pr", "view", "12"]]],
+  ["ssh build-host 'gh pr view 12'", [["gh", "pr", "view", "12"]]],
+  ["printf 'gh pr view 12'", []],
+  ["echo gh pr view 12", []],
+  ["unknown-tool gh pr view 12", []],
+  ["unknown-tool bash -c 'gh pr view 12'", []],
+  [`"$GH" pr view 12`, []],
+  [`bash -c "$COMMAND"`, []],
+  ["command -v gh", []],
+  ["env -S 'gh pr view 12'", []],
+  ["bash review.sh <<'EOF'\ngh pr view 12\nEOF", []],
+  ["cat <<'EOF'\ngh pr view 12\nEOF", []],
+] as const)("finds the gh commands %j certainly runs", (command, expected) => {
+  expect([...executedGithubSegments(command)]).toEqual(expected.map((argv) => [...argv]));
+});
+
+it("keeps calls that run gh through a wrapper, a shell or a path, and the snapshot still reads only a command named gh", () => {
+  const after = "2026-01-01T12:00:01.000Z";
+  const commands = [
+    "timeout 30 gh pr view 12 --json body,headRefOid",
+    "bash -c 'gh api repos/example/tools'",
+    "/usr/bin/gh api repos/example/other",
+    "printf 'gh pr view 12 --json body,headRefOid'",
+    "unknown-tool gh pr view 12 --json body,headRefOid",
+  ];
+  const entries = [
+    { type: "session", id: reader },
+    {
+      id: "task",
+      type: "message",
+      timestamp: at,
+      message: { role: "user", content: "Read the synthetic pull request." },
+    },
+    ...commands.flatMap((command, index) => [
+      {
+        id: `call-${index}`,
+        type: "message",
+        timestamp: after,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", name: "bash", id: `read-${index}`, arguments: { command } },
+          ],
+        },
+      },
+      {
+        id: `result-${index}`,
+        type: "message",
+        timestamp: after,
+        message: {
+          role: "toolResult",
+          toolCallId: `read-${index}`,
+          content: [{ type: "text", text: JSON.stringify({ body: "wrapped", headRefOid: head }) }],
+        },
+      },
+    ]),
+  ];
+  const [turn] = transcriptTurns(entries.map((entry) => JSON.stringify(entry)).join("\n"), reader);
+  expect(turn?.commands.map(({ command }) => command)).toEqual(commands.slice(0, 3));
+  // The record's snapshot projection takes no field from a wrapped read it never took before.
+  expect(turn && pullSnapshot(turn, 12, head)).toBeUndefined();
 });

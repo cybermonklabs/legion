@@ -148,6 +148,122 @@ A run that had not completed by the cut is served in progress, with no conclusio
 GitHub names in each check run the open pull requests of the run's branch, with their head and base at the time of the read, and none once they are closed.
 So each check run a case serves names only the case's own pull request, with the head and base it had at the cut, and only where it was open at the cut; another pull request of the branch is left out.
 A check run's App is served without the settings its owner can change at any time (`description`, `external_url`, `events`, `permissions` and `updated_at`), and with its owner by `login`, `id` and `node_id` alone.
+
+`--historical-reads` enables the additional captures below for a search, refresh or record rebuild.
+It is off by default: without it, a case's bytes are those `5816d164` builds, apart from which turn a review is credited to.
+A review whose only evidence is text a command printed, not a `gh` command the shell runs, is no longer credited to its turn: such an act is no longer found, and a rebuild names its rows `unavailable` with the reason `the recorded act is not found at its cut`.
+A review the shell runs is credited as the same command run directly, whether it runs `gh` by its path, through a known wrapper (`env`, `timeout`, `nice`, `nohup`, `command`, `exec`, `stdbuf`, `setsid` or `time`), in a shell's `-c` code or `eval`, in ssh's remote command or in a here-document fed to a shell.
+The option adds typed `historicalRead` routes ahead of the original routes; it does not rewrite a legacy route or value.
+An added view or pull answer repeats each legacy field the case can still answer, and leaves out, and names unavailable, each one it no longer can (below).
+
+Replay also captures every page of the head's Actions workflow runs, separately from check runs.
+It excludes runs created or started after the cut.
+A run still in progress at the cut has no later conclusion or output; its update time is its start time.
+For a rerun, replay reads numbered attempts and serves the newest attempt that had started by the cut, never the later attempt's outcome in the earlier one's place.
+If GitHub no longer holds a required attempt, that read is unavailable, not an empty run list.
+The recorded base commit answers `commits/<base>` and `commits/<base SHA>`.
+`contents/AGENTS.md?ref=<base>` reads that commit's file, not the current branch.
+
+Label membership, name and color come from the `labeled` and `unlabeled` events at the cut.
+One cached, paged read of the repository's labels supplies each label's `id`, `node_id` and `url` by name.
+The event-derived REST objects omit `description` and `default`, which the events do not record.
+A missing repository label, an unknown event color or a color different from today's is named unavailable.
+The turn's own full REST label read, where available, takes precedence and keeps the objects it actually recorded.
+The added labels endpoint, pull answer and view fields use that same capture.
+
+Every field a case serves from the case turn's own reads, old and new, takes the reads made at or after the cut and before the turn's first GitHub write as its snapshot; the cut is not moved.
+Such a read is a single-segment `gh` read whose recorded output is GitHub's own JSON: neither `--jq`/`-q` nor `--template`/`-t`, and not a failed call.
+Its `gh` command must also be the call's only command, with no pipe, list, background job, command substitution or redirection of its standard output, so no other command can have printed, replaced or transformed that output; redirecting stderr or stdin is allowed.
+The first write is the turn's first `gh` write or the case session's first recorded write of any transport (below), whichever is earlier.
+A field is named unavailable where two such reads disagree on it (`observations-disagree`, or `thread-resolution-records-disagree` for `isResolved`), where its read has no result time before that write (`read-capture-unavailable`), where the recorded-write discovery does not cover the time from the cut to its read's result (`write-window-uncovered`), or where a recorded write of any session to its object overlaps that time (`recorded-write-in-observation-window`).
+A read that shows an object made after the cut, by its `createdAt` or `submittedAt`, or a review thread with no comment at the cut, is no cut-time answer: its exact recorded answer is unavailable.
+A recorded GraphQL answer is unavailable where any field of it is.
+`gh pr view` loses each field it cannot answer, and each collection with a member it cannot answer; the native GraphQL source keeps those members and names the field on each.
+The reads' agreed values are the view's base; issue events fill only fields no read gave, including `convert_to_draft`.
+A `gh pr view` read counts only where it is of the case's pull request: its `--repo`, its one number, URL or branch argument wherever it stands among the options, and any `number` or `url` in its answer must agree; with no argument gh views the current branch's pull request.
+A view field the original capture took from a read this rule does not accept, such as a filtered read, another pull request's read or one after the session's `git push`, is no longer answered, and a rebuild reports that case as `mismatch` (below).
+A transcript keeps a call, with its output, only where the shell certainly runs `gh` in it, in the ways a credited review can run; text a command prints, an unknown program's arguments and an expanded command keep nothing.
+The snapshot projection that the record's hashes hold, and the reads the historical capture takes, still read only a command named `gh` itself.
+GraphQL requests are read by `gh-graphql.ts`, the selected-operation parser that this capture owns: aliases, variables and their defaults, fragments, `@include`/`@skip` and `operationName`.
+The launcher's `gh` stand-in is to answer requests with this same parser; no stand-in of this part imports it yet.
+
+A recorded write is GitHub-reaching text in a call that any session in the configured stores (`OWN_WORK_SESSION_STORES`) recorded, whoever started that session, not only the case's role sessions.
+One statement per store and observation window (`writeCandidatesQuery` in `own-work-search-discovery.ts`) runs in the read-only session-store transaction and sends back only bounded candidates.
+It needs PostgreSQL 16 or later, for `pg_input_is_valid`.
+It reads each transcript one stored row at a time, the root row and then its own parts in `start_offset` order, and never builds one value per transcript; a row over 8 MiB is read in 8 Mi-character slices.
+It joins the pieces at row and slice boundaries into lines, assembles a line across rows only up to 64 MiB, and parses only tool-call, prune and patch lines, and the results of candidate calls, found by the call id in a result line's first 4 KiB.
+A marker that a row or slice boundary cuts is still found, from the 18 characters on each side of each boundary, so a tool-call, prune or patch line over 64 MiB is counted as unreadable rather than left out, and a long line with no marker is not.
+It applies `tool_result_prune` and then `entry_patch` records as Oh My Pi does.
+It keeps a call whose command, URL or inline code is GitHub-capable text (`gh`, `git … push`, `jj … push`, `curl`, `wget`, `github`, `octokit`) or longer than 64 KiB, or whose tool's name says GitHub.
+It keeps such a call where it started by the window's end and its result came at or after the window's start, never came or could not be read, or says the command went on in the background; such a call's end is unknown.
+Each candidate's transport and object are then parsed with the controller scorer's shell scanner and its shell-operand reader: `gh api` REST and GraphQL mutations (the selected operation, with its bound input), any `gh` subcommand that is not a known read, including creations, `git push` and `jj git push`, `curl`, `wget` and HTTPie requests to `api.github.com` or `github.com`, and tools whose name says GitHub.
+Code that `bash -c`, `sh -c`, `eval`, ssh or a here-document fed to a shell runs is scanned as a command; a wrapper such as `timeout`, `sudo`, `nohup` or `xargs` is read through to the GitHub program it runs.
+An expanded program, subcommand or endpoint, an unknown subcommand, text past the scanner's nesting limit, and GitHub-capable inline code of an eval cell or an interpreter (`python -c`, `node -e` and the like, or a here-document it reads) stay possible writes of any object.
+A `gh pr` or `gh issue` write's object is the number or URL argument that gh 2.98's own flags leave as an argument: a flag's value, such as `--title 5`, never names it, and a flag gh does not list as taking no value takes the next word.
+With no such argument, with a branch, or with an expanded word where a flag or an argument stands, gh may take the current branch's pull request, so the write may reach any of the repository's.
+`gh issue edit` names each of its arguments, a relationship flag such as `--add-blocked-by` or `--duplicate-of` names its issues as well, and `gh issue transfer` also creates an issue in its destination.
+`echo`, `printf`, `grep`, `rg`, `man` and `which` run nothing.
+What a script or program run by its file name does inside, and activity no session recorded, such as a change made in GitHub's web interface, is not recorded text and is not seen; review-thread resolution therefore still needs an explicit witness.
+A call whose target or outcome is unknown stays a possible write; that is not proof that it wrote.
+Only a lone `gh api` or URL request whose recorded result is GitHub's 401 or 403 counts as refused; a timeout, CLI failure, pruned or background result does not.
+A write to a pull request reaches its reviews, comments, threads and labels; a creation reaches the repository's lists; a push, or a write to a ref, a repository or another endpoint, reaches every object of the repository, or of every repository where the remote is not a GitHub URL.
+Each session database keeps the sessions written in the last 14 days (the deployment's read guide, "The session stores"), and no archive is read.
+So a window is covered only where every store answered completely and the whole window lay within the 14 days before that store's read; an uncovered window makes the field unavailable.
+A store's answer is incomplete, with its `causes`, where the read failed (`store-read-failed`), its answer could not be read (`answer-unreadable`), more than 2048 candidates matched (`candidate-cap`), the candidates passed 8 MiB (`answer-size-cap`), a tool-call, prune or patch line was too long or malformed to parse (`unreadable-relevant-lines`), or a patch gave tool calls to an entry with no tool-call line (`patch-adds-tool-call`).
+An omission is never read as no write.
+The statement runs under a 120 s statement timeout; a timeout is `store-read-failed`.
+Each store read records the database's own statement time (`readAt`, UTC), not the case's cut or the time a cached answer is replayed.
+The private read cache keeps that first answer for every later build of the window from the same configured stores, service file, statement and limits, so a rebuild serves the same bytes and the same receipt.
+Any other store list, service file, statement or limit is a new discovery: an earlier answer of fewer stores never covers more.
+The receipt is provenance, outside the hashed case: `writeDiscovery` has `source`, `covered` and `reads`, and each read has `store`, `window`, `readAt`, `retentionDays`, `complete`, `causes` where incomplete, and `covered`.
+`case-facts.jsonl` keeps it per case, `record.md` lists it under `## Recorded-write discovery`, and `rebuild-check.jsonl` keeps it per rebuilt row.
+A case the credential scan then refuses keeps its receipt as well, since the store read happened.
+
+The raw GraphQL source keeps the historical PR in native `data.repository.pullRequest` nesting with `nodes`/`totalCount` connections.
+It is data that the launcher projects with `gh-graphql.ts`, not a second query-projection implementation.
+Mergeability and other fields without a historical answer are named unavailable, never encoded as `null` or GitHub's real `UNKNOWN` value.
+
+External repository reads use immutable commit IDs where their contents can be reconstructed.
+A mutable tag name can be resolved only from the turn's own pre-write ref read, not because its current target commit is old.
+Repository settings, tag lists and mutable refs without such evidence are unavailable.
+The `gh auth git-credential` command is not a GitHub data read and supplies no credential.
+
+An unavailable route has `unavailable: { kind, reason, fields? }` and no answer, HTTP status, exit status or write behavior.
+`kind` and `reason` are closed enums in `scored-runs-contracts.ts`; `fields`, when present, names the missing fields.
+The same annotations produce `record.md`'s `## Unavailable GitHub reads` case/read/reason list and each case's private `case-facts.jsonl` entry.
+They do not drop a case or change its verdict.
+The launcher must stop a named unavailable read without inventing a response, void and retain the attempt, and replace it to keep five scored attempts per case, arm and model family.
+An ordinary unmatched call remains a rig defect.
+
+A GraphQL source route has `graphql: { repository: "<owner>/<repo>", pull: <number> }` and its historical source in `stdout`.
+The launcher must use its GraphQL parser to choose `operationName`, bind the complete parsed request body, check repository and PR identity, and project only the selected fields, aliases and connection page.
+An unavailable route with the same `graphql` identity applies only when that selected operation requests one of its `unavailable.fields`.
+It must not preempt an earlier exact cut-time observation with a matching request selector.
+No current value is fetched and no missing field is replaced with null or an empty connection.
+Queries about another repository, PR or head are not answered from this source.
+
+Review threads join today's immutable thread ids to the existing cut-filtered REST comments by comment id.
+A thread with no comment at the cut is left out; the bodies and authors come from the search's cut reconstruction.
+Original placement is retained.
+`isResolved`, `line`, `startLine` and `isOutdated` are the eligible reads' answer for that thread id where they give one, and are named unavailable with that answer's reason where they cannot.
+Otherwise `line`, `startLine` and `isOutdated` are given only when every cut-visible comment's REST `commit_id` still equals the case head, and `isResolved` is unavailable (`thread-resolution-history-incomplete`).
+Today's resolved or unresolved flag, absence of agent calls, and a consistent partial mutation trace do not prove the prior state, since the stores do not record every actor.
+No extra role-session reads or post-cut mutation arrays are added to the runnable source to support an inference that cannot be made.
+
+A GraphQL source node can carry `"@unavailable": { kind, reason, fields? }` (`UnknownFields`), where `fields` maps field names to bounded reasons.
+The mark names every field absent from that node as unavailable, using `fields[name]` where given and otherwise `reason`.
+A held value remains selectable.
+Thread marks use kind `review-threads`, including `thread-resolution-history-incomplete` and `position-moved-after-cut`; label marks use kind `labels`; the pull request node's own mark uses kind `pull-request-fields`.
+The key cannot be a GraphQL field name, because it contains `@`; it is never projected as data.
+The record lists node paths and reasons from these same marks without quoting the node's evidence.
+
+A GraphQL route can also have `request: { endpoint: "graphql", body: { query, ...variables, operationName? } }`.
+It matches only when both `match` and the complete parsed request body match.
+Object-key order is irrelevant; value types, array order and `operationName` are not.
+The launcher must reuse its parsed `-f`/`-F` or `--input` body and must not fall back to a query-only match for such a route.
+The capture keeps typed `-F` values and different variable sets or named operations as distinct selectors.
+It does not read a live file named by a recorded `--input`; without captured bytes that request has no reconstructable body.
+
 If GitHub still returns a server error or resets the diff or patch read after retries, replay returns that error without stopping the search.
 Where the diff read fails, `gh pr diff --name-only` is answered with the same failure, since gh lists the files of the diff it reads.
 A pull request whose diff GitHub refuses (over 300 files or 20,000 lines) is answered with gh's refusal for `gh pr diff`, `--patch` and `--name-only`, and its patch is not read.
@@ -201,6 +317,9 @@ Its `## Base policy` section, after `## Judges`, holds each base branch's policy
 A row names `repository`, `base` and `at`, the time of the read, and holds `rules` and `branch`, each GitHub's answer (`{"value": …}`) or its refusal (`{"failure": {"status": …, "stderr": …}}`).
 The branch answer's `commit` holds only the sha of the branch's tip at the read, since each case serves the branch's tip at its cut there.
 The record's parser reads each answer back byte for byte, so a case rebuilt from it serves the same bytes.
+The record's `## Unavailable GitHub reads` section comes from written cases' route annotations.
+Each compact JSON row names `case`, `read`, `kind`, `reason` and, where needed, `fields`.
+It is not a case-exclusion list and makes no change to the recorded judges or the base-policy rule.
 Its `## Left the record` section, after `## Judges`, names each act that left the record with its cases, one line per review: `- Review<id>: <reason>.`
 A record that lists a review there and also on a case row or in `## Judges` is refused, with the review named.
 The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
@@ -227,6 +346,25 @@ Run only the files in `cases/`: `rebuild-check.jsonl` gives each row's status.
 Files with a different hash go in `not-to-run/`, unscanned.
 A gitleaks exit other than 0 or 3 stops the run.
 
+To add historical read kinds to an existing record, use the same command with `--historical-reads`.
+It first builds the complete option-off case as `5816d164` captured it, with the record's verdict and base policy and that version's command and output filter, in memory only; then it renders the actual enriched case with the same `SearchIndex`.
+The current search and its review rule never see that filter's outputs.
+Original object-page answers stay in the private disk read cache too, so memory-cache eviction does not cause a second GitHub read.
+An exact full hash match of the enriched case is accepted normally, including for a record that already contains historical reads.
+Otherwise migration is allowed only when the complete option-off SHA-256 equals the recorded SHA-256.
+That verified baseline exists only in memory during the rebuild; no previous case-file input or preserved baseline copy is used.
+The rebuild removes only the actual enriched case's typed `historicalRead` routes, checks that added view/pull answers repeat every held legacy field unchanged, and hashes the complete remaining case.
+Every pre-existing GitHub route, field and value, and every other case field, remains in this comparison.
+A changed legacy value is `mismatch`, even if the option-off build matched.
+So is a held field the cut-read rule above no longer answers, and a recorded review-thread answer it can no longer serve.
+There is no exclusion of `world.github` as a whole.
+`rebuild-check.jsonl` keeps `recordedSha256`, `legacySha256`, the actual `rebuiltSha256`, and, for migration, `normalizedSha256`, beside the row's `writeDiscovery` receipt.
+It also keeps `unavailableCounts`, the case's remaining unavailable annotations, each a count by key: `routeAnnotations`, routes with an `unavailable` annotation by `kind:reason`; `nodeMarks`, GraphQL source nodes with a mark by `kind:reason`; and `namedNodeFields`, the fields those marks name by `kind.field:reason`.
+A count is of annotations, not of attempts, and a mark's default reason does not count every field its node does not hold.
+`record.md` lists the same counts per case under `## Unavailable read counts`.
+`comparison` is `exact` or `historical-reads`; a clean matched row also has `line`, its record row with the new written hash.
+Use those new rows for the next record version.
+
 A record written before the `## Base policy` section existed gets one from `--add-base-policy`, with the settings above:
 
 ```sh
@@ -235,6 +373,7 @@ bun --smol scripts/skill-scenarios/own-work-search.ts "$out" --record /path/to/r
 ```
 
 It reads, once each, the base branches that the pull requests of the record's case rows and refused rows had at their cuts, and writes `$out/record.md`: the given record with a `## Base policy` section after `## Judges` that holds each read and its time.
+It takes no `--date` and no `--historical-reads`: it rebuilds no case.
 A row's base at its cut is its pull request's base now, unless the base changed after the cut, where the change in the pull request's issue events names the base it changed from.
 It reads no transcript, and names in `unknownBase` each row whose change names no base: a rebuild rebuilds that row only where its turn names a base the section holds.
 It refuses a record that has the section already.

@@ -2,6 +2,8 @@
 // example; a testing step and a pass; a reviewer's review with one finding, as a search candidate,
 // and a judge's verdict of it; session stores that no test reads; and numbered reviewer examples
 // with the GitHub and Dispatch reads that give them, and the reviewer act of one built at its cut.
+
+import type { CaptureWindow, WriteDiscovery } from "./own-work-search-discovery";
 import { type BranchCommit, SearchIndex } from "./own-work-search-index";
 import { applyVerdict, type Judgment } from "./own-work-search-judge";
 import { type Check, type Result, repository, type Step } from "./own-work-search-model";
@@ -250,6 +252,31 @@ export function example(
 
 export class FixtureSources extends Sources {
   readonly commands: string[][] = [];
+  /** The configured stores' recorded writes, as one synthetic store read at a fixed time. */
+  writeDiscovery: WriteDiscovery = {
+    source: "synthetic-corpus",
+    covered: true,
+    reads: [],
+    candidates: [],
+  };
+  override async recordedWrites(window: CaptureWindow): Promise<WriteDiscovery> {
+    const { covered, reads } = this.writeDiscovery;
+    return {
+      ...this.writeDiscovery,
+      reads: reads.length
+        ? reads
+        : [
+            {
+              store: "fixture",
+              window,
+              readAt: "2026-01-02T12:00:00.000Z",
+              retentionDays: 14,
+              complete: covered,
+              covered,
+            },
+          ],
+    };
+  }
   // The base branch's tip when GitHub is read, after the cut.
   baseTip: BranchCommit = branchCommit("e".repeat(40), "2026-01-02T09:00:00Z");
   // GitHub's activity record of the base branch, newest first: the push after the cut that left
@@ -268,7 +295,20 @@ export class FixtureSources extends Sources {
   }
 
   override async session(id: string) {
-    return this.examples.find(({ session }) => session === id)?.transcript;
+    const transcript = this.examples.find(({ session }) => session === id)?.transcript;
+    if (!transcript) return undefined;
+    // Handwritten fixture outputs are synchronous unless a test supplies a distinct result
+    // time. Production capture always keeps the actual tool-result entry's timestamp.
+    return {
+      ...transcript,
+      turns: transcript.turns.map((turn) => ({
+        ...turn,
+        commands: turn.commands.map((call) => ({
+          ...call,
+          ...(call.output !== undefined && call.outputAt === undefined && { outputAt: call.at }),
+        })),
+      })),
+    };
   }
 
   override async command(argv: string[]) {
@@ -349,6 +389,14 @@ export class FixtureSources extends Sources {
       ]);
     }
     if (route.endsWith("/check-runs?filter=all&per_page=100")) return '[{"check_runs":[]}]';
+    if (route === `actions/runs?head_sha=${head}&per_page=100`) return '[{"workflow_runs":[]}]';
+    if (route === `contents/AGENTS.md?ref=${base}`)
+      return JSON.stringify({
+        type: "file",
+        path: "AGENTS.md",
+        encoding: "base64",
+        content: Buffer.from("Synthetic base guidance\n").toString("base64"),
+      });
     if (route === "branches/main")
       return JSON.stringify({ name: "main", commit: this.baseTip, protected: false });
     if (route === `activity?ref=${encodeURIComponent("refs/heads/main")}&per_page=100`) {
@@ -377,10 +425,11 @@ export class FixtureSources extends Sources {
  * applies a verdict that every finding changes behavior. Undefined where replay drops it. */
 export async function reviewerAct(
   sources: FixtureSources,
-  note: (stage: string) => void = () => {}
+  note: (stage: string) => void = () => {},
+  historicalReads = false
 ) {
   const examplePull = example(12);
-  const replay = new Replay(new SearchIndex(sources), note);
+  const replay = new Replay(new SearchIndex(sources), note, historicalReads);
   const candidate = await replay.forRecorded(
     {
       issue: examplePull.issue,
@@ -412,7 +461,14 @@ export async function reviewerAct(
 /** The reviewer case of example 12, built at its cut; undefined where replay drops it. */
 export async function reviewerCase(
   sources: FixtureSources,
-  note: (stage: string) => void = () => {}
+  note: (stage: string) => void = () => {},
+  historicalReads = false
 ) {
-  return (await reviewerAct(sources, note))?.kase;
+  return (await reviewerAct(sources, note, historicalReads))?.kase;
+}
+
+/** Require the synthetic value that the test's remaining assertions exercise. */
+export function requiredFixture<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("Synthetic fixture was not produced");
+  return value;
 }

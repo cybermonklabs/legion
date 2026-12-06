@@ -55,7 +55,7 @@ function policyRead(search: { at: string }, turn?: { at: string }): PolicyRead {
   return turn ? { from: "turn", at: turn.at } : { from: "search", at: search.at };
 }
 
-const escapeMatch = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const escapeMatch = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const prefix = `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|${escapeMatch(repository)})/`;
 export const restRead = (route: string) => `${prefix}${route}(?:\\?[^ ]*)? -X (?:GET|HEAD)$`;
 export const restWrite = (route: string, method: string) =>
@@ -308,6 +308,15 @@ export function appAtCut(app: Record<string, unknown>) {
   );
   if ("owner" in atCut) atCut.owner = accountAtCut(atCut.owner);
   return atCut;
+}
+
+// A URL GitHub forms with the repository's name at the time of the read:
+// `https://github.com/<owner>/<name>/…` or `https://api.github.com/repos/<owner>/<name>/…`.
+const repositoryUrl = /^(https:\/\/(?:api\.github\.com\/repos|github\.com))\/[^/]+\/[^/]+\//;
+
+/** A URL of the case's repository, with the repository named as it was at the cut. */
+export function urlAtCut(url: unknown) {
+  return typeof url === "string" ? url.replace(repositoryUrl, `$1/${repository}/`) : url;
 }
 
 /** The check runs of a head as they stood at the cut. A run started after the cut is left out, and
