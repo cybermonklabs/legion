@@ -664,7 +664,13 @@ too: a credential error is the fleet's rather than this claim's work, so it clim
 any other and the `provider-errors` notice at six (below) is what tells a person. A session that
 reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
 sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
-the next send after a person raises the cap goes through. A newer
+the next send after a person raises the cap goes through. A turn that no model the session may
+use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
+model of the chain is above the effort cap or held back by spent usage or a usage reserve) climbs
+the ladder too, and the re-sent prompt and the notice name `no model this session may use can
+serve its turn (no_route)`. pi-legion reports such a run, and any run Oh My Pi ended before its
+first request with no reply, as refused, so a clean report no longer ends the run of errors before
+the notice at six. A newer
 task for that claim replaces the one the error took back and is sent at once, so it does not wait
 out a ladder that reaches ten minutes a step; while that claim's session is being compacted it
 waits for the compaction's end instead, as everything the claim is owed does. An update round
@@ -1589,8 +1595,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the next pod unscheduled until the daemon reads it dead past `worker_boot_timeout_seconds` and,
   once its launch failures run out, fails the claim. `kubectl -n legion describe pod <pod>` names the
   reason. `admission_cap` counts the issues the daemon has started rather than the pods, and an
-  issue can keep its pod where it holds no slot — in `accepting`, `retro` or `merging`, or while it waits on another
-  issue — so keep the pods a deployment's open trees run within what the pool's limits
+  issue can keep its pod where it holds no slot — in `accepting`, `retro` or `merging` before the
+  reviewer approved its current head, in `verifying` from its merge to its close, or while it waits
+  on another issue — so keep the pods a
+  deployment's open trees run within what the pool's limits
   can place ([The cluster](/legion/legion/running-legion/#the-cluster)). A pod replaced on another
   node waits for no volume to detach: an issue's disk is its own pod's, created with it and
   deleted with it, so a replacement brings a disk of its own. The image probe pod,
