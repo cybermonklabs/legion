@@ -246,22 +246,23 @@ export function OpenedRecord({
   // The record's own read of its thread (dispatch://INFRA-6935, S10): its newest 200 replies, and
   // each earlier page of 200 only when the reader presses for it (`record-reads.ts`). A page row
   // holds the newest five replies alone (S9), so the record reads its thread where its row holds
-  // part of it (`earlier`); a row that holds every reply is the record whole, and a lookup has
-  // read the same first page under the same key already. The record is drawn from `given` until
-  // the read answers. An ask's card reads its own thread.
+  // part of it (`earlier`). A complete row stays drawn from `given` even if an older lookup is
+  // cached. A partial row is drawn from `given` until the read answers under the lookup's shared
+  // key. An ask's card reads its own thread.
+  const paged = given.kind !== "ask" && given.earlier > 0;
   const pageRead = useQuery({
     ...recordPageQuery(given, issue.key),
     ...EVENT_FRESH,
-    enabled: given.kind !== "ask" && given.earlier > 0,
+    enabled: paged,
   });
-  const pages = useEarlierReplyPages<CommentWithTrees | MessageWithTrees>(
-    given.kind === "ask" ? undefined : pageRead.data,
-    (before) => recordEarlierPage(given, issue.key, before)
+  const page = paged ? pageRead.data : undefined;
+  const pages = useEarlierReplyPages<CommentWithTrees | MessageWithTrees>(page, (before) =>
+    recordEarlierPage(given, issue.key, before)
   );
   const read =
-    given.kind === "ask" || pageRead.data === undefined
+    page === undefined
       ? undefined
-      : threadRecords(withEarlier(pageRead.data, pages.replies, pages.remaining));
+      : threadRecords(withEarlier(page, pages.replies, pages.remaining));
   const record = read?.find((one) => one.id === given.id) ?? given;
   const thread = read ?? givenThread;
   const names = useRowNames(issue.project);
@@ -317,7 +318,7 @@ export function OpenedRecord({
       : {
           count: record.earlier,
           onRead: pages.read,
-          reading: pageRead.data === undefined || pages.reading,
+          reading: page === undefined || pages.reading,
         };
   const { agents } = useAgents(false);
   const registry = useAgentRegistry(false);

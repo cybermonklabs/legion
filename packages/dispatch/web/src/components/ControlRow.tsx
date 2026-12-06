@@ -293,9 +293,9 @@ function useNarrowBar(ref: RefObject<HTMLElement | null>): boolean {
 /** The form the bar draws itself in: its wide line, its narrow line, or the page's phone bar. */
 type BarForm = "narrow" | "phone" | "wide";
 
-/** What a bar that fits its form to its width (`ControlRowFit`) last read: its own width, and the
- *  least width its wide and its narrow line needed when each was last drawn, while the bar held
- *  what `held` names. */
+/** What a bar that fits its form to its width (`ControlRowFit`) last read: its width inside its
+ *  padding, and the least width its wide and its narrow line needed when each was last drawn,
+ *  while the bar held what `held` names. */
 interface FitReading {
   readonly held: string;
   readonly narrow?: number;
@@ -355,16 +355,18 @@ function readingAfter(
  * The least width the bar's line needs as it is drawn now: each part's own width, the search slot
  * at its placeholder's (`placeholder`, which the slot never narrows past; none where the box has
  * no placeholder), the chips' box at `boxFloor` (its own width where that is undefined, a box that
- * does not grow), and the gaps between the parts.
+ * does not grow), and the gaps between the parts, each the column gap of the bar's computed style
+ * (`style`).
  */
 function lineNeed(
   bar: HTMLElement,
+  style: CSSStyleDeclaration,
   searchSlot: HTMLElement | null,
   placeholder: HTMLElement | null,
   box: HTMLElement | null,
   boxFloor: number | undefined
 ): number {
-  const gap = Number.parseFloat(getComputedStyle(bar).columnGap) || 0;
+  const gap = Number.parseFloat(style.columnGap) || 0;
   const parts = Array.from(bar.children);
   let need = gap * Math.max(0, parts.length - 1);
   for (const part of parts) {
@@ -810,10 +812,26 @@ export function ControlRow<TData = unknown>({
   readFit.current = () => {
     const bar = rowRef.current;
     if (!fits || bar === null) return;
-    const width = bar.getBoundingClientRect().width;
+    // The phone root extends into the page margin and gives that width back as padding. Only
+    // the space inside it can hold the line: counting the padding makes a narrow line that
+    // needed the phone form fit again just because the form changed.
+    const style = getComputedStyle(bar);
+    const width = Math.max(
+      0,
+      bar.getBoundingClientRect().width -
+        (Number.parseFloat(style.paddingLeft) || 0) -
+        (Number.parseFloat(style.paddingRight) || 0)
+    );
     const need = inPhone
       ? undefined
-      : lineNeed(bar, searchSlotRef.current, placeholderRef.current, boxRef.current, boxFloor);
+      : lineNeed(
+          bar,
+          style,
+          searchSlotRef.current,
+          placeholderRef.current,
+          boxRef.current,
+          boxFloor
+        );
     setReading((before) => readingAfter(before, held, width, form, need));
   };
   useLayoutEffect(() => readFit.current());

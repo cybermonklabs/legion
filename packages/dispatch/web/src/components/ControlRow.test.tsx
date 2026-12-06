@@ -2220,9 +2220,17 @@ function threadsLine(bar: HTMLElement, width: number): ThreadsLine {
   return { chips, end, search };
 }
 
-/** The width the model gives `element` in a bar `width` px wide (see above). */
+/** The width the model gives `element` in `width` px of available space (see above), the row's
+ *  root including its negative margins. */
 function threadsWidth(element: Element, width: number): number {
-  if (element.getAttribute("data-control") === CONTROL.controlRow) return width;
+  if (element.getAttribute("data-control") === CONTROL.controlRow) {
+    const style = getComputedStyle(element);
+    return (
+      width -
+      (Number.parseFloat(style.marginLeft) || 0) -
+      (Number.parseFloat(style.marginRight) || 0)
+    );
+  }
   if (
     element.getAttribute("aria-hidden") === "true" &&
     element.textContent === THREADS_PLACEHOLDER
@@ -2242,10 +2250,13 @@ function threadsWidth(element: Element, width: number): number {
   return 0;
 }
 
-/** Lays Threads' bar out `bar.width` px wide in the model (see above), for one case. Answers what
- *  puts happy-dom's own layout back. */
+/** Lays Threads' bar out in `bar.width` px of available space in the model (see above), including
+ *  the phone root's negative margins and padding. Answers what puts happy-dom's layout back. */
 function layOutThreadsBar(bar: { width: number }): () => void {
-  const removeCss = withCss(".gap-2{column-gap:8px}");
+  const removeCss = withCss(
+    ".gap-2{column-gap:8px}" +
+      String.raw`.-mx-2\.5{margin-left:-10px;margin-right:-10px}.px-2\.5{padding-left:10px;padding-right:10px}`
+  );
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -2383,6 +2394,55 @@ test("with the phone step, the bar handed its phone form at every width draws wi
     sizes.resize();
     expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
     expect(drawsNarrow()).toBe(false);
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+test("a fitted bar keeps the same usable width when the phone form extends into the page margin", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 700 };
+  const restore = layOutThreadsBar(bar);
+  const view = render(<ThreadsBar fit={THREADS_FIT} phone />);
+  try {
+    expect(drawsNarrow()).toBe(true);
+    // The narrow line needs 589 px. At 580 px the phone root is 600 px wide, but its padding
+    // leaves the same 580 px for controls: changing form must not make the narrow line fit.
+    bar.width = 580;
+    sizes.resize();
+    const phone = screen.getByTestId("threads-phone-bar");
+    expect(row().getBoundingClientRect().width).toBe(600);
+    expect(within(phone).getByRole("searchbox", { name: "Search threads" })).toBeVisible();
+    expect(within(phone).getByRole("button", { name: "New thread" })).toBeVisible();
+    const options = within(phone).getByRole("button", { name: "Thread options" });
+    expect(options).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Filter · 1" })).toBeNull();
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name: "Thread options" });
+    expect(within(panel).getByRole("button", { name: "Filter · 1" })).toBeVisible();
+    expect(within(panel).getByRole("button", { name: "View" })).toBeVisible();
+    expect(within(panel).getByRole("button", { name: "Waiting on me 23" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(options).toHaveFocus();
+    // Repeated observations preserve the phone form; the narrow line returns at its existing
+    // half-pixel slack boundary, not 20 px early because of the phone root's padding.
+    sizes.resize();
+    expect(screen.getByTestId("threads-phone-bar")).toBe(phone);
+    bar.width = 588.49;
+    sizes.resize();
+    expect(screen.getByTestId("threads-phone-bar")).toBe(phone);
+    bar.width = 588.5;
+    sizes.resize();
+    expect(screen.queryByTestId("threads-phone-bar")).toBeNull();
+    expect(drawsNarrow()).toBe(true);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width + 0.5);
+    bar.width = 934;
+    sizes.resize();
+    expect(drawsNarrow()).toBe(false);
+    expect(threadsLine(row(), bar.width).end).toBeLessThanOrEqual(bar.width);
   } finally {
     view.unmount();
     restore();

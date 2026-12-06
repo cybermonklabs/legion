@@ -16,7 +16,7 @@ import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
-import { threadsCount } from "./issue-page-threads";
+import { recordBox, threadsCount } from "./issue-page-threads";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import { settledState, settledValue } from "./settled";
@@ -2564,6 +2564,113 @@ test.describe("the design and its states", () => {
         expectOneBox(on, seed, posts[R1_WIDTHS.indexOf(width)] ?? seed.order.post, width)
       )
     );
+  });
+
+  // SLOW(>=2s): it writes 880 threads for a two-digit Waiting on me count, then resizes a held reply.
+  test("a pending inline reply survives a 1x1 viewport and restores usable Threads controls @phone", async ({
+    browser,
+    context,
+    page,
+  }) => {
+    test.setTimeout(LARGEST_ROW_MS);
+    // The small state seed has only three waiting threads. Two digits make the fitted narrow
+    // bar cross the measured 600 px / 604.875 px boundary during the browser's 1x1 transient.
+    const seed = await seedLargestIssue();
+    expect(
+      seed.waiting.size,
+      "the seed has a two-digit Waiting on me count"
+    ).toBeGreaterThanOrEqual(10);
+    expect(seed.waiting.size, "the seed's Waiting on me count stays two digits").toBeLessThan(100);
+    await onPageAt({ browser, context, page }, 390, async (on) => {
+      await expectPointer(on, true);
+      await gotoThreads(on, allList(seed.key));
+      await expectRows(on, "All before the viewport transient");
+      await openPhoneOptions(on);
+      await expect(
+        anyChoicePart(on, "waiting"),
+        "the bar draws the seed's two-digit count"
+      ).toHaveAccessibleName(new RegExp(`^${literal(CHOICES.waiting)} ${seed.waiting.size}$`));
+      await on.keyboard.press("Escape");
+      await expect(phoneOptions(on), "Thread options shuts").toHaveCount(0);
+
+      const record = seed.order.comment;
+      await gotoThreads(on, threadsPath(seed.key, record, { choice: "all" }));
+      await recordEntry(on, record).getByRole("button", { exact: true, name: REPLY }).click();
+      const inline = recordBox(on, record);
+      const field = inline.getByRole("textbox", { exact: true, name: REPLY });
+      const replying = inline.getByRole("button", { exact: true, name: "Replying…" });
+      const words = "Keep this inline reply while the browser restores its viewport.";
+      await expect(inline, "Reply opens the box under the same entry").toBeVisible();
+      await field.fill(words);
+      const path = `/api/v1/issues/${seed.key}/comments`;
+      const gate = await gateRequests(on, "POST", new RegExp(`^${literal(path)}$`));
+      try {
+        await inline.getByRole("button", { exact: true, name: REPLY }).click();
+        await expect.poll(gate.held, { message: "the comment POST is held" }).toBeGreaterThan(0);
+        await expect(replying, "the inline reply is sending before the resize").toBeVisible();
+        await expect(field, "the sending box holds its draft before the resize").toHaveValue(words);
+
+        const phone = sizeAt(390);
+        // A full-page capture produced a 1x1 viewport before the measured ControlRow loop. Mobile
+        // emulation (the iphone project) keeps a viewport at least 4 px on a side.
+        try {
+          await on.setViewportSize({ height: 1, width: 1 });
+          await nextFrames(on);
+          const tiny = await on.evaluate(() => ({ height: innerHeight, width: innerWidth }));
+          expect(tiny.width, "the transient viewport has a positive width").toBeGreaterThan(0);
+          expect(tiny.height, "the transient viewport has a positive height").toBeGreaterThan(0);
+          expect(
+            Math.max(tiny.width, tiny.height),
+            "the browser reaches a viewport of a few px, as the capture's was"
+          ).toBeLessThanOrEqual(4);
+        } finally {
+          await on.setViewportSize(phone);
+        }
+        await nextFrames(on);
+        expect(
+          await on.evaluate(() => ({ height: innerHeight, width: innerWidth })),
+          `the browser restores its ${phone.width}x${phone.height} viewport`
+        ).toEqual(phone);
+        await expect(
+          threadsView(on),
+          "Threads remains drawn after the viewport restores"
+        ).toBeVisible();
+        await expectAddress(on, threadsPath(seed.key, record), { choice: "all" });
+        await expect(openedRecord(on), "the same comment remains open").toHaveAttribute(
+          "data-thread-record",
+          record
+        );
+        await expect(inline, "the box remains under the same entry").toBeVisible();
+        await expect(recordTextboxes(on), "the record still has exactly one reply box").toHaveCount(
+          1
+        );
+        await expect(footBox(on), "no second box appears at the foot").toHaveCount(0);
+        await expect(field, "the same inline draft remains").toHaveValue(words);
+        await expect(field, "the draft remains held while its POST is out").toBeDisabled();
+        await expect(replying, "Replying remains drawn after restore").toBeVisible();
+        await expect(replying, "the pending reply cannot be sent again").toBeDisabled();
+
+        await threadOrderControl(on).click();
+        await expect(
+          threadOrderControl(on),
+          "the record's order control still works"
+        ).toHaveAccessibleName(`Thread order: ${SORT_ORDER.newest}`);
+        await expect(field, "changing order retains the inline draft").toHaveValue(words);
+        await expect(replying, "changing order retains the pending reply").toBeDisabled();
+      } finally {
+        gate.release();
+      }
+      await expect(inline, "the inline box closes once its held reply is sent").toHaveCount(0);
+      await expect(
+        openedRecord(on).getByText(words, { exact: true }),
+        "the reply reaches its thread"
+      ).toBeVisible();
+      await stripControl(on, BACK_TO_LIST).click();
+      await expectRows(on, "the list after restoring the viewport");
+      await pressChoice(on, "mine");
+      await expectAddress(on, threadsPath(seed.key), { choice: "mine" });
+      await expectRows(on, "the bar's Mine control still works");
+    });
   });
 
   // SLOW(>=2s): it writes 880 threads and lists the chooser's agents, then reads New thread at

@@ -62,6 +62,7 @@ import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import noteBody from "./fixtures/messages-note.json";
 import repliesBody from "./fixtures/replies-limit-200.json";
+import { recordPageQuery } from "./record-reads";
 import { drawOpenedRecord } from "./record-test-fixture";
 import { capturedRecord } from "./thread-fixtures";
 import { routePagesQuery } from "./thread-reads";
@@ -377,6 +378,43 @@ describe("the read mark (R9)", () => {
 const KEY_OF_REMARK = REMARK.comment.issue_key;
 
 describe("the boxes and the send (R9, R11)", () => {
+  test("a complete refreshed comment record draws its new reply instead of a stale lookup answer without another read", async () => {
+    answerThreads();
+    const replies = REMARK.replies ?? [];
+    const previous = replies.at(-1);
+    if (previous === undefined) throw new Error("The captured remark holds no reply.");
+    const reply = {
+      ...previous,
+      author: REMARK.comment.author,
+      body: "The reply from the refreshed list.",
+      created_at: "2026-12-01T00:00:00Z",
+      id: "reply-from-refreshed-list",
+    };
+    const record = capturedRecord({
+      ...REMARK,
+      last_activity_at: reply.created_at,
+      replies: [...replies, reply],
+    });
+    expect(record.earlier).toBe(0);
+    const lookup = { comment: REMARK.comment, replies, replies_remaining: 0 };
+    const query = recordPageQuery(record, KEY);
+    const client = signedInAsReader(newQueryClient());
+    client.setQueryData(query.queryKey, lookup);
+    const read = spyOn(api, "getComment").mockResolvedValue(lookup);
+    const view = drawOpenedRecord(record, { client });
+    try {
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(
+        view.queryByText(reply.body),
+        "the stale lookup hid the complete refreshed record's new reply"
+      ).not.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      read.mockRestore();
+    }
+  });
+
   test("a reply control pressed while another reply box is open closes the first, whose draft comes back with it", async () => {
     const window = stubWindow(1440);
     answerThreads();
