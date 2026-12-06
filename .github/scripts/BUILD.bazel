@@ -350,7 +350,10 @@ harness_test(
     ],
 )
 
-# Job test: the private-name check.
+# Job test: the private-name check. Its merge-group case runs the pr-title step's script,
+# pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
+# merge-group-entries.sh that one runs for the group's pull requests, and the
+# edited-migrations-base.sh that one runs, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "check_private_names_test",
     src = "check-private-names.test.sh",
@@ -358,7 +361,12 @@ harness_test(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-private-names-test-lib.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "find-pr-payload.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
+        "pr-title-check.sh",
         "test-lib.sh",
     ],
 )
@@ -629,23 +637,33 @@ harness_test(
     ],
 )
 
-# Job test: the pull request payload both pr-title checks read (a stand-in gh).
+# Job test: the pull request payload both pr-title checks read (a stand-in gh), and
+# merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
+# own; that script runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "find_pr_payload_test",
     src = "find-pr-payload.test.sh",
     data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "find-pr-payload.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
         "test-lib.sh",
     ],
 )
 
-# Job test: the priority pull request conflict check (a fixture git origin; a stand-in gh).
+# Job test: the priority pull request conflict check (a fixture git origin; a stand-in gh). On a
+# merge group the check runs merge-group-entries.sh for the group's pull requests, which runs
+# edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
 harness_test(
     name = "priority_conflicts_test",
     src = "priority-conflicts.test.sh",
     data = [
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
         "gh-read.sh",
+        "merge-group-entries.sh",
         "priority-conflicts.sh",
         "test-lib.sh",
     ],

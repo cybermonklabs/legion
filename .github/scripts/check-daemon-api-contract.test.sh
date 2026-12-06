@@ -483,7 +483,7 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" 'this check runs on a pull request or a merge group.*or with DAEMON_API_CONTRACT_BASE=<rev>, and GITHUB_EVENT_NAME is unset')"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
 
 # checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
 # commit deep, with the real script linked in. The miniature serves a fetch without blobs and of

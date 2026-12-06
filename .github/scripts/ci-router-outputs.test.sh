@@ -873,8 +873,7 @@ check "a scheduled run then keys on its commit, the group a dispatch of main at 
   "$(is "$(concurrency_of "$broken" --event schedule --sha "$old" --run-id 46000000001)" "group=ci-$old cancel-in-progress=false ")"
 
 echo "case: a plan step handed no merge base fails the branch, pull-request and merge-group cases"
-# The copy reads the merge group event's own base, as the plan step read it before the base step
-# ran on a merge group.
+# The copy is a plan step that reads the merge group event's own base_sha and no step's commit.
 broken=$(copy_with "$work/no-merge-base" ci.yaml \
   'BASE: ${{ steps.base.outputs.sha }}' \
   'BASE: ${{ github.event.merge_group.base_sha }}')
@@ -886,7 +885,7 @@ check "  and a merge group hands it the head of the group ahead" \
   "$(is "$(plan_base_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "base=$group_ahead")"
 
 echo "case: a plan step that reads the merge group event's base first fails the merge-group case"
-# The expression the plan step held before a merge group was measured from main.
+# The copy is a plan step that reads the merge group event's own base_sha first.
 broken=$(copy_with "$work/group-event-base" ci.yaml \
   'BASE: ${{ steps.base.outputs.sha }}' \
   'BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')

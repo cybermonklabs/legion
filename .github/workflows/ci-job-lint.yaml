@@ -169,11 +169,12 @@ jobs:
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
       # once here, so the daemon API contract check and the ShellCheck step measure the group from
       # one commit even if main moves between them. The condition tests `github.event_name`, as
-      # the next step's does.
+      # the next step's does. Its fetch is bounded at 3 minutes, as ci.yaml's base step's is.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find main's commit under this merge group
         id: base
         if: github.event_name == 'merge_group'
+        timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"

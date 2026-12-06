@@ -55,7 +55,12 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   - `query`: the one mode that sets Bazel up, and runs `bazel/affected.sh <base> <head>`, which
     uses bazel-diff to hash both the base and the head commits in the first job (storing nothing
     between runs) and prints the reached test targets. On a pull-request-like run, a job whose own
-    called workflow changed also runs whole.
+    called workflow changed also runs whole. The step that sets Bazel up and the one that runs
+    bazel-diff start in this mode alone: their `if:` reads the plan's `query` output, and the
+    scope step's every-job and two-builds outputs too, so a run that selects every job or the
+    two-build job alone never starts them, whatever the plan wrote. Each runs under
+    `continue-on-error`, so its failure reaches `answer` as the step's outcome, and the job cannot
+    answer (below).
 - The graph checks are `lint`'s, not this job's: on every run `lint` runs,
   `bazel run //:gazelle -- -mode=diff` checks that every Go package's `BUILD.bazel` matches
   Gazelle, and `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel
@@ -529,7 +534,7 @@ dispatch of main, and one whose base step comes after the plan step.
 It is for measuring what a pull request selects on a scratch branch that no pull request has: the run's jobs, their times and their cost are what that pull request's run would have.
 The value is a JSON array of label names: `[]` is a pull request with no label, and an empty value, the default, leaves the dispatch selecting as any dispatch of a branch does (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 
-One step reads the input: the changes job's step "Keep the event fields this job reads, and whether this run selects as a pull request" (`id: event`), which runs `bazel/bazel-select.sh event-fields`.
+One step reads the input: the changes job's step "Keep the event fields this job reads, and whether this run selects as a pull request" (`id: event`), which runs `bazel/bazel-select.sh event-fields` and keeps the fields of the event the answer reads as the artifact `event-fields`.
 It records `selects_as_pull_request` in the artifact `event-fields`: true on a `pull_request` event and on such a dispatch, whose `pull_request` field then holds the labels with no number and no base, and false on every other event, an approval's `pull_request_review` among them.
 It writes the step's outputs `pull_request` (true, or empty) and `labels` (the labels as JSON, `[]` off a pull request), and every gate that asks whether the run selects as a pull request reads those (the quality-report check's post step also reads the event's head repository).
 The label terms of the slow suites' outputs and `dispatch_browser_pr` read `steps.event.outputs`, and every job after `changes` reads the job's output `pull_request`, as `needs.changes.outputs.pull_request`, or through `ci-ok-changes` in a called workflow.
@@ -626,39 +631,43 @@ touched.
 
 A merge group's own `merge_group.base_sha` is not that commit either. The queue builds each group
 on the head of the group ahead of it, so for every group behind the queue's front that base is the
-group ahead's head, and a diff from it holds the group's own entry alone: a group that passed had
-run its own entry's jobs and checks, and no other entry's. With the queue's "Only merge
-non-failing pull requests" setting off (`HEADGREEN` grouping), the queue merges the entries ahead of
-a passing group although their own groups failed, and an entry would land on the pass of a group
-that never checked it. Measured from main's commit under the group, a group runs the jobs and
-checks of every entry ahead of it too, so a group that passes has checked every entry it lands.
+group ahead's head, and a diff from it holds the group's own entry alone. With the queue's "Only
+merge non-failing pull requests" setting off (`HEADGREEN` grouping), the queue merges the entries
+ahead of a passing group although their own groups failed, so a check that read the group's own
+entry alone would let an entry land on the pass of a group that never checked it. Measured from
+main's commit under the group, a group runs the jobs and checks of every entry ahead of it too, so
+a group that passes has checked every entry it lands.
 A group of several entries thus selects the union of its entries' targets: bazel-diff from main's
 commit under the group to the group's head reaches every test target that any entry's change
 reaches, a job whose step files any entry changed runs whole, and the plan's workflow rule, which
 diffs from the same commit, runs every job whole when any entry changed a file under
 .github/workflows/.
 The cost: a group of several entries runs the union of its entries' jobs and checks, more than its
-own entry selects, and while the setting stays on every group must pass anyway, so until the
-setting is turned off that union is spent for nothing. Once the group ahead has merged, main's tip
-is that group's head, and the base moves up to it.
+own entry selects; with the setting on, every group must pass anyway, so that union buys nothing
+there. Once the group ahead has merged, main's tip is that group's head, and the base moves up to
+it.
 
-Every step that checks a merge group's change against a base reads this one commit, which
+Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the changes job's plan, and through it the workflow rule,
 bazel/affected.sh's diff and the answer,
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
-merge base for its negative control, and the ratchet of dispatch-ui's clone gate
-(packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline. Each job
-finds it for itself: lint and text-checks run when the changes job failed too, and the changes
+merge base for its negative control, the ratchet of dispatch-ui's clone gate
+(packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline,
+priority-conflicts, which holds every pull request of the range to the approved and queued
+priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-request-fails), and
+pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
+(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
+.github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
+text-checks, priority-conflicts and pr-title run when the changes job failed too, and the changes
 job's `base` output is then empty.
-The steps whose purpose is the group's own entry keep the
-event's `base_sha`: the ci-ok job's hold, which waits until the queue's branch is at the group's
-parent, ci-ok's report (.github/actions/ci-ok-report), which names the group's parent and the
-queue's branch, and .github/scripts/priority-conflicts.sh, which names the pull requests the
-group's own commits carry. The changes job's event-fields artifact records it as a field of the
-event, and nothing selects by it.
+The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
+mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
+parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
+branch. The changes job's event-fields artifact records that `base_sha` as a field of the event,
+and nothing selects by it.
 `bazel/bazel-select.test.sh` runs the base step's script, the plan and the answer over a group
 built on the head of the group ahead, whose payload names that head as its base_sha: the plan
 measures from main's commit, the target the entry ahead reached runs, and a workflow file the
@@ -842,7 +851,19 @@ requests, and the next run reads it. Only a priority pull request that is approv
 queue is held against other changes: one still in review may change much before it lands, and
 holding every other pull request to a head that may not merge would block work for nothing. A
 change whose every pull request is labelled `priority` is not held to the others; a priority pull
-request in a merge group with other pull requests is judged with them.
+request in a merge group with other pull requests is judged with them. In a merge group the change
+is every squash commit from main's commit under the group to its head
+(#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
+the group's own pull request and each entry ahead of it, which the queue lands with the group. So
+a group behind an entry that conflicts with a priority pull request fails too, and a priority
+pull request that is itself an entry of that range is passed over as one of the change's own,
+since it lands with the group. Where the group conflicts with a priority pull request, the script
+judges each commit of the range on the commit before it, and the failure names the pull requests
+whose own commits add the conflict, each to merge main. A priority entry is never one of them:
+priority pull requests are not held to each other, so a conflict that only a priority entry's
+commit adds, such as an entry ahead that conflicts with another approved priority pull request,
+fails neither that entry's group nor the groups behind it. Where no one commit adds the conflict
+alone, the failure names every pull request of the group that is not labelled `priority`.
 
 A priority pull request that has fallen behind main does not fail every other change in the
 conflicts it already has with main. The plain merge of a change with such a head carries every one
@@ -3103,9 +3124,15 @@ green in another workflow's suite and the merge queue refusing to enqueue
 (.github/scripts/post-check-run.sh's header holds those measurements). So no step here calls
 that script, and the job holds no `checks: write`.
 
-A merge group carries no pull request, only the queue branch it runs on, so
-find-pr-payload.sh reads the pull request that branch names and writes it in the shape
-check-pr-text.sh wants. pr-title.yaml runs on an edit alone, whose payload carries the pull
+A merge group carries no pull request, only the queue branch it runs on, so find-pr-payload.sh
+reads every pull request the group lands, the squash commits from main's commit under the group to
+its head (#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh
+lists: the one that branch names and each entry ahead of it, which the queue lands with the group.
+It writes each in the shape check-pr-text.sh wants;
+the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over each, names each
+whose text fails, and fails when any fails, so a group behind an entry whose title is no
+conventional commit subject fails too. pr-title.yaml runs on an
+edit alone, whose payload carries the pull
 request, so a pull request that is opened, reopened or pushed to gets its
 pr-title from this job, and a fork's head gets one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
@@ -3127,7 +3154,7 @@ pull request's commits, from GitHub's comparison of its base branch with its hea
 commits of its base branch that touch .github/issue-key-cutoff (`contents: read`; the REST
 compare route reads the commits instead when that comparison is short, as it is past 1000
 commits), the pull request itself, its reviews and its review comments (`pull-requests: read`,
-which find-pr-payload.sh's read of the pull request a queue branch names needs too), and its
+which find-pr-payload.sh's read of each pull request a merge group lands needs too), and its
 issue comments (`issues: read`). The issue-key rule's releases and diffs are REST reads, made
 only once that rule is active (`contents: read`, and `pull-requests: read` for the pull request's
 files). No
@@ -3149,8 +3176,11 @@ once it has failed.
 
 ## What the pr-title job checks out
 
-The job reads nothing of the tree but find-pr-payload.sh, check-pr-text.sh and the
-check-private-names.sh that one runs, so the .github cone is the whole checkout it needs.
+The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
+check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
+check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
+runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
+is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
@@ -3159,8 +3189,9 @@ workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-p
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
 header). The deployment's own list is checked on each pull request's head and text by
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
-`private-names` (.github/ci-notes/private-names.md). Both scripts run by the checkout's own path;
-check-pr-text.sh runs check-private-names.sh from its own directory.
+`private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
+checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
+check-private-names.sh from its own directory.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 

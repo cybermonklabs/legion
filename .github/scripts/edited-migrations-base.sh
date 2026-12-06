@@ -12,8 +12,11 @@
 # run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
 # contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
-# its negative control, and dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline.
+# its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
+# reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
+# requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
+# which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
+# pr-title job checks each one's text.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -22,8 +25,9 @@
 #   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
 #     under the group. The queue builds each group on the head of the group ahead of it, so the
 #     first parent would check the group's own entry alone; from main a group checks every entry
-#     ahead of it too, so a group that passes has checked every entry it lands, which the queue
-#     relies on when it merges the entries ahead of a passing group whose own groups failed
+#     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
+#     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
+#     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
@@ -42,7 +46,12 @@
 #
 # Its inputs, from the step's env and the runner's:
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
-#   GITHUB_SHA         the commit the run checked out, as Actions sets it.
+#   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
+#                      fetches the history of.
+#   HEAD               of the repository it runs in: that same commit, whose parents and merge
+#                      base with main it reads. A checkout's HEAD is; priority-conflicts.sh points
+#                      the HEAD of the repository it fetched at the group's head before
+#                      merge-group-entries.sh runs this script there.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
