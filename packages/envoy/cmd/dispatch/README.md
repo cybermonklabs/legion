@@ -2337,6 +2337,9 @@ Beside the previous release, a page of this tree is admitted by that release's n
 For the refusal rows `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2` with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
 The test ages the build's departure time past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
+For the rank rows across projects (`twobuild_ranks_across_projects_test.go`), `build-dispatch-build.sh` also builds `legion-envoy-v35.129.0` with `--commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461`, the last release that takes its project's rank lock before the issues' owner locks.
+Beside it, the tests require this build's move between equal neighbours to be refused `409 RANK_CONTENDED` while that release's row is live, before any lock, and both builds' moves to finish with no deadlock when that release registers during the move or serves with a lapsed row; two such moves of this build alone, whose runs cross two projects in opposite directions, both finish.
+The test fails a rank-first build of another commit (`rankFirstRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`RANK_FIRST_COMMIT`).
 The same CI job runs the browser suite's `cross-build.multiprocess` beside the previous release alone, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Generations and holds protect from the release after the first one that carries them.
@@ -9708,8 +9711,10 @@ go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memo
 go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
+bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases and protocol-0 refusals
+  DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases, protocol-0 refusals, ranks across projects
 ```
 
-"Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+"Two builds at once", above, says what the two-build test runs and why it needs the first-rollout and rank-first builds.

@@ -17,14 +17,17 @@
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
 // that lacks a part fails the suite, naming the parts it lacks. The owner lock refusal rows
-// use the protocol-0 build named by DISPATCH_FIRST_ROLLOUT_BUILD and held to firstRolloutRelease.
+// use the protocol-0 build named by DISPATCH_FIRST_ROLLOUT_BUILD and held to firstRolloutRelease,
+// and the rank rows across projects the build named by DISPATCH_RANK_FIRST_BUILD and held to
+// rankFirstRelease.
 // The current side is this tree: its server from cmdtest.Build, its CLI
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// polls, tens of seconds each. That job builds the previous release, the first-rollout release
+// and the rank-first release with build-dispatch-build.sh, caches each build by its commit, and
+// runs this suite against them.
 
 package main
 
@@ -58,6 +61,15 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // commit. FIRST_ROLLOUT_COMMIT in ci-job-dispatch-two-builds.yaml holds the same commit.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
+// rankFirstBuildVariable names the directory of the rank-first build the rank rows across
+// projects run (twobuild_ranks_across_projects_test.go).
+const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
+
+// rankFirstRelease is the last release before #6825 that takes a project's rank lock before the
+// issues' owner locks: legion-envoy-v35.129.0. The tag can move, so the pin is the commit.
+// RANK_FIRST_COMMIT in ci-job-dispatch-two-builds.yaml holds the same commit.
+const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
+
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
@@ -80,8 +92,8 @@ type previousBuild struct {
 	commit string
 }
 
-// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
+// openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, openFirstRolloutBuild
+// DISPATCH_FIRST_ROLLOUT_BUILD and openRankFirstBuild DISPATCH_RANK_FIRST_BUILD (openBuild).
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
@@ -96,6 +108,19 @@ func openFirstRolloutBuild(t *testing.T) previousBuild {
 	if build.commit != firstRolloutRelease {
 		t.Fatalf("%s=%s is a build of commit %s, but the first-rollout build is commit %s (firstRolloutRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
 			firstRolloutBuildVariable, build.dir, build.commit, firstRolloutRelease, buildArguments)
+	}
+	return build
+}
+
+// openRankFirstBuild also fails the test when the build's COMMIT is another commit than
+// rankFirstRelease, before any server starts.
+func openRankFirstBuild(t *testing.T) previousBuild {
+	t.Helper()
+	buildArguments := "--commit " + rankFirstRelease
+	build := openBuild(t, rankFirstBuildVariable, buildArguments)
+	if build.commit != rankFirstRelease {
+		t.Fatalf("%s=%s is a build of commit %s, but the rank-first build is commit %s (rankFirstRelease). Build it again with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>.",
+			rankFirstBuildVariable, build.dir, build.commit, rankFirstRelease, buildArguments)
 	}
 	return build
 }
