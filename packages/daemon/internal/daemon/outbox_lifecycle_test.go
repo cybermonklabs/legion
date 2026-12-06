@@ -83,6 +83,9 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 			t.Fatalf("%s: %v", observed.Status, err)
 		}
 	}
+	// The two refused spawns filled the implementer's hour of failed launches, and the workflow's
+	// start does not clear it (dispatch://INFRA-8048 R3), so generation 2 starts after that hour.
+	sup.deps.Clock.(*hourClock).pass(time.Hour)
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2}, time.Now())
 	start.ID = 9001
 	if err := runner.execute(ctx, start); err != nil {

@@ -486,6 +486,10 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	if cleared := architectMachine.Claim(); cleared.Session != "" || cleared.SessionFile != "" {
 		t.Fatalf("architect after forget = %+v, want no recorded session", cleared)
 	}
+	// The refused resumes filled the architect's hour of failed launches, and the start the
+	// re-admission writes is the workflow's, which does not clear it (dispatch://INFRA-8048 R3), so
+	// the re-admission comes after the hour.
+	sup.deps.Clock.(*hourClock).pass(time.Hour)
 	before := len(rt.CallsOf("Spawn"))
 	resumed := len(resumesOf(rt, architect))
 
