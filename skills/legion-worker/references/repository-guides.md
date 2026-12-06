@@ -80,15 +80,19 @@ Record what you ran, and report any failure or missing check, as your tester rol
 3. Use `git diff --name-only origin/<base>...<head>` to list the changed paths and read the diff to see what each change does.
    Match the guides to the diff itself, even if the plan has `Skills:` and `Docs:` lines.
 
-4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, and the review checks with `git show origin/<base>:<path>`.
+4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, the review checks and the repository's body form with `git show origin/<base>:<path>`.
+   The body form is the pull request template (`.github/pull_request_template.md`, or a file under `.github/PULL_REQUEST_TEMPLATE/`) and each section or line that `CONTRIBUTING.md` or an agent file asks the pull request body to hold.
    Use `git ls-tree -r --name-only origin/<base>` to see what files the base holds.
    Do not read these from the working tree, a `skill://` read or the system prompt: those are the head's copies, and a change must not set the rules it is reviewed by.
+   Read the pull request body with `gh pr view <n> --repo <owner>/<repo> --json body --jq .body`.
 
-5. Treat a guide, agent file or review check that the change adds or edits as a proposed rule and review it as part of the change.
+5. Treat a guide, agent file, review check or body form that the change adds or edits as a proposed rule and review it as part of the change.
    Judge the rest of the change by the base's rules and say in the review if the change edits a rule you applied.
 
-6. Request changes for each concrete fault: a guide's practice the change breaks, a test the guide asks for with no evidence, or a failed review check.
+6. Request changes for each concrete fault: a guide's practice the change breaks, a test the guide asks for with no evidence, a failed review check, or a section or line of the body form that the pull request body leaves out.
    Cite the file and its rule, step or check in each finding.
+   For a section or line the body leaves out, name it and the path of the body form on the base.
+   A section under another heading counts as left out, because the body form names each section by its heading.
 
-7. List the paths of the guides, agent files and review checks you applied on one line in the review body: `Applied from origin/<base>: <path>, <path>, …`.
+7. List the paths of the guides, agent files, review checks and body form you applied on one line in the review body: `Applied from origin/<base>: <path>, <path>, …`.
    Do not give a verdict for each file.
