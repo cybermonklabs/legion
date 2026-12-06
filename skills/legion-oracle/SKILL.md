@@ -6,7 +6,7 @@ description: Use when you are about to ask a human a question about a pattern, c
 # Legion Oracle
 
 Which questions to research, which to put to a person, and what your answer says about what you
-searched: `skill://dispatch-first`, "Research before you ask". These are the research steps in a
+searched: `skill://using-dispatch` and `skill://asking-well`. These are the research steps in a
 Legion repository.
 
 ## Research steps
@@ -45,4 +45,4 @@ too: `skill://legion-worker/references/github-reads.md` replaces each such read.
 
 ## Output
 
-Report as `skill://dispatch-first` says, naming `docs/solutions/` and the codebase queries you ran.
+Report as `skill://using-dispatch` and `skill://asking-well` say, naming `docs/solutions/` and the codebase queries you ran.
