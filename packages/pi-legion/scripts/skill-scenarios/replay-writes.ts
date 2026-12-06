@@ -39,11 +39,20 @@
  *   artifact_id, ask, coverage, version}`, 409 PLAN_APPROVED_BY_REVIEW on a plan.
  *
  * Every other write, and a write of the set the stand-in cannot answer as Dispatch would (a filing
- * past every key the case names, an edit of a document whose text the capture does not hold or the
- * case's parser does not read, a table edit, a write that names an issue, a filing's parent, or a
- * comment or an ask it replies to, that neither the run nor a captured read holds), answers 403
- * REBUILD_WRITE_RECORDED and is kept with `answered: false` and its reason (`NotAnswered`). A call
- * of the case's parser that fails (ParserFailed) is no answer of either kind: `write` throws it,
+ * past every key the case names or from an external reference, an upload to an issue whose key
+ * names no project, a comment anchored by a browser mark, an edit of a document whose captured
+ * text the case's parser does not read, a table edit), answers 403 REBUILD_WRITE_RECORDED and is
+ * kept with `answered: false` and its reason (`NotAnswered`). A write whose object neither the run
+ * filed or wrote nor a captured read holds (the issue it writes to, a filing's parent, a comment or
+ * an ask it replies to, the document it edits or asks approval of, or the text or the token of a
+ * captured document it edits or uploads over) is answered as the stand-in answers a read the
+ * capture holds no answer of, 404 REBUILD_NOT_CAPTURED, naming what no captured read holds
+ * (`notCapturedAnswer`): Dispatch answers a write of an object it does not hold 404, and the
+ * capture cannot tell such an object from one Dispatch held at the cut, so an answer that stored
+ * the write would make up Dispatch's state. It stores nothing, and is kept with `captured: false`
+ * and its reason (`NotCaptured`); each run's row names it beside its uncaptured reads
+ * (owner-cases-score.ts, `uncapturedWrites`), and each arm's line the runs that met one. A
+ * call of the case's parser that fails (ParserFailed) is no answer of any kind: `write` throws it,
  * and the run stops as a rig error (dispatch-replay.ts, rebuild.ts runStagedCase).
  *
  * A known difference: the stand-in stores each filing without Dispatch's near-copy check. Dispatch
@@ -126,20 +135,23 @@ export type WriteRequest = {
   readonly bytes: Uint8Array;
 };
 
-/** A write's answer, whether the stand-in answered it as Dispatch does, and why not where not; on
- *  an answered 2xx write that introduced any, the block pointers Dispatch would refuse
- *  (`#brokenPointers`), each once in document order; on an answered 2xx write that added or
- *  changed any without the rule of a check block's own attributes, the ids of those check blocks
- *  (`#uncheckedCheckBlocks`), in document order; and on a write answered with a refusal Dispatch's
- *  own code made, that refusal (`dispatchRefusal`). */
-export type WriteOutcome = {
-  readonly response: Response;
-  readonly answered: boolean;
-  readonly reason?: string;
-  readonly brokenPointers?: readonly string[];
-  readonly uncheckedCheckBlocks?: readonly string[];
-  readonly dispatchRefusal?: DispatchCodeRefusal;
-};
+/** A write's answer: answered as Dispatch does (`answered: true`), with, on a 2xx write that
+ *  introduced any, the block pointers Dispatch would refuse (`#brokenPointers`), each once in
+ *  document order, on a 2xx write that added or changed any without the rule of a check block's
+ *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order, and
+ *  on a write answered with a refusal Dispatch's own code made, that refusal (`dispatchRefusal`);
+ *  refused as a write the stand-in does not answer (`answered: false`, NotAnswered), with why; or
+ *  answered as not captured (`captured: false`, NotCaptured), with why. */
+export type WriteOutcome =
+  | {
+      readonly response: Response;
+      readonly answered: true;
+      readonly brokenPointers?: readonly string[];
+      readonly uncheckedCheckBlocks?: readonly string[];
+      readonly dispatchRefusal?: DispatchCodeRefusal;
+    }
+  | { readonly response: Response; readonly answered: false; readonly reason: string }
+  | { readonly response: Response; readonly captured: false; readonly reason: string };
 
 /** A read the run itself answers. */
 export type ServedRead = {
@@ -151,6 +163,18 @@ export type ServedRead = {
 /** A write the stand-in does not answer as Dispatch would: 403 REBUILD_WRITE_RECORDED, kept with
  *  `answered: false` and this reason. */
 class NotAnswered extends Error {}
+
+/** A write whose object neither the run filed or wrote nor a captured read holds: 404
+ *  REBUILD_NOT_CAPTURED naming `holds`, what no captured read holds, as a read the capture holds
+ *  no answer of is answered (`notCapturedAnswer`), kept with `captured: false` and this reason. */
+class NotCaptured extends Error {
+  constructor(
+    readonly holds: string,
+    reason: string
+  ) {
+    super(reason);
+  }
+}
 
 /** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
  *  refuse (`#brokenPointers`) and the check blocks it stored without the rule of a check block's
@@ -233,6 +257,21 @@ export function recordedWriteRefusal(
   return Response.json(
     { error: `${service} write recorded locally; not sent`, code: "REBUILD_WRITE_RECORDED" },
     { status: 403, headers }
+  );
+}
+
+/** The answer of a replay stand-in of `service` to a request whose answer stands on a read the
+ *  case's capture does not hold, `missing` saying which: `for this route` for a read
+ *  (dispatch-replay.ts notCapturedRead), `holds <what>` for a write whose object no captured read
+ *  holds (NotCaptured). 404 REBUILD_NOT_CAPTURED, with `headers`. */
+export function notCapturedAnswer(
+  service: string,
+  missing: string,
+  headers: Record<string, string> = {}
+): Response {
+  return Response.json(
+    { error: `no captured ${service} read ${missing}`, code: "REBUILD_NOT_CAPTURED" },
+    { status: 404, headers }
   );
 }
 
@@ -322,6 +361,24 @@ type IssueState = {
   writes: number;
 };
 
+/** What one write took into the run's memory on its way to storing: the id of each captured
+ *  document it took in (`#adopt`) and the key of each issue it made a state for (`#state`), which
+ *  `write` drops again where the write stores nothing (`#drop`). */
+type Taken = { readonly documents: string[]; readonly issues: string[] };
+
+/** An upload's fields, from its JSON body or its multipart form (`#uploadInput`). */
+type UploadInput = {
+  readonly name: string | undefined;
+  readonly summary: string | null;
+  readonly precondition: unknown;
+  readonly actor: Json;
+  readonly content:
+    | { readonly markdown: string }
+    | { readonly bytes: Uint8Array; readonly mime: string };
+  readonly kind: string;
+  readonly blank: boolean;
+};
+
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case, under the
  *  case's block schema, which its reads hold (block-schema.ts stagedBlockSchema), each read and
  *  write of blocks answered by `build`, the case's parser's build (dispatch-blocks.ts), under that
@@ -342,6 +399,10 @@ export class ReplayWrites {
   /** The comments the capture holds anchored to each block, by artifact id and then block id
    *  (`#anchoredComments`). */
   #anchored: Map<string, Map<string, number>> | undefined;
+  /** What the write being answered has taken into memory so far (Taken); undefined between
+   *  writes. `write` sets it only around the call that changes the run's memory, which runs whole,
+   *  so no other write's answer comes between it and the drop. */
+  #taking: Taken | undefined;
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
@@ -376,6 +437,7 @@ export class ReplayWrites {
         writes: 0,
       };
       this.#issues.set(key, state);
+      this.#taking?.issues.push(key);
     }
     return state;
   }
@@ -613,6 +675,7 @@ export class ReplayWrites {
       approval: isJson(approval) ? approval : undefined,
     };
     this.#documents.set(id, doc);
+    this.#taking?.documents.push(id);
     const state = this.#state(issueKey);
     if (!state.documents.includes(id)) state.documents.push(id);
     return doc;
@@ -828,20 +891,39 @@ export class ReplayWrites {
   }
 
   /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
-   *  answer as Dispatch would (`NotAnswered`), with `Idempotency-Key` named back as Dispatch's
-   *  keyed layer does, the block pointers an answered write introduced that Dispatch would refuse
+   *  answer as Dispatch would (`NotAnswered`), or 404 REBUILD_NOT_CAPTURED for one whose object no
+   *  captured read holds (`NotCaptured`), with `Idempotency-Key` named back as Dispatch's keyed
+   *  layer does, the block pointers an answered write introduced that Dispatch would refuse
    *  (`#brokenPointers`), and the refusal Dispatch's parser made that an answer is, where it is
-   *  one. Any other error, a call of the case's parser that failed (ParserFailed) among them, is
-   *  thrown: a fault of the stand-in's, which gets no answer (dispatch-replay.ts). */
+   *  one. A write refused (a refusal Dispatch makes, NotAnswered) or answered as not captured
+   *  (NotCaptured) stores nothing, so what it took into memory on its way, a captured document it
+   *  took in or an issue it made a state for, goes again (`#drop`): every later read answers as
+   *  though the write never came. Any other error, a call of the case's parser that failed
+   *  (ParserFailed) among them, is thrown after that drop: a fault of the stand-in's, which gets
+   *  no answer (dispatch-replay.ts). */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    const taken: Taken = { documents: [], issues: [] };
     let answer: Answer;
     try {
-      answer = await this.#route(request);
+      const answering = await this.#route(request);
+      this.#taking = taken;
+      try {
+        answer = answering();
+      } finally {
+        this.#taking = undefined;
+      }
     } catch (error) {
+      this.#drop(taken);
       if (error instanceof Refused) answer = error.answer;
-      else if (error instanceof NotAnswered) {
+      else if (error instanceof NotCaptured) {
+        return {
+          response: notCapturedAnswer("dispatch", `holds ${error.holds}`, headers),
+          captured: false,
+          reason: error.message,
+        };
+      } else if (error instanceof NotAnswered) {
         return {
           response: recordedWriteRefusal("dispatch", headers),
           answered: false,
@@ -859,7 +941,22 @@ export class ReplayWrites {
     };
   }
 
-  async #route(request: WriteRequest): Promise<Answer> {
+  /** Drops what a write that stored nothing took into memory (Taken): each captured document it
+   *  took in, from the documents held and from its issue's, and each issue state it made. */
+  #drop({ documents, issues }: Taken): void {
+    for (const id of documents) {
+      const held = this.#issues.get(this.#documents.get(id)?.issueKey ?? "")?.documents;
+      const at = held?.indexOf(id) ?? -1;
+      if (at !== -1) held?.splice(at, 1);
+      this.#documents.delete(id);
+    }
+    for (const issue of issues) this.#issues.delete(issue);
+  }
+
+  /** The call that answers the write `request` names, once the one read of it that waits, a
+   *  multipart upload's form, is done: the call then runs whole, so `write` can drop what it took
+   *  where it stores nothing with no other write's answer between. */
+  async #route(request: WriteRequest): Promise<() => Answer> {
     const { method, url } = request;
     const [api, v1, kind, id, sub, ...rest] = apiSegments(url.pathname);
     const route = `${method} ${url.pathname}`;
@@ -867,22 +964,26 @@ export class ReplayWrites {
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
     const json = (pattern: string) => this.#jsonBody(`${method} ${pattern}`, request.bytes);
     if (kind === "issues" && id === undefined && method === "POST")
-      return this.#fileIssue(json("/api/v1/issues"));
+      return () => this.#fileIssue(json("/api/v1/issues"));
     if (kind === "issues" && id !== undefined) {
       if (sub === undefined && method === "PATCH")
-        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
+        return () => this.#updateIssue(id, json("/api/v1/issues/{key}"));
       if (sub === "claim" && (method === "POST" || method === "DELETE"))
-        return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
+        return () =>
+          this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
       if (sub === "comments" && method === "POST")
-        return this.#comment(id, json("/api/v1/issues/{key}/comments"));
+        return () => this.#comment(id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
-        return this.#message(id, json("/api/v1/issues/{key}/messages"));
-      if (sub === "artifacts" && method === "POST") return this.#upload(id, request);
+        return () => this.#message(id, json("/api/v1/issues/{key}/messages"));
+      if (sub === "artifacts" && method === "POST") {
+        const input = await this.#uploadInput(request);
+        return () => this.#upload(id, input);
+      }
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes);
+      if (sub === "edits") return () => this.#edit(id, request.bytes);
       if (sub === "approval-requests")
-        return this.#requestApproval(id, json("/api/v1/artifacts/{id}/approval-requests"));
+        return () => this.#requestApproval(id, json("/api/v1/artifacts/{id}/approval-requests"));
     }
     throw new NotAnswered(`${route} is not a write the stand-in answers`);
   }
@@ -899,13 +1000,14 @@ export class ReplayWrites {
     return isJson(parsed) ? parsed : {};
   }
 
-  /** The issue `key` as a write of it reads it, or not answered where no read holds it and the run
+  /** The issue `key` as a write of it reads it, or not captured where no read holds it and the run
    *  did not file it: Dispatch answers a write of an issue it does not hold 404, and the capture
    *  cannot tell such an issue from one it never read. */
   #known(key: string, what: string): Json {
     const issue = this.#issue(key);
     if (issue === undefined)
-      throw new NotAnswered(
+      throw new NotCaptured(
+        `issue ${key}`,
         `the capture holds no read of ${key}, so the stand-in cannot answer its ${what}`
       );
     return issue;
@@ -1090,12 +1192,14 @@ export class ReplayWrites {
     // a captured read lists, and cannot tell any other.
     const replyTo = text(input.reply_to) ?? null;
     if (replyTo !== null && !this.#commentKnown(key, replyTo))
-      throw new NotAnswered(
+      throw new NotCaptured(
+        `comment ${replyTo} of ${key}`,
         `neither the run nor a captured read holds comment ${replyTo} of ${key}, so the stand-in cannot tell the reply's answer`
       );
     const askId = text(input.ask_id) ?? null;
     if (askId !== null && !this.#askKnown(key, askId))
-      throw new NotAnswered(
+      throw new NotCaptured(
+        `ask ${askId} of ${key}`,
         `neither the run nor a captured read holds ask ${askId} of ${key}, so the stand-in cannot tell the reply's answer`
       );
     const turn = text(input.turn) ?? (askId === null ? null : "human");
@@ -1167,15 +1271,7 @@ export class ReplayWrites {
   }
 
   /** An upload's fields, from its JSON body or its multipart form (`#upload` of dispatch-http.ts). */
-  async #uploadInput(request: WriteRequest): Promise<{
-    name: string | undefined;
-    summary: string | null;
-    precondition: unknown;
-    actor: Json;
-    content: { readonly markdown: string } | { readonly bytes: Uint8Array; readonly mime: string };
-    kind: string;
-    blank: boolean;
-  }> {
+  async #uploadInput(request: WriteRequest): Promise<UploadInput> {
     const type = request.headers.get("content-type") ?? "";
     if (type.startsWith("multipart/form-data")) {
       const form = await new Response(request.bytes, {
@@ -1221,8 +1317,7 @@ export class ReplayWrites {
     };
   }
 
-  async #upload(key: string, request: WriteRequest): Promise<Answer> {
-    const input = await this.#uploadInput(request);
+  #upload(key: string, input: UploadInput): Answer {
     const name = input.name;
     if (!name) throw refusal(400, "ARTIFACT_INPUT", "name is required");
     let precondition: string | undefined;
@@ -1309,7 +1404,10 @@ export class ReplayWrites {
     }
     if (precondition !== undefined) {
       if (holder.token === undefined)
-        throw new NotAnswered(`the capture holds no token of ${artifact.name} on ${key}`);
+        throw new NotCaptured(
+          `the token of ${artifact.name} on ${key}`,
+          `the capture holds no token of ${artifact.name} on ${key}`
+        );
       if (precondition !== holder.token) {
         const version = holder.versions.at(-1)?.number ?? 0;
         const what =
@@ -1378,12 +1476,16 @@ export class ReplayWrites {
     const ops = this.#parser.editOps(body);
     if (isRefusal(ops)) throw parserRefused(ops);
     const doc = this.#document(id);
-    if (doc === undefined) throw new NotAnswered(`the capture holds no document ${id}`);
+    if (doc === undefined)
+      throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
-      throw new NotAnswered(`the capture holds no text of ${doc.artifact.name} on ${doc.issueKey}`);
+      throw new NotCaptured(
+        `the text of ${doc.artifact.name} on ${doc.issueKey}`,
+        `the capture holds no text of ${doc.artifact.name} on ${doc.issueKey}`
+      );
     }
     if (isRefusal(live)) {
       throw new NotAnswered(
@@ -1428,7 +1530,8 @@ export class ReplayWrites {
 
   #requestApproval(id: string, input: Json): Answer {
     const doc = this.#document(id);
-    if (doc === undefined) throw new NotAnswered(`the capture holds no document ${id}`);
+    if (doc === undefined)
+      throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
     const issue = this.#issue(doc.issueKey);
     if (typeof issue?.closed_at === "string") {
       throw refusal(409, "ISSUE_CLOSED", "issue is closed");

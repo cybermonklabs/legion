@@ -21,7 +21,12 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import { type ReplayWrites, recordedWriteRefusal, type ServedRead } from "./replay-writes";
+import {
+  notCapturedAnswer,
+  type ReplayWrites,
+  recordedWriteRefusal,
+  type ServedRead,
+} from "./replay-writes";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
 export async function append(file: string, row: object): Promise<void> {
@@ -47,12 +52,10 @@ export function withoutQueryMember(
 }
 
 /** The answer of a replay stand-in of `service` to a read the case's capture holds no answer of:
- * 404 REBUILD_NOT_CAPTURED. */
+ * 404 REBUILD_NOT_CAPTURED, the answer a write whose object no captured read holds gets too
+ * (replay-writes.ts NotCaptured). */
 export function notCapturedRead(service: string): Response {
-  return Response.json(
-    { error: `no captured ${service} read for this route`, code: "REBUILD_NOT_CAPTURED" },
-    { status: 404 }
-  );
+  return notCapturedAnswer(service, "for this route");
 }
 
 /** Keeps `request`, a write to a replay stand-in of `service` that it does not answer as its
@@ -226,11 +229,14 @@ function servedByTheRun(
  * for a case whose writes are answered, each is answered as Dispatch answers it (replay-writes.ts)
  * and its row carries `answered` (false, with its `reason`, for every write still answered 403)
  * and `status`, the HTTP status the stand-in answered it with, a refusal Dispatch makes (409
- * PRECONDITION_FAILED, 400) among them, which stores nothing; for an answered write that
- * introduced any, `brokenPointers`: each block pointer it introduced that Dispatch's
- * `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse (replay-writes.ts
- * `#brokenPointers`); and for a write answered with a refusal Dispatch's own code made
- * (dispatch-blocks.ts), `dispatchRefusal`: that refusal's status, code and words. For any other
+ * PRECONDITION_FAILED, 400) among them, which stores nothing; a write whose object neither the run
+ * filed or wrote nor a captured read holds, which the stand-in answers 404 REBUILD_NOT_CAPTURED as
+ * a read the capture holds no answer of and stores nothing of, carries `captured: false` and its
+ * `reason` in place of `answered`; an answered write that introduced any carries
+ * `brokenPointers`: each block pointer it introduced that Dispatch's `pmdoc.CheckBlockPointers`
+ * would refuse, which the stand-in did not refuse (replay-writes.ts `#brokenPointers`); and a
+ * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
+ * `dispatchRefusal`: that refusal's status, code and words. For any other
  * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A fault of the stand-in's
  * while it answers a request, a call of the case's parser that fails (dispatch-blocks.ts
  * ParserFailed) or any other error, gets no answer made up for it: the stand-in keeps a line of
@@ -353,23 +359,16 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       headers: request.headers,
       bytes,
     });
+    const { response, ...marks } = outcome;
     await append(writeLog, {
       at: new Date().toISOString(),
       method: request.method,
       path: route,
       body,
-      answered: outcome.answered,
-      status: outcome.response.status,
-      ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-      ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
-      ...(outcome.uncheckedCheckBlocks === undefined
-        ? {}
-        : { uncheckedCheckBlocks: outcome.uncheckedCheckBlocks }),
-      ...(outcome.dispatchRefusal === undefined
-        ? {}
-        : { dispatchRefusal: outcome.dispatchRefusal }),
+      ...marks,
+      status: response.status,
     });
-    return outcome.response;
+    return response;
   };
   return Bun.serve({
     hostname: "127.0.0.1",

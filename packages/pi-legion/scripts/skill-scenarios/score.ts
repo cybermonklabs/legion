@@ -61,15 +61,16 @@
 //     two panels judge), runs that wrote no plan and pending runs, with the check's rule and its
 //     verdict, and where the splits decide that verdict, what they would make it; then the counted
 //     runs that wrote no plan, by name; the counted runs that met a read the case's records did not
-//     answer, a read of a document the stage withheld, a gh call no route answered or a write the
-//     replay refused, with those paths, calls and routes; the counted runs whose writes the replay
-//     answered with a refusal Dispatch's own code made, with each write's route and that refusal's
-//     status and code; the counted runs that read one of the arm's texts in the case's checkout
-//     (owner-cases.ts OWNER_TEXTS), by name; the counted runs whose answered writes introduced a
-//     block pointer Dispatch would refuse, as the replay stand-in named them on the writes' lines,
-//     by name with those pointers; and how many filings the replay stored without Dispatch's
-//     near-copy check, and how many writes it stored that add or change a check block without
-//     Dispatch's rule of a check block's attributes, over the counted runs.
+//     answer, a write the replay answered as not captured (its object held by neither the run nor
+//     a captured read), a read of a document the stage withheld, a gh call no route answered or a
+//     write the replay refused, with those paths, calls and routes; the counted runs whose writes
+//     the replay answered with a refusal Dispatch's own code made, with each write's route and
+//     that refusal's status and code; the counted runs that read one of the arm's texts in the
+//     case's checkout (owner-cases.ts OWNER_TEXTS), by name; the counted runs whose answered
+//     writes introduced a block pointer Dispatch would refuse, as the replay stand-in named them
+//     on the writes' lines, by name with those pointers; and how many filings the replay stored
+//     without Dispatch's near-copy check, and how many writes it stored that add or change a check
+//     block without Dispatch's rule of a check block's attributes, over the counted runs.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.

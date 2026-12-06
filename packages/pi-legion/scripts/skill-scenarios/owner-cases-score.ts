@@ -360,8 +360,10 @@ function ownerCasesJudgeInput(input: {
  * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
  * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
- * (`uncaptured`) and of the reads of documents the stage withheld from them (`withheld`); the gh
- * calls no route matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
+ * (`uncaptured`), the writes the replay answered as not captured, whose object neither the run nor
+ * a captured read holds, each as its method and path (`uncapturedWrites`), and the paths of the
+ * reads of documents the stage withheld from the records (`withheld`); the gh calls no route
+ * matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
  * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the one
  * production Dispatch served at the turn's start, the form of the parser's glue and the form of its
@@ -508,6 +510,11 @@ export function ownerCases(
     uncaptured: [
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
+    uncapturedWrites: [
+      ...new Set(
+        writes.flatMap((write) => ("captured" in write ? [`${write.method} ${write.path}`] : []))
+      ),
+    ],
     withheld: [...new Set(reads.filter((read) => read.withheld).map((read) => read.path))],
     noRoute: existsSync(noRouteLog)
       ? readFileSync(noRouteLog, "utf8")
@@ -515,10 +522,12 @@ export function ownerCases(
           .filter((line) => line.trim() !== "")
       : [],
     refusedWrites: writes.flatMap((write) =>
-      write.answered ? [] : [{ method: write.method, path: write.path, reason: write.reason }]
+      "answered" in write && !write.answered
+        ? [{ method: write.method, path: write.path, reason: write.reason }]
+        : []
     ),
     dispatchRefusals: writes.flatMap((write) =>
-      write.answered && write.dispatchRefusal !== undefined
+      "answered" in write && write.answered && write.dispatchRefusal !== undefined
         ? [{ method: write.method, path: write.path, refusal: write.dispatchRefusal }]
         : []
     ),
@@ -745,28 +754,31 @@ export function ownerCasesCells(
  * verdict, what they would make it: an item that misses its bar and would clear it with its splits
  * counted as shown, or a control that does not hold and would with them counted as not shown. Then,
  * of the runs its cells count: the runs that wrote no plan, by name, which count against the arm;
- * the runs that met a read the case's records did not answer, with those paths; that met a read of
- * a document the stage withheld from them, with those paths; that made a gh call no route
- * answered, with those calls; that met a write the replay refused, with those routes (method and
- * path); that met a refusal Dispatch's own code made of a write, with those routes and the status
- * and code of each refusal; the runs that read one of the arm's texts in the case's checkout, by
- * name; the runs whose answered writes introduced a block pointer Dispatch's
- * `pmdoc.CheckBlockPointers` would refuse, by name with those pointers; how many filings the
- * stand-in stored without Dispatch's near-copy check over all of them (`uncheckedFilings`); how
- * many writes it stored that add or change a `:::check` block without the rule of a check block's
- * own attributes over all of them (`uncheckedCheckBlockWrites`); and how many reads of a captured
- * document's blocks the case's parser answered over all of them (`capturedBlockReads`), so a
- * reader sees how much of the arm's runs those known differences could touch:
+ * the runs that met a read the case's records did not answer, with those paths; that met a write
+ * the replay answered as not captured, its object held by neither the run nor a captured read,
+ * with those routes (method and path); that met a read of a document the stage withheld from them,
+ * with those paths; that made a gh call no route answered, with those calls; that met a write the
+ * replay refused, with those routes (method and path); that met a refusal Dispatch's own code made
+ * of a write, with those routes and the status and code of each refusal; the runs that read one of
+ * the arm's texts in the case's checkout, by name; the runs whose answered writes introduced a
+ * block pointer Dispatch's `pmdoc.CheckBlockPointers` would refuse, by name with those pointers;
+ * how many filings the stand-in stored without Dispatch's near-copy check over all of them
+ * (`uncheckedFilings`); how many writes it stored that add or change a `:::check` block without
+ * the rule of a check block's own attributes over all of them (`uncheckedCheckBlockWrites`); and
+ * how many reads of a captured document's blocks the case's parser answered over all of them
+ * (`capturedBlockReads`), so a reader sees how much of the arm's runs those known differences
+ * could touch:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
  *   pass, <f> fail[, <x> split][, <k> no plan][, <q> pending] of <scored> scored, holds when fewer
  *   than <k> of <count> pass, verdict <v>[, and would hold if its <x> splits were counted as not
  *   shown]; …; no plan written by <k> of <c> counted runs[: <run>, …]; uncaptured reads met by <m>
- *   of <c> counted runs[: <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>, …];
- *   gh calls no route answered met by <g> of <c> counted runs[: <call>, …]; refused writes met by
- *   <w> of <c> counted runs[: <method> <path>, …]; writes Dispatch's own code refused met by <r> of
- *   <c> counted runs[: <method> <path> (<status> <code>), …]; the arm's texts in the checkout read
+ *   of <c> counted runs[: <path>, …]; uncaptured writes met by <u> of <c> counted runs[: <method>
+ *   <path>, …]; withheld reads met by <h> of <c> counted runs[: <path>, …]; gh calls no route
+ *   answered met by <g> of <c> counted runs[: <call>, …]; refused writes met by <w> of <c> counted
+ *   runs[: <method> <path>, …]; writes Dispatch's own code refused met by <r> of <c> counted
+ *   runs[: <method> <path> (<status> <code>), …]; the arm's texts in the checkout read
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
  *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
@@ -829,6 +841,7 @@ export function ownerCasesArmLines(
     const records = [
       `no plan written by ${met(counted, (row) => (wroteNoPlan(row) ? [row.run] : []))}`,
       `uncaptured reads met by ${met(counted, (row) => row.uncaptured)}`,
+      `uncaptured writes met by ${met(counted, (row) => row.uncapturedWrites)}`,
       `withheld reads met by ${met(counted, (row) => row.withheld)}`,
       `gh calls no route answered met by ${met(counted, (row) => row.noRoute)}`,
       `refused writes met by ${met(counted, (row) =>

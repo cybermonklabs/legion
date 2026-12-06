@@ -4501,6 +4501,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     reach: [],
     planned: 1,
     uncaptured: [],
+    uncapturedWrites: [],
     withheld: [],
     noRoute: [],
     refusedWrites: [],

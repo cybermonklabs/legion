@@ -527,6 +527,7 @@ const OWNER_CASES_ROW = {
   case: "infra5690-h-claude",
   planned: 1,
   uncaptured: [],
+  uncapturedWrites: [],
   withheld: [],
   noRoute: [],
   refusedWrites: [],
@@ -770,14 +771,17 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 });
 
 // Catches: the scorer refusing the rows the replay stand-in writes for a case whose writes are
-// answered (answered, status, reason, from, dispatchRefusal), a read of the run's own session it
-// answers (from: "session"), or a round trip it keeps as a read, so every such run is a rig error;
-// or a row the stand-in never writes (a refusal with no reason or another status than 403, an
-// answered write with no status or with a reason, another POST kept as a read, broken pointers or
-// a refusal of Dispatch's parser on a refused or unanswered write, an empty list of pointers, or a
-// parser's refusal with no status or a status of no refusal) taken; or a write with no answer
-// taken as an answered one; or an owner-cases row with no refusedWrites, dispatchRefusals, parser,
-// planned or ownerTextReads record, or a parser that is no commit.
+// answered (answered, status, reason, from, dispatchRefusal), a write it answered as not captured
+// (captured: false, 404, with its reason), a read of the run's own session it answers (from:
+// "session"), or a round trip it keeps as a read, so every such run is a rig error; or a row the
+// stand-in never writes (a refusal with no reason or another status than 403, a write not
+// captured with no reason, another status than 404, `answered` beside it or a field of an answered
+// write, an answered write with no status or with a reason, another POST kept as a read, broken
+// pointers or a refusal of Dispatch's parser on a refused or unanswered write, an empty list of
+// pointers, or a parser's refusal with no status or a status of no refusal) taken; or a write with
+// no answer taken as an answered one; or an owner-cases row with no refusedWrites,
+// dispatchRefusals, parser, planned, ownerTextReads or uncapturedWrites record, an uncaptured
+// write on it that names no method, or a parser that is no commit.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -788,6 +792,9 @@ test("the replay's read and write rows parse with and without the answered case'
   };
   const write = { at: AT, method: "POST", path: "/api/v1/issues/DEMO-21/asks", body: "{}" };
   const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
+  const uncapturedReason =
+    "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment";
+  const uncaptured = { ...write, captured: false, status: 404, reason: uncapturedReason };
   const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
   const pointer = "dispatch://DEMO-21/spec#b-r-gone";
   const parserRefusal = {
@@ -825,6 +832,7 @@ test("the replay's read and write rows parse with and without the answered case'
         { ...write, answered: true, status: 400, dispatchRefusal: parserRefusal },
       ],
       "a refused write": [ReplayWriteLine, { ...write, answered: false, status: 403, reason }],
+      "a write answered as not captured": [ReplayWriteLine, uncaptured],
     })
   ).toEqual([
     "a read of a case whose writes are not answered",
@@ -839,9 +847,12 @@ test("the replay's read and write rows parse with and without the answered case'
     "a write Dispatch refuses, answered",
     "a write Dispatch's own code refuses, answered",
     "a refused write",
+    "a write answered as not captured",
   ]);
   expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
   expect(AnsweredWriteLine.safeParse({ ...write, answered: true, status: 201 }).success).toBe(true);
+  expect(AnsweredWriteLine.safeParse(uncaptured).success).toBe(true);
+  expect(DispatchWritesLine.safeParse(uncaptured).success).toBe(true);
   expect(
     parsing({
       "a read marked not withheld": [DispatchReadLine, { ...read, withheld: false }],
@@ -867,6 +878,18 @@ test("the replay's read and write rows parse with and without the answered case'
       "a refused write with an empty reason": [
         ReplayWriteLine,
         { ...write, answered: false, status: 403, reason: "" },
+      ],
+      "a write not captured with no reason": [ReplayWriteLine, without(uncaptured, "reason")],
+      "a write not captured with an empty reason": [ReplayWriteLine, { ...uncaptured, reason: "" }],
+      "a write not captured at another status": [ReplayWriteLine, { ...uncaptured, status: 403 }],
+      "a write not captured that is also refused": [
+        ReplayWriteLine,
+        { ...uncaptured, answered: false },
+      ],
+      "a write not captured marked captured": [ReplayWriteLine, { ...uncaptured, captured: true }],
+      "broken pointers on a write not captured": [
+        ReplayWriteLine,
+        { ...uncaptured, brokenPointers: [pointer] },
       ],
       "broken pointers on a refused write": [
         ReplayWriteLine,
@@ -914,6 +937,7 @@ test("the replay's read and write rows parse with and without the answered case'
     scenario: "owner-cases",
     planned: 1,
     uncaptured: [],
+    uncapturedWrites: [],
     withheld: [],
     noRoute: [],
     dispatchRefusals: [],
@@ -932,6 +956,10 @@ test("the replay's read and write rows parse with and without the answered case'
     parsing({
       "an owner-cases row with its refused writes": [RunRow, { ...row, refusedWrites: [refused] }],
       "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
+      "an owner-cases row with its uncaptured writes": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: ["POST /api/v1/issues/DEMO-99/comments"] },
+      ],
       "an owner-cases row with its withheld reads": [
         RunRow,
         { ...row, refusedWrites: [], withheld: ["/api/v1/artifacts/art-1/versions/1"] },
@@ -973,6 +1001,14 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...without(row, "brokenPointers"), refusedWrites: [] },
       ],
+      "an owner-cases row with no uncapturedWrites record": [
+        RunRow,
+        { ...without(row, "uncapturedWrites"), refusedWrites: [] },
+      ],
+      "an uncaptured write that names no method": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: ["/api/v1/issues/DEMO-99/comments"] },
+      ],
       "a refused write with no reason": [
         RunRow,
         { ...row, refusedWrites: [without(refused, "reason")] },
@@ -997,10 +1033,15 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...SCORED_ROW, brokenPointers: [] },
       ],
+      "an owner-walk row with an uncapturedWrites record": [
+        RunRow,
+        { ...SCORED_ROW, uncapturedWrites: [] },
+      ],
     })
   ).toEqual([
     "an owner-cases row with its refused writes",
     "an owner-cases row with none",
+    "an owner-cases row with its uncaptured writes",
     "an owner-cases row with its withheld reads",
     "an owner-cases row with its writes Dispatch's own code refused",
   ]);

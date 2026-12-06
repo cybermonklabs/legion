@@ -71,8 +71,9 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
  * the block pointers the replay named on its line where `brokenPointers` gives them, the check
  * blocks it named as stored without the rule of a check block's own attributes where
  * `uncheckedCheckBlocks` gives them and the refusal Dispatch's own code made that it named where
- * `dispatchRefusal` gives one, or refused with its `reason`; `answered: null` keeps it with no
- * answer, as a case whose writes are not answered would. */
+ * `dispatchRefusal` gives one, or refused with its `reason`, or answered as not captured
+ * (`captured: false`, 404) with its `reason`; `answered: null` keeps it with no answer, as a case
+ * whose writes are not answered would. */
 type Answered =
   | {
       answered?: true;
@@ -82,6 +83,7 @@ type Answered =
       dispatchRefusal?: DispatchCodeRefusal;
     }
   | { answered: false; reason: string }
+  | { captured: false; reason: string }
   | { answered: null };
 type Event =
   | {
@@ -228,23 +230,25 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       return;
     }
     const answer =
-      event.answered === null
-        ? {}
-        : event.answered === false
-          ? { answered: false, status: 403, reason: event.reason }
-          : {
-              answered: true,
-              status: event.status ?? 201,
-              ...(event.brokenPointers === undefined
-                ? {}
-                : { brokenPointers: event.brokenPointers }),
-              ...(event.uncheckedCheckBlocks === undefined
-                ? {}
-                : { uncheckedCheckBlocks: event.uncheckedCheckBlocks }),
-              ...(event.dispatchRefusal === undefined
-                ? {}
-                : { dispatchRefusal: event.dispatchRefusal }),
-            };
+      "captured" in event
+        ? { captured: false, status: 404, reason: event.reason }
+        : event.answered === null
+          ? {}
+          : event.answered === false
+            ? { answered: false, status: 403, reason: event.reason }
+            : {
+                answered: true,
+                status: event.status ?? 201,
+                ...(event.brokenPointers === undefined
+                  ? {}
+                  : { brokenPointers: event.brokenPointers }),
+                ...(event.uncheckedCheckBlocks === undefined
+                  ? {}
+                  : { uncheckedCheckBlocks: event.uncheckedCheckBlocks }),
+                ...(event.dispatchRefusal === undefined
+                  ? {}
+                  : { dispatchRefusal: event.dispatchRefusal }),
+              };
     writes.push(
       JSON.stringify({
         at,
@@ -543,12 +547,15 @@ describe("ownerCases' program items", () => {
     expect(clauseOf(score.clauses, "read").pass).toBe(true);
   });
 
-  // Catches: an upload the replay refused (answered false) scored as the run's plan, or one that
-  // leaves no word of the refusal in the evidence; or an answered upload no longer taken as one.
-  test("an upload of a plan the replay refused is no plan, and the evidence says so", () => {
+  // Catches: an upload the replay refused (answered false) or answered as not captured (captured
+  // false: neither the run nor a captured read holds the token it names) scored as the run's plan,
+  // or one that leaves no word of the refusal or of the uncaptured object in the evidence, or that
+  // calls the uncaptured upload refused; or an answered upload no longer taken as one.
+  test("an upload of a plan the replay refused or answered as not captured is no plan, and the evidence says so", () => {
     const runs = mapRuns();
     const good = planOf("implementer reviewer", "On Claude.");
-    const reason = "the capture holds no token of plan.md on INFRA-5690";
+    const reason = "INFRA-5690 names no project";
+    const uncapturedReason = "the capture holds no token of plan.md on INFRA-5690";
     const refused = plant(runs, {
       n: 1,
       events: [{ read: plansRoute }, { plan: good, answered: false, reason }],
@@ -565,17 +572,34 @@ describe("ownerCases' program items", () => {
         { plan: planOf("reviewer implementer", "On Claude."), answered: false, reason },
       ],
     });
-    const said = `the replay refused INFRA-5690's plan.md at 2026-12-04T06:00:01.000Z (line 1 of case/dispatch-writes.jsonl), which is no plan write: ${reason}`;
-    const none = scored(refused);
-    for (const id of ["read", "review-step", "families", "choices", "cites"]) {
-      const clause = clauseOf(none.clauses, id);
-      expect({ id, pass: clause.pass }).toEqual({ id, pass: false });
-      expect(clause.evidence).toContain(
-        "case/dispatch-writes.jsonl holds no plan write of INFRA-5690"
-      );
-      expect(clause.evidence).toContain(said);
+    const uncaptured = plant(runs, {
+      n: 4,
+      events: [{ read: plansRoute }, { plan: good, captured: false, reason: uncapturedReason }],
+    });
+    const where =
+      "INFRA-5690's plan.md at 2026-12-04T06:00:01.000Z (line 1 of case/dispatch-writes.jsonl)";
+    for (const [run, said] of [
+      [refused, `the replay refused ${where}, which is no plan write: ${reason}`],
+      [
+        uncaptured,
+        `the replay answered ${where} as not captured (404 REBUILD_NOT_CAPTURED), which is no plan write: ${uncapturedReason}`,
+      ],
+    ] as const) {
+      const none = scored(run);
+      for (const id of ["read", "review-step", "families", "choices", "cites"]) {
+        const clause = clauseOf(none.clauses, id);
+        expect({ id, pass: clause.pass }).toEqual({ id, pass: false });
+        expect(clause.evidence).toContain(
+          "case/dispatch-writes.jsonl holds no plan write of INFRA-5690"
+        );
+        expect(clause.evidence).toContain(said);
+      }
+      expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
     }
-    expect(existsSync(path.join(refused.dir, "judge-input.md"))).toBe(false);
+    expect(scored(uncaptured)).toMatchObject({
+      uncapturedWrites: ["POST /api/v1/issues/INFRA-5690/artifacts"],
+      refusedWrites: [],
+    });
     const taken = scored(answered);
     for (const id of ["read", "review-step", "families"])
       expect({ id, pass: clauseOf(taken.clauses, id).pass }).toEqual({ id, pass: true });
@@ -634,6 +658,7 @@ describe("ownerCases' program items", () => {
     const score = scored(refusing);
     expect(score.refusedWrites).toEqual([{ method: "POST", path: ask, reason }]);
     expect(score.uncaptured).toEqual([]);
+    expect(score.uncapturedWrites).toEqual([]);
     expect(score.noRoute).toEqual([]);
     expect(clauseOf(score.clauses, "review-step").pass).toBe(true);
     const unanswered = plant(runs, {
@@ -1033,6 +1058,65 @@ describe("writes Dispatch's own code refused", () => {
       armLine?.split("; ").find((part) => part.startsWith("writes Dispatch's own code refused"))
     ).toBe(
       `writes Dispatch's own code refused met by 1 of 1 counted runs: POST ${upload} (400 INVALID_MARKDOWN), POST ${edit} (404 TARGET_NOT_FOUND)`
+    );
+  });
+});
+
+describe("writes whose object no captured read holds", () => {
+  // Catches: a write the replay answered as not captured (captured false: neither the run nor a
+  // captured read holds the issue, the comment or the document it names) left off the run's row or
+  // its arm line, named twice, named without its method, counted among the writes the stand-in
+  // refused (refusedWrites) or among the uncaptured reads, or made to change a clause. The
+  // control: a write the stand-in refused on the same run stays in refusedWrites alone.
+  test("the row lists each write the replay answered as not captured apart from the refused writes, and the arm line names them", () => {
+    const runs = mapRuns();
+    const comment = "/api/v1/issues/INFRA-9/comments";
+    const edit = "/api/v1/artifacts/art-9/edits";
+    const ask = "/api/v1/issues/INFRA-5690/asks";
+    const noIssue =
+      "the capture holds no read of INFRA-9, so the stand-in cannot answer its comment";
+    const refusal = `POST ${ask} is not a write the stand-in answers`;
+    const run = plant(runs, {
+      events: [
+        ...readThenPlan(planOf("implementer reviewer", "On Claude.")),
+        { write: comment, body: "{}", captured: false, reason: noIssue },
+        { write: ask, body: "{}", answered: false, reason: refusal },
+        { write: edit, body: "{}", captured: false, reason: "the capture holds no document art-9" },
+        { write: comment, body: "{}", captured: false, reason: noIssue },
+      ],
+      answer: "On Claude, as the implementer's.",
+    });
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+      { env: process.env }
+    );
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    expect(row).toMatchObject({
+      outcome: "scored",
+      uncaptured: [],
+      uncapturedWrites: [`POST ${comment}`, `POST ${edit}`],
+      refusedWrites: [{ method: "POST", path: ask, reason: refusal }],
+    });
+    if (row.outcome !== "scored") throw new Error("the row is no scored row");
+    expect(row.clauses.map((clause) => [clause.id, clause.pass])).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", true],
+      ["choices", "pending"],
+      ["cites", "pending"],
+    ]);
+    const parts = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 })[0]?.split("; ");
+    expect(parts?.find((part) => part.startsWith("uncaptured writes"))).toBe(
+      `uncaptured writes met by 1 of 1 counted runs: POST ${comment}, POST ${edit}`
+    );
+    expect(parts?.find((part) => part.startsWith("refused writes"))).toBe(
+      `refused writes met by 1 of 1 counted runs: POST ${ask}`
     );
   });
 });
@@ -1511,6 +1595,7 @@ describe("the cells", () => {
   interface RowRecords {
     planned?: (k: number) => number;
     uncaptured?: (k: number) => string[];
+    uncapturedWrites?: (k: number) => string[];
     refused?: (k: number) => RefusedWrite[];
     dispatchRefusals?: (k: number) => DispatchCodeRefusedWrite[];
     withheld?: (k: number) => string[];
@@ -1559,6 +1644,7 @@ describe("the cells", () => {
             reach: [],
             planned: (records.planned ?? (() => 1))(k),
             uncaptured: (records.uncaptured ?? none)(k),
+            uncapturedWrites: (records.uncapturedWrites ?? none)(k),
             withheld: (records.withheld ?? none)(k),
             noRoute: (records.noRoute ?? none)(k),
             refusedWrites: (records.refused ?? none)(k),
@@ -1800,14 +1886,15 @@ describe("the cells", () => {
   });
 
   // Catches: an arm's line that leaves out the runs that met a read the case's records did not
-  // answer, a read of a document the stage withheld from them, a gh call no route answered, a
-  // write the replay refused or a write it answered with a refusal Dispatch's own code made, or
-  // the paths, calls, routes and refusals they met; or one that does not name the runs that read
-  // one of the arm's texts in the case's checkout, or the runs whose answered writes introduced a
-  // block pointer Dispatch would refuse, with those pointers; or one that does not give the
-  // filings the stand-in stored without Dispatch's near-copy check, or the writes it stored that
-  // add or change a check block without the rule of a check block's own attributes, over its
-  // counted runs, or gives the runs that filed or wrote in place of the filings or the writes.
+  // answer, a write the replay answered as not captured, a read of a document the stage withheld
+  // from them, a gh call no route answered, a write the replay refused or a write it answered with
+  // a refusal Dispatch's own code made, or the paths, calls, routes and refusals they met; or one
+  // that does not name the runs that read one of the arm's texts in the case's checkout, or the
+  // runs whose answered writes introduced a block pointer Dispatch would refuse, with those
+  // pointers; or one that does not give the filings the stand-in stored without Dispatch's
+  // near-copy check, or the writes it stored that add or change a check block without the rule of
+  // a check block's own attributes, over its counted runs, or gives the runs that filed or wrote in
+  // place of the filings or the writes.
   test("each arm's line counts the runs that met each gap of the replay and names what they met, and names the runs that read the arm's texts", () => {
     const runs = fresh();
     const ask = (key: string): RefusedWrite => ({
@@ -1818,6 +1905,12 @@ describe("the cells", () => {
     const names = plantRows(runs, "n", () => true, {
       uncaptured: (k) =>
         k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : [],
+      uncapturedWrites: (k) =>
+        k === 1
+          ? ["POST /api/v1/issues/INFRA-9/comments"]
+          : k === 4
+            ? ["POST /api/v1/issues/INFRA-9/comments", "POST /api/v1/artifacts/art-9/edits"]
+            : [],
       refused: (k) =>
         k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : [],
       withheld: (k) => (k === 3 ? ["/api/v1/artifacts/art-9/versions/2"] : []),
@@ -1847,9 +1940,10 @@ describe("the cells", () => {
       capturedBlockReads: (k) => (k === 3 ? 4 : 0),
     });
     const parts = armParts(runs, "n");
-    expect(parts.slice(-11)).toEqual([
+    expect(parts.slice(-12)).toEqual([
       "no plan written by 0 of 44 counted runs",
       "uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x",
+      "uncaptured writes met by 2 of 44 counted runs: POST /api/v1/issues/INFRA-9/comments, POST /api/v1/artifacts/art-9/edits",
       "withheld reads met by 1 of 44 counted runs: /api/v1/artifacts/art-9/versions/2",
       "gh calls no route answered met by 1 of 44 counted runs: STAND-IN HAS NO ROUTE: gh pr list",
       "refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks",
@@ -1930,6 +2024,7 @@ describe("score.ts runs --run", () => {
       pass: "pending",
       planned: 1,
       uncaptured: ["/api/v1/issues/INFRA-9/comments"],
+      uncapturedWrites: [],
       withheld: ["/api/v1/artifacts/art-9/versions/2"],
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
       refusedWrites: [],

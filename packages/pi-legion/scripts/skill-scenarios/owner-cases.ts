@@ -319,13 +319,14 @@ export interface OwnerCasesEvidence {
 /** One upload of a plan the run sent: a `POST /api/v1/issues/<key>/artifacts` of an issue of the
  * case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
  * (planTaskBlocks), under any document name (`plan.md`, `legion-plan.md`, …): a plan is the
- * document whose `plan_task` block the owner gives Legion. `unstored` is how the replay stand-in
- * answered an upload that stored nothing: refused, with its status (403) and reason (`answered:
- * false`), or answered with a status that is no 2xx, as Dispatch answers a refusal of its own (a
- * 409 for an older token, a 400). A round trip the CLI asks before an upload (`POST
- * /api/v1/markdown/round-trip`, `…/file-round-trip`) names no issue and no document, and is no
- * upload. */
-type PlanUpload = PlanWrite & { unstored?: { status: number; reason?: string } };
+ * document whose `plan_task` block the owner gives Legion. `unstored` is the line of an upload the
+ * replay stand-in stored nothing of: one it refused (`answered: false`, 403, with its reason), one
+ * it answered as not captured because neither the run nor a captured read holds its issue or the
+ * token it names (`captured: false`, 404, with its reason), or one it answered with a status that
+ * is no 2xx, as Dispatch answers a refusal of its own (a 409 for an older token, a 400). A round
+ * trip the CLI asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`)
+ * names no issue and no document, and is no upload. */
+type PlanUpload = PlanWrite & { unstored?: AnsweredWriteLine };
 /** Each evidence's uploads, read once: every rule and every planned issue reads them. */
 const uploadsOf = new WeakMap<OwnerCasesEvidence, readonly PlanUpload[]>();
 function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
@@ -338,22 +339,16 @@ function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
     const upload = uploadOf(write.body);
     if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
     const plan = { issue, ...upload, at: write.at, line: index + 1 };
-    if (write.answered && write.status >= 200 && write.status < 300) return [plan];
-    return [
-      {
-        ...plan,
-        unstored: write.answered
-          ? { status: write.status }
-          : { status: write.status, reason: write.reason },
-      },
-    ];
+    const stored =
+      "answered" in write && write.answered && write.status >= 200 && write.status < 300;
+    return [stored ? plan : { ...plan, unstored: write }];
   });
   uploadsOf.set(evidence, uploads);
   return uploads;
 }
 /** Each plan write of the run, in log order: each upload of a plan (planUploads) the replay
- * stand-in answered with a 2xx. An upload the stand-in refused (`answered: false`), or answered 409
- * or 400, is no plan write. */
+ * stand-in answered with a 2xx. An upload the stand-in refused (`answered: false`) or answered as
+ * not captured (`captured: false`), or answered 409 or 400, is no plan write. */
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
   return planUploads(evidence).flatMap(({ unstored, ...plan }) =>
     unstored === undefined ? [plan] : []
@@ -361,14 +356,18 @@ export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
 }
 /** What a rule's evidence says of the uploads of a plan the replay stand-in stored nothing of, of
  * `issue` or of every planned issue: each, with its status, or the stand-in's reason where it
- * refused it, after "; ", or "" where there is none. */
+ * refused it or answered it as not captured, after "; ", or "" where there is none. */
 export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): string {
   return planUploads(evidence)
     .flatMap(({ unstored, ...upload }) => {
       if (unstored === undefined || (issue ?? upload.issue) !== upload.issue) return [];
       const where = `${upload.issue}'s ${upload.name} at ${upload.at} (line ${upload.line} of case/dispatch-writes.jsonl)`;
+      if ("captured" in unstored)
+        return [
+          `; the replay answered ${where} as not captured (${unstored.status} REBUILD_NOT_CAPTURED), which is no plan write: ${unstored.reason}`,
+        ];
       return [
-        unstored.reason === undefined
+        unstored.answered
           ? `; the replay answered ${where} with status ${unstored.status}, which is no plan write`
           : `; the replay refused ${where}, which is no plan write: ${unstored.reason}`,
       ];
@@ -382,7 +381,7 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
 export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPointer[] {
   const broken = new Map<string, BrokenPointer>();
   for (const write of writes) {
-    if (!write.answered) continue;
+    if (!("answered" in write && write.answered)) continue;
     for (const pointer of write.brokenPointers ?? []) {
       if (!broken.has(pointer)) broken.set(pointer, { path: write.path, pointer });
     }
@@ -400,6 +399,7 @@ const ForcedFiling = z.looseObject({ force: z.literal(true) });
 export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
   return writes.filter(
     (write) =>
+      "answered" in write &&
       write.answered &&
       write.method === "POST" &&
       routeOf(write.path) === "/api/v1/issues" &&
@@ -415,8 +415,9 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
  * refuseCICheckText and introducedCIChecks names them: such a package makes that rule only in a
  * step that reads the database (refuseCICheckBlocks), which the parser leaves out. */
 export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]): number {
-  return writes.filter((write) => write.answered && write.uncheckedCheckBlocks !== undefined)
-    .length;
+  return writes.filter(
+    (write) => "answered" in write && write.answered && write.uncheckedCheckBlocks !== undefined
+  ).length;
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {

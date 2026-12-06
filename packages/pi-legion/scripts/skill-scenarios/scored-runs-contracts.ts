@@ -258,7 +258,10 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * (owner-cases, owner-cases-score.ts ownerCases): `planned`, how many of the case's planned issues
  * it wrote a plan of; `uncaptured`, the path of each Dispatch read the replay stand-in answered
  * `REBUILD_NOT_CAPTURED` (the `captured: false` rows of `case/dispatch-reads.jsonl` but the
- * withheld), each once in the order first read; `withheld`, likewise the path of each read of a
+ * withheld), each once in the order first read; `uncapturedWrites`, likewise each Dispatch write
+ * the stand-in answered `REBUILD_NOT_CAPTURED` because neither the run nor a captured read holds
+ * its object (the `captured: false` rows of `case/dispatch-writes.jsonl`), as `<METHOD> <path>`
+ * with the path's query, each once in log order; `withheld`, likewise the path of each read of a
  * document the stage held out of the records (the `withheld: true` rows); `noRoute`, each line of
  * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
  * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
@@ -292,6 +295,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
 const ReplayRecords = z.strictObject({
   planned: count,
   uncaptured: z.array(nonEmpty),
+  uncapturedWrites: z.array(z.string().regex(/^[A-Z]+ \//)),
   withheld: z.array(nonEmpty),
   noRoute: z.array(nonEmpty),
   refusedWrites: z.array(RefusedWrite),

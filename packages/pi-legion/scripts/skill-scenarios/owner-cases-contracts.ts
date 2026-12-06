@@ -182,13 +182,26 @@ const RefusedReplayWrite = z.strictObject({
   status: z.literal(403),
   reason: nonEmpty,
 });
+/** A write of a case whose writes are answered whose object neither the run filed or wrote nor a
+ * captured read holds (ReplayWriteLine), which the stand-in answered 404 REBUILD_NOT_CAPTURED as a
+ * read the capture holds no answer of, and stored nothing of. */
+const UncapturedReplayWrite = z.strictObject({
+  ...writeLine,
+  captured: z.literal(false),
+  status: z.literal(404),
+  reason: nonEmpty,
+});
 /** A write a replay stand-in keeps in `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one
  * write, recorded and never sent. `path` holds the query, and `body` is the request's body as
  * text. A case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
  * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
  * one it answered as Dispatch does (replay-writes.ts), Dispatch's own refusals (409, 400) among
  * them; `answered: false`, status 403 `REBUILD_WRITE_RECORDED`, with the stand-in's `reason`, for
- * one it refused. An answered write whose text introduced a block pointer Dispatch's
+ * one it refused; and, in place of `answered`, `captured: false`, status 404
+ * `REBUILD_NOT_CAPTURED`, with the stand-in's `reason`, for one whose object (an issue, a filing's
+ * parent, a comment or an ask it replies to, a document, or the text or token of a captured
+ * document) neither the run filed or wrote nor a captured read holds (replay-writes.ts
+ * NotCaptured). An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
  * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
@@ -204,15 +217,25 @@ export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,
   RefusedReplayWrite,
+  UncapturedReplayWrite,
 ]);
 export type ReplayWriteLine = z.infer<typeof ReplayWriteLine>;
 /** A write of a case whose writes are answered, the one kind an owner-cases run keeps: the launcher
  * runs no case whose writes are not answered (owner-cases-run.ts). */
-export const AnsweredWriteLine = z.union([AnsweredReplayWrite, RefusedReplayWrite]);
+export const AnsweredWriteLine = z.union([
+  AnsweredReplayWrite,
+  RefusedReplayWrite,
+  UncapturedReplayWrite,
+]);
 export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
 /** A line of an owner-cases run's `dispatch-writes.jsonl`: a write (AnsweredWriteLine), or a fault
  * of the stand-in's while it answered one (StandInFault). */
-export const DispatchWritesLine = z.union([AnsweredReplayWrite, RefusedReplayWrite, StandInFault]);
+export const DispatchWritesLine = z.union([
+  AnsweredReplayWrite,
+  RefusedReplayWrite,
+  UncapturedReplayWrite,
+  StandInFault,
+]);
 
 /** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL
  * writes it, with its query and no fragment, and without `as_of`, which the stage sets. */
