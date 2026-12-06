@@ -8,9 +8,7 @@ body: |-
     completion of its later step is held to that step. A move back to a phase that runs at two places
     of the task reaches the nearest earlier one, a failed step returns the task by place, and a step's
     row carries the role's newest reviewed commit when that step's entry raises it, so a reviewer at
-    two steps names, at either, the newest commit its reviews read. A task's plan names a role at two
-    steps only where both steps name one key, which one agent runs; the plan's check refuses a role
-    at two steps of two agents (`roles a task names at two steps of two agents`).
+    two steps names, at either, the newest commit its reviews read.
 time: 2026-12-03T06:00:29Z
 custom:
     Issue: INFRA-4377

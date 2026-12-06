@@ -3892,8 +3892,8 @@ The outbox and the plan rows are shared by every project's daemon on the databas
 
 #### Rolling back the release that takes a role at two steps of one key
 
-This release takes a plan whose steps name one role at two steps of one key
-— the role's two steps are one agent (`AgentOf`), as `implementer:a reviewer implementer:a`, whose two implementer steps are the one agent of key `a` — and refuses a role at two steps that name two keys, as `implementer:a tester:b implementer:b`, whose two implementer steps are two agents (`stepReasons`, `Supported` in `internal/plan/validate.go`).
+This release takes a plan whose steps name one role at two steps, of one key or of two agents
+— steps of one key are one agent (`AgentOf`), as `implementer:a reviewer implementer:a`, whose two implementer steps are the one agent of key `a`, and a step with no key is an agent of its own, as in `implementer reviewer implementer`, whose step 3 runs as a second agent of the role, `implementer-2` (`stepReasons`, `Supported` in `internal/plan/validate.go`).
 So it takes eight moves back the release before refuses:
 the self-pair of each step phase — `planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing`, `accepting-accepting` — and `implementing-testing`, `implementing-reviewing` and `implementing-accepting`, the move back from a later implementer step to an earlier tester, reviewer or acceptance step (`plan.CanMoveBack`;
 the release before enumerated no plan with a role at two steps, so it holds none of the eight, `4bd44ee04564`: `plan/plan.go:298-331`).
@@ -3904,13 +3904,13 @@ A rollback has three things to settle first, in this order.
 
 **1. Let no issue run a plan the earlier release would refuse, now or on a rerun.**
 A reopened issue reruns its last stored plan without revalidation, so letting a task reach `done` does not settle it.
-List each issue any generation of which holds a task that names one role at two steps of one key, with the task and its state:
+List each issue any generation of which holds a task that names one role at two steps, whatever their keys, with the task and its state:
 
 ```sql
 select distinct a.issue, a.task, t.state
 from plan_steps a
 join plan_steps b on b.issue = a.issue and b.generation = a.generation and b.task = a.task
-  and b.position > a.position and b.role = a.role and b.agent_key = a.agent_key
+  and b.position > a.position and b.role = a.role
 join plan_tasks t on t.issue = a.issue and t.generation = a.generation and t.task = a.task
 where split_part(a.issue, '-', 1) = '<PROJECT>';
 ```
@@ -7099,7 +7099,7 @@ the image probe refuses the boot at once, naming it, when it does not, for every
 
 A volume of `pod` may not take the name of a volume Legion gives the slot of one of its roles: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles, a role the deployment defines in `roles`, or `controller`.
 The daemon refuses such a name at boot, and `legion config check` refuses it too: `runtime.kubernetes.pod.volumes[<i>].name gh-implementer is a volume Legion puts in every pod`, where `<i>` is the volume's place in the list, from 0 (`CheckPod`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`).
-A later release runs a second agent of one role in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
+A second agent of one role runs in a slot of the agent's own name, and that slot's volumes take names of the same form: the agent is named `<role>-<n>`, from `implementer-2` on, the role cut so that the name holds at most 32 bytes.
 A volume of `pod` named so, `launcher-`, `private-`, `state-`, `gh-` or `agent-secrets-key-` and then `<role>-<n>` for one of Legion's roles or a role the deployment defines in `roles`, such as `state-implementer-2`, would collide with that slot's volume wherever a plan names that agent; Kubernetes refuses a pod with two volumes of one name, so that issue's pod could not start.
 The daemon takes such a name, and warns of it: it logs a warning for each such volume at boot, and `legion config check` prints the same warning after its OK line and still exits 0 (`PodVolumeWarnings`, `packages/daemon/internal/runtime/sandbox/operatorpod.go`):
 

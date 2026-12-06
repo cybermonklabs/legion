@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    A task can name one role at two steps of two agents, and Legion runs the later step as a
+    second agent of the role: in `implementer reviewer implementer`, step 3, which names no key,
+    runs as `…-implementer-2`, launched once as implementer in a session of its own, its task
+    naming the reports of steps 1 and 2, and that agent does the task's retro;
+    `implementer:a reviewer implementer:b` runs its two keys as two agents the same way.
+    `register_plan` and `projects.<KEY>.default_steps` take such a plan, which the release before
+    refused (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out
+    yet.`), daemon API entry 20261206223543 (`second-agent`); a key whose steps in one task are of
+    two or more roles is still refused. `scripts/e2e/agents.sh` gains the check `second-agent`,
+    which walks that plan through the whole daemon against a real Dispatch and reads its three
+    agents back with `dispatch steps`; its panes are the driver's over a fake runtime, so it shows
+    no real pod slot of the second agent and no model's conversation.
+time: 2026-12-06T22:36:51Z
+custom:
+    Issue: INFRA-4377

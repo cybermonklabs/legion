@@ -717,10 +717,9 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
 	}
 	// A step of another role may name any key, and acceptance takes the key owner alone, so each
-	// step acceptance:<key> is refused for its key; the role stands at two steps of two keys (j
-	// then k), two agents, so it is refused for the repeat too.
+	// step acceptance:k is refused for its key.
 	steps := mib / len("acceptance:k ")
-	keyed := "acceptance:j " + strings.TrimSuffix(strings.Repeat("acceptance:k ", steps-1), " ")
+	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
 	// The ring: t00000 to t39999, each needing the next and the last the first; and the same 40,000
 	// tasks needing none.
 	const ringSize = 40_000

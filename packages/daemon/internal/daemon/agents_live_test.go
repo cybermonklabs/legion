@@ -2,20 +2,23 @@
 
 // The live proof's driver of a role at two steps of an owner's plan: the owner of an issue gives
 // the steps `implementer:a reviewer implementer:a`, and a person reads with the real `dispatch`
-// CLI that steps 1 and 3 ran in one agent and step 2 in another. scripts/e2e/agents.sh builds this
-// driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// CLI that steps 1 and 3 ran in one agent and step 2 in another; the owner of another gives
+// `implementer reviewer implementer`, and the person reads that step 3 ran in a second agent of the
+// role implementer, `…-implementer-2`, beside the agents of steps 1 and 2. scripts/e2e/agents.sh
+// builds this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
-// Nothing of the key's path is stood in for. Dispatch is the real server this checkout builds
+// Nothing of the plan's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is
 // the whole daemon (run) with dispatch_url at that server, so register_plan reads the plan from
 // Dispatch with the daemon's own client, and each step record goes through the daemon's outbox to
-// the real route. The issue walks as the package's whole-daemon test of a role at two steps walks
-// it (walkRoleTwice, agents_test.go), and the reader of the steps is the same CLI as a person of
-// the project (stepRecordsLive).
+// the real route. The issues walk as the package's whole-daemon tests of a role at two steps walk
+// them (walkRoleTwice and walkSecondAgent, agents_test.go), and the reader of the steps is the same
+// CLI as a person of the project (stepRecordsLive).
 //
-// What is stood in for lies outside the key: GitHub's REST API (stepRecordsGitHub), the Apps'
+// What is stood in for lies outside the plan: GitHub's REST API (stepRecordsGitHub), the Apps'
 // tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the
-// driver plays.
+// driver plays. So the proof shows no real pod slot of `…-implementer-2` and no real model's
+// conversation in any agent.
 package daemon
 
 import (
@@ -25,18 +28,23 @@ import (
 	"time"
 )
 
-// TestAgentsLive drives the check role-two-times against one booted daemon and one Dispatch, over
-// one issue of one project: the issue walks `implementer:a reviewer implementer:a` through a failed
-// review, its steps 1 and 3 one agent and step 2 another.
+// TestAgentsLive drives the checks role-two-times and second-agent against one booted daemon and
+// one Dispatch, over two issues of one project: the first walks `implementer:a reviewer
+// implementer:a` through a failed review, its steps 1 and 3 one agent and step 2 another; the
+// second walks `implementer reviewer implementer`, its three steps three agents.
 func TestAgentsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live, in newOwnerStepsLive).
-	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 1)
-	twice := l.issues[0].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issue %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, twice, l.cfg.DispatchURL)
+	l := newOwnerStepsLive(t, "scripts/e2e/agents.sh", 2)
+	twice, second := l.issues[0].key, l.issues[1].key
+	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s and %s; daemon at dispatch_url %s",
+		l.dispatch.base, l.cfg.Project, liveRepo, twice, second, l.cfg.DispatchURL)
 	l.check("role-two-times", func() {
 		l.on(twice)
 		l.roleTwiceRead()
+	})
+	l.check("second-agent", func() {
+		l.on(second)
+		l.secondAgentRead()
 	})
 }
 
@@ -61,6 +69,24 @@ func (l *ownerStepsLive) roleTwiceRead() {
 		}
 	}
 	l.printedFirstRuns([]stepRecordRead{first[1], first[2], first[3]})
+}
+
+// secondAgentRead walks the walk's issue through `implementer reviewer implementer`
+// (walkSecondAgent), holds its step records to three agents, step 3's the second agent of the role
+// implementer, `…-implementer-2`, each in a session of its own (secondAgentHolds), and holds that
+// `dispatch steps --issue <KEY>`, run as the person, prints the agent of each step as the records
+// name it (printedFirstRuns): with secondAgentHolds, three agents.
+func (l *ownerStepsLive) secondAgentRead() {
+	t := l.t
+	t.Helper()
+	records := l.walkSecondAgent(secondAgentPlan)
+	if err := secondAgentHolds(l.ownerStepsRig, records); err != nil {
+		t.Fatal(err)
+	}
+	for place, record := range records {
+		l.note("%s: step %d names %s in %s", l.key, place+1, record.Agent, record.Session)
+	}
+	l.printedFirstRuns(records)
 }
 
 // printedFirstRuns runs `dispatch steps --issue <KEY>` as the person until it prints an agent for

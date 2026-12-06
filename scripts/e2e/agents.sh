@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# The live proof that one role at two steps of one key is one agent in one session: the owner of an
-# issue gives the steps `implementer:a reviewer implementer:a`, and a person reads with the real
-# `dispatch` CLI that steps 1 and 3 ran in one agent and step 2 in another. The driver
-# (packages/daemon/internal/daemon/agents_live_test.go, which this script builds with `-tags e2e`)
-# builds and starts the real Dispatch server from this checkout's packages/envoy on a database of
-# its own, boots the whole daemon with dispatch_url at it over one issue of one project, walks the
-# plan through a failed review, and drives the real `dispatch` CLI (packages/envoy-client/bin/
-# dispatch.ts under bun) as a person of the project. GitHub is a fake API the daemon reads on its
-# own. The check prints `== <name>`, what it observed and one line `ok <name>` or `FAIL <name>`;
-# the first that fails ends the run non-zero, naming it:
+# The live proof that one role at two steps of one key is one agent in one session, and that a
+# second agent of one role, at a step with no key, is an agent in a session of its own: the owner
+# of one issue gives the steps `implementer:a reviewer implementer:a`, the owner of another
+# `implementer reviewer implementer`, and a person reads with the real `dispatch` CLI which agent
+# ran each step. The driver (packages/daemon/internal/daemon/agents_live_test.go, which this script
+# builds with `-tags e2e`) builds and starts the real Dispatch server from this checkout's
+# packages/envoy on a database of its own, boots the whole daemon with dispatch_url at it over two
+# issues of one project, walks each plan to done, and drives the real `dispatch` CLI
+# (packages/envoy-client/bin/dispatch.ts under bun) as a person of the project. GitHub is a fake API
+# the daemon reads on its own, and each pane is the driver's over the package's fake runtime, so the
+# proof shows no real pod slot and no real model's conversation. Each check prints `== <name>`,
+# what it observed and one line `ok <name>` or `FAIL <name>`; the first that fails ends the run
+# non-zero, naming it:
 #   - role-two-times: the plan `implementer:a reviewer implementer:a`; the reviewer requests changes
 #     once, and the task returns to step 1 in the implementer's session; after the approval, step 3
 #     runs in that same session, its task naming the reports of steps 1 and 2; the step records name
 #     one agent and one session for each run of steps 1 and 3 and another for step 2, and
+#     `dispatch steps --issue <KEY>` prints the same agents;
+#   - second-agent: the plan `implementer reviewer implementer`; after the approval, step 3 runs in
+#     `…-implementer-2`, the second agent of the role implementer, launched once as implementer and
+#     resuming no session, its task naming the reports of steps 1 and 2, and that agent runs the
+#     retro; the step records name three agents, each in a session of its own, and
 #     `dispatch steps --issue <KEY>` prints the same agents.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses

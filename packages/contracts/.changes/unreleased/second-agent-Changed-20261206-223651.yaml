@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon API schemas say what the daemon API entry 20261206223543 (`second-agent`) changes:
+  `POST /legion/v1/plans/register` now takes a task that names one role at two steps of two
+  agents, as `implementer reviewer implementer`, whose step 3 runs as a second agent of the role,
+  `implementer-2`, which a daemon at entry 20261203065507 (`role-at-two-steps`) refused. No field is
+  added, removed or retyped.
+time: 2026-12-06T22:36:51Z
+custom:
+    Issue: second-agent
