@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"regexp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -148,6 +149,50 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		if atMain <= issueCountBuffers[mode] {
 			t.Errorf("main's statement at 16d6d3e2 under its %s plan reads %.0f buffers, within the bound of %.0f, so the bound cannot tell it from this one:\n%s",
 				mode, atMain, issueCountBuffers[mode], explaintest.Outline(t, atMainPlan))
+		}
+	}
+}
+
+// liveLookupAlias is an alias a plan gives the graph_nodes read liveVisibleNode writes: Postgres
+// names its first use in a statement live and each further use live_1, live_2 and on.
+var liveLookupAlias = regexp.MustCompile(`^live(?:_[1-9][0-9]*)?$`)
+
+// Each liveness lookup in the ask list's plan, custom and generic, is a subplan that probes a
+// tuple's source after the tuple is found, and the plan holds just the block arm's two lookups,
+// for the asks and for their parts, so a lookup a new arm adds is checked and counted too.
+func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
+	t.Parallel()
+	fixture := newBacklinkFixture(t)
+	ctx := t.Context()
+	pool := fixture.database.Pool
+	ids := viewBacklinkTargets(t, pool, "ask")
+	statement, args, err := backlinkCountStatement(ctx, model.Actor{}, "ask", ids, AskBacklinkExclusions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	custom := customPlan(t, conn, statement, args)
+	generic := explaintest.GenericPlan(t, ctx, conn, "ask_count_liveness", statement,
+		[]string{"text[]", "text[]", "jsonb", "text[]"},
+		[]string{textArrayLiteral(ids), textArrayLiteral(nodeKinds), "null", textArrayLiteral(AskBacklinkExclusions)},
+		planSettings...)
+	for mode, plan := range map[string][]byte{"custom": custom, "generic": generic} {
+		lookups := 0
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "graph_nodes" || !liveLookupAlias.MatchString(node.Alias) {
+				continue
+			}
+			lookups++
+			if node.Subplan == "" {
+				t.Errorf("%s plan: %s can drive the tuple scan instead of probing its source", mode, node.Alias)
+			}
+		}
+		if lookups != 2 {
+			t.Errorf("%s plan has %d liveness lookups, want 2: the block arm's lookup for the asks and its lookup for their parts", mode, lookups)
 		}
 	}
 }

@@ -1,11 +1,12 @@
 name: CI results
 
 # Runs the program checks of .dispatch/spec whose test part names a job of this file, and each job
-# uploads its report as one run artifact, named spec-report--<job id>--${{ github.run_attempt }}.
-# Dispatch reads the run and the attempt's artifact with its own GitHub App and writes each result
-# itself. A check names its job in its test part, and Dispatch takes a result of a check only from
-# the report of that job, so each job here reports the checks that name it. go-checks runs the Go
-# tests those checks name.
+# that runs checks uploads its report as one run artifact, named
+# spec-report--<job id>--${{ github.run_attempt }}. Dispatch reads the run and the attempt's
+# artifact with its own GitHub App and writes each result itself. A check names its job in its test
+# part, and Dispatch takes a result of a check only from the report of that job, so each such job
+# reports the checks that name it. go-checks runs the Go tests those checks name; postgres-command
+# runs no check and only gives go-checks its Postgres command line.
 #
 # This file is a reusable workflow, and main's copy of it is the one Dispatch takes a run of: it
 # records a push run only where the run's referenced workflows name this file at refs/heads/main,
@@ -43,6 +44,28 @@ permissions:
   contents: read
 
 jobs:
+  # go-checks' Postgres command line, the one .github/scripts/postgres-service-settings.sh --command
+  # prints at the pushed commit, which go-checks takes through needs. It reports nothing, and runs
+  # at the depth ci alone, as go-checks.
+  # why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
+  postgres-command:
+    if: (inputs.depth || 'deep') == 'ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      command: ${{ steps.command.outputs.command }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/postgres-service-settings.sh
+          sparse-checkout-cone-mode: false
+      - id: command
+        run: |
+          command=$(.github/scripts/postgres-service-settings.sh --command)
+          echo "command=$command" >> "$GITHUB_OUTPUT"
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
   # run, and Dispatch reads that name as the job of each result it writes, from the report of
@@ -50,6 +73,7 @@ jobs:
   # legs, which the envoy module's database tests read.
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
+    needs: postgres-command
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -61,8 +85,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's
+        # header; its command line is job postgres-command's, the checkout's script's.
+        command: ${{ needs.postgres-command.outputs.command }}
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -97,12 +122,10 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
+      # is .github/scripts/postgres-service-settings.sh's header. It names no workflow revision: the
+      # server starts on the checkout's line, so the script holds it to the checkout's list.
       - name: Read the service's settings back
         timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array. With none, every later step is
       # skipped: no test and no artifact.
