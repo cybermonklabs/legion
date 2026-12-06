@@ -236,8 +236,8 @@ func (r *run) drawGroupRun(repo string) (time.Duration, bool) {
 // reEnter puts a pull request the queue removed before the queue again, after the time the
 // models say it takes to come back: under the models a removed pull request comes back,
 // because its work has still to merge, and the run holds no other end for it. A time of none
-// is no re-entry, which keeps the run's clock moving. From that moment the issue whose work
-// it is counts it, as it counts a stay it has offered.
+// is no re-entry, which keeps the run's clock moving. From that moment the issue whose stage
+// held the removed stay counts it, as it counts a stay it has offered.
 func (r *run) reEnter(entry *queueEntry) {
 	if r.lengths == nil {
 		return
@@ -248,11 +248,11 @@ func (r *run) reEnter(entry *queueEntry) {
 		return
 	}
 	again := &queueEntry{
-		repo: entry.repo, pullRequest: entry.pullRequest, issue: entry.issue,
+		repo: entry.repo, pullRequest: entry.pullRequest, issue: entry.issue, owner: entry.owner,
 		otherProject: entry.otherProject, recEntered: entry.recEntered, counted: true,
 	}
-	if iss := r.issues[again.issue]; iss != nil {
-		iss.inQueue++
+	if again.owner != nil {
+		again.owner.inQueue++
 	}
 	r.schedule(event{at: r.now.Add(waits), kind: PassMerge, repo: again.repo, enter: again})
 }

@@ -41,22 +41,11 @@ import (
 func (r *run) enter() {
 	entered := false
 	for _, iss := range r.order {
-		// An issue the record shows no work of runs work only where the scenario drew it for an
-		// issue the record never started, which has no recorded state to enter in.
-		if len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
-			continue
-		}
-		at := -1
-		for place, stage := range iss.stages {
-			if stage.recBase.Before(r.now) {
-				at = place
-			}
-		}
+		at, flying := r.startStage(iss)
 		if at < 0 {
 			continue
 		}
 		iss.stage = at
-		flying := slices.ContainsFunc(r.flights[iss.key], func(f window.Span) bool { return f.Holds(r.now) })
 		if !flying {
 			r.passStage(iss)
 			continue
@@ -69,6 +58,43 @@ func (r *run) enter() {
 	if entered {
 		r.schedule(event{at: r.now, kind: PassBoot})
 	}
+}
+
+// startStage is the place of the stage of iss's recorded work that the window's start falls in,
+// the last whose work began before the start, and whether the record shows iss in flight there
+// (recordedFlight): the run enters that stage where it is, and passes it where it is not
+// (run.enter). It is -1 where no stage began before the start, and for an issue the record shows
+// no work of, which runs work only where the scenario drew it for an issue the record never
+// started, with no recorded state to enter in.
+func (r *run) startStage(iss *issueRun) (int, bool) {
+	if len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
+		return -1, false
+	}
+	at := -1
+	for place, stage := range iss.stages {
+		if stage.recBase.Before(r.w.From) {
+			at = place
+		}
+	}
+	if at < 0 {
+		return -1, false
+	}
+	return at, slices.ContainsFunc(r.flights[iss.key], func(f window.Span) bool { return f.Holds(r.w.From) })
+}
+
+// playedFrom is the place of the first stage of iss's work the run plays: the stage the window's
+// start falls in where the record shows iss in flight there, the next where it does not, and the
+// first where no stage began before the start (startStage). Every stage before it is the record's
+// past, of which the run plays no fact.
+func (r *run) playedFrom(iss *issueRun) int {
+	at, flying := r.startStage(iss)
+	switch {
+	case at < 0:
+		return 0
+	case flying:
+		return at
+	}
+	return at + 1
 }
 
 // passStage takes the issue past the stretch of work it stands at, which the record shows done

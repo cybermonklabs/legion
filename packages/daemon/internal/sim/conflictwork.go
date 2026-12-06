@@ -481,19 +481,20 @@ func dropLoopFacts(iss *issueRun, stage *stage, from, until time.Time) {
 		return inside(fact)
 	})
 	if len(gone) > 0 {
-		stage.stays = slices.DeleteFunc(stage.stays, func(stay *queueEntry) bool { return slices.Contains(gone, stay) })
+		taken := func(stay *queueEntry) bool { return slices.Contains(gone, stay) }
+		stage.stays = slices.DeleteFunc(stage.stays, taken)
+		iss.queueStays = slices.DeleteFunc(iss.queueStays, taken)
 	}
 }
 
-// playedBefore says whether a stay of the issue's work that stands outside looped, the stays of a
-// conflict loop taken out, is an earlier stay of the same pull request as stay.
+// playedBefore says whether a stay of the issue's pull requests the run reads (issueRun.queueStays)
+// that stands outside looped, the stays of a conflict loop taken out, is an earlier stay of the
+// same pull request as stay: one of a stage of its work or of none, the record's past included.
 func playedBefore(iss *issueRun, stay *queueEntry, looped []*queueEntry) bool {
-	for _, each := range iss.stages {
-		for _, earlier := range each.stays {
-			if earlier.repo == stay.repo && earlier.pullRequest == stay.pullRequest &&
-				earlier.recEntered.Before(stay.recEntered) && !slices.Contains(looped, earlier) {
-				return true
-			}
+	for _, earlier := range iss.queueStays {
+		if earlier.repo == stay.repo && earlier.pullRequest == stay.pullRequest &&
+			earlier.recEntered.Before(stay.recEntered) && !slices.Contains(looped, earlier) {
+			return true
 		}
 	}
 	return false

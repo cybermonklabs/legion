@@ -143,7 +143,7 @@ type stage struct {
 	pieces  []piece
 	marks   []mark
 	// stays is each recorded queue stay of the issue's pull requests that the stage holds
-	// (run.readQueues): a stay its work places (a mark), a stay standing in the queue at the
+	// (run.queueStage): a stay its work places (a mark), a stay standing in the queue at the
 	// window's start, and a stay that ended before that start. Its work and these stays are
 	// the stage's obligations (lastObligation). marks says only where the run places facts,
 	// and holds none of the stays standing at the start or ended before it.
@@ -215,8 +215,15 @@ type issueRun struct {
 	exited time.Time
 	// dueAt is when the next start fell due.
 	dueAt time.Time
-	// inQueue is how many pull requests of the issue stand in a merge queue.
+	// inQueue is how many stays of the issue's pull requests that its stages hold the run has
+	// offered and that have not left their queue (queueEntry.owner): those waiting to enter it,
+	// standing in it, or waiting for an earlier stay of their pull request to leave.
 	inQueue int
+	// queueStays is each stay of the issue's pull requests the run reads (run.readQueues),
+	// whether a stage of its work holds it or not, but those a dropped conflict loop took out
+	// (dropLoopFacts): what tells a stay of such a loop that enters the queue again from one
+	// that enters it first (playedBefore).
+	queueStays []*queueEntry
 	// stretch is the moment the run began the run of pieces past implementing the issue is
 	// running, in which its head can conflict with its base; the zero time where it runs none.
 	stretch time.Time

@@ -290,16 +290,25 @@ type queueEntry struct {
 	// stay is the place of the stay in its queue's own record of them (queueRun.stays), from
 	// the moment the entry enters the queue in the run.
 	stay int
-	// counted says the issue whose work it is has counted the entry already, which a stay
-	// that enters the queue again after a removal is before it is offered (run.reEnter), and
-	// standing says the stay stood in the queue at the window's start, where it enters the
-	// run's queue at the moment the record shows it entering (run.readQueues).
+	// owner is the issue whose stage holds the stay among its obligations (stage.stays), which
+	// counts it from its offer until it leaves (issueRun.inQueue); it is nil for a stay no work
+	// the run plays holds: another project's, one of an issue the run runs no work of, and one
+	// outside every stage of its issue the run plays, which enters at the moment the record shows
+	// (run.queueStage).
+	owner *issueRun
+	// counted says the owner has counted the entry already, which a stay that enters the queue
+	// again after a removal is before it is offered (run.reEnter), and standing says the stay
+	// stood in the queue at the window's start, where it enters the run's queue at the moment
+	// the record shows it entering (run.readQueues).
 	counted  bool
 	standing bool
-	// offered says the stay was offered to its queue (run.offerEntry), or that it ended before
-	// the window's start. A stay of a stage that is not offered yet holds that stage open
-	// (stage.entering). exited is the moment the stay left its queue in the run, or the moment
-	// the record shows for a stay that ended before the window's start (stage.lastObligation).
+	// offered says the stay was offered to its queue (run.offerEntry), whether it waits to enter
+	// the queue or waits apart for an earlier stay of its pull request to leave, that it ended
+	// before the window's start, or that its pull request merged in the run before it entered,
+	// which settles it (run.settleStay). A stay of a stage that is not offered yet holds that
+	// stage open (stage.entering). exited is the moment the stay left its queue in the run, or
+	// the moment the record shows for a stay that ended before the window's start, and is unset
+	// for a settled stay, which holds its stage to no exit (stage.lastObligation).
 	offered bool
 	exited  time.Time
 	// stays is how long the models say the stay lasts and drawn says they were asked: the
@@ -324,13 +333,20 @@ func (e *queueEntry) read() QueueEntry {
 }
 
 // queueRun is one repository's merge queue as the run holds it: the entries standing in it, in
-// the order they entered, the pull requests waiting for the merge rule to let them in, and the
-// pull requests of it the run has merged.
+// the order they entered, the pull requests waiting for the merge rule to let them in, the stays
+// that wait for an earlier stay of their pull request to leave, and the pull requests of it the
+// run has merged.
 type queueRun struct {
 	repo    string
 	entries []*queueEntry
 	waiting []*queueEntry
-	merged  map[int]bool
+	// deferred is each stay offered while another stay of its pull request stood in the queue or
+	// waited to enter it, in the order offered: a pull request stands in its queue once at a time,
+	// so each such stay waits apart, read by no merge rule, until the stay before it leaves
+	// (queueRun.offerNext), or merges, which settles it (run.settleMerged). merged is each pull
+	// request a stay of which merged in the run, which no stay of enters the queue again.
+	deferred []*queueEntry
+	merged   map[int]bool
 	// wake is the moment a step of the merge rule asked to be read at and the run holds an
 	// event for, the zero time where it holds none.
 	wake time.Time
@@ -381,6 +397,24 @@ type queueRun struct {
 func (q *queueRun) holds(number int) bool {
 	has := func(entry *queueEntry) bool { return entry.pullRequest == number }
 	return slices.ContainsFunc(q.entries, has) || slices.ContainsFunc(q.waiting, has)
+}
+
+// offerNext puts before the merge rule the stay of the pull request number that waited for the
+// stay of it the queue has just removed (run.offerEntry): of the stays of it that wait apart, the
+// one the record shows entering first, and of two it shows entering in one instant the one
+// offered first. It enters as a stay of its own, which leaves with the outcome it has.
+func (q *queueRun) offerNext(number int) {
+	next := -1
+	for place, each := range q.deferred {
+		if each.pullRequest == number && (next < 0 || each.recEntered.Before(q.deferred[next].recEntered)) {
+			next = place
+		}
+	}
+	if next < 0 {
+		return
+	}
+	q.waiting = append(q.waiting, q.deferred[next])
+	q.deferred = slices.Delete(q.deferred, next, next+1)
 }
 
 // childLink is one parent link of the window read from the parent's side: the child, and the
@@ -651,11 +685,12 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	return r
 }
 
-// readQueues reads each repository's merge queue stays: a stay of a pull request whose issue the
-// run runs is a fact of that issue's work, which moves with it, and every other stay enters at
-// the moment the record shows. A stay that ended before the window's start is the record's
-// past, and one that stood in the queue at the start enters the run's queue there, at its place
-// in the order the stays entered (queueEntry.standing), counted by its issue from the start.
+// readQueues reads each repository's merge queue stays: a stay that a stage of its issue's work
+// the run plays holds (queueStage) is a fact of that work, which moves with it, and every other
+// stay enters at the moment the record shows. A stay that ended before the window's start is the
+// record's past, and one that stood in the queue at the start enters the run's queue there, at its
+// place in the order the stays entered (queueEntry.standing), counted from the start by the issue
+// whose stage holds it.
 //
 // A run that takes its outcomes from the models reads the first stay of each pull request of
 // its own project alone: the models give each stay its outcome, and a pull request they
@@ -668,26 +703,32 @@ func (r *run) readQueues() {
 		r.queues[name] = queue
 		r.readRanked(queue)
 		for _, pull := range r.w.Repositories[name].PullRequests {
+			iss := r.issues[pull.Issue]
+			played := 0
+			if iss != nil {
+				played = r.playedFrom(iss)
+			}
 			for try, stay := range pull.QueueStays {
 				if r.lengths != nil && try > 0 && !pull.OtherProject {
 					break
-				}
-				iss, runs := r.issues[pull.Issue]
-				var held *stage
-				if runs {
-					held = markStage(iss, stay.Entered)
-				}
-				past := !stay.Exited.IsZero() && !stay.Exited.After(r.w.From)
-				if past && held == nil {
-					continue
 				}
 				entry := &queueEntry{
 					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
 					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
 				}
+				var held *stage
+				if iss != nil {
+					held = queueStage(iss, played, stay.Entered)
+					iss.queueStays = append(iss.queueStays, entry)
+				}
+				past := !stay.Exited.IsZero() && !stay.Exited.After(r.w.From)
+				if past && held == nil {
+					continue
+				}
 				// Every stay of a stage is one of its obligations, whichever way the run reads
 				// it below: the record's past, standing at the start, or placed by its work.
 				if held != nil {
+					entry.owner = iss
 					held.stays = append(held.stays, entry)
 				}
 				if past {
@@ -696,7 +737,7 @@ func (r *run) readQueues() {
 				}
 				if stay.Entered.Before(r.w.From) {
 					entry.standing = true
-					if runs {
+					if held != nil {
 						iss.inQueue++
 						entry.counted = true
 					}
@@ -829,6 +870,38 @@ func markStage(iss *issueRun, rec time.Time) *stage {
 		at--
 	}
 	return iss.stages[at]
+}
+
+// queueStage is the stage of iss whose work plays a queue stay of its pull request that entered at
+// rec, nil where no stage the run plays holds it; played is the place of the first stage the run
+// plays (run.playedFrom). A stage holds the stays of its own life: from its arrival, or its first
+// work where that comes first, to the moment the record shows it leaving the workflow (stage.exit).
+// So a stay after the end of its last work segment and before that leave is its merge, which moves
+// with its work, and a stay before the issue's first stage is the first stage's, which its first
+// start places (run.startPiece). A stay after a stage's leave and before the next stage's arrival
+// is of no stage, and so is a stay of a stage the run does not play, which the record shows begun
+// and left before the window's start. The work the scenario drew for an issue the record never
+// started holds every stay of its pull requests, since that work holds no recorded moment of the
+// issue's own to bound them by.
+func queueStage(iss *issueRun, played int, rec time.Time) *stage {
+	if len(iss.stages) == 0 || len(iss.in.Timeline.Segments) == 0 {
+		return markStage(iss, rec)
+	}
+	at := 0
+	for place, each := range iss.stages {
+		opens := each.recBase
+		if !each.arrive.IsZero() && each.arrive.Before(opens) {
+			opens = each.arrive
+		}
+		if !rec.Before(opens) {
+			at = place
+		}
+	}
+	held := iss.stages[at]
+	if at < played || (!held.exit.IsZero() && rec.After(held.exit)) {
+		return nil
+	}
+	return held
 }
 
 // scheduleFacts puts every fact of the window that can change what admission decides on the
@@ -1893,30 +1966,96 @@ func (r *run) fileChild(key string, arrive time.Time) {
 }
 
 // offerEntry puts a pull request's stay before the merge rule: it waits until a step of the
-// rule lets it into the queue (MergeStep.Enters). From the moment it is offered the issue
-// whose work it is counts it, since an issue whose pull request waits for a rule's leave to
-// enter the queue has not finished its work (R12 of the merge window's spec, version 25: a
-// merger whose pull request the window holds waits).
+// rule lets it into the queue (MergeStep.Enters). A pull request stands in its queue once at a
+// time, so a stay offered while another stay of it stands in the queue or waits to enter it
+// waits apart (queueRun.deferred) until that one leaves (run.release). From the moment it is
+// offered the issue whose stage holds it counts it, since an issue whose pull request waits for
+// a rule's leave to enter the queue has not finished its work (R12 of the merge window's spec,
+// version 25: a merger whose pull request the window holds waits), and neither has one whose
+// pull request waits for an earlier stay of it to leave. A stay is offered once: an offer of a
+// stay offered already makes no second stay of it. A stay of a pull request the run has merged
+// plays no more (run.settleMerged).
 func (r *run) offerEntry(entry *queueEntry) {
+	if entry.offered {
+		return
+	}
 	entry.offered = true
 	queue := r.queues[entry.repo]
-	if queue == nil || queue.holds(entry.pullRequest) {
+	if queue == nil {
+		return
+	}
+	if queue.merged[entry.pullRequest] {
+		if owner := r.settleStay(entry); owner != nil {
+			r.leaveIfOver(owner)
+		}
+		return
+	}
+	if owner := entry.owner; owner != nil && !entry.counted {
+		owner.inQueue++
+		entry.counted = true
+	}
+	r.drawStay(entry, r.now)
+	if queue.holds(entry.pullRequest) {
+		queue.deferred = append(queue.deferred, entry)
 		return
 	}
 	queue.waiting = append(queue.waiting, entry)
-	if iss := r.issues[entry.issue]; iss != nil && !entry.counted {
-		iss.inQueue++
-	}
-	entry.counted = true
-	r.drawStay(entry, r.now)
 	r.stepQueue(queue)
+}
+
+// settleMerged settles each other stay of the pull request of merged, a stay that has just
+// merged in the run, that has not entered the queue by then: the stays that waited apart behind
+// it, and those of the issue's pull requests the run reads whose offer has still to come, from
+// the issue's work or at their recorded moment. A merged pull request is in the base branch, and
+// GitHub's queue takes it in no more and never removes it, so no such stay plays, and none waits
+// for an offer that never comes. It answers the issue that counted one of them out, nil for none.
+func (r *run) settleMerged(queue *queueRun, merged *queueEntry) *issueRun {
+	var owner *issueRun
+	end := func(stay *queueEntry) {
+		if counted := r.settleStay(stay); counted != nil {
+			owner = counted
+		}
+	}
+	queue.deferred = slices.DeleteFunc(queue.deferred, func(stay *queueEntry) bool {
+		if stay.pullRequest != merged.pullRequest {
+			return false
+		}
+		end(stay)
+		return true
+	})
+	if iss := r.issues[merged.issue]; iss != nil {
+		for _, stay := range iss.queueStays {
+			if stay.repo == merged.repo && stay.pullRequest == merged.pullRequest &&
+				stay.entered.IsZero() && stay.exited.IsZero() {
+				end(stay)
+			}
+		}
+	}
+	return owner
+}
+
+// settleStay ends a stay of a merged pull request that has not entered its queue: it plays no
+// more, so it enters no queue and no measure of one, and the issue whose stage holds it counts it
+// out where it had counted it, which settleStay answers, nil where none had. Its exit stays unset,
+// so its stage holds no obligation for it in the run (stage.lastObligation), while the record's
+// own gap to the stage's close still reads its recorded exit (stage.residual).
+func (r *run) settleStay(stay *queueEntry) *issueRun {
+	stay.offered = true
+	if stay.owner == nil || !stay.counted {
+		return nil
+	}
+	stay.owner.inQueue--
+	stay.counted = false
+	return stay.owner
 }
 
 // stepQueue asks the merge rule what a queue does at the run's moment and does it: the pull
 // requests it lets in enter, the entries it names leave, and the moment it asks to be read at
 // goes on the heap. A step that moved an entry is asked again at once, since the queue the rule
-// read has changed; each such step takes an entry out of the waiting or the standing entries,
-// of which the run holds a fixed number, so the asking ends.
+// read has changed. Each such step lets a waiting stay in or takes a standing one out, and the
+// stay a leave puts before the rule in its place (queueRun.offerNext) is one the run had offered
+// already: the run holds a fixed number of stays, each of which enters and leaves once, so the
+// asking ends, a stay that enters and leaves in one instant included.
 func (r *run) stepQueue(queue *queueRun) {
 	for {
 		step := r.merge.Step(r.ask(queue), r.now)
@@ -1992,9 +2131,13 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 }
 
 // release takes out of its queue each entry a step named: its stay ends as the step says, the
-// issue whose work it was counts it out, and that issue leaves the workflow where nothing of
-// it is left. Under the models of R5 the cause of a removal is the models' own, since the
-// causes the record or the rule's own work name are outcomes of the held-out window.
+// issue whose stage holds it counts it out, and that issue leaves the workflow where nothing of
+// it is left. After a removal the next stay of its pull request that waited for it comes before
+// the rule (queueRun.offerNext); after a merge the pull request has merged, and no other stay of
+// it that has not entered the queue plays (run.settleMerged). Under the models of R5 the cause of
+// a removal is the models' own, since the causes the record or the rule's own work name are
+// outcomes of the held-out window, and a pull request of the project's issues that they remove
+// comes back (run.reEnter).
 func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	moved := false
 	for _, outcome := range leaves {
@@ -2012,17 +2155,25 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		}
 		stay := &queue.stays[entry.stay]
 		stay.Exited, stay.Merged, stay.Cause = r.now, outcome.Merged, outcome.Cause
+		owner := entry.owner
 		if outcome.Merged {
 			queue.merged[entry.pullRequest] = true
 			queue.reading.merge(entry.pullRequest)
-		}
-		if iss := r.issues[entry.issue]; iss != nil {
-			iss.inQueue--
-			entry.exited = r.now
-			if !outcome.Merged {
-				r.reEnter(entry)
+			if settled := r.settleMerged(queue, entry); owner == nil {
+				owner = settled
 			}
-			r.leaveIfOver(iss)
+		} else {
+			queue.offerNext(entry.pullRequest)
+		}
+		entry.exited = r.now
+		if entry.owner != nil {
+			entry.owner.inQueue--
+		}
+		if !outcome.Merged && r.issues[entry.issue] != nil {
+			r.reEnter(entry)
+		}
+		if owner != nil {
+			r.leaveIfOver(owner)
 		}
 		moved = true
 	}
