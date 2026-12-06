@@ -26,7 +26,7 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
 - `faults/`: sixteen patches of the model, which the manifest plants as 37 faults ("Planted faults"), and four `code-*.patch`, each a change of the window's production code that a Go replay must catch ("Trace contract for the Go replays").
 - `controls/`: the eleven definition controls, each a patch of one definition of `merge_window.qnt` ("Definition controls").
-- `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical bytes, source metadata, `enterAny` actions and choices as an archival control. It is not a replay input of the current schema.
+- `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 
 The tools are the shared runner's pins: Quint **0.35.0**, its Rust evaluator **0.8.0**, and for the exhaustive stage TLC from the pinned Apalache. The pins are in `.github/ci-tools.yaml`, and `go -C tools run ./models/cmd/models tools` installs them ([Tools](../README.md#tools)).
 
