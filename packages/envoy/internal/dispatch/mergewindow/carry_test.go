@@ -301,4 +301,42 @@ func TestApprovalCarry(t *testing.T) {
 			t.Fatalf("a maker's later approval erased the unread resolution: %s", got.Summary)
 		}
 	})
+	t.Run("a reversed-parent conflict merge still needs an independent read", func(t *testing.T) {
+		// A merge of the base whose first parent is the base and whose second parent is the
+		// branch (as `jj new main@origin @` produces) resolves the same conflict and still
+		// requires an independent, linked reviewer.
+		reversedResolved := mergeWithEdits(t, o, work, same, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main (base first), resolving s5", base, same)
+		for i, tc := range []struct {
+			name, author, committer, reviewer string
+			wantReady                         bool
+		}{
+			{"maker approves", "alice", "bill", "alice", false},
+			{"unlinked actor", "", "bill", "bob", false},
+			{"independent reviewer approves", "alice", "bill", "bob", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h.GitHub.SetCommitAccounts(reversedResolved, tc.author, tc.committer)
+				p := pull(201+i, issueRank(2, "ACME", "A"), atHead(reversedResolved))
+				p.Approvals = []mergewindow.Approval{approve(tc.reviewer, reversedResolved)}
+				p.FirstApproved, p.ApprovalReads = same, p.Approvals
+				s := window(p)
+				s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
+				h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+				h.Pass()
+				posts := h.Posted()
+				if len(posts) == 0 {
+					t.Fatal("the evaluator posted no verdict")
+				}
+				got := posts[len(posts)-1]
+				if tc.wantReady {
+					want := "; approved at " + reversedResolved[:7] + ")"
+					if !strings.Contains(got.Summary, want) || strings.Contains(got.Summary, "not ready") {
+						t.Fatalf("independent approval on reversed-parent conflict merge %s was not ready: %s", reversedResolved[:7], got.Summary)
+					}
+				} else if !strings.Contains(got.Summary, "not ready: ") || !strings.Contains(got.Summary, "merge "+reversedResolved[:7]) || strings.Contains(got.Summary, " not read)") {
+					t.Fatalf("reversed-parent conflict merge %s bypassed independent-read check: %s", reversedResolved[:7], got.Summary)
+				}
+			})
+		}
+	})
 }
