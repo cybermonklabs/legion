@@ -1,0 +1,750 @@
+/** @stack real the list parts (`web/src/components/list/`) draw each mark of the Issues tab, the
+ *  board and the Inbox with its seeded value and the accessibility it had before the parts moved */
+import type { Ask, Comment, Issue } from "../web/src/api/types";
+import { type FakeSession, setLiveSessions } from "./agents";
+import {
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getIssue,
+  mintAgentToken,
+  patchIssue,
+} from "./api";
+import { drawer } from "./inbox-drawer";
+import { backToList, headControls, inboxPane, readingView, selectRow } from "./inbox-pane";
+import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
+import { hasReadingPane, isPhone } from "./reading-pane";
+import { sessionIds } from "./session-ids";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+/**
+ * The rows of the `c-views` matrix of INFRA-8200 (its plan, "The `c-views` matrix"): each mark a
+ * view draws is found by the markers of its list part (`data-list-part`, `data-list-form`) inside
+ * its scope, and shows the value this file seeded with the accessibility the mark had on the
+ * commit before the parts were extracted. That reading was taken on that commit's build, at
+ * 1440 px and at the `iphone` project's phone width, and is what every expected role, name,
+ * description and exposed text below repeats: a named form by its role, name and description, a
+ * text-only form by the exact text a scoped `ariaSnapshot()` exposes, a decorative one hidden
+ * from assistive technology, an age as a native `<time>` with its `dateTime`. The head's own
+ * output sets none of them.
+ *
+ * Every row runs at both widths (`@phone`): in `chromium` at 1440 px, and in `iphone` at its
+ * phone. Where the two widths draw a form differently, the row says so beside the assertion and
+ * names the source of that width's policy.
+ *
+ * Everything here is made up: this repository is public, so nothing names a real person, host or
+ * project.
+ */
+
+/** The width `chromium` reads the desktop forms at, past its own 1280 px default. */
+const DESKTOP = { height: 900, width: 1440 } as const;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** How far past the newest seeded instant a row's page clock is installed: three days and an
+ *  hour, so every seeded instant is in the days unit of each age form, which neither a few
+ *  seconds between the seeds nor the row's own pace can move. */
+const CLOCK_SPAN_MS = 3 * DAY_MS + 60 * 60 * 1000;
+/** The long and short relative words (`@legion/contracts/elapsed-text`'s `long` and `narrow`
+ *  styles) in the page's locale, en-US. */
+const LONG_AGE = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+const SHORT_AGE = new Intl.RelativeTimeFormat("en-US", { numeric: "always", style: "narrow" });
+
+/** The words an age of `at` reads at the page clock `clock`: the relative forms round to whole
+ *  days, and the compact one counts the whole days elapsed. */
+function ageWords(at: string, clock: number, form: "compact" | "long" | "short"): string {
+  const days = (clock - Date.parse(at)) / DAY_MS;
+  if (form === "compact") return `${Math.floor(days)}d`;
+  return (form === "long" ? LONG_AGE : SHORT_AGE).format(-Math.round(days), "day");
+}
+
+/** The two claim holders, each an agent session acting for alice: the holder's name a list draws
+ *  is the session's title. */
+const HOLDERS = {
+  inherits: {
+    capabilities: ["aside", "btw", "steer"],
+    roles: [],
+    session_id: sessionIds.observer,
+    title: "Quartz builder",
+  },
+  own: {
+    capabilities: ["aside", "btw", "steer"],
+    roles: [],
+    session_id: sessionIds.tester,
+    title: "Lantern builder",
+  },
+} as const satisfies Record<string, FakeSession>;
+
+/** The login every seeded agent token acts for, and the Inbox the rows read. */
+const READER = "alice";
+
+type Side = keyof typeof HOLDERS;
+const SIDES: readonly Side[] = ["own", "inherits"];
+
+/** The status each side's issue is seeded at, with the words a list draws for it. */
+const STATUS = {
+  inherits: { status: "todo", words: "Todo" },
+  own: { status: "in_progress", words: "In progress" },
+} as const satisfies Record<Side, { status: string; words: string }>;
+
+/** Each side's labels, in the order the issue holds them. */
+const LABELS = { inherits: ["gamma"], own: ["alpha", "beta"] } as const;
+
+/** The board's full columns while its edges are hidden, in lifecycle order, with each status's
+ *  words; Icebox and Done are rails then (`IssueBoard.tsx`'s `isCollapsed`). */
+const FULL_COLUMNS = [
+  ["triage", "Triage"],
+  ["backlog", "Backlog"],
+  ["todo", "Todo"],
+  ["in_progress", "In progress"],
+  ["testing", "Testing"],
+  ["needs_review", "Needs review"],
+  ["retro", "Retro"],
+] as const;
+const RAILS = [
+  ["icebox", "Icebox"],
+  ["done", "Done"],
+] as const;
+
+interface SeededThread {
+  readonly root: Comment;
+  readonly reply: Comment;
+}
+
+interface Seeded {
+  readonly parent: Issue;
+  readonly issues: Readonly<Record<Side, Issue>>;
+  readonly asks: Readonly<Record<Side, Ask>>;
+  readonly threads: Readonly<Record<Side, SeededThread>>;
+  /** The page clock every age is read at. */
+  readonly clock: number;
+}
+
+/** One side's issue at its status, claimed by its holder session, with an open ask of urgency
+ *  high that the holder asked and a thread the reader started that the reply session answered. */
+async function seedSide(
+  side: Side,
+  key: string,
+  token: string
+): Promise<{ ask: Ask; thread: SeededThread }> {
+  const holder = HOLDERS[side];
+  await patchIssue(key, { status: STATUS[side].status });
+  await claimIssue(key, {
+    actor: { id: holder.session_id, kind: "session", origin: { session_title: holder.title } },
+    as: "agent",
+    token,
+  });
+  const ask = await createAsk(
+    key,
+    {
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      question: `Ship the ${side} work now?`,
+      urgency: "high",
+    },
+    { actor: { id: holder.session_id, kind: "session" }, as: "agent" }
+  );
+  const root = await createComment(key, { body: `How far is the ${side} work?` });
+  const reply = await createComment(
+    key,
+    { body: `The ${side} work is half done.`, reply_to: root.id },
+    asSession()
+  );
+  return { ask, thread: { reply, root } };
+}
+
+/**
+ * The matrix's seed, through the server's routes: PARENT at its own P0; OWN in progress at its
+ * own P1 with labels alpha and beta; INHERITS, PARENT's child, at no priority of its own (so P0
+ * from PARENT), to do, with label gamma; and each of OWN and INHERITS as `seedSide` leaves it.
+ * The asks wait on the reader, whose token the holders act through. The issues are read back
+ * once every write has landed, since each write moves `updated_at`.
+ */
+async function seedMatrix(): Promise<Seeded> {
+  await setLiveSessions([HOLDERS.own, HOLDERS.inherits, THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await createIssue({ priority: 0, project: "CORE", title: "Harbor roadmap" });
+  const own = await createIssue({
+    labels: [...LABELS.own],
+    priority: 1,
+    project: "CORE",
+    title: "Lantern rollout",
+  });
+  const inherits = await createIssue({
+    labels: [...LABELS.inherits],
+    parent: parent.key,
+    project: "CORE",
+    title: "Quartz migration",
+  });
+  const token = await mintAgentToken("list-parts", READER);
+  const seededOwn = await seedSide("own", own.key, token);
+  const seededInherits = await seedSide("inherits", inherits.key, token);
+  const issues = { inherits: await getIssue(inherits.key), own: await getIssue(own.key) };
+  const instants = [
+    ...SIDES.flatMap((side) => [issues[side].created_at, issues[side].updated_at]),
+    ...SIDES.flatMap((side) => issues[side].claim?.at ?? []),
+    ...[seededOwn, seededInherits].flatMap(({ ask, thread }) => [
+      ask.created_at,
+      thread.reply.created_at,
+    ]),
+  ];
+  return {
+    asks: { inherits: seededInherits.ask, own: seededOwn.ask },
+    clock: Math.max(...instants.map((at) => Date.parse(at))) + CLOCK_SPAN_MS,
+    issues,
+    parent: await getIssue(parent.key),
+    threads: { inherits: seededInherits.thread, own: seededOwn.thread },
+  };
+}
+
+/** A page of the reader's at its project's width - 1440 px in `chromium`, the `iphone` project's
+ *  phone as it is - with its clock installed at `clock` where a row reads ages. */
+async function readerPage(context: BrowserContext, clock?: number): Promise<Page> {
+  const page = await context.newPage();
+  if (clock !== undefined) await page.clock.install({ time: new Date(clock) });
+  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  return page;
+}
+
+/** The instant `at` as the page's locale writes it: the `title` a timestamp carries, which is its
+ *  accessible description. */
+function localeTime(page: Page, at: string): Promise<string> {
+  return page.evaluate((instant) => new Date(instant).toLocaleString(), at);
+}
+
+/** The form `form` of the list part `part` inside `scope`, by the markers the part draws. */
+function listForm(scope: Locator | Page, part: string, form: string): Locator {
+  return scope.locator(`[data-list-part="${part}"][data-list-form="${form}"]`);
+}
+
+/** That `locator` exposes exactly `lines` to assistive technology: its scoped aria snapshot,
+ *  read until it says that, which is also the one element the locator names. */
+async function expectExposed(locator: Locator, lines: readonly string[]): Promise<void> {
+  await expect.poll(() => locator.ariaSnapshot()).toBe(lines.join("\n"));
+}
+
+/** That `locator` is drawn and hidden from assistive technology, as a decorative form was. */
+async function expectDecorative(locator: Locator): Promise<void> {
+  await expect(locator).toBeVisible();
+  await expect(locator).toHaveAttribute("aria-hidden", "true");
+  await expectExposed(locator, [""]);
+}
+
+/** That `time` is a native `<time>` at `at`, exposing `words`, and described by its title, the
+ *  instant in the page's locale, where `described`. */
+async function expectAge(
+  time: Locator,
+  at: string,
+  words: string,
+  described: boolean
+): Promise<void> {
+  await expect(time).toHaveJSProperty("tagName", "TIME");
+  await expect(time).toHaveJSProperty("dateTime", at);
+  await expectExposed(time, [`- time: ${words}`]);
+  await expect(time).toHaveAccessibleDescription(
+    described ? await localeTime(time.page(), at) : ""
+  );
+}
+
+/** The words an inherited priority is described by, before and after the extraction. */
+function inheritedWords(seeded: Seeded): string {
+  return `P0, from ${seeded.parent.key}`;
+}
+
+/** The priority control of `side`'s issue inside `scope`: its trigger a button named the issue
+ *  and its level, described by where an inherited level comes from, and the source drawn beside
+ *  it, a link to the issue it comes from, with the description's words exposed as text. */
+async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
+  const key = seeded.issues[side].key;
+  const control = listForm(scope, "priority", "control");
+  const trigger = control.locator("[data-issue-priority]");
+  await expect(trigger).toHaveRole("button");
+  if (side === "own") {
+    await expect(trigger).toHaveAccessibleName(`Priority of ${key} P1`);
+    await expect(trigger).toHaveAccessibleDescription("");
+    await expectExposed(control, [`- button "Priority of ${key} P1": P1`]);
+    return;
+  }
+  await expect(trigger).toHaveAccessibleName(`Priority of ${key} P0`);
+  await expect(trigger).toHaveAccessibleDescription(inheritedWords(seeded));
+  await expectExposed(control, [
+    `- button "Priority of ${key} P0": P0`,
+    "- text: · from",
+    `- link "${seeded.parent.key}":`,
+    `  - /url: /issues/${seeded.parent.key}`,
+    `- text: ${inheritedWords(seeded)}`,
+  ]);
+}
+
+/** The Inbox's priority tag of `side`'s issue inside `scope`: own, text alone; inherited, an
+ *  image named and described by where its level comes from. */
+async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
+  const tag = listForm(scope, "priority", "tag");
+  if (side === "own") {
+    await expect(tag).toHaveAccessibleName("");
+    await expectExposed(tag, ["- text: P1"]);
+    return;
+  }
+  await expect(tag).toHaveRole("img");
+  await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
+  await expect(tag).toHaveAccessibleDescription(inheritedWords(seeded));
+  await expectExposed(tag, [`- img "${inheritedWords(seeded)}": P0`]);
+}
+
+/** The claim chip of `side`'s issue inside `scope`, with the claim's age inside it: exposing the
+ *  holder session by its title, live, acting for the reader, and the claim's age. Its `title`,
+ *  which Chromium's tree gives the chip as its description and no name, says who holds it since
+ *  when; Playwright's own name computation reads a `title` as a name, so the title is read as
+ *  the attribute it is. */
+async function expectHolderChip(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
+  const holder = HOLDERS[side];
+  const claim = seeded.issues[side].claim;
+  if (claim === null || claim === undefined) throw new Error(`${side} was seeded unclaimed`);
+  const chip = listForm(scope, "holder", "chip");
+  const words = ageWords(claim.at, seeded.clock, "long");
+  await expect(chip).toHaveAttribute(
+    "title",
+    `Claimed by ${holder.title} (for ${READER}) · since ${await localeTime(chip.page(), claim.at)}. A claim marks who is implementing this issue, so two agents never take the same work.`
+  );
+  await expectExposed(chip, [
+    "- text: Claimed by",
+    '- img "Running"',
+    `- link "${holder.title}":`,
+    `  - /url: /agents/${holder.session_id}/live`,
+    `- text: (for ${READER})`,
+    `- time: ${words}`,
+  ]);
+  await expectAge(listForm(chip, "age", "relative"), claim.at, words, true);
+}
+
+/** The labels group of `side`'s issue inside `scope`: an unnamed `<div>` with no list role,
+ *  exposing each label as text. */
+async function expectLabelsGroup(scope: Locator, side: Side): Promise<void> {
+  const group = listForm(scope, "labels", "group");
+  await expect(group).toHaveJSProperty("tagName", "DIV");
+  await expect(group).toHaveAccessibleName("");
+  await expectExposed(group, [`- text: ${LABELS[side].join(" ")}`]);
+}
+
+/** The status pill inside `scope`: its words exposed as text, its dot hidden. */
+async function expectStatusPill(scope: Locator, words: string): Promise<void> {
+  const pill = listForm(scope, "status", "pill");
+  await expectExposed(pill, [`- text: ${words}`]);
+  await expectDecorative(pill.locator("> span").first());
+}
+
+/** The ask card of `side` inside `scope`: the urgency accent on the card's own article, named by
+ *  its urgency and drawn in high's accent, and its notch, hidden, where `notched`. */
+async function expectAskCard(
+  scope: Locator,
+  seeded: Seeded,
+  side: Side,
+  notched: boolean
+): Promise<Locator> {
+  const card = listForm(scope, "urgency", "accent").and(
+    scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`)
+  );
+  await expect(card).toHaveRole("article");
+  await expect(card).toHaveAccessibleName("Urgency: High");
+  await expect(card).toHaveClass(/(^| )border-l-dot-warning( |$)/);
+  const notch = listForm(card, "urgency", "notch");
+  if (notched) {
+    await expect(notch).toHaveText("HIGH");
+    await expectDecorative(notch);
+  } else {
+    await expect(notch).toHaveCount(0);
+  }
+  return card;
+}
+
+/** The ask header's age inside `card`: the long or the short relative form, as the card's width
+ *  draws it, of the time the ask was asked. */
+async function expectAskHeaderAge(
+  card: Locator,
+  seeded: Seeded,
+  side: Side,
+  form: "long" | "short"
+): Promise<void> {
+  const at = seeded.asks[side].created_at;
+  await expectAge(
+    listForm(card.locator("[data-ask-card-asked]"), "age", "relative"),
+    at,
+    ageWords(at, seeded.clock, form),
+    true
+  );
+}
+
+/** The project's Issues tab, with the Updated column shown through the columns menu beside
+ *  Created, which is shown already. */
+async function openIssuesTab(page: Page): Promise<void> {
+  await page.goto("/projects/CORE/issues");
+  await page.getByRole("button", { exact: true, name: "Columns" }).click();
+  await page
+    .getByRole("dialog", { name: "Columns" })
+    .getByRole("checkbox", { exact: true, name: "Updated" })
+    .check();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("columnheader", { name: /^Updated/ })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: /^Created(?! by)/ })).toBeVisible();
+}
+
+/** The project's board, from its own page's view switch. */
+async function openBoard(page: Page): Promise<Locator> {
+  await page.goto("/projects/CORE");
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const board = page.getByRole("region", { name: "Project board" });
+  await expect(board).toBeVisible();
+  return board;
+}
+
+/** The Inbox's list inside `scope`, the page or the drawer: the list frame. */
+function inboxListFrame(scope: Locator | Page): Locator {
+  return scope.locator('[data-testid="inbox-list"][data-list-part="list-frame"]');
+}
+
+/** The Inbox drawer, opened over the Agents page as a reader opens it (`openInboxDrawer`). */
+async function openDrawer(page: Page): Promise<Locator> {
+  await page.goto("/agents");
+  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
+  await openInboxDrawer(page);
+  return drawer(page);
+}
+
+/** The Inbox row frame of the row `id` inside `scope`. */
+function rowFrame(scope: Locator, id: string): Locator {
+  return scope.locator(`[data-list-part="inbox-row-frame"][data-inbox-row="${id}"]`);
+}
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Issues tab.
+test("Issues tab draws the status, priority, holder, labels and both ages of an own and an inherited row from the list parts @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await openIssuesTab(page);
+    for (const side of SIDES) {
+      const issue = seeded.issues[side];
+      const row = page.locator(`[data-list-part="issue-row"][data-issue-row="${issue.key}"]`);
+      await expectStatusPill(row, STATUS[side].words);
+      await expectPriorityControl(row, seeded, side);
+      await expectHolderChip(row, seeded, side);
+      await expectLabelsGroup(row, side);
+      // The row's ages in its columns' order: the claim's inside Claimed by, then Created and
+      // Updated, which stand after it at both widths.
+      const ages = listForm(row, "age", "relative");
+      await expect(ages).toHaveCount(3);
+      for (const [index, at] of [issue.created_at, issue.updated_at].entries()) {
+        await expectAge(ages.nth(index + 1), at, ageWords(at, seeded.clock, "long"), true);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the whole board.
+test("Board column heads draw each full column's status pill, its dot hidden, and the rails draw Icebox and Done @phone", async ({
+  browser,
+}) => {
+  await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice);
+    const board = await openBoard(page);
+    await expect(board.getByTestId("board-column-header")).toHaveCount(FULL_COLUMNS.length);
+    await expect(board.getByTestId("board-column-rail")).toHaveCount(RAILS.length);
+    for (const [status, words] of FULL_COLUMNS) {
+      await expectStatusPill(
+        board.locator(`[data-board-column="${status}"] [data-testid="board-column-header"]`),
+        words
+      );
+    }
+    for (const [status, words] of RAILS) {
+      await expectExposed(
+        listForm(board.locator(`[data-board-column="${status}"]`), "status", "rail"),
+        [`- text: ${words}`]
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the board's two cards.
+test("Board cards draw own and inherited priority, the holder and the labels from the list parts @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const board = await openBoard(page);
+    for (const side of SIDES) {
+      const card = board.locator(
+        `[data-list-part="issue-card"][data-board-card="${seeded.issues[side].key}"]`
+      );
+      await expectPriorityControl(card, seeded, side);
+      await expectHolderChip(card, seeded, side);
+      await expectLabelsGroup(card, side);
+      // The card's one age is the claim's, inside the chip: the board draws no other.
+      await expect(listForm(card, "age", "relative")).toHaveCount(1);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Inbox page's list.
+test("Inbox short ask rows draw the priority tag, the urgency badge and one compact native time @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto("/");
+    const list = inboxListFrame(page);
+    for (const side of SIDES) {
+      const ask = seeded.asks[side];
+      const row = rowFrame(list, ask.id);
+      await expectPriorityTag(row, seeded, side);
+      await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
+      await expect(row.locator("time")).toHaveCount(1);
+      await expectAge(
+        listForm(row, "age", "compact"),
+        ask.created_at,
+        ageWords(ask.created_at, seeded.clock, "compact"),
+        false
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads the Inbox page's list.
+test("Inbox short thread rows draw the priority tag and one relative native time @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto("/");
+    const list = inboxListFrame(page);
+    for (const side of SIDES) {
+      const { reply, root } = seeded.threads[side];
+      const row = rowFrame(list, replyRowId(root.id));
+      await expectPriorityTag(row, seeded, side);
+      await expect(listForm(row, "urgency", "badge")).toHaveCount(0);
+      // One time, the age's own: before the extraction the frame's `<time>` held the
+      // timestamp's, and the plan's D4 gives the row's one `<time>` to the age form, with the
+      // timestamp's reading.
+      await expect(row.locator("time")).toHaveCount(1);
+      await expectAge(
+        listForm(row, "age", "relative"),
+        reply.created_at,
+        ageWords(reply.created_at, seeded.clock, "long"),
+        true
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then opens the Inbox drawer.
+test("Inbox drawer ask cards draw the priority control, the urgency badge, accent and notch, and the ask header's age @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const inbox = await openDrawer(page);
+    for (const side of SIDES) {
+      const row = rowFrame(inboxListFrame(inbox), seeded.asks[side].id);
+      await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
+      await expectPriorityControl(row, seeded, side);
+      const card = await expectAskCard(row, seeded, side, true);
+      // The drawer's ask body is under 32rem at both widths, so its header says the short form.
+      await expectAskHeaderAge(card, seeded, side, "short");
+      await expect(row.locator("time")).toHaveCount(1);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then opens the Inbox drawer.
+test("Inbox drawer thread cards draw the priority tag and the relative ages @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const inbox = await openDrawer(page);
+    for (const side of SIDES) {
+      const { reply, root } = seeded.threads[side];
+      const card = rowFrame(inboxListFrame(inbox), replyRowId(root.id)).locator(
+        "[data-inbox-thread-card]"
+      );
+      await expectPriorityTag(card, seeded, side);
+      // The card's head says when the reply came, and the thread under it dates each turn.
+      const ages = listForm(card, "age", "relative");
+      await expect(ages).toHaveCount(3);
+      for (const [index, at] of [reply.created_at, root.created_at, reply.created_at].entries()) {
+        await expectAge(ages.nth(index), at, ageWords(at, seeded.clock, "long"), true);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then opens each ask in the Inbox.
+test("Inbox reading pane and phone reading view draw each ask's priority control, urgency and header age @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto("/");
+    for (const side of SIDES) {
+      const id = seeded.asks[side].id;
+      await selectRow(page, id);
+      // Beside the list from 1280 px the notch hangs over the card and the header says the long
+      // form; below it the reading view draws the notch in its strip
+      // (`components/list/urgency.tsx`'s `UrgencyNotch`) and its body under 32rem says the short
+      // form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
+      const wide = hasReadingPane(page);
+      const card = await expectAskCard(inboxPane(page), seeded, side, wide);
+      await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
+      if (!wide) {
+        const strip = listForm(readingView(page), "urgency", "notch");
+        await expect(strip).toHaveText("HIGH");
+        await expectDecorative(strip);
+      }
+      // The head holds the priority control: the pane's own header, or on a phone the reading
+      // view's More panel.
+      await expectPriorityControl(await headControls(page), seeded, side);
+      await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
+      if (isPhone(page)) {
+        await page.keyboard.press("Escape");
+        await backToList(page);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads four views.
+test("Every view marks its control row and its rows with their list parts @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice);
+    const controls = page.locator('[data-control="control-row"][data-list-part="controls"]');
+    await openIssuesTab(page);
+    await expect(controls).toHaveCount(1);
+    await expect(
+      page.locator('[data-control="data-table"][data-list-part="list-frame"]')
+    ).toHaveCount(1);
+    for (const side of SIDES) {
+      await expect(
+        page.locator(`[data-list-part="issue-row"][data-issue-row="${seeded.issues[side].key}"]`)
+      ).toHaveCount(1);
+    }
+
+    const board = await openBoard(page);
+    await expect(controls).toHaveCount(1);
+    for (const side of SIDES) {
+      await expect(
+        board.locator(`[data-list-part="issue-card"][data-board-card="${seeded.issues[side].key}"]`)
+      ).toHaveCount(1);
+    }
+
+    await page.goto("/");
+    const list = inboxListFrame(page);
+    await expect(controls).toHaveCount(1);
+    for (const side of SIDES) {
+      await expect(rowFrame(list, seeded.asks[side].id)).toHaveCount(1);
+      await expect(rowFrame(list, replyRowId(seeded.threads[side].root.id))).toHaveCount(1);
+    }
+
+    const inbox = await openDrawer(page);
+    await expect(
+      inbox.locator('[data-control="control-row"][data-list-part="controls"]')
+    ).toHaveCount(1);
+    const drawerList = inboxListFrame(inbox);
+    for (const side of SIDES) {
+      await expect(rowFrame(drawerList, seeded.asks[side].id)).toHaveCount(1);
+      await expect(rowFrame(drawerList, replyRowId(seeded.threads[side].root.id))).toHaveCount(1);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+/**
+ * The drawer's hold and release (the plan's state table): the drawer bands by priority and draws
+ * each ask as its card in the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A
+ * reader picks Ship in OWN's card and types an answer, and while the answer box has the focus
+ * another person moves OWN to P0. The row stays in P1 under the reader's hand, with its draft,
+ * its pick and the focus. Once the pointer and the focus have both left it, it joins P0 and keeps
+ * the draft and the pick: the pick is the card's own state (`useAskAnswerForm`), which a remount
+ * would clear while the shared draft (`useAnswerDraft`) brought the words back. No scroll
+ * position is promised after the release.
+ */
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then waits on a live priority change.
+test("Inbox drawer holds an editing card and preserves its local option after release @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice);
+    const inbox = await openDrawer(page);
+    const row = rowFrame(inboxListFrame(inbox), seeded.asks.own.id);
+    // Both bands are drawn before the reader starts: P0 holds INHERITS' ask and thread, P1 OWN's.
+    await expect(inbox.locator('[data-inbox-row][data-inbox-group="P0"]')).toHaveCount(2);
+    await expect(inbox.locator('[data-inbox-row][data-inbox-group="P1"]')).toHaveCount(2);
+    await expect(row).toHaveAttribute("data-inbox-group", "P1");
+
+    const card = row.locator(`[data-ask-card="${seeded.asks.own.id}"]`);
+    const ship = card.getByRole("radio", { exact: true, name: "Ship" });
+    const answer = card.getByRole("textbox", { name: "Your answer" });
+    await ship.check();
+    await answer.click();
+    await answer.fill("Ship after the audit");
+    await expect(answer).toBeFocused();
+
+    await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
+    // The live update has reached the card: its priority control says P0.
+    await expect(
+      listForm(row, "priority", "control").locator("[data-issue-priority]")
+    ).toHaveAccessibleName(`Priority of ${seeded.issues.own.key} P0`);
+    await expect(row).toHaveAttribute("data-inbox-group", "P1");
+    await expect(answer).toHaveValue("Ship after the audit");
+    await expect(ship).toBeChecked();
+    await expect(answer).toBeFocused();
+
+    // The pointer leaves the row, then the focus does, onto the drawer's own Close.
+    await page.mouse.move(0, 0);
+    await inbox.getByRole("button", { exact: true, name: "Close" }).focus();
+    await expect(row).toHaveAttribute("data-inbox-group", "P0");
+    await expect(answer).toHaveValue("Ship after the audit");
+    await expect(ship).toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
