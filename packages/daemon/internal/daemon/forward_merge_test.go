@@ -98,8 +98,8 @@ func TestAForwardMergeAfterTheLastStep(t *testing.T) {
 			merger := r.worker(claim.RoleMerger)
 			takeText(merger)
 			merger.endTurn()
-			// Complete the phase-independent retro so no earlier turn can hold a return.
-			r.rate(nil)
+			// Complete and rate the phase-independent retro so no earlier turn can hold a return.
+			r.retro()
 			r.github.mu.Lock()
 			r.github.requireCI, r.github.ciHead = true, f.Old
 			r.github.mu.Unlock()
@@ -199,6 +199,7 @@ func TestAForwardMergeAfterTheLastStep(t *testing.T) {
 						{r.worker(claim.RoleImplementer).session, head, "APPROVED", reviewAppLogin},
 						{reviewer.session, f.Old, "APPROVED", reviewAppLogin},
 						{reviewer.session, head, "COMMENTED", reviewAppLogin},
+						{reviewer.session, head, "APPROVED", implementerLogin},
 						{reviewer.session, head, "APPROVED", stepRecordsPerson},
 					} {
 						r.waitProcessed(r.publishReviewBy(r.number, wrong.named, wrong.state, wrong.app, legionFooter(wrong.session, wrong.named)))
