@@ -31,7 +31,8 @@
  * problem but a `missing` slot: a table it changed and left broken otherwise, with no column or
  * with two cells in one slot, is repaired as it arrives, as `tableEditing` alone repairs it, which
  * ./table-repair.ts relies on to remove a table whose columns concurrent deletes took. A table the
- * change did not change decides nothing, however broken, since `fixTables` does not repair it.
+ * change did not change decides nothing, however broken, since the walk of the changed tables
+ * never visits it (`eachChangedTable`).
  *
  * ProseMirror calls `appendTransaction` again with only the transactions appended since its last
  * call, each naming the transaction it was appended to as `appendedTransaction`
@@ -108,18 +109,16 @@ function eachTable(
   return true;
 }
 
-/** Calls `visit` with each table `doc` changed against `before`, and the table's position, where
- *  `doc`'s content starts at `start`, until `visit` answers false; answers whether it went
- *  through. These are the tables prosemirror-tables' `fixTables` repairs: the walk copies its
- *  `changedDescendants` (`src/fixtables.ts`), which it does not export. y-prosemirror keeps the
- *  node of each Yjs type a change did not touch, so a table another writer's change did not
- *  change is never visited. A changed table is not walked into, which misses nothing: a GFM cell
- *  holds a paragraph (`cellContent: "paragraph"`), never a table. */
-export function eachChangedTable(
+/** prosemirror-tables' `changedDescendants` (`src/fixtables.ts`), which it does not export,
+ *  copied: calls `visit` with each table of `doc` it reads as changed against `before`, and the
+ *  table's position, where `doc`'s content starts at `start`, until `visit` answers false; answers
+ *  whether it went through. A table it reaches is not walked into, which misses nothing: a GFM
+ *  cell holds a paragraph (`cellContent: "paragraph"`), never a table. */
+function eachTableOfChangedDescendants(
   before: ProseMirrorNode,
   doc: ProseMirrorNode,
-  visit: (table: ProseMirrorNode, pos: number) => boolean,
-  start = 0
+  start: number,
+  visit: (table: ProseMirrorNode, pos: number) => boolean
 ): boolean {
   outer: for (let i = 0, j = 0, pos = start; i < doc.childCount; i++) {
     const child = doc.child(i);
@@ -134,16 +133,44 @@ export function eachChangedTable(
     const old = j < before.childCount ? before.child(j) : undefined;
     const went =
       old?.sameMarkup(child) && child.type.spec.tableRole !== "table" && !child.inlineContent
-        ? eachChangedTable(old, child, visit, at + 1)
+        ? eachTableOfChangedDescendants(old, child, at + 1, visit)
         : eachTable(child, at, visit);
     if (!went) return false;
   }
   return true;
 }
 
+/** Calls `visit` with each table `doc` changed against `before`, and the table's position, until
+ *  `visit` answers false; answers whether it went through. The walk is prosemirror-tables' own
+ *  (`eachTableOfChangedDescendants`), and a table `before` holds by identity is never visited:
+ *  y-prosemirror keeps the node of each Yjs type a change did not touch, so a table another
+ *  writer's change did not change is never visited. The copied walk alone would visit such a
+ *  table as changed where a deletion of three or more blocks before it moved it out of the walk's
+ *  range, since the walk looks for a block's node in `before` no more than two blocks past the
+ *  block's index in `doc`. The set of `before`'s tables is made when the walk first reaches a
+ *  table it would visit. */
+export function eachChangedTable(
+  before: ProseMirrorNode,
+  doc: ProseMirrorNode,
+  visit: (table: ProseMirrorNode, pos: number) => boolean
+): boolean {
+  let kept: Set<ProseMirrorNode> | undefined;
+  return eachTableOfChangedDescendants(before, doc, 0, (table, pos) => {
+    if (kept === undefined) {
+      const tables = new Set<ProseMirrorNode>();
+      eachTable(before, -1, (old) => {
+        tables.add(old);
+        return true;
+      });
+      kept = tables;
+    }
+    return kept.has(table) || visit(table, pos);
+  });
+}
+
 /** Whether each table that `doc` changed against `before`, each one `fixTables` repairs, lacks
  *  nothing but cells (`tableLacksOnlyCells`), true where it changed none. A table the change did
- *  not change is not read however broken it is, as `fixTables` does not repair it. */
+ *  not change is not read however broken it is (`eachChangedTable`). */
 function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
   return eachChangedTable(before, doc, tableLacksOnlyCells);
 }

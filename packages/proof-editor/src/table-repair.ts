@@ -36,9 +36,8 @@ function changedTables(
     });
   };
   if (transactions.some(isTheDocumentsOwn)) {
-    // y-prosemirror replaces the entire document even when the peer changed one cell, but keeps
-    // the node of each Yjs type the change did not touch, so the walk reads only the tables the
-    // change changed, the ones prosemirror-tables' `fixTables` repairs.
+    // y-prosemirror replaces the entire document even when the peer changed one cell, so the walk
+    // reads only the tables the change changed, never one it did not (`eachChangedTable`).
     eachChangedTable(before, doc, (table, pos) => {
       tables.set(pos, table);
       return true;
