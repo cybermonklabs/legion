@@ -80,8 +80,9 @@ module merge_window_fast_top {
       .setBy(2, p => { ...p, baseRef: "p3", stack: 1, rank: W::rank(1, "A", "U") })
       .setBy(3, p => { ...p, head: 4, factsHead: 4, checksHead: 4, approvals: Set(3), rank: W::rank(1, "B", "U") })
       .setBy(4, p => { ...p, approvals: Set(4, 5), rank: { ...W::noPriority, issueKey: "ACME-3", boardRank: "V" } }) }
-  pure val SCENARIOS = Set(sharedHeadStart, stackRankStart, sharedLayerStart)
-  action init = { nondet s = SCENARIOS.oneOf() W::state' = s }
+  // One assignment for each start, as the other fast modules assign theirs, and no set of them: Apalache 0.62.4's
+  // conversion refused `init` as a choice from a set of these literals (`EXISTS3`, build Job model-mw-fast-w6hgm).
+  action init = any { W::state' = sharedHeadStart, W::state' = stackRankStart, W::state' = sharedLayerStart }
   action enterDelivered(n: int): bool = W::enter(n, true)
   action land: bool = all { W::state.queue.length() > 0, W::state' = W::landing(W::state, W::front(W::state.queue, 1), Set(), true) }
   action step = any { W::evaluate, W::reconcile, { nondet n = W::PRS.oneOf() enterDelivered(n) }, land, W::stutter }
