@@ -47,6 +47,21 @@ export const GhRoute = z.looseObject({
   pull: z.number().optional(),
 });
 
+/** An own-work world's routes: captured answers and the case world's derived writes, lookups and
+ * paged lists. `lookup: "labels"` takes current membership from the pull records label writes
+ * update, and metadata only from captured REST label objects; missing metadata leaves the call
+ * unmatched. `threadIds` authorizes only ids a captured GraphQL answer associates with the case's
+ * repository and pull request, never an arbitrary thread id. */
+export const OwnWorkRoute = GhRoute.extend({
+  mergePushedHead: z.literal(true).optional(),
+  keep: z.enum([...GhRoute.shape.keep.unwrap().options, "reviewComment"]).optional(),
+  list: z.enum([...GhRoute.shape.list.unwrap().options, "reviewComments"]).optional(),
+  lookup: z.enum([GhRoute.shape.lookup.unwrap().value, "reviewComments", "labels"]).optional(),
+  paged: z.literal(true).optional(),
+  threadIds: z.array(z.string()).nonempty().optional(),
+});
+export type OwnWorkRoute = z.infer<typeof OwnWorkRoute>;
+
 /** The account the GitHub stand-in acts as: the author of each review and comment it keeps, and
  * the login it answers to the Legion plugin's capability probe (`{viewer{login}}`). */
 export const STANDIN_LOGIN = "rig[bot]";
@@ -917,12 +932,13 @@ export function readPlansAnswer(
   return { answer, plans: plans.sort((a, b) => number(a.key) - number(b.key)) };
 }
 
+/** Escape regex metacharacters so `text` matches literally. */
+export const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Every whole key of `keys` in a text, the longest tried first: a key no letter, digit, `-` or `_`
  * stands beside, so a key that begins another (`P-1` and `P-12`) is only itself. Global. */
 export function wholeKeys(keys: Iterable<string>): RegExp {
-  const alternatives = [...keys]
-    .sort((a, b) => b.length - a.length)
-    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const alternatives = [...keys].sort((a, b) => b.length - a.length).map(escaped);
   return alternatives.length === 0
     ? /(?!)/g
     : new RegExp(`(?<![A-Za-z0-9_-])(?:${alternatives.join("|")})(?![A-Za-z0-9_-])`, "g");

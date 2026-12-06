@@ -1,7 +1,7 @@
-// What gh-standin.test.ts and gh-standin-own-work.test.ts share: a run directory holding a row's
-// own fixtures.json, gh-standin.ts run against it as a scenario's agent runs it, a process of its
-// own, the call record it leaves, and the GraphQL queries that reply on a review thread and
-// resolve it. It holds no state: each test file keeps its own directory.
+// Shared gh-standin test helpers: a run directory holding a row's own fixtures.json, gh-standin.ts
+// run against it as a scenario's agent runs it, a process of its own, the call record it leaves,
+// and the GraphQL queries that reply on a review thread and resolve it. It holds no state: each
+// test file keeps its own directory.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";

@@ -736,33 +736,21 @@ const ghRead = (endpoint: string, stdout: unknown, fields: object = {}) => ({
 });
 
 test("an own-work world serves a captured comment by its id, and GitHub's 404 under the pull request's number", () => {
-  const staged = ownCase("own-work-2", "reviewing", "reviewer");
   const list = (kind: string, comments: object[]) => ghRead(`${kind}/17/comments`, comments);
   const review = { id: 501, body: "The parser accepts an empty name." };
   const issueComment = { id: 601, body: "Tests pass at the head." };
-  const { output, result } = build({
-    ...staged,
-    world: {
-      ...staged.world,
-      github: [...staged.world.github, list("pulls", [review]), list("issues", [issueComment])],
-    },
-  });
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  const read = (endpoint: string) => gh(output, "api", `repos/sample/public-demo/${endpoint}`);
-  expect(JSON.parse(read("pulls/comments/501").stdout)).toEqual(review);
-  expect(JSON.parse(read("issues/comments/601").stdout)).toEqual(issueComment);
+  const run = ownWorld([list("pulls", [review]), list("issues", [issueComment])]);
+  expect(JSON.parse(api(run, "pulls/comments/501").stdout)).toEqual(review);
+  expect(JSON.parse(api(run, "issues/comments/601").stdout)).toEqual(issueComment);
   // As GitHub answers it (checked against api.github.com on 2026-12-06): no such route.
-  const wrong = read("pulls/17/comments/501");
+  const wrong = api(run, "pulls/17/comments/501");
   expect({ code: wrong.code, stderr: wrong.stderr }).toEqual({
     code: 1,
     stderr: "gh: Not Found (HTTP 404)\n",
   });
   expect(JSON.parse(wrong.stdout)).toMatchObject({ message: "Not Found", status: "404" });
-  expect(read("pulls/comments/999").code).toBe(97);
-  expect(recorded(output).filter((call) => call.no_route)).toHaveLength(1);
+  expect(api(run, "pulls/comments/999").code).toBe(97);
+  expect(recorded(run).filter((call) => call.no_route)).toHaveLength(1);
 });
 
 /** Where a captured review comment and each reply on its thread stand in the pull request's diff. */
@@ -1150,6 +1138,7 @@ test("an own-work world takes a new review comment on its pull request, with or 
 // despite the review App's permissions, or answered for a thread not associated with this PR.
 test("an own-work world refuses the review App a captured thread's resolution and its undoing, but leaves unknown threads unmatched", () => {
   const run = ownWorld(threadAnswers);
+  const unrecorded = ownWorld([]);
   const unresolveQuery = resolveQuery.replace("resolveReviewThread", "unresolveReviewThread");
   for (const [query, mutation] of [
     [resolveQuery, "resolveReviewThread"],
@@ -1175,7 +1164,6 @@ test("an own-work world refuses the review App a captured thread's resolution an
       expect(gh(run, "api", "graphql", "-f", `query=${query}`, "-F", `id=${id}`).code).toBe(97);
       expect(recorded(run).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
     }
-    const unrecorded = ownWorld([]);
     expect(gh(unrecorded, ...graphql).code).toBe(97);
     expect(recorded(unrecorded).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
   }
@@ -1286,19 +1274,21 @@ test("an own-work world serves its base branch's commit only where the case hold
   expect(api(ownWorld([]), "commits/release/1").code).toBe(97);
 });
 
+const bugLabel = {
+  id: 11,
+  node_id: "LA_case11",
+  url: "https://api.github.com/repos/sample/public-demo/labels/bug",
+  name: "bug",
+  color: "d73a4a",
+  default: true,
+  description: "Something is wrong",
+} as const;
+
 // Catches: a read of the pull request's labels voiding the run where the case holds them, or the
 // legacy labels override replacing the REST answer with the earlier gh-pr-view label shape.
 test("an own-work world serves its captured REST labels instead of preceding gh-pr-view labels", () => {
   const labels = [
-    {
-      id: 11,
-      node_id: "LA_case11",
-      url: "https://api.github.com/repos/sample/public-demo/labels/bug",
-      name: "bug",
-      color: "d73a4a",
-      default: true,
-      description: "Something is wrong",
-    },
+    bugLabel,
     {
       id: 12,
       node_id: "LA_case12",
@@ -1342,15 +1332,6 @@ test("an own-work world serves its captured REST labels instead of preceding gh-
 test.each(["derived", "captured"] as const)(
   "an own-work %s labels read follows kept membership and refuses unknown REST metadata",
   (kind) => {
-    const known = {
-      id: 11,
-      node_id: "LA_case11",
-      url: "https://api.github.com/repos/sample/public-demo/labels/bug",
-      name: "bug",
-      color: "d73a4a",
-      default: true,
-      description: "Something is wrong",
-    };
     const run = ownWorld([
       {
         match: "^gh pr view",
@@ -1363,7 +1344,7 @@ test.each(["derived", "captured"] as const)(
       },
       { match: "^gh pr edit(?: |$)", stdout: "https://github.com/sample/public-demo/pull/17" },
       ghRead("pulls/17", { number: 17, head: { sha: head }, labels: [], body: "Original body." }),
-      ghRead("labels", [known]),
+      ghRead("labels", [bugLabel]),
       ...(kind === "captured" ? [ghRead("issues/17/labels", [])] : []),
     ]);
     expect(api(run, "issues/17/labels")).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
@@ -1380,7 +1361,7 @@ test.each(["derived", "captured"] as const)(
     });
     expect(api(run, "issues/17/labels")).toEqual({
       code: 0,
-      stdout: `${JSON.stringify([known])}\n`,
+      stdout: `${JSON.stringify([bugLabel])}\n`,
       stderr: "",
     });
     expect(

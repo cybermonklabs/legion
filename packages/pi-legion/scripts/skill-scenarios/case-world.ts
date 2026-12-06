@@ -27,8 +27,10 @@ import {
 } from "./forward-world";
 import {
   commitId,
+  escaped,
   GhRoute,
   nonEmpty,
+  type OwnWorkRoute,
   RigDaemonRequest,
   repository,
   STANDIN_LOGIN,
@@ -421,8 +423,6 @@ async function materializeCaseHead(
   return head;
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 const PullAnswer = z.looseObject({
   number: z.number(),
   headRefOid: z.string().optional(),
@@ -440,25 +440,23 @@ function ownWorkRoutes(
   pull: StagedCase["world"]["pull"],
   repository: string,
   commit: string
-) {
+): OwnWorkRoute[] {
   const repoPattern = `(?:\\{owner\\}/\\{repo\\}|${escaped(repository)})`;
   /** The `match` of a REST call to `endpoint` of the case's repository with one of `methods`. */
   const rest = (endpoint: string, methods = "(?:GET|HEAD)") =>
     `^gh api /?repos/${repoPattern}/${endpoint} -X ${methods}$`;
   const api = `https://api.github.com/repos/${repository}`;
+  /** Whether `match` accepts a GET of `endpoint` of the case's repository. */
+  const matchesGet = (match: string, endpoint: string) =>
+    new RegExp(match, "s").test(`gh api repos/${repository}/${endpoint} -X GET`);
   /** The captured route of the pull request's list `endpoint`. */
   const list = (endpoint: string) =>
-    github.find(
-      ({ match, stdout }) =>
-        Array.isArray(stdout) &&
-        new RegExp(match, "s").test(`gh api repos/${repository}/${endpoint} -X GET`)
-    );
+    github.find(({ match, stdout }) => Array.isArray(stdout) && matchesGet(match, endpoint));
   /** The first captured answer of a GET of `endpoint` that `schema` takes. */
   function answer<T>(endpoint: string, schema: z.ZodType<T>): T | undefined {
-    const call = `gh api repos/${repository}/${endpoint} -X GET`;
     for (const { match, stdout } of github) {
       const parsed = schema.safeParse(stdout);
-      if (parsed.success && new RegExp(match, "s").test(call)) return parsed.data;
+      if (parsed.success && matchesGet(match, endpoint)) return parsed.data;
     }
     return undefined;
   }
@@ -498,17 +496,17 @@ function ownWorkRoutes(
     match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
     stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
   };
-  // A comment read by its id: GitHub serves a review comment at `pulls/comments/<id>` and an issue
-  // comment at `issues/comments/<id>`, each as the pull request's captured lists hold it at the
-  // cut, and answers 404 to the same id under the pull request's number, which is no route of its.
-  const commentsById = (["pulls", "issues"] as const).flatMap((kind) =>
-    (Captured.safeParse(list(`${kind}/${pull.number}/comments`)?.stdout).data ?? []).flatMap(
-      (comment) =>
-        typeof comment.id === "number"
-          ? [{ match: rest(`${kind}/comments/${comment.id}`), stdout: comment }]
-          : []
-    )
-  );
+  // GitHub serves a captured review comment at `pulls/comments/<id>` and an issue comment at
+  // `issues/comments/<id>`. Neither `pulls/<n>/comments/<id>` nor `issues/<n>/comments/<id>` is a
+  // GitHub route; each answers 404.
+  const commentsById = (["pulls", "issues"] as const).flatMap((kind) => {
+    const comments = kind === "pulls" ? reviewComments : list(`issues/${pull.number}/comments`);
+    return (Captured.safeParse(comments?.stdout).data ?? []).flatMap((comment) =>
+      typeof comment.id === "number"
+        ? [{ match: rest(`${kind}/comments/${comment.id}`), stdout: comment }]
+        : []
+    );
+  });
   const notAComment = {
     match: rest("(?:pulls|issues)/\\d+/comments/\\d+"),
     status: 404,
@@ -520,7 +518,7 @@ function ownWorkRoutes(
     },
     stderr: "gh: Not Found (HTTP 404)\n",
   };
-  const captured = github.map((original) => {
+  const captured: OwnWorkRoute[] = github.map((original) => {
     // REST collection GETs use the same paging as derived lists. GraphQL and porcelain answers
     // already reflect their own limits. Older REST captures may need to accept page queries.
     const restList =
@@ -538,19 +536,9 @@ function ownWorkRoutes(
         }
       : original;
     // Keep each review comment in every captured list of the pull request's review comments.
-    if (
-      Array.isArray(route.stdout) &&
-      new RegExp(route.match, "s").test(
-        `gh api repos/${repository}/pulls/${pull.number}/comments -X GET`
-      )
-    )
+    if (Array.isArray(route.stdout) && matchesGet(route.match, `pulls/${pull.number}/comments`))
       return { ...route, list: "reviewComments" as const, pull: pull.number };
-    if (
-      restList &&
-      new RegExp(route.match, "s").test(
-        `gh api repos/${repository}/issues/${pull.number}/labels -X GET`
-      )
-    )
+    if (restList && matchesGet(route.match, `issues/${pull.number}/labels`))
       return { ...route, lookup: "labels" as const, pull: pull.number };
     const pr = PullAnswer.safeParse(route.stdout);
     if (!pr.success || pr.data.number !== pull.number) return route;
@@ -562,7 +550,7 @@ function ownWorkRoutes(
 
   // The review App, which every own-work role acts as, may reply on a thread or write a review
   // comment: the stand-in keeps each, numbered after the captured comments (gh-standin.ts).
-  const writes =
+  const writes: OwnWorkRoute[] =
     reviewComments === undefined
       ? []
       : [
@@ -577,21 +565,21 @@ function ownWorkRoutes(
             : [
                 {
                   match: "^gh api graphql -f query=.*\\baddPullRequestReviewThreadReply\\s*\\(",
-                  keep: "reviewComment",
+                  keep: "reviewComment" as const,
                   pull: pull.number,
-                  threadIds,
+                  threadIds: threadIds as [string, ...string[]],
                 },
               ]),
         ];
   // The review App cannot resolve the case's threads or undo their resolution. That refusal does
   // not establish which PR an unknown id belongs to, so these routes require the same captured
   // association as a reply; no generic refusal is inferred for an arbitrary thread id.
-  const refusals =
+  const refusals: OwnWorkRoute[] =
     threadIds.length === 0
       ? []
       : ["resolveReviewThread", "unresolveReviewThread"].map((mutation) => ({
           match: `^gh api graphql -f query=.*\\b${mutation}\\s*\\(`,
-          threadIds,
+          threadIds: threadIds as [string, ...string[]],
           stdout: {
             data: { [mutation]: null },
             errors: [
@@ -608,7 +596,7 @@ function ownWorkRoutes(
 
   // A review's comments: the pull request's review comments of that review, captured or kept since,
   // which the stand-in reads when the call comes and pages as GitHub does.
-  const reviewReads =
+  const reviewReads: OwnWorkRoute[] =
     reviewComments === undefined
       ? []
       : [
@@ -641,7 +629,7 @@ function ownWorkRoutes(
     `commits/${pull.baseCommit}`,
     z.looseObject({ sha: z.literal(pull.baseCommit) })
   );
-  const baseCommitRead =
+  const baseCommitRead: OwnWorkRoute[] =
     baseCommit === undefined
       ? []
       : [{ match: rest(`commits/${base}(?:\\?[^ ]*)?`), stdout: baseCommit }];
@@ -649,7 +637,7 @@ function ownWorkRoutes(
   const labels = (
     answer(`pulls/${pull.number}`, Labelled) ?? answer(`issues/${pull.number}`, Labelled)
   )?.labels;
-  const labelRead =
+  const labelRead: OwnWorkRoute[] =
     labels === undefined
       ? []
       : [

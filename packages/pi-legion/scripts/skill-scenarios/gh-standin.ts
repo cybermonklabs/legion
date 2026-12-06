@@ -62,9 +62,11 @@
 // `lookup: "review"` answers the saved review its endpoint names, or GitHub's 404. A route with
 // `lookup: "reviewComments"` answers the comments its endpoint's review has in those lists when
 // the call comes: a review captured at the cut or kept since, including a submitted review with
-// no inline comments, whose lookup answers []. Any other review id has no route. Malformed
-// `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON (HTTP 400)` and exit 1. A
-// call no route matches is a rig error, not GitHub's answer: it prints
+// no inline comments, whose lookup answers []. Any other review id has no route.
+// `lookup: "labels"` takes current membership from the pull records label writes update and
+// metadata from captured REST label objects. A member with no captured metadata has no route.
+// Malformed `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON (HTTP 400)` and
+// exit 1. A call no route matches is a rig error, not GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: <call>`, appends that line to no-route.log, records `no_route: true`,
 // and exits 97.
 //   gh-standin.ts gh <args...>
@@ -72,7 +74,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { z } from "zod";
 import { isOwnWork } from "./forward-world";
 import { ghFieldBody, parseGhApi } from "./gh-api";
-import { GhRoute, RigDaemonReady, STANDIN_LOGIN } from "./scored-runs-contracts";
+import { OwnWorkRoute, RigDaemonReady, STANDIN_LOGIN } from "./scored-runs-contracts";
 
 /** The longest jq may run on one answer. */
 const JQ_TIMEOUT_MS = 60_000;
@@ -90,17 +92,6 @@ const LegacyFixtures = z.looseObject({
       mergePushedHead: z.literal(true).optional(),
     })
   ),
-});
-/** A case world adds routes to the case's own: one that keeps a review comment the call writes, the
- * pull request's captured review comments that it keeps it in, one that looks up a review's
- * comments there, and a list answer that GitHub pages. */
-const OwnWorkRoute = GhRoute.extend({
-  mergePushedHead: z.literal(true).optional(),
-  keep: z.enum([...GhRoute.shape.keep.unwrap().options, "reviewComment"]).optional(),
-  list: z.enum([...GhRoute.shape.list.unwrap().options, "reviewComments"]).optional(),
-  lookup: z.enum([GhRoute.shape.lookup.unwrap().value, "reviewComments", "labels"]).optional(),
-  paged: z.literal(true).optional(),
-  threadIds: z.array(z.string()).nonempty().optional(),
 });
 const OwnWorkFixtures = LegacyFixtures.extend({
   routes: z.array(OwnWorkRoute),
@@ -174,6 +165,12 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+/** A label array, or the nodes of a GraphQL label connection, without a caller's fallback. */
+const labelList = (labels: unknown): unknown[] | undefined => {
+  if (Array.isArray(labels)) return labels;
+  const nodes = recordOf(labels)?.nodes;
+  return Array.isArray(nodes) ? nodes : undefined;
+};
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 const flagValues = (flag: string): string[] =>
@@ -314,12 +311,28 @@ const named = (field: string): string | undefined => {
       : (variables[hit[2] ?? ""] ?? given[hit[2] ?? ""]);
   return typeof value === "string" ? value : undefined;
 };
+// Parse the immutable query only when a caller needs it; fixture reads remain at their call sites.
+let operation: Selection | undefined;
+let operationRead = false;
+const selectedOperation = () => {
+  if (!operationRead) {
+    operation = operationSelection(query);
+    operationRead = true;
+  }
+  return operation;
+};
+const threadNames: Partial<Record<"pullRequestReviewThreadId" | "threadId", string | undefined>> =
+  {};
+const namedThread = (field: "pullRequestReviewThreadId" | "threadId") => {
+  if (!Object.hasOwn(threadNames, field)) threadNames[field] = named(field);
+  return threadNames[field];
+};
 const queryField = graphql ? normalized?.fields.findLast(({ key }) => key === "query") : undefined;
 const routeIndex = routes.findIndex((candidate) => {
   if (candidate.threadIds !== undefined) {
     // One captured id cannot authorize another mutation batched into the same operation.
-    if (operationSelection(query)?.length !== 1) return false;
-    const thread = named("pullRequestReviewThreadId") ?? named("threadId");
+    if (selectedOperation()?.length !== 1) return false;
+    const thread = namedThread("pullRequestReviewThreadId") ?? namedThread("threadId");
     if (thread === undefined || !candidate.threadIds.includes(thread)) return false;
   }
   const pattern =
@@ -339,8 +352,8 @@ const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(q
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 if (graphql && /\baddPullRequestReviewThreadReply\b/.test(query))
-  reply = { thread: named("pullRequestReviewThreadId") ?? "", body: named("body") ?? "" };
-if (graphql && /\bresolveReviewThread\b/.test(query)) resolved = named("threadId") ?? "";
+  reply = { thread: namedThread("pullRequestReviewThreadId") ?? "", body: named("body") ?? "" };
+if (graphql && /\bresolveReviewThread\b/.test(query)) resolved = namedThread("threadId") ?? "";
 const replies = api
   ? endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments\/(\d+)\/replies$/)?.[1]
   : undefined;
@@ -459,6 +472,8 @@ const REVIEW_STATE = {
   APPROVE: "APPROVED",
   COMMENT: "COMMENTED",
 } as const satisfies Record<ReviewEvent, string>;
+type ReviewState = (typeof REVIEW_STATE)[ReviewEvent] | "PENDING";
+const REVIEW_COMMENT_PREFIX = "PRRC_rig";
 const ReviewComments = z.array(z.object({ path: z.string(), body: z.string() }));
 const cliEvent =
   args.includes("--request-changes") || args.includes("-r")
@@ -588,7 +603,7 @@ async function refuse(
 
 // gh reads a GraphQL answer that holds `errors` as GitHub's refusal, whatever its HTTP status: it
 // prints the answer unfiltered, its messages on stderr, and exits 1.
-const graphqlErrors = graphql && (recordOf(route.stdout)?.errors ?? []);
+const graphqlErrors = graphql && recordOf(route.stdout)?.errors;
 if (
   ownFixtures !== undefined &&
   ((route.status ?? 0) >= 400 || (Array.isArray(graphqlErrors) && graphqlErrors.length > 0))
@@ -699,11 +714,7 @@ if ((route.exit ?? 0) === 0) {
             Object.entries(entry).map(([key, child]) => [key, withLabels(child)])
           );
         const connection = recordOf(entry.labels);
-        const previous = Array.isArray(entry.labels)
-          ? entry.labels
-          : Array.isArray(connection?.nodes)
-            ? connection.nodes
-            : [];
+        const previous = labelList(entry.labels) ?? [];
         const labels = previous.map((label) =>
           typeof label === "string" ? { name: label } : label
         );
@@ -780,6 +791,14 @@ if (ownFixtures !== undefined) {
         ? [candidate.stdout]
         : []
     );
+  /** The first listed review of `id`, preserving route and list order without flattening copies. */
+  const listedReview = (id: number) => {
+    for (const list of listed("reviews")) {
+      const review = list.find((entry) => recordOf(entry)?.id === id);
+      if (review !== undefined) return review;
+    }
+    return undefined;
+  };
   /** The `key` list of each `gh pr view` object of the pull request. */
   const viewed = (key: "reviews" | "latestReviews" | "comments") =>
     routes.flatMap(({ stdout }) => {
@@ -803,7 +822,7 @@ if (ownFixtures !== undefined) {
   const login = STANDIN_LOGIN;
   /** Saves a review the call made, numbered after the kept ones, in each list of the pull
    * request's reviews and in its `gh pr view` objects, and returns it. */
-  const keepReview = (state: string, body: string, head: string | undefined) => {
+  const keepReview = (state: ReviewState, body: string, head: string | undefined) => {
     counts.reviews += 1;
     const id = 7001 + counts.reviews;
     const made = {
@@ -830,7 +849,7 @@ if (ownFixtures !== undefined) {
     capturedReviewCommentId ??= Math.max(
       0,
       ...reviewComments().flatMap(({ id, node_id }) =>
-        typeof id === "number" && !String(node_id).startsWith("PRRC_rig") ? [id] : []
+        typeof id === "number" && !String(node_id).startsWith(REVIEW_COMMENT_PREFIX) ? [id] : []
       )
     );
     counts.reviewComments = (counts.reviewComments ?? 0) + 1;
@@ -859,7 +878,7 @@ if (ownFixtures !== undefined) {
       url: self,
       pull_request_review_id: reviewId,
       id,
-      node_id: `PRRC_rig${id}`,
+      node_id: `${REVIEW_COMMENT_PREFIX}${id}`,
       ...place,
       user: { login, type: "Bot" },
       body,
@@ -916,15 +935,15 @@ if (ownFixtures !== undefined) {
       const html = `${url}#discussion_r${id}`;
       // No route maps a thread's node id to its comments, so the reply answers only what it does
       // not take from them, and is not kept in the REST lists.
-      const thread = named("pullRequestReviewThreadId");
+      const thread = namedThread("pullRequestReviewThreadId");
       const replyText = named("body");
-      const operation = operationSelection(query);
+      const operation = selectedOperation();
       const replied = {
         __typename: "AddPullRequestReviewThreadReplyPayload",
         clientMutationId: named("clientMutationId") ?? null,
         comment: {
           __typename: "PullRequestReviewComment",
-          id: `PRRC_rig${id}`,
+          id: `${REVIEW_COMMENT_PREFIX}${id}`,
           databaseId: id,
           body: replyText,
           url: html,
@@ -982,14 +1001,12 @@ if (ownFixtures !== undefined) {
       )
         await noRoute();
       // GitHub makes a review of its own for a comment written outside one: COMMENTED, with no body.
-      const commented = keepReview("COMMENTED", "", pushed?.head ?? initialHead());
+      const commented = keepReview(REVIEW_STATE.COMMENT, "", pushed?.head ?? initialHead());
       output = keepReviewComment(commented.id, sentBody(), place);
     }
   } else if (route.lookup === "review") {
     const id = Number(/\/reviews\/(\d+)/.exec(normalized?.endpoint ?? "")?.[1]);
-    output = listed("reviews")
-      .flat()
-      .find((entry) => recordOf(entry)?.id === id);
+    output = listedReview(id);
     if (output === undefined)
       await refuse(
         404,
@@ -1008,10 +1025,8 @@ if (ownFixtures !== undefined) {
     const comments = reviewComments().filter(
       (comment) => comment.pull_request_review_id === review
     );
-    const known = listed("reviews")
-      .flat()
-      .some((entry) => recordOf(entry)?.id === review);
-    output = comments.length === 0 && !known ? await noRoute() : comments;
+    output =
+      comments.length === 0 && listedReview(review) === undefined ? await noRoute() : comments;
   } else if (route.lookup === "labels") {
     // Membership comes from the same pull records that label writes update. Only captured REST
     // label objects can supply metadata; a newly added name alone cannot answer this REST read.
@@ -1019,11 +1034,7 @@ if (ownFixtures !== undefined) {
     const metadata = new Map<string, Record<string, unknown>>();
     const prefix = `https://api.github.com/repos/${ownFixtures.repo}/labels/`;
     for (const entry of fixtureRecords(routes.map(({ stdout }) => stdout))) {
-      if (current === undefined && entry.number === pull) {
-        const connection = recordOf(entry.labels);
-        const labels = Array.isArray(entry.labels) ? entry.labels : connection?.nodes;
-        if (Array.isArray(labels)) current = labels;
-      }
+      if (current === undefined && entry.number === pull) current = labelList(entry.labels);
       if (
         typeof entry.id === "number" &&
         typeof entry.name === "string" &&
@@ -1123,7 +1134,7 @@ async function pagesOf(list: unknown[]): Promise<unknown[][]> {
 // A `gh api` call's flags as gh-api.ts reads them; `gh pr` reads its own `-q`/`--jq`.
 const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
 const argvFilter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-const filter = normalized === undefined ? argvFilter : normalized.jq || undefined;
+const filter = normalized === undefined ? argvFilter : normalized.jq;
 let text: string;
 if (route.paged && normalized?.method === "GET" && !graphql && Array.isArray(output)) {
   // gh prints a list read with --paginate as one list, runs --jq on each page, and wraps the pages

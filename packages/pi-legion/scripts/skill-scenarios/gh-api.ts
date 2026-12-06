@@ -5,10 +5,10 @@ type Request = {
   fields: Field[];
   params: ParamMap;
   input?: string;
-  /** `--paginate`, `--slurp` and the `--jq` filter (`""` for none), as gh reads its flags. */
+  /** `--paginate`, `--slurp` and the optional `--jq` filter, as gh reads its flags. */
   paginate: boolean;
   slurp: boolean;
-  jq: string;
+  jq?: string;
 };
 
 const valueFlag =
@@ -23,7 +23,7 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
   let input: string | undefined;
   let paginate = false;
   let slurp = false;
-  let jq = "";
+  let jq: string | undefined;
   let template = "";
   let silent = false;
   let verbose = false;
@@ -56,7 +56,7 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     if (value === undefined) return { error: `flag needs an argument: ${flag}` };
     if (flag === "-X" || flag === "--method") method = value.toUpperCase();
     else if (flag === "--input") input = value || undefined;
-    else if (flag === "-q" || flag === "--jq") jq = value;
+    else if (flag === "-q" || flag === "--jq") jq = value || undefined;
     else if (flag === "-t" || flag === "--template") template = value;
     else if (flag === "-f" || flag === "--raw-field" || flag === "-F" || flag === "--field") {
       const separator = value.indexOf("=");
@@ -75,10 +75,10 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     return { error: "the `--paginate` option is not supported for non-GET requests" };
   if (paginate && input !== undefined)
     return { error: "the `--paginate` option is not supported with `--input`" };
-  if (slurp && (jq !== "" || template !== ""))
+  if (slurp && (jq !== undefined || template !== ""))
     return { error: "the `--slurp` option is not supported with `--jq` or `--template`" };
   if (slurp && !paginate) return { error: "`--paginate` required when passing `--slurp`" };
-  if (Number(template !== "") + Number(jq !== "") + Number(silent) + Number(verbose) > 1)
+  if (Number(template !== "") + Number(jq !== undefined) + Number(silent) + Number(verbose) > 1)
     return { error: "only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used" };
 
   // gh builds one tree from raw fields first, regardless of their position in argv.

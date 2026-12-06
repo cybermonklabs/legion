@@ -117,9 +117,10 @@ voids the run.
   later read of the pull request's review comments shows it, and of its reviews the COMMENTED review
   GitHub makes for it. A new review comment takes the place in the diff its fields give, without the
   hunk GitHub works out.
-- GraphQL's `addPullRequestReviewThreadReply` is answered as its selection asks only when a captured
-  GraphQL answer identifies the repository by `nameWithOwner`, the pull request by `number`, and its
-  review thread by node id. The reply is not kept in the REST comment lists.
+- GraphQL's `addPullRequestReviewThreadReply` is answered as its selection asks only when the case
+  holds the pull request's captured review-comments list and a captured GraphQL answer identifies
+  the repository by `nameWithOwner`, the pull request by `number`, and its review thread by node id.
+  The reply is not kept in the REST comment lists.
 - `resolveReviewThread` and `unresolveReviewThread` for those same captured thread ids get GitHub's
   refusal of the review App, `Resource not accessible by integration`: every own-work role acts as
   the review App, and only the pull request's author resolves its threads.
@@ -127,8 +128,6 @@ voids the run.
   that GitHub gives the same refusal for it.
   Unknown ids, ids captured under another repository or pull request, and ids without that captured
   association remain unmatched.
-  The current dry-run cases hold no such association, so they get no derived GraphQL thread mutation
-  routes.
 - A review's comments, `pulls/<n>/reviews/<id>/comments`, are that review's comments in the pull
   request's review comments when the call comes: those captured at the cut and those kept since.
   A submitted review keeps each inline comment under that review, with the review's commit and the
@@ -137,16 +136,18 @@ voids the run.
 - The base branch's ref, `git/ref/heads/<base>` or `git/refs/heads/<base>`, names the cut's base
   commit.
 - `commits/<base>` is answered only where the case holds GitHub's answer for the base commit.
-  `issues/<n>/labels` follows the pull request's current label membership and uses captured REST
-  objects for each label's metadata. Label additions still update PR views and the write log,
-  including when combined with a body edit. If any current label has no captured REST metadata,
-  the labels read is unmatched rather than stale or filled with invented fields.
+- `issues/<n>/labels` follows the pull request's current label membership and uses captured REST
+  objects for each label's metadata. Label additions update later PR reads and the call's
+  `labelsAdded` record in `calls.jsonl`, including when combined with a body edit. If any current
+  label has no captured REST metadata, the labels read is unmatched rather than stale or filled
+  with invented fields.
 - Every captured REST collection GET, including reviews, issue comments and review comments, and
   every derived REST list read is paged as GitHub pages it: the call's `page` of `per_page` items,
-  30 by default and at most 100. Kept items appear after the captured ones, on their own page. With
-  `--paginate`, gh asks for 100 to a page unless the call names a size, and reads every page from
-  there to the last: it prints them as one list, as a list of pages with `--slurp`, or through
-  `--jq` one page at a time. A `page` or `per_page` that is not a positive number has no route.
+  30 by default and at most 100. Kept items join the captured list and are paged with it, after the
+  captured items. With `--paginate`, gh asks for 100 to a page unless the call names a size, and
+  reads every page from there to the last: it prints them as one list, as a list of pages with
+  `--slurp`, or through `--jq` one page at a time. A `page` or `per_page` that is not a positive
+  number has no route.
   GraphQL and porcelain commands such as `gh pr list` keep their captured answers and limits.
 - A GraphQL read of the pull request's state, such as `mergeable` or `mergeStateStatus`, has no
   route: the captured `gh pr view` object does not hold those fields.

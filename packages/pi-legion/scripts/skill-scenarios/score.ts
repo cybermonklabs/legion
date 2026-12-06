@@ -96,6 +96,7 @@ import {
 } from "./scored-runs";
 import {
   ClausePass,
+  escaped,
   ForwardReadings,
   RigDaemonReady,
   RigDaemonRecord,
@@ -1080,7 +1081,6 @@ export function checkouts(work: string): string[] {
   return [...new Set([...labels, RIG_ROOT])];
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Every string in a value, depth first. */
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
