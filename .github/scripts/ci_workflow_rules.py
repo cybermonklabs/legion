@@ -1764,7 +1764,7 @@ def check_request_conditions(document: dict, problems: list) -> None:
     # checked, as the scope step reads it: each job's reason or null, the jobs refused by name,
     # each job's closure and its closure over `needs:` alone, each job's top-level conjuncts
     # (`{or, parts}`), the flags of the changes job and {each step gate: the jobs that read it}.
-    # The changes job's outputs are handed to it beside ci.yaml (`changes_outputs`), read as ci.yaml
+    # The changes job's outputs are handed to it as `changes_outputs` beside ci.yaml, read as ci.yaml
     # reads them (read_router), in the file ci.yaml's changes job calls for its steps; a refusal
     # of that reading is rule 19's to report.
     changes, _ = read_router()

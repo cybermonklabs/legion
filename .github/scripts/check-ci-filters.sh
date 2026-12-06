@@ -380,8 +380,8 @@
 #      `changes`, under which it would write that filter's verdict in place of the list, and which
 #      the fallback file leaves out, or `<another filter>_count` or `_files`. It reads the job as
 #      ci.yaml reads it (workflow_paths.router), and names the file that holds its outputs; it also
-#      refuses that reading: a `changes` of ci.yaml that calls no workflow file of this
-#      repository, a called file that holds no `changes` job, a `workflow_call` output whose value
+#      refuses that reading: `.github/workflows/ci.yaml#changes` when it calls no workflow file
+#      of this repository, a called file that holds no `changes` job, a `workflow_call` output whose value
 #      is not `${{ jobs.changes.outputs.<its own name> }}`, and an output of the job that no
 #      `workflow_call` output hands on, which ci.yaml reads empty,
 #  20. a step's vets for another platform - the Runs of mode vet whose env sets GOOS, one per

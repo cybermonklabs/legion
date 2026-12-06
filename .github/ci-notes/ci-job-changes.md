@@ -1,8 +1,9 @@
 # Notes for the changes job's steps
 
-The derivations of the `changes` job of `.github/workflows/ci.yaml` that a `# why:` line of that
-job names. The rest of the router's notes are in `.github/ci-notes/ci.md`. A value's own
-arithmetic stays beside the value.
+The derivations of the `changes` job of `.github/workflows/ci-job-ci-filters.yaml` that a `# why:` line of that job names.
+`.github/workflows/ci.yaml` calls it as `changes`.
+The rest of the router's notes are in `.github/ci-notes/ci.md`.
+A value's own arithmetic stays beside the value.
 
 ## The changes job's timeout, below the sum of its steps' own
 
@@ -32,3 +33,82 @@ job took a median of 47 s and at most 89 s; its slowest step, the filter computa
 63 s, and `scope` took at most 7 s on a request. A step that reaches its own timeout fails the job
 at once; the ceiling stops only a job whose steps each stay within their own limits and together
 run past 40 minutes, as in a sustained outage.
+
+## How the dispatch inputs reach the scope step
+
+`ci.yaml` passes `job: changes` to select this job of the shared file.
+That selector is not the dispatch's `job`, which names the work the dispatch requests.
+The caller therefore passes the dispatch's value as `dispatch-job`, and the scope step reads `inputs.dispatch-job` for `JOB`.
+The other five dispatch inputs keep their names:
+
+| Scope variable | Input read in ci.yaml | The caller's with | Input read in the called job |
+| --- | --- | --- | --- |
+| `JOB` | `${{ inputs.job }}` | `dispatch-job: ${{ inputs.job }}` | `${{ inputs.dispatch-job }}` |
+| `PULL_REQUEST` | `${{ inputs.pull-request }}` | `pull-request: ${{ inputs.pull-request }}` | `${{ inputs.pull-request }}` |
+| `HEAD_SHA` | `${{ inputs.head-sha }}` | `head-sha: ${{ inputs.head-sha }}` | `${{ inputs.head-sha }}` |
+| `ISSUE` | `${{ inputs.issue }}` | `issue: ${{ inputs.issue }}` | `${{ inputs.issue }}` |
+| `CHECK` | `${{ inputs.check }}` | `check: ${{ inputs.check }}` | `${{ inputs.check }}` |
+| `TWO_BUILDS_PREVIOUS` | `${{ inputs.two-builds-previous }}` | `two-builds-previous: ${{ inputs.two-builds-previous }}` | `${{ inputs.two-builds-previous }}` |
+
+Each `with:` expression is evaluated in `ci.yaml`'s context, and the called job reads the `workflow_call` inputs it receives.
+Only the scope step's `JOB` read changes its input name.
+No step of `changes` reads `migration-base` or `round-trips`, so neither is passed to this file.
+
+## The permissions come from the caller
+
+The `changes` caller in `ci.yaml` grants `contents: read`, `actions: read`, `checks: write` and `pull-requests: read`.
+The called `changes` job declares no `permissions:` and runs with that caller's grant.
+Keeping the grant on the caller also leaves the other caller, `ci-filters`, with its own three scopes: `contents: read`, `actions: read` and `checks: write`.
+
+## The outputs that ci.yaml reads
+
+Each output of the called `changes` job has an output of the same name under `on.workflow_call.outputs`, whose value is exactly `${{ jobs.changes.outputs.<name> }}`.
+`ci.yaml` still reads them as `needs.changes.outputs.<name>`.
+
+`.github/scripts/workflow_paths.py#router` follows the `changes` caller's local `uses:` and returns the host path, its `changes` job and those outputs.
+It refuses a workflow output that maps to anything but the job output of the same name, or a job output with no workflow output.
+Rule 19 of `.github/scripts/check-ci-filters.sh` reports those refusals, so a dropped or swapped output cannot pass the check.
+
+The reusable-workflow probe, [run 47589088690](https://github.com/cybermonklabs/legion/actions/runs/47589088690), measured the call beside plain jobs.
+Both delivered `set=yes` written before a later failure or timeout, and their results were `failure` and `cancelled`, respectively.
+A re-run of the failed jobs kept the successful call's outputs, as it kept the successful plain job's.
+The call included each declared but empty or unwritten output with value `""`, where the plain job omitted those keys.
+The call's skipped second job did not skip its three dependents.
+
+## The names in the Jobs API
+
+The same probe listed `called-ok / one` as successful and `called-ok / two` as skipped: the API names each called job as `<caller> / <called job>`, including the unselected half of a call.
+With this file's job ids and no job `name:`, the router's nested name is `changes / changes`, and the unselected halves are `changes / ci-filters` and `ci-filters / changes`.
+A caller skipped by `ci.yaml`'s own `if:` has only its caller name, `changes`, rather than a nested job name, as the skipped `tooling-checks` caller in [run 47581036144](https://github.com/cybermonklabs/legion/actions/runs/47581036144) did.
+`large-pr-lanes.yaml` calls `ci.yaml` as `approval`, adding that prefix to the router's name: `approval / changes / changes`.
+
+The `mine` function in `.github/scripts/ci-ok-report.sh` accepts a job name equal to the caller's id or starting with that id followed by ` / `.
+`.github/scripts/runner-shutdown.sh` uses the same test for this run's check runs.
+Both therefore include the nested names without matching the called job's id alone.
+The report script takes `changes`' result and outputs from the caller's `toJSON(needs.changes)`, not from its Jobs API name.
+
+## What a change to the host file selects
+
+`.github/scripts/ci_job_reads.py#CI_SELF` names both `ci.yaml` and the file that holds `changes`' steps.
+It takes the latter path from `workflow_paths.router`, not a second literal path.
+The gates that use `CI_SELF` therefore read the router's steps beside their callers' conditions, and the three image gates kept by hand name both files too.
+
+A change to `ci-job-ci-filters.yaml` matches every filter that a change to `ci.yaml` alone matches.
+That is not every filter: `dispatch_references`, kept by hand in `.github/ci-gates/dispatch-references.py`, names neither file.
+Path filters cannot distinguish the two jobs' lines, so an edit of only the `ci-filters` job also matches those filters.
+The outputs' slow-suite holds and the callers' event conditions still apply; matching the same filters does not make every job run on every event.
+
+The push paths in `.github/workflows/docs-pages.yaml#paths` name the host file beside `ci.yaml`, so a push to `main` that changes either selects the docs publish.
+`.github/scripts/ci_filter_coverage.py#check_push_workflows` holds those paths equal to the generated docs filter.
+
+## Where changes differs from the other jobs of a shared file
+
+The shape in [Two jobs that call one file](ci.md#two-jobs-that-call-one-file) describes jobs that each end with ci-ok-report and each have a filter of their own.
+`changes` does neither.
+It computes the outputs other jobs' conditions read; its caller is selected by the event and draft conditions in `ci.yaml`, not an output of its own.
+It has no filter of its own.
+
+It also has no ci-ok-report step.
+`.github/scripts/ci_filter_coverage.py#check_ci_ok` passes over `changes` by job id before checking for a report step or a `ci-ok-changes` input.
+That is separate from its earlier checks of the router's `ref_is_main` output and `ref` step, which still read the called job.
+The `ci-filters` half still reports under its own id and gets `toJSON(needs.changes)` from its caller.

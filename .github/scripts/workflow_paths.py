@@ -8,7 +8,7 @@ rule 10 (bun_test_steps.py) import those readers themselves. And what a Docker b
 holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them. And the
-one reading of the router, ci.yaml's `changes` job, as ci.yaml reads it (router): the job of the
+one reading of the router, `.github/workflows/ci.yaml#changes`, as ci.yaml reads it (router): the job of the
 workflow file it calls, through that file's `workflow_call` outputs.
 
 check-image-trigger-paths.sh, check-image-build-inputs.sh and check-ci-filters.sh (through

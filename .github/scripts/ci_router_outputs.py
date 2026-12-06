@@ -25,7 +25,7 @@ runs with that step's own, and their sum
 
 It reads the expressions themselves rather than a copy of them, so a change to an output's text
 is what the harness tests. It reads the `changes` job as ci.yaml reads it (workflow_paths.router):
-the job of the workflow file ci.yaml's `changes` calls for its steps, as GitHub runs a called job.
+the job of the workflow file `.github/workflows/ci.yaml#changes` calls for its steps, as GitHub runs a called job.
 That job's own `if:` must hold under the call before a step runs, and is refused otherwise; its
 `inputs` are the caller's `with:`, evaluated in ci.yaml's context; and `needs.changes.outputs` are
 its outputs under the names the file's `workflow_call` outputs hand them on, which router holds to
@@ -33,7 +33,7 @@ exactly `${{ jobs.changes.outputs.<name> }}`. A call hands on every output it de
 wrote as empty, and keeps the outputs written before a step that failed or ran out of time, with
 the plain job's result, as a probe that ran a call beside a plain job measured, so a fault of a step
 reaches ci.yaml's jobs as it did when the steps stood in ci.yaml.
---jobs reads the caller's own `if:` in ci.yaml; a ci.yaml that holds the job's steps itself is read
+--jobs reads the caller's own if: in ci.yaml; a ci.yaml that holds the job's steps itself is read
 as it stands. It runs the job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
@@ -1150,7 +1150,7 @@ def held_back(outputs, read):
     job calls. Each carries the bare `github.event_name != 'pull_request'` hold term, found in its
     text rather than by evaluating it, so a broken term elsewhere in the expression cannot drop it
     from the list. The output of a job ci-ok reads as pull request only (`read`, the caller's
-    reading of ci-ok's classes through ci_ok_classes.py, off each job's own `if:` in ci.yaml) is
+    reading of ci-ok's classes through ci_ok_classes.py, off each job's own if: in ci.yaml) is
     left out. --held-back prints them, and lane-verdicts.py reads them."""
     pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
     return [name for name, expression in outputs.items()

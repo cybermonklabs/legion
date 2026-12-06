@@ -8204,7 +8204,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file it calls" "$(has "$out" "$router_file holds no changes job")"
 
-# router_second_caller <root>: a job `called` of ci.yaml, gated on app, that calls the router file
+# router_second_caller <root>: a job named called in the fixture's ci.yaml, gated on app, that calls the router file
 # too, as `job: called`, as ci.yaml's ci-filters job does, and the file's job of that id, which
 # ends with the ci-ok report step.
 router_second_caller() {
