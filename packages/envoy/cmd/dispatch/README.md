@@ -2334,9 +2334,13 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A document it cannot read or record is deferred in `reference_excerpt_backoff` (`0152`), keyed by the version that failed:
   one minute after the first failure, doubling to at most six hours, plus up to a fifth again of jitter;
   a success deletes the row, and a newer version starts again from one.
-  The reconciliation records a document only from the text of the version it listed, comparing the text it read with that version's stored text under the owner lock in one read of `artifact_versions` by its key `(artifact_id, number)`.
-  A read of any other text, whether older than that version or holding an edit no version has saved, is deferred the same way, leaving mentions and freshness as they were so a later pass reads it again with no new wake.
-  An unreadable read or one holding no text and no blocks uses the listed version's stored markdown with no blocks, through the same keyed read, as the block index does.
+  The reconciliation compares the text it read with the stored text of the version it listed.
+  It reads `artifact_versions` once through `(artifact_id, number)` under the owner lock.
+  The comparison uses the existing renderer-version rule when another renderer wrote the stored text.
+  If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
+  The existing retry timer runs a later pass without another wake.
+  An unreadable read, or one with no text and no blocks, uses the listed version's stored markdown with no blocks.
+  This is also the block index's fallback.
   A document holding an element this build cannot read (`DOC_NEWER_CONTENT`), which a newer build wrote while two builds serve one database, is deferred the same way, its mentions left owed for a build that reads it.
   A deferred document stays out of the batches until it falls due, so documents that keep failing neither hold the loop at 2 s nor keep the ones sorting after them waiting, and the earliest due time is the loop's only timer.
 
