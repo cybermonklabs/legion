@@ -159,7 +159,7 @@ test("T7: the module of each entry exports its `component`, and an eager entry d
       .map(({ entry }) => `${entry.id}: ${entry.module} exports no component ${entry.component}`)
   ).toEqual([]);
   for (const { entry, exported } of bindings.filter(({ entry }) => entry.load === "eager")) {
-    expect(
+    expect<unknown>(
       ROUTE_COMPONENTS[entry.id],
       `${entry.id}: ROUTE_COMPONENTS draws something other than the export ${entry.component} of ${entry.module}`
     ).toBe(exported);
