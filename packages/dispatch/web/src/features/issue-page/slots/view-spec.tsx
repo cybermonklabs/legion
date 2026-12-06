@@ -76,7 +76,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   const own: readonly ReadKey[] = [
     "coverage",
     "results",
-    "decisions",
+    "issue-decisions",
     "asks",
     ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
   ];
