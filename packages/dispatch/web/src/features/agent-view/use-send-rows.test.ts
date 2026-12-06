@@ -300,15 +300,17 @@ function lostAsideTurn() {
   const s1: KeyedMessage = { content: "S1", id: sendRowId("s1"), role: "user" };
   const a2: KeyedMessage = { content: "A2", id: sendRowId("a2"), role: "user" };
   const s1Waits: TranscriptSend = { awaitsTurn: true, message: s1 };
+  const a2Waits: TranscriptSend = { awaitsTurn: true, message: a2 };
   const waiting = new Map<string, TranscriptSend>([
     [s1.id, s1Waits],
-    [a2.id, { awaitsTurn: true, message: a2 }],
+    [a2.id, a2Waits],
   ]);
   const a2Turn = { at: start + 20, id: "A2's turn", sequence: 2 };
   const s1Turn = { at: start + 30, id: "S1's turn", sequence: 4 };
   const a2Taken: TranscriptSend = { message: a2, stream: a2Turn };
+  const s1Taken: TranscriptSend = { message: s1, stream: s1Turn };
   const bothTaken = new Map<string, TranscriptSend>([
-    [s1.id, { message: s1, stream: s1Turn }],
+    [s1.id, s1Taken],
     [a2.id, a2Taken],
   ]);
   const a2Reply = streamed("reply-a2", 25, 3, "assistant");
@@ -320,7 +322,20 @@ function lostAsideTurn() {
   const arrived = placeSendRows(pressed, rows, waiting, new Set(), true);
   expect(arrived.messages.map(messageKey)).toEqual([history.id, a2Reply.id, s1.id, a2.id]);
   const replayedIds = new Set(rows.map(({ id }) => id));
-  return { a2, a2Reply, a2Taken, arrived, bothTaken, history, replayedIds, rows, s1, s1Waits };
+  return {
+    a2,
+    a2Reply,
+    a2Taken,
+    a2Waits,
+    arrived,
+    bothTaken,
+    history,
+    replayedIds,
+    rows,
+    s1,
+    s1Taken,
+    s1Waits,
+  };
 }
 
 test("lost echo: the answer to a later Aside taken first moves from above the waiting Send to below the Aside", () => {
@@ -355,6 +370,78 @@ test("lost echo: the answer to a later Aside taken first moves below the Aside w
   const repaired = placeSendRows(arrived, rows, bothTaken, replayedIds, true);
   expect(repaired.messages.map(messageKey)).toEqual([history.id, s1.id, a2.id, a2Reply.id]);
 });
+
+test("lost echo: the answer to a later Aside taken first moves below the Aside when the earlier Send's turn and reply arrived live before the replay", () => {
+  const { a2, a2Reply, a2Waits, arrived, bothTaken, history, rows, s1, s1Taken } = lostAsideTurn();
+  const s1First = new Map([
+    [s1.id, s1Taken],
+    [a2.id, a2Waits],
+  ]);
+  const s1Reply = streamed("reply-s1", 35, 5, "assistant");
+  const answeredRows = [...rows, s1Reply];
+
+  // S1's turn reaches the view live while A2 still waits for its lost turn.
+  const s1Live = placeSendRows(arrived, rows, s1First, new Set(), true);
+  expect(s1Live.messages.map(messageKey)).toEqual([history.id, a2Reply.id, s1.id, a2.id]);
+  const s1Answered = placeSendRows(s1Live, answeredRows, s1First, new Set(), true);
+  expect(s1Answered.messages.map(messageKey)).toEqual([
+    history.id,
+    a2Reply.id,
+    s1.id,
+    s1Reply.id,
+    a2.id,
+  ]);
+  // The reconnect replay then brings A2's turn, earlier than S1's turn that the view already has.
+  const replayedIds = new Set(answeredRows.map(({ id }) => id));
+  const repaired = placeSendRows(s1Answered, answeredRows, bothTaken, replayedIds, true);
+  expect(repaired.messages.map(messageKey)).toEqual([
+    history.id,
+    s1.id,
+    a2.id,
+    a2Reply.id,
+    s1Reply.id,
+  ]);
+  expect(repaired.messages).toEqual(
+    placeSendRows(null, answeredRows, bothTaken, replayedIds, true).messages
+  );
+});
+
+test.each([
+  ["no later Send waits", false],
+  ["a later Send waits", true],
+] as const)(
+  "a drawn row above a taken Send keeps its side when a corrected publisher order puts it past the Send's turn and %s",
+  (_, laterWaits) => {
+    const history = streamed("history", 10, 1);
+    const one: KeyedMessage = { content: "Send", id: sendRowId("one"), role: "user" };
+    const two: KeyedMessage = { content: "Later", id: sendRowId("two"), role: "user" };
+    const steer: TranscriptSend = { awaitsTurn: true, message: one };
+    const later: readonly (readonly [string, TranscriptSend])[] = laterWaits
+      ? [[two.id, { awaitsTurn: true, message: two }]]
+      : [];
+    const laterIds = later.map(([id]) => id);
+    const turn = { at: start + 20, id: "turn", order: 10, sequence: 2 };
+    const taken = new Map<string, TranscriptSend>([
+      [one.id, { message: one, stream: turn }],
+      ...later,
+    ]);
+    const row = ordered("row", 20, 3, 5);
+    const corrected = ordered("row", 20, 3, 15);
+    const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+    const steered = placeSendRows(ready, [history], new Map([[one.id, steer]]), new Set(), true);
+    const waiting = new Map<string, TranscriptSend>([[one.id, steer], ...later]);
+    const pressed = placeSendRows(steered, [history], waiting, new Set(), true);
+    const oneTaken = placeSendRows(pressed, [history], taken, new Set(), true);
+    expect(oneTaken.messages.map(messageKey)).toEqual([history.id, one.id, ...laterIds]);
+
+    const drawn = placeSendRows(oneTaken, [history, row], taken, new Set(), true);
+    expect(drawn.messages.map(messageKey)).toEqual([history.id, row.id, one.id, ...laterIds]);
+    expect(drawn.awaiting).toEqual(new Set(laterIds));
+    // Only a take moves a drawn row across a Send, and `one` took its turn before the row was drawn.
+    const reordered = placeSendRows(drawn, [history, corrected], taken, new Set(), true);
+    expect(reordered.messages.map(messageKey)).toEqual([history.id, row.id, one.id, ...laterIds]);
+  }
+);
 
 test("a Send the session takes as no turn of its own keeps its press placement", () => {
   const { history, message } = waitingSend();

@@ -392,11 +392,13 @@ function isAfterSend(
  *  Send, so only a take moves the row: a Send in `awaited` (the previous placement's waiting
  *  Sends) that now has its turn's stream position. Scanning down from the row, the row passes a
  *  Send with no stream position (one that still waits, or one the session takes as no turn),
- *  which holds none to compare, and a take whose turn it does not follow, since that Send waited
- *  until now and a newly drawn row passes a waiting Send to follow a later turn. Any other Send
- *  whose turn the row does not follow ends the scan. The row moves below the last Send whose turn
- *  it follows in that scan, when a take is that Send or one above it, so a row of an earlier
- *  running turn stays where it was drawn. */
+ *  which holds none to compare, and a Send whose turn it does not follow: Oh My Pi can take a
+ *  later Send first, so a Send above the take can hold a later turn, one that can reach the view
+ *  live before the replay brings the take's. Only a take the row follows starts the move, since a
+ *  Send that took its turn in an earlier placement has already settled the row's side of it, even
+ *  when a corrected publisher order later puts the row past that turn. From that take on, the row
+ *  moves below the last Send whose turn it follows, so a row of an earlier running turn, which
+ *  follows no take, stays where it was drawn. */
 function belowLostEcho(
   row: TranscriptMessage,
   group: number,
@@ -410,14 +412,9 @@ function belowLostEcho(
   for (let i = group; i < sends.length; i++) {
     const send = sends[i]?.send;
     const turn = send?.stream;
-    if (send === undefined || turn === undefined) continue;
-    const take = awaited?.has(send.message.id) === true;
-    if (compareStream(stream, turn) > 0) {
-      pastTake ||= take;
-      if (pastTake) below = i + 1;
-    } else if (!take) {
-      break;
-    }
+    if (send === undefined || turn === undefined || compareStream(stream, turn) <= 0) continue;
+    pastTake ||= awaited?.has(send.message.id) === true;
+    if (pastTake) below = i + 1;
   }
   return below;
 }
