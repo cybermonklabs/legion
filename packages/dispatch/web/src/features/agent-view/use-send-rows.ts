@@ -353,11 +353,12 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
 
 /** Whether a newly drawn row goes below `send`. A stored row compares exact Dispatch times, as
  *  the stored read after a reload orders it: it goes below only a Send with an earlier stored
- *  time. For any other row, the caller excludes a Send that waits for its turn (`awaitsTurn`).
- *  Against a Send that has its turn's stream position, a streamed row compares stream positions.
- *  Otherwise, for a Send the session takes as no turn (a BTW, a refused Send, or a write that is
- *  no message to it), and for a Send whose wait ended with no turn (`awaitsTurn`), the press
- *  placement decides. Only `belowLostEcho` later moves a drawn row across a Send. */
+ *  time. For any other row, the caller excludes a Send that waits for its turn (`awaitsTurn`)
+ *  and each Send after it. Against a Send that has its turn's stream position, a streamed row
+ *  compares stream positions. Otherwise, for a Send the session takes as no turn (a BTW, a
+ *  refused Send, or a write that is no message to it), and for a Send whose wait ended with no
+ *  turn (`awaitsTurn`), the press placement decides. Only `belowLostEcho` later moves a drawn row
+ *  across a Send. */
 function isAfterSend(
   row: TranscriptMessage,
   send: TranscriptSend,
@@ -411,15 +412,16 @@ function belowLostEcho(
 }
 
 /** A press follows all history already drawn. A Send the session takes as its own turn (a Send
- *  or an Aside) stays the last row until that turn arrives: each streamed row drawn before it goes
- *  above the Send. The turn's stream position then settles the Send where it stands, and later
- *  rows are placed against that position. When the Send's stored message shows instead that no
- *  turn will come (`TranscriptSend.awaitsTurn` names the two signals), the Send stays where it
- *  stands and the press placement places later rows. A Send that shows neither and never gets its
- *  turn stays the last row. No streamed row passes a Send that waits for its turn, even to follow
- *  a later Send. The streamed rows on one side of a Send keep the conversation's stream order.
- *  Apart from a lost echo (`belowLostEcho`), a surviving transcript row never changes sides of a
- *  surviving local Send. */
+ *  or an Aside) waits for that turn: each streamed row drawn before it arrives goes above the
+ *  Send. Only a row that follows the turn of a later Send passes it, to go below that later
+ *  Send: Oh My Pi can take a later Aside before an earlier Send that waits, and the Aside's reply
+ *  goes under the Aside. The turn's stream position then settles the Send where it stands, and
+ *  later rows are placed against that position. When the Send's stored message shows instead
+ *  that no turn will come (`TranscriptSend.awaitsTurn` names the two signals), the Send stays
+ *  where it stands and the press placement places later rows. A Send that shows neither and never
+ *  gets its turn waits on. The streamed rows on one side of a Send keep the conversation's stream
+ *  order. Apart from a lost echo (`belowLostEcho`), a surviving transcript row never changes sides
+ *  of a surviving local Send. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
@@ -528,23 +530,28 @@ export function placeSendRows(
   for (const row of timeline) {
     const prior = priorOf(row);
     let group = prior?.group ?? 0;
-    // Already drawn rows cannot pass a surviving Send or one just pressed in this view, and a
-    // streamed row cannot pass a Send that waits for its turn.
+    // Already drawn rows cannot pass a surviving Send or one just pressed in this view. Oh My Pi
+    // can take a later Aside before an earlier Send that waits for its turn, so a streamed row
+    // passes the waiting Send only to follow such a later turn in stream order.
     let last = sends.length;
     if (prior !== undefined) last = group < survivingSends ? group : firstNewPress;
+    let waiting = last;
     if (row.storedAt === undefined) {
       for (let i = group; i < last; i++) {
         if (sends[i]?.send.awaitsTurn) {
-          last = i;
+          waiting = i;
           break;
         }
       }
     }
     for (let i = last; i > group; i--) {
       const entry = sends[i - 1];
+      if (entry === undefined) continue;
+      const turn = entry.send.stream;
       if (
-        entry !== undefined &&
-        isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
+        i > waiting
+          ? row.stream !== undefined && turn !== undefined && compareStream(row.stream, turn) > 0
+          : isAfterSend(row, entry.send, entry.position, replayedIds, missingAnchors)
       ) {
         group = i;
         break;

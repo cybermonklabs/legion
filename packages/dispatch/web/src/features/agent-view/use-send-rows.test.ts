@@ -289,6 +289,68 @@ test("a row streamed while a Send waits for its turn goes above that Send, not b
   ]);
 });
 
+test("a row streamed while a Send waits for its turn goes below a later Aside whose turn it follows", () => {
+  const history = streamed("history", 10, 1);
+  const one: KeyedMessage = { content: "Send", id: sendRowId("one"), role: "user" };
+  const aside: KeyedMessage = { content: "Aside", id: sendRowId("aside"), role: "user" };
+  const steer: TranscriptSend = { awaitsTurn: true, message: one };
+  const waiting = new Map<string, TranscriptSend>([
+    [one.id, steer],
+    [aside.id, { awaitsTurn: true, message: aside }],
+  ]);
+  // Oh My Pi takes an Aside at the next step boundary and releases steers one per step, so it can
+  // take the later Aside first.
+  const asideTurn = { at: start + 20, id: "the Aside's turn", sequence: 2 };
+  const takenAside: TranscriptSend = { message: aside, stream: asideTurn };
+  const asideFirst = new Map([
+    [one.id, steer],
+    [aside.id, takenAside],
+  ]);
+  const steerTurn = { at: start + 30, id: "the steer's turn", sequence: 4 };
+  const bothTaken = new Map<string, TranscriptSend>([
+    [one.id, { message: one, stream: steerTurn }],
+    [aside.id, takenAside],
+  ]);
+  const asideReply = streamed("reply to the Aside", 25, 3, "assistant");
+  const steerReply = streamed("reply to the Send", 35, 5, "assistant");
+  const ready = placeSendRows(null, [history], new Map(), new Set(), true);
+  const steered = placeSendRows(ready, [history], new Map([[one.id, steer]]), new Set(), true);
+  const pressed = placeSendRows(steered, [history], waiting, new Set(), true);
+  expect(pressed.messages.map(messageKey)).toEqual([history.id, one.id, aside.id]);
+
+  const asideTaken = placeSendRows(pressed, [history], asideFirst, new Set(), true);
+  expect(asideTaken.messages.map(messageKey)).toEqual([history.id, one.id, aside.id]);
+  const rows = [history, asideReply];
+  const asideAnswered = placeSendRows(asideTaken, rows, asideFirst, new Set(), true);
+  expect(asideAnswered.messages.map(messageKey)).toEqual([
+    history.id,
+    one.id,
+    aside.id,
+    asideReply.id,
+  ]);
+  const steerTaken = placeSendRows(asideAnswered, rows, bothTaken, new Set(), true);
+  expect(steerTaken.messages.map(messageKey)).toEqual([
+    history.id,
+    one.id,
+    aside.id,
+    asideReply.id,
+  ]);
+  const steerAnswered = placeSendRows(
+    steerTaken,
+    [...rows, steerReply],
+    bothTaken,
+    new Set(),
+    true
+  );
+  expect(steerAnswered.messages.map(messageKey)).toEqual([
+    history.id,
+    one.id,
+    aside.id,
+    asideReply.id,
+    steerReply.id,
+  ]);
+});
+
 test.each([
   ["a Send waiting for its turn", true],
   ["a BTW", false],
