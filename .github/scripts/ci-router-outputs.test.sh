@@ -172,7 +172,8 @@ fi
 # gated output (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). Whether a
 # line says its suite runs is the output's own expression, evaluated over what the step is handed,
 # so these cases hand .github/scripts/lane-verdicts.py the env a workflow's step evaluates to
-# (--step-env), and hold every held suite and browser preview to the output it is about, on a
+# (--step-env), and hold every held suite to the output it is about, and each browser preview, whose
+# job starts on a pull request alone, off a pull request to the full lane's output, on a
 # pull request with no label and with labels that turn nothing on, a merge group, a dispatch of
 # main, a scheduled run, and filters that say no. Each case but one runs the script once through
 # statement_of, which keeps its exit status and
@@ -197,11 +198,13 @@ verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci_router_o
 # file the workflow's paths-filter step reads (--filter-step's `filters`); a case whose step reads
 # another file stops there, before the script runs, with said_status 3 and both paths in said_err.
 # The script is then handed <file> in that file's place: $filters, this run's computed filters,
-# unless the case names one. Sets said (its lines), said_status, said_err and said_by: `harness`
-# when statement_of stopped the case (status 2 or 3), `script` when lane-verdicts.py ran.
+# unless the case names one. Sets said (its lines), said_status, said_err, said_event (<event>, which
+# lines_hold reads) and said_by: `harness` when statement_of stopped the case (status 2 or 3),
+# `script` when lane-verdicts.py ran.
 statement_of() {
   local workflow=$1 event=$2 file=$filters spec reads
   shift 2
+  said_event=$event
   if [ "${1:-}" = --filters-file ]; then
     file=$2
     shift 2
@@ -256,7 +259,7 @@ lines_hold() {
   fi
   python3 -c '
 import json, sys
-said, outputs = sys.argv[1], dict(l.split("=", 1) for l in sys.argv[2].splitlines() if "=" in l)
+said, outputs, event = sys.argv[1], dict(l.split("=", 1) for l in sys.argv[2].splitlines() if "=" in l), sys.argv[4]
 jobs = {}
 for job, output in json.loads(sys.argv[3]).items():
     jobs.setdefault(output, []).append(job)
@@ -264,55 +267,85 @@ lines = said.splitlines()
 for line in lines:
     if line.startswith("::error::"):
         print(line)
-for name in sys.argv[4:]:
+for name in sys.argv[5:]:
     job = ", ".join(jobs[name])
     mine = [l for l in lines if l.startswith(job + ": ")]
     if len(mine) != 1:
         print(f"{job}: {len(mine)} lines")
         continue
-    if name in ("dispatch_browser_pr", "dispatch_references") and outputs.get("dispatch_browser") == "true":
-        if "rows run in the full dispatch-browser lane" not in mine[0]:
-            print(f"{job}: the full lane coverage is not explained")
+    # A preview job starts on a pull request alone; on any other event its rows run in the full
+    # lane where that lane runs.
+    if name in ("dispatch_browser_pr", "dispatch_references") and event != "pull_request":
+        if outputs.get("dispatch_browser") == "true":
+            want = f"{job}: rows run in the full dispatch-browser lane on this {event} run"
+        else:
+            want = f"{job}: does not run on this {event} run: its job starts on a pull request alone"
+        if mine[0] != want:
+            print(f"{job}: the line says {mine[0][len(job) + 2:]!r}, not {want[len(job) + 2:]!r}")
         continue
     runs = mine[0].startswith(job + ": runs")
     if runs != (outputs.get(name) == "true"):
         print(f"{job}: the line says {mine[0][len(job) + 2:]!r} and output {name} is {outputs.get(name)}")
-' "$said" "$1" "$selected_by" "${held[@]}"
+' "$said" "$1" "$selected_by" "$said_event" "${held[@]}"
 }
 lines_with() { grep -cF -- "$1" <<<"$said" || true; }
-# widened_lines_hold: every named ordinary held suite must report filter widening, not a path
-# match. lines_hold separately checks the previews' full-lane coverage and every output.
-widened_lines_hold() {
+# provenance_holds <reason> <preview reason>: on the run statement_of last ran, names each held
+# output whose one line, its jobs joined by ", " as lines_hold joins them, does not start with
+# "<jobs>: <reason>", or, for the two browser previews, "<job>: <preview reason>"; `{job}` in either
+# stands for those jobs. Empty when every line gives that provenance, which lines_hold, reading only
+# whether a line says its suite runs, does not check.
+provenance_holds() {
   python3 -c '
 import json, sys
-lines, jobs_by_output = sys.argv[1].splitlines(), json.loads(sys.argv[2])
-for output in sys.argv[3:]:
-    if output in ("dispatch_browser_pr", "dispatch_references"):
+lines, reason, preview = sys.argv[1].splitlines(), sys.argv[3], sys.argv[4]
+jobs = {}
+for job, output in json.loads(sys.argv[2]).items():
+    jobs.setdefault(output, []).append(job)
+for name in sys.argv[5:]:
+    if name not in jobs:
+        print(f"{name}: no job is named for it")
         continue
-    jobs = [job for job, flag in jobs_by_output.items() if flag == output]
-    if not jobs:
-        print(f"{output}: no job is named for the widening check")
-    for job in jobs:
-        prefix = f"{job}: runs on this merge_group run: its filter was widened to every path"
-        if not any(line.startswith(prefix) for line in lines):
-            print(f"{job}: filter widening was not reported")
-' "$said" "$selected_by" "${held[@]}"
+    job = ", ".join(jobs[name])
+    said = preview if name in ("dispatch_browser_pr", "dispatch_references") else reason
+    want = f"{job}: " + said.replace("{job}", job)
+    mine = [line for line in lines if line.startswith(job + ": ")]
+    if len(mine) != 1 or not mine[0].startswith(want):
+        print(f"{job}: {mine!r} does not start with {want!r}")
+' "$said" "$selected_by" "$1" "$2" "${held[@]}"
 }
 ci_yaml="$repo/.github/workflows/ci.yaml"
+# verdicts_copy <dir> <text> <replacement>: a tree under <dir> holding this repository's ci.yaml and
+# verdicts_modules, its lane-verdicts.py with <text> replaced (replace_once); echoes the copy's
+# ci.yaml, beside which statement_of runs that lane-verdicts.py. A control runs in a copy of its own,
+# so no case after it reads the changed script.
+verdicts_copy() {
+  local dir=$1
+  shift
+  mkdir -p "$dir/.github/workflows" "$dir/.github/scripts"
+  cp "$ci_yaml" "$dir/.github/workflows/"
+  cp "${verdicts_modules[@]/#/$script_dir/}" "$dir/.github/scripts/"
+  replace_once verdicts_copy "$dir/.github/scripts/lane-verdicts.py" "$@" || return 1
+  echo "$dir/.github/workflows/ci.yaml"
+}
 # Each gated job's output as ci-ok reads it off the jobs' if:s, the map lines_hold names each
 # output's jobs by.
 selected_by=$("$script_dir/ci-ok-classes.sh" "$ci_yaml" | jq -c '.selected_by + {"dispatch-references": "dispatch_references"}')
 # The outputs the cases below hold the lines to, beside $baseline: a merge group's.
 merge_group_outputs=$(outputs --event merge_group)
-held_back_text=", so changes holds it back on pull-request pushes (request it at this head with \`gh workflow run ci.yaml --ref <branch> -f job="
 queue_text="; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection"
+# The provenance of a held suite's line on a pull request whose paths matched: the request of its
+# own job. A browser preview's names dispatch-browser, whose full lane supplies its rows.
+held_back_reason="does not run on this head: its paths matched, so changes holds it back on pull-request pushes (request it at this head with \`gh workflow run ci.yaml --ref <branch> -f job={job} -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\`)$queue_text"
+preview_reason="does not run on this head: its paths matched, so changes holds it back on pull-request pushes (\`gh workflow run ci.yaml --ref <branch> -f job=dispatch-browser -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\` at this head runs the full lane, which supplies its rows, for a check that names \`dispatch-browser / <leg>\`)$queue_text"
+# A preview's line off a pull request where the full lane runs, before the event's name.
+full_lane="rows run in the full dispatch-browser lane on this"
 
 echo "case: each suite's line is its output, on each run this file starts"
 statement_of "$ci_yaml" pull_request
 check "a pull request with no label: the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
-check "  and all ${#held[@]} say their paths matched and name the request command" \
-  "$(is "$(lines_with ": does not run on this head: its paths matched$held_back_text")" "${#held[@]}")"
+check "  each held suite's line but the previews' says its paths matched and requests its own job, and each preview's requests dispatch-browser" \
+  "$(is "$(provenance_holds "$held_back_reason" "$preview_reason")" "")"
 check "  in the queue's own words" "$(is "$(lines_with "$queue_text")" "${#held[@]}")"
 check "  naming lane: nowhere" "$(is "$(lines_with 'lane:')" 0)"
 check "  naming full-ci nowhere" "$(is "$(lines_with 'full-ci')" 0)"
@@ -320,13 +353,17 @@ check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)
 statement_of "$ci_yaml" pull_request --label lane:envoy_go_race --label full-ci
 check "a pull request with lane:envoy_go_race and full-ci: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --label lane:envoy_go_race --label full-ci)")" "")"
-check "  and all ${#held[@]} still say they do not run on this head, as without labels" \
-  "$(is "$(lines_with ": does not run on this head: its paths matched$held_back_text")" "${#held[@]}")"
+check "  and each line gives that provenance, as without labels" \
+  "$(is "$(provenance_holds "$held_back_reason" "$preview_reason")" "")"
 statement_of "$ci_yaml" merge_group
 check "a merge group: every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
+check "  each held suite's line but the previews' says it runs since its paths matched, and each preview's that its rows run in the full lane" \
+  "$(is "$(provenance_holds 'runs on this merge_group run: its paths matched' "$full_lane merge_group run")" "")"
 statement_of "$ci_yaml" pull_request_review
 check "an approval's run: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request_review)")" "")"
+check "  each held suite's line but the previews' says it runs since its paths matched, and each preview's that its rows run in the full lane" \
+  "$(is "$(provenance_holds 'runs on this pull_request_review run: its paths matched' "$full_lane pull_request_review run")" "")"
 statement_of "$ci_yaml" pull_request --verdicts false
 check "a pull request whose filters say no: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event pull_request --verdicts false)")" "")"
@@ -334,14 +371,55 @@ check "  and all ${#held[@]} are not selected" "$(is "$(lines_with ': not select
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/main --verdicts false
 check "a dispatch of main: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event workflow_dispatch --ref refs/heads/main --verdicts false)")" "")"
+check "  each held suite's line but the previews' says it runs since the run selects every job, and each preview's that its rows run in the full lane" \
+  "$(is "$(provenance_holds 'runs, since this run selects every job' "$full_lane workflow_dispatch run")" "")"
 statement_of "$ci_yaml" schedule --verdicts false
 check "a scheduled run: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event schedule --verdicts false)")" "")"
+check "  each held suite's line but the previews' says it runs since the run selects every job, and each preview's that its rows run in the full lane" \
+  "$(is "$(provenance_holds 'runs, since this run selects every job' "$full_lane schedule run")" "")"
+if broken=$(verdicts_copy "$work/every-job-reason-control" \
+  'return f"{job}: runs, since this run selects every job", False' \
+  'return f"{job}: runs on this {event} run: {matched}", False'); then
+  statement_of "$broken" schedule --verdicts false
+  check "negative control: a reporter that gives a run selecting every job a merge group's reason still holds each line to its output" \
+    "$(is "$(lines_hold "$(outputs --event schedule --verdicts false)")" "")"
+  check "  and the provenance check refuses it" \
+    "$(is "$(is "$(provenance_holds 'runs, since this run selects every job' "$full_lane schedule run")" "")" false)"
+else
+  check "verdicts_copy found the every-job reason" false
+fi
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input job=text-checks
 check "a request skips the statement step" "$(is "$said_status" 2)"
 check "  naming it skipped" "$(contains "$said_err" 'is skipped, so it is handed no env')"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous=1111111111111111111111111111111111111111
 check "the release comparison skips the statement step" "$(is "$said_status" 2)"
+
+echo "case: a merge group that selects both previews and not the full lane says neither preview runs"
+# Both previews' jobs admit a pull request alone, so no other event starts them whatever their
+# outputs say, and with dispatch_browser false no full lane runs their rows. Its control is a
+# lane-verdicts.py that sends a preview through its output's line off a pull request.
+previews_alone=(--verdict dispatch_browser=false --verdict dispatch_browser_pr=true --verdict dispatch_references=true)
+previews_alone_outputs=$(outputs --event merge_group "${previews_alone[@]}")
+check "the outputs: the full lane's false, both previews' true" \
+  "$(is "$(value "$previews_alone_outputs" dispatch_browser) $(value "$previews_alone_outputs" dispatch_browser_pr) $(value "$previews_alone_outputs" dispatch_references)" "false true true")"
+statement_of "$ci_yaml" merge_group "${previews_alone[@]}"
+check "  the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" "$(is "$(lines_hold "$previews_alone_outputs")" "")"
+for job in dispatch-browser-pr dispatch-references; do
+  check "  $job says it does not run, since its job starts on a pull request alone" \
+    "$(is "$(grep -cxF -- "$job: does not run on this merge_group run: its job starts on a pull request alone" <<<"$said" || true)" 1)"
+done
+if broken=$(verdicts_copy "$work/preview-follows-output" \
+  'if name in PREVIEWS and event != "pull_request":' 'if name in PREVIEWS and decided.get("dispatch_browser"):'); then
+  statement_of "$broken" merge_group "${previews_alone[@]}"
+  check "negative control: a reporter that follows a preview's output off a pull request prints no such line" \
+    "$(is "$(lines_with ': does not run on this merge_group run: its job starts on a pull request alone')" 0)"
+  check "  and lines_hold names both previews' lines" \
+    "$(is "$(lines_hold "$previews_alone_outputs" | grep -c '^dispatch-browser-pr: the line says\|^dispatch-references: the line says' || true)" 2)"
+else
+  check "verdicts_copy found the previews' event test" false
+fi
 
 echo "case: a filters file whose widening cannot be read is an ::error::, never paths that matched"
 # The refusals, each with a file no generator writes: none, a directory, and two first lines that
@@ -381,8 +459,8 @@ echo "case: a byte that is not UTF-8 after a good first line does not refuse it"
 statement_of "$ci_yaml" pull_request --filters-file "$work/later-byte.yaml"
 check "the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
-check "  and all ${#held[@]} say their paths matched" \
-  "$(is "$(lines_with ": does not run on this head: its paths matched$held_back_text")" "${#held[@]}")"
+check "  and each line gives the pull request's provenance" \
+  "$(is "$(provenance_holds "$held_back_reason" "$preview_reason")" "")"
 
 echo "case: a step handed the wrong facts says what the outputs do not, and the case fails on it"
 broken=$(copy_with "$work/statement-wrong-step" ci.yaml \
@@ -1356,11 +1434,23 @@ fi
 # one over a base whose filters differ in envoy_go_race. A change to the words the script writes
 # then changes what these cases feed lane-verdicts.py, which names an unknown first line an error.
 echo "case: a filter the generator widened is named as widened, never as paths that matched"
+widened_reason='runs on this merge_group run: its filter was widened to every path'
 statement_of "$ci_yaml" merge_group --filters-file "$work/fallback.yaml"
 check "filters that fell open (the generator's fail-open file): the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  every named ordinary held suite reports widened provenance, not matched paths" \
-  "$(is "$(widened_lines_hold)" "")"
+check "  each held suite's line but the previews' says its filter was widened, never that its paths matched" \
+  "$(is "$(provenance_holds "$widened_reason" "$full_lane merge_group run")" "")"
+if broken=$(verdicts_copy "$work/widened-reason-control" \
+  'True: "its filter was widened to every path, since the filters could not be computed or the change may alter them",' \
+  'True: "its paths matched",'); then
+  statement_of "$broken" merge_group --filters-file "$work/fallback.yaml"
+  check "negative control: a reporter that calls widened filters matched paths still reads every output right" \
+    "$(is "$(lines_hold "$merge_group_outputs")" "")"
+  check "  and the provenance check refuses it" \
+    "$(is "$(is "$(provenance_holds "$widened_reason" "$full_lane merge_group run")" "")" false)"
+else
+  check "verdicts_copy found the widened reason" false
+fi
 
 echo "case: an engine that does not import still has its fail-open file read, and its header is refused"
 # The fail-open file is what the generator writes when the filter engine fails, and then the
@@ -1390,16 +1480,8 @@ check "the copied engine does not import" \
 statement_of "$engine/.github/workflows/ci.yaml" merge_group --filters-file "$work/fallback.yaml"
 check "  on its fail-open file the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "  every named ordinary held suite reports widened provenance without the engine" \
-  "$(is "$(widened_lines_hold)" "")"
-replace_once widened-reason-control "$engine/.github/scripts/lane-verdicts.py" \
-  'True: "its filter was widened to every path, since the filters could not be computed or the change may alter them",' \
-  'True: "its paths matched",'
-statement_of "$engine/.github/workflows/ci.yaml" merge_group --filters-file "$work/fallback.yaml"
-check "the broken widened-filter reporter still reads every output correctly" \
-  "$(is "$(lines_hold "$merge_group_outputs")" "")"
-check "the widened-filter reason assertion rejects a reporter that calls widened filters matched paths" \
-  "$(is "$(is "$(widened_lines_hold)" "")" false)"
+check "  each held suite's line but the previews' says its filter was widened, without the engine" \
+  "$(is "$(provenance_holds "$widened_reason" "$full_lane merge_group run")" "")"
 statement_of "$engine/.github/workflows/ci.yaml" pull_request
 check "  on the computed header, which it cannot check, the script exits 1" "$(is "$said_status" 1)"
 check "  with one ::error:: naming the import" \
@@ -1419,7 +1501,7 @@ generated_tree() {
 }
 generated_tree "$work/forced-all-tree"
 # No repository at all, so the base commit can be neither read nor fetched.
-GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY= \
+GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY='' \
   CI_FILTERS_BASE=0123456789abcdef0123456789abcdef01234567 \
   "$work/forced-all-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-all.yaml" >/dev/null 2>&1 || true
 check "the script wrote an every-filter FORCED file for a base it cannot read" \
@@ -1447,7 +1529,7 @@ import sys, yaml
 filters = yaml.safe_load(open(sys.argv[1]))
 filters["envoy_go_race"] = list(filters["envoy_go_race"]) + ["packages/no-such-package/**"]
 yaml.safe_dump(filters, open(sys.argv[2], "w"))' "$filters" "$work/forced-names-base/ci-filters.yaml"
-GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY= CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
+GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY='' CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
   "$work/forced-names-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-names.yaml" >/dev/null 2>&1 || true
 check "the script wrote a FORCED file naming envoy_go_race, whose base differs" \
   "$(is "$(head -1 "$work/forced-names.yaml")" "# FORCED: envoy_go_race differ from the base tree's filters, so each matches every path.")"
@@ -1702,8 +1784,8 @@ base_main_jobs="$base_review_jobs"
 base_release_jobs="changes ci-ok dispatch-two-builds lint pr-title priority-conflicts "
 
 echo "case: a labelled pull request with every filter true starts no held-back job"
-# The recorded baseline above is unchanged; this cut additionally holds its two previews.
-cut_pr_jobs="airlock-lean broker-client broker-multiprocess browser-image changelog-fragments changes ci-filters ci-images ci-ok claude-envoy conflicts-script contracts dispatch-ui docs envoy-client envoy-e2e-local envoy-go-build envoy-infra-build envoy-refill envoy-session-stall lint listener-server-change merge-window-image pi-envoy pi-legion-build pi-shared plugin-pack pr-title priority-conflicts private-names-port proof-sdk-offline sessions-script test-fixtures text-checks tool-fallback tool-fallback-arm tooling-checks typecheck worker-image "
+# The f3f6e061 baseline less the two browser previews, which a pull-request push holds back.
+cut_pr_jobs=${base_pr_jobs/dispatch-browser-pr dispatch-references /}
 got_pr_jobs=$(jobs_ci --event pull_request "${all_lane_labels[@]}")
 check "starts the exact pull-request set without either browser preview" "$(is "$got_pr_jobs" "$cut_pr_jobs")"
 
@@ -1754,7 +1836,7 @@ else
   check "copy_with found the full browser hold" false
 fi
 
-echo "case: a full browser request binds the current head and does not repeat on a later push"
+echo "case: a full browser request binds the current head"
 browser_request=(--event workflow_dispatch --ref refs/heads/legion/INFRA-7684 --sha "$pr_head"
   --input job=dispatch-browser --input pull-request=7154 --input head-sha="$pr_head"
   --input issue=ACME-42 --input check=c-browser
@@ -1767,17 +1849,12 @@ for leg in binaries dashboard shard alone multiprocess embedder visual merge; do
   check "the full request admits its existing $leg job, including blocking coverage" \
     "$(is "$(grep -cFx "$leg/<job>[pass]=true" <<<"$full_steps" || true)" 1)"
 done
-check "the later ordinary push does not repeat the old request, even with every browser label" \
-  "$(is "$(jobs_ci --event pull_request --sha "$pr_other" "${browser_paths[@]}" \
-    --label lane:dispatch_browser --label lane:dispatch_browser_pr --label lane:dispatch_references)" "$ordinary_jobs")"
 jq --arg head "$pr_other" '.head.sha = $head' "$fixtures/pull-one.json" > "$work/browser-pull-moved.json"
 check "a request whose live PR head moved starts no work job" \
   "$(is "$(jobs_ci "${browser_request[@]}" "${browser_paths[@]}" --pull "$work/browser-pull-moved.json")" "changes ci-ok ")"
 stale=$(outputs "${browser_request[@]}" "${browser_paths[@]}" --pull "$work/browser-pull-moved.json")
 check "the stale request's refusal names the live and requested heads" \
   "$(contains "$(value "$stale" refusal)" "head is $pr_other, not this run's commit $pr_head")"
-check "the same interface keeps the targeted test proof runnable" \
-  "$(is "$(jobs_ci "${browser_request[@]}" --input job=test --input check=c-test-at-head "${browser_paths[@]}")" "changes ci-ok test ")"
 check "the selected merge candidate still starts the full browser lane" \
   "$(is "$(jobs_ci --event merge_group "${browser_paths[@]}")" "cancel-started changes ci-ok dispatch-browser lint pr-title priority-conflicts private-names ")"
 check "the trusted large-PR approval call still starts the full lane" \

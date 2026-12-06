@@ -12,13 +12,14 @@ first sections below.
 ## The suite, its two lanes and the budget rule every job follows
 
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
-with a literal lane: dispatch-browser-pr retains `pull-request` and dispatch-references retains
-`references`, but neither starts on an ordinary pull-request push. dispatch-browser runs the
-full lane in the merge queue, on a trusted approval of a large pull request, on the daily run
-and on a `workflow_dispatch` request naming `dispatch-browser` at the exact head.
+with a literal lane: dispatch-browser-pr passes `pull-request` and dispatch-references
+`references`, and neither starts on any event
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane says why). dispatch-browser
+runs the full lane in the merge queue, on a trusted approval of a large pull request, on the daily
+run and on a `workflow_dispatch` request naming `dispatch-browser` at the exact head.
 The nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
-GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
+GitHub puts before every job name of this file (`dispatch-browser / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
 `chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
@@ -28,12 +29,12 @@ Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
 fake-embedder job, which holds a check of the pull request it is on; `full` runs every
 parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual
-review and that same embedder job, over every row. No ordinary pull-request push selects any
-browser caller. The merge queue, a trusted approval of a large pull request, an exact-head
+review and that same embedder job, over every row. No pull-request push starts any browser
+caller. The merge queue, a trusted approval of a large pull request, an exact-head
 `workflow_dispatch` request naming `dispatch-browser`, the daily run and the nightly run supply
 all of these rows,
 each of which has the wall time for them. A third lane, `references`, is a preview of the
-reference rows on a pull request that gates nothing
+reference rows that starts on no event and gates nothing
 ([its section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -88,10 +89,10 @@ report step skips there and no check is posted.
 
 `references` runs the `chromium` project over every row of the eleven spec files the
 reference framework's Verification document names and the nine of the reading list's walk,
-with main's parse-count walk beside them, on the shard machines and the merge job alone,
-and is retained as a preview lane. Ordinary pull-request pushes do not start that preview;
-an exact-head request of `dispatch-browser` runs every one of its rows in the full lane's
-`chromium` project. The preview itself gates nothing:
+with main's parse-count walk beside them, on the shard machines and the merge job alone. Its
+caller, ci.yaml's dispatch-references, starts on no event; an exact-head request of
+`dispatch-browser` runs every one of its rows in the full lane's `chromium` project. The preview
+gates nothing:
 .github/ci-notes/ci.md#the-reference-rows-preview-job
 says why. The lane's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the shard job's browser step runs.
@@ -589,8 +590,7 @@ the leg retransmitted during it, so the next stall says whether the connection w
 slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
 one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
 its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
-given the calling job's id (`${{ inputs.job }}`). A pull request that changes what the reference
-rows test can run dispatch-references beside dispatch-browser-pr. Each caller reads only its
+given the calling job's id (`${{ inputs.job }}`), so each caller reads only its
 own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
 of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
 id was not the newest by `created_at`), so the script takes that same one and reads its address,
@@ -1577,8 +1577,8 @@ pull request it is on (check k2 of the embedding bar's issue, the bar's embeddin
 than a clock reading or a second server shape. A lane that skipped it would leave the claim
 unread until the merge queue. Not on `references`, which its `if:` holds it off: that lane
 runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh names, and
-e2e/search-tiers.e2e.ts is none of them, and this job's check stays the pull-request lane's,
-which runs it.
+e2e/search-tiers.e2e.ts is none of them, and this job's check stays the full lane's, which runs
+it.
 
 Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
 shard and alone legs, and this job's own conclusion is what the calling job (ci.yaml's

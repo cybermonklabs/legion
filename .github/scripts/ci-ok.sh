@@ -134,15 +134,16 @@
 # <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own
 # generator selects against its own base, which may be fewer than this head's selection, and
 # `gh workflow run ci.yaml --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha>
-# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`, naming the requested
-# job's id, the job summary lists those lines apart from the jobs that
+# -f issue=<key> -f check=<id>` runs it here only for a check that names it)`. Its `-f job=` names
+# the job's own id, and `dispatch-browser` for the two browser previews, whose line says instead
+# that the request runs the full lane, which supplies its rows, for a check that names
+# `dispatch-browser / <leg>`. The job summary lists those lines apart from the jobs that
 # ran and passed, and one notice annotation carries them all, which GitHub shows on the pull
 # request's checks, so the pull request's page says what a green ci-ok did not run. No job runs in
 # part: each runs all its steps wherever it runs, or its own output skips it, so a success is the
 # whole job's. A run that held nothing back writes no summary and no notice: only a pull request
 # can hold a job back, so a request and ci-ok-report.sh's merge-group calls, inside other jobs,
 # never write one.
-# The browser previews name the full dispatch-browser request, which supplies their rows.
 # The exempt references preview is reported without judging or waiting for its result.
 #
 # Run from anywhere:
@@ -296,7 +297,6 @@ include "ci-ok";
       ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
       ($needs | to_entries[] | rows(.key; .value.result // "absent")),
       ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-      # References remains exempt: report held-back rows, without requiring or judging its result.
       (select(($map | has("dispatch-references") | not)
               and selection("dispatch-references"; {"dispatch-references": "dispatch_references"}; $out; []; $event).gated)
        | ["not_run", not_run("dispatch-references")])

@@ -72,8 +72,9 @@
 #      or in a workflow it calls, where the filter is the one the resolved condition names, or
 #      the one it reads out of the list. A term that tests an output for not being 'true'
 #      (`needs.changes.outputs.<x> != 'true'`) gates on no filter: it holds the job back where
-#      <x> selected its own job, as dispatch-references' holds the preview off a run whose full
-#      lane runs (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
+#      <x> selected its own job, as dispatch-references' does with dispatch_browser, a term that
+#      decides nothing while both outputs are held 'false' on the one event the preview's `if:`
+#      admits (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
 #      paths; the same rule refuses one whose <x> is no output of the changes job, since
 #      needs.changes.outputs.<x> is then empty on every run and the term always holds. Nor does a
 #      test of the scope step's two request outputs, requested_jobs and refusal, which a job's
@@ -794,9 +795,10 @@
 # each covers every file its image build reads; each is a file of .github/ci-gates holding its
 # patterns. It holds dispatch_references, a file of .github/ci-gates too, to no job's reads (rule
 # 24 holds it to the references lane's spec files alone): that filter gates ci.yaml's
-# dispatch-references job, a pull-request preview of the reference rows that ci-ok does not need
-# (CI_OK_EXEMPT), and it names less than the job reads on purpose, since the dispatch_browser
-# gate's job runs those rows on the merge queue's full lane and that filter is computed from every
+# dispatch-references job, a preview of the reference rows that starts on no event and that ci-ok
+# does not need (CI_OK_EXEMPT), and it names less than the job reads on purpose, since the
+# dispatch_browser gate's job runs those rows in the full lane, in the merge queue and on a request
+# of dispatch-browser at a pull request's head, and that filter is computed from every
 # read. EXCLUDED also skips the go-command claims of a job its filters alone gate, and those of
 # the jobs of a workflow that job calls, read as its own; dispatch-browser.yaml's jobs, which the
 # dispatch-references call reaches too, are read under the gates of its other two callers,

@@ -193,13 +193,15 @@ for job in dispatch-browser-pr dispatch-references; do
     "$(contains "$out" "^not run at this head: $job (selected by paths, held back on a pull request;")"
   check "$job is also named in the job summary" \
     "$(contains "$step_summary" "^- not run at this head: $job (selected by paths, held back on a pull request;")"
+  check "$job's line requests dispatch-browser, whose full lane supplies its rows for a check of that lane" \
+    "$(contains "$out" "^not run at this head: $job (.*-f job=dispatch-browser -f pull-request=<n> .*\` runs the full lane, which supplies its rows, here only for a check that names \`dispatch-browser / <leg>\`)\$")"
 done
-check "the notice requests the supported full browser job for these rows" \
-  "$(contains "$out" '-f job=dispatch-browser -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>')"
-check "it never suggests a request of a PR-only preview" \
+check "it never suggests a request of the pull-request preview" \
   "$(is "$(contains "$out" '-f job=dispatch-browser-pr ')" false)"
-check "the exempt references preview requires no NEEDS result" \
-  "$(is "$(contains "$out" 'dispatch-references is absent from NEEDS')" false)"
+check "nor of the references preview" \
+  "$(is "$(contains "$out" '-f job=dispatch-references ')" false)"
+check "dispatch-references, which SELECTED_BY does not name, gets no row of its own" \
+  "$(is "$(contains "$out" '^dispatch-references: ')" false)"
 
 echo "case: a failed full-lane leg fails the merge-candidate verdict"
 browser_full=$(with_verdicts \

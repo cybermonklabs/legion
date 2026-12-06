@@ -136,9 +136,9 @@ and assignment of each free read (`steps.<id>.outcome`, `.conclusion` and `.outp
 among the rows (`<called job>/<job>[<assignment>]=true|false`). --jobs evaluates every top-level
 job of <workflow> in `needs:` order (with `failure()` read over the job's whole `needs:` closure)
 and prints the id of each job that starts, one per line. --held-back prints, one per line, the
-outputs a pull request holds back, the slow suites'. It finds each by the bare
-`github.event_name != 'pull_request'` hold term in its expression's text, rather than by evaluating
-it, so a broken term cannot drop one from that list.
+outputs a pull request holds back, the slow suites' and the two browser previews'. It finds each
+by the bare `github.event_name != 'pull_request'` hold term in its expression's text, rather than
+by evaluating it, so a broken term cannot drop one from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 from contextlib import ExitStack
@@ -161,7 +161,6 @@ def load_yaml(path):
     return yaml.load(Path(path).read_text(), Loader=YAML_LOADER)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
@@ -1120,9 +1119,10 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
 
 
 def held_back(document):
-    """Outputs carrying the bare pull-request hold, including the browser previews.
-    Read the term from the expression, not its evaluation, so a broken term elsewhere cannot
-    remove an output from its regression cases."""
+    """The outputs of the changes job that a pull request holds back: the slow suites' and the two
+    browser previews'. Each carries the bare `github.event_name != 'pull_request'` hold term, found in
+    its text rather than by evaluating it, so a broken term elsewhere in the expression cannot drop it
+    from the list. --held-back prints them, and lane-verdicts.py reads them."""
     return [name for name, expression in document["jobs"]["changes"]["outputs"].items()
             if "github.event_name != 'pull_request'" in str(expression)]
 

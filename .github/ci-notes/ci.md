@@ -657,8 +657,10 @@ definition - the place every other job of this file gives to its own
 `ci-job-<id>.yaml`, so a change to it selects these two jobs and no other gate's: the
 reference rows' preview, dispatch-references, which gates nothing, names it in a filter of its
 own, whose patterns .github/ci-gates/dispatch-references.py keeps by hand. ci.yaml's
-dispatch-browser-pr caller is retained but held back on ordinary pull-request pushes
-(.github/ci-notes/ci.md#what-the-lane-input-reads). Its dispatch-browser job runs the full lane, every
+dispatch-browser-pr job, which passes the pull-request lane
+(.github/ci-notes/ci.md#what-the-lane-input-reads), starts on no event
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). ci.yaml's dispatch-browser
+job runs the full lane, every
 project and the two-process job, in the merge group, on a trusted approval of a large pull request,
 on the daily run, and on a `workflow_dispatch` request naming `dispatch-browser`, which is the lane
 the nightly (.github/workflows/dispatch-browser-nightly.yaml) calls. So a worker who needs the
@@ -759,8 +761,9 @@ Dispatch server's, which e2e/run-broker.sh builds in one `go build`.
 The dispatch-browser-pr job calls the same workflow as dispatch-browser with the `pull-request`
 lane: the same jobs over fewer projects and rows. Both gates start with browser_gate in
 .github/scripts/ci_job_reads.py; the full gate also names packages/envoy/internal/cipher/store/**.
-Each has its own generated `!` patterns and listed block. Both outputs have the label-free
-pull-request hold; an exact-head request of the full browser lane supplies the subset's rows
+Each has its own generated `!` patterns and listed block. Both outputs are held `'false'` on a
+pull request, so dispatch-browser-pr starts on no event, and a request of `dispatch-browser` at the
+head runs the subset's rows in the full lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
 
 ## envoy_go: Its natslive step runs cmd/listener's natslive tests
@@ -1246,12 +1249,13 @@ away, and no more: over the 200 newest pull-request runs of 2026-11-13, a list t
 also named the six feature directories mounting the field and the shared harness
 selected about half of them (about 300 runs and 6,000 runner-minutes a day), so the
 preview filter names changes to the references or a box that holds the picker, not every
-dashboard change. Its output is held back on ordinary pull-request pushes.
+dashboard change.
 For the same reason its file of .github/ci-gates, dispatch-references.py, declares it EXCLUDED
 (`EXCLUDED = excluded(...)`, its patterns written by hand) rather than as a gate, so the changes
 job computes neither `!` patterns nor a listed block for it, as it does for a gate's filter. It
 names neither ci.yaml nor its own file either, which every gate's filter reads, for the same
-reason.
+reason. Its output is held `'false'` on a pull request, the one event its job's `if:` admits, so
+the job starts on no event (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 
 ## dispatch_references: The workflow that holds the lane's jobs, and the script that holds its spec files
 
@@ -1291,7 +1295,7 @@ The first job, `changes`, reads the changed paths and uses one dorny/paths-filte
 `lint` and `priority-conflicts` run on every change.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
-Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+`worker-image` runs on a pull request alone, never in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and `dispatch-browser-pr` and `dispatch-references` start on no event (#the-browser-suites-two-outputs-one-per-lane).
 `ci-ok` fails when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -1958,10 +1962,10 @@ and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to ever
 file but the exempt jobs. `pr-title` is another check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
-required check wait for the other. `dispatch-references` runs a slice of the browser suite on
-a pull request for feedback alone: the merge queue's full lane gates every row of it already,
-and a required check is the repository owner's to change, so it carries no report step and
-the verdict waits for nothing of it
+required check wait for the other. `dispatch-references`, a preview of a slice of the browser
+suite, starts on no event, and the merge queue's full lane gates every row of it already; a
+required check is the repository owner's to change, so it carries no report step and the verdict
+waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
@@ -2230,19 +2234,21 @@ package does not hold, which the ci-images job then refuses.
 
 Two outputs, one for each caller of .github/workflows/dispatch-browser.yaml that ci-ok needs.
 Both gates start with browser_gate in .github/scripts/ci_job_reads.py. The full gate also names
-packages/envoy/internal/cipher/store/**. All three browser outputs carry the label-free
-pull-request hold. No ordinary pull-request push starts any browser job, even with stale
-browser labels. An exact-head request naming `dispatch-browser` supplies the `@pr` rows
-and every reference row through the full lane. The selector's no-work-on-a-dispatch list
-refuses `dispatch-browser-pr` and `dispatch-references`, so a request names `dispatch-browser`.
+packages/envoy/internal/cipher/store/**. These two outputs and `dispatch_references` are held
+`'false'` on every pull-request push, whatever its labels. `dispatch-browser-pr` and
+`dispatch-references` start on no event: each `if:` admits `pull_request` alone, where its output
+is held `'false'` (the scope step writes nothing on a pull request), and `ci-scope.sh` refuses a
+request of either, because `.github/scripts/ci-job-graph.jq#dispatch_reason` finds no
+`workflow_dispatch` in its `if:`. So a request names `dispatch-browser`, whose full lane runs the
+`@pr` rows and every reference row.
 `dispatch_browser` selects `dispatch-browser`, which runs the full lane, a slow suite held back on
 every pull-request push (`github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser || 'false'`).
 A job runs whole or not at all, so the two lanes are two jobs, and their checks carry the caller's
-id: `dispatch-browser / shard (1)` and `dispatch-browser / merge` supply both subsets on an
-exact-head full-lane request, in the merge queue, on a trusted approval of a large pull request
-and on the daily run.
+id: `dispatch-browser / shard (1)` and `dispatch-browser / merge` supply both subsets' rows on a
+request of `dispatch-browser` at the head, in the merge queue, on a trusted approval of a large
+pull request and on the daily run.
 .github/ci-notes/ci.md#what-the-lane-input-reads says what each lane runs. The third
-caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
+caller, dispatch-references, passes the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
@@ -2253,7 +2259,8 @@ head those checks read (#requesting-a-held-back-slow-suite-on-a-pull-request).
 
 A pull request's run is a fast filter: the builds, the vets, the format, typecheck and lint
 checks, and the fast tests. The merge queue runs a job when the queue's own generator selects it,
-on the tree the change lands as, except the three jobs that run on a pull request alone (below),
+on the tree the change lands as, except worker-image, which runs on a pull request alone, and the
+two browser previews, which start on no event (below),
 so a slow test runs once, in the queue, and main stays green. The rule that
 sorts a job, read off its pull-request runs (attempt 1, every leg of the job that ran succeeded,
 a job's time from its first leg's start to its last leg's end; the numbers below are
@@ -2286,15 +2293,13 @@ What that gives, with each job's 90th percentile in minutes:
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0,
   and every other job, each at 9.8 or less.
 
-dispatch-browser-pr measured 14.2 minutes and is held back on ordinary pushes.
-An exact-head full browser request supplies its `@pr` rows
-(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
-A job whose numbers cross the line moves class by the same rule. dispatch-references remains
-outside ci-ok's verdict and is also held back on ordinary pushes; the queue's full lane already
-runs every row of it
-(.github/ci-notes/ci.md#the-reference-rows-preview-job). dispatch-browser-pr and worker-image,
-the two jobs ci-ok reads as pull request only, run on a pull request alone too, and ci-ok accepts
-their skip in the queue
+dispatch-browser-pr measured 14.2 minutes. It and dispatch-references start on no event: a request
+of `dispatch-browser` at the head, and the queue's full lane, run their rows
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), and dispatch-references is
+outside ci-ok's verdict (.github/ci-notes/ci.md#the-reference-rows-preview-job).
+A job whose numbers cross the line moves class by the same rule. dispatch-browser-pr and
+worker-image are the two jobs ci-ok reads as pull request only: worker-image runs on a pull request
+alone, dispatch-browser-pr on no event, and ci-ok accepts the skip of each in the queue
 (.github/ci-notes/ci.md#ci-oks-classes-are-read-off-each-jobs-if).
 
 What this accepts: a slow test that would have failed the pull request now fails first in the
@@ -2328,6 +2333,8 @@ The held-back outputs are `daemon_go_tests`, `dispatch_browser`, `dispatch_brows
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_references`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`, `envoy_go_race_docs`,
 `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and `test`.
+For `dispatch_browser_pr` and `dispatch_references` the request names `dispatch-browser`, whose
+full lane runs both previews' rows: `ci-scope.sh` refuses a request of either (below).
 No `lane:` label and no `full-ci` label turns any of them on: those labels are no longer read by
 the router, and `every-job` is removed. On every pull-request push each held-back output evaluates
 to `'false'`, so `ci-ok` accepts its skip, `changes`' statement step names each suite held back
@@ -2412,10 +2419,15 @@ slow suite on this run" (`.github/scripts/lane-verdicts.py`) runs whenever neith
 `.github/scripts/ci_router_outputs.py#held_back` lists, what decided it: whether its paths matched,
 whether the suite runs on this run, and, for one held back on a pull request, that the merge queue
 runs the suites its own generator selects against its own base, which may be fewer than this head's
-selection, and that a `workflow_dispatch` request runs it at the head. Whether a line says its
-suite runs is the output's own expression, evaluated by `ci_router_outputs.py`'s evaluator over
-`SCOPE` (`toJSON(steps.scope.outputs)`) and `FILTER` (`toJSON(steps.filter.outputs)`), and the
-reason beside it is a fact the step is handed too: that the run selects every job, that the filters
+selection, and that a `workflow_dispatch` request runs it at the head. A browser preview's job
+starts on a pull request alone, so its held-back line says instead that a request of
+`dispatch-browser` runs the full lane, which supplies its rows, for a check that names
+`dispatch-browser / <leg>`, and on any other event its line says that its rows run in the full
+lane where that lane runs, and that it does not run elsewhere. Apart from those, whether a line
+says its suite runs is the output's own expression, evaluated by `ci_router_outputs.py`'s
+evaluator over `SCOPE` (`toJSON(steps.scope.outputs)`) and `FILTER`
+(`toJSON(steps.filter.outputs)`), and the reason beside it is a fact the step is handed too: that
+the run selects every job, that the filters
 file dorny read was widened to every path, or that the paths matched. Whether a filter was widened
 is read from `FILTERS_FILE`'s first line, which must be, as a whole line, one of the four
 `ci-filters-generate.sh` writes: the fail-open line, the every-filter FORCED line, the FORCED line
@@ -2627,9 +2639,10 @@ What an approval's run runs beside a merge group's. The jobs and steps of ci.yam
 test the event, read at this head: dispatch-two-builds-same runs on both
 (ci-job-dispatch-two-builds.yaml); `pr-title` runs on an approval's run too and gates nothing
 (CI_OK_EXEMPT). The daemon API contract step of lint runs on a pull request and a merge group
-(ci-job-lint.yaml), while the retained browser preview callers admit pull_request alone.
-An approval's run skips those three, and the selected full browser lane supplies both previews'
-rows. worker-image runs on a pull request alone, so an approval's run skips it as a merge group
+(ci-job-lint.yaml), and the two browser previews start on no event
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). An approval's run skips
+those three, and where it selects the full browser lane, that lane runs both previews' rows.
+worker-image runs on a pull request alone, so an approval's run skips it as a merge group
 does; ci-ok's step "Refuse a
 draft pull request" runs on a draft's run alone, and an approval's run is of a pull request that
 is no draft, so it skips that step as a merge group does; cancel-started, ci-ok's steps "Refuse a
@@ -2761,7 +2774,9 @@ step is skipped as well.
 A job a pull request held back did not run at this head, and `ci-ok` passes over its skip, so
 `ci-ok.sh` names it once more after its verdict, pass or fail, on a line of its own:
 `not run at this head: <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and \`gh workflow run ci.yaml --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>\` runs it here only for a check that names it)`,
-naming the requested job's id in the command that runs it on a pull request
+naming in `-f job=` the job's own id, and `dispatch-browser` for the two browser previews, whose
+line says instead that the request runs the full lane, which supplies its rows, here only for a
+check that names `dispatch-browser / <leg>`
 (.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request). The same lines
 go to the `ci-ok` job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside `ci-ok`, so a green
@@ -2769,9 +2784,8 @@ notice annotation, which GitHub shows on the pull request's checks beside `ci-ok
 only the pull request. The notice is written inside the verdict step, so a run cancelled before
 that step ends carries none, as it carries no verdict. No job runs in part, so a job that ran and
 passed ran all its steps. A run that held nothing back writes no summary and no notice.
-For the browser previews, the request command names `dispatch-browser`, whose full lane supplies
-their rows. The held-back notice includes the exempt references preview without judging or
-waiting for its result.
+The notice names the exempt references preview, held back, without judging or waiting for its
+result.
 
 ## What the filter step diffs on a dispatched run
 
@@ -3537,8 +3551,8 @@ pull-request and full lanes, the containerised visual review, and the merge job 
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
 call it.
 
-The retained pull-request and references lanes are held back on ordinary pull-request pushes.
-An exact-head full browser request supplies their rows
+dispatch-browser-pr passes `pull-request` and dispatch-references `references`, and neither
+starts on any event; a request of `dispatch-browser` at the head runs their rows in the full lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
 dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
 the visual review - in the merge group, on a trusted approval of a large pull request, on the daily
@@ -3546,8 +3560,7 @@ run, and on a `workflow_dispatch` request naming `dispatch-browser`. The merge g
 whole suite before it lands, and the nightly
 (.github/workflows/dispatch-browser-nightly.yaml, which calls the same file with the full
 lane, from main, under the job id dispatch-browser) runs it again on main's tip. A third lane,
-`references`, is dispatch-references' retained preview caller, held back on ordinary pushes and
-outside ci-ok's verdict
+`references`, is dispatch-references', which is outside ci-ok's verdict
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
 
 Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
@@ -3556,8 +3569,8 @@ more: the shard and alone jobs run in the image this repository builds, which ca
 engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
 `job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
 `<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
-`.github/workflows/large-pr-lanes.yaml#approval`. No ordinary pull-request push starts browser
-checks. A `workflow_dispatch` request naming
+`.github/workflows/large-pr-lanes.yaml#approval`. No pull-request push starts a browser
+check. A `workflow_dispatch` request naming
 `dispatch-browser` supplies `dispatch-browser / shard (1)` and `dispatch-browser / merge` at that
 head. An approval-time run's checks are `approval / dispatch-browser / shard (1)`. A `ci_check`
 naming `dispatch-browser / merge` finds no run on a pull request until requested at the head: the
@@ -3596,9 +3609,9 @@ dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-p
 the two-process job and the visual review over every row, and dispatch-references
 `references`, which runs Chromium over the reference rows' spec files
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
-The two preview callers remain pull-request-only, but all three browser outputs are held false
-on ordinary pull-request pushes. A `workflow_dispatch` request naming `dispatch-browser`
-supplies their rows through the full lane
+The two preview callers start on no event: each `if:` admits a pull request alone, where its
+output is held `'false'`. A `workflow_dispatch` request naming `dispatch-browser` runs their rows
+in the full lane
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
@@ -3614,18 +3627,19 @@ The reference rows' preview: every Chromium row of the eleven spec files
 the reference framework's Verification document names and the nine of the reading list's
 walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its dashboard
 job, its shard legs and its merge job, and none of its
-alone, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
-runs only the few of those rows that carry `@pr`, so without this job a change to the
-reference framework got the rest from a run by hand.
+alone, two-process, embedder or visual jobs. The pull-request lane holds only the few of those
+rows that carry `@pr`. The job starts on no event: its `if:` admits a pull request alone, where
+its output is held `'false'`, and a request of `dispatch-browser` at the head runs every one of
+these rows in the full lane's `chromium` project
+(.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane).
 
 Outside ci-ok on purpose: CI_OK_EXEMPT names it, ci-ok does not need it, and it passes no
 `ci-ok-changes`, so its merge job posts no ci-ok report. What a required check runs is the
 repository owner's decision, and the `@pr` budget the pull-request lane is held to
 (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so this job adds
-rows to no check that gates. A red here does not block a merge: it is a reading for the
-author and the reviewer of the pull request. What gates these rows is the merge queue: every
-merge group runs the dispatch-browser job on the full lane, which holds every one of
-them, and ci-ok needs that job.
+rows to no check that gates, and it blocks no merge. What gates these rows is the merge queue:
+every merge group runs the dispatch-browser job on the full lane, which holds every one of them,
+and ci-ok needs that job.
 
 So it joins the router in fewer places than the eight
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs names for a
@@ -3640,21 +3654,22 @@ a ci-job-dispatch-references.yaml of its own: they are the jobs of the one suite
 lane, and a second copy of them would drift from the first. It passes its own id as that file's
 `job`, as they do, so its checks read `dispatch-references / shard (1)` and the like, every
 artifact it uploads starts with `dispatch-references-`, and its merge job reads only its own
-legs when dispatch-browser-pr shares its run
+legs
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
 
 Pull requests alone: the merge queue's full lane already runs these rows, so a merge group
 would pay for them twice. The merge-group attempt term is the one every job of ci.yaml but
 ci-ok and pr-title carries; with the pull_request term it holds nothing back, and it is there
 because check-ci-filters.sh's rule 12 holds every job to it. Its `changes` output,
-dispatch_references, now carries the same label-free pull-request hold as the full browser
-output. An exact-head request of `dispatch-browser` supplies its rows.
-The `dispatch_references` filter still names the narrower preview selection;
+dispatch_references, carries the pull-request hold the full browser output carries, so on the one
+event the `if:` admits the output is `'false'`, and the job starts on no event; a request of
+`dispatch-browser` at the head runs its rows. The `dispatch_references` filter selects it;
 .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
 says why that filter is narrower than what the job reads.
 
 Not beside the full lane: the `if:` also holds `needs.changes.outputs.dispatch_browser != 'true'`,
-so the preview runs only on a pull request whose own run does not run the dispatch-browser job.
+which decides nothing while dispatch_browser is held `'false'` on every pull request, the one
+event the `if:` admits.
 When pull requests could select the full lane via a label (no label turns it on now), the full
 lane's `chromium` project already held every row of the `references` lane, and `ci-ok` needed it, so
 the preview ran each of its rows a second time in the same run and reported the full lane's own
@@ -3665,9 +3680,9 @@ shard legs and 96 merge jobs, and 267 of them were in such attempts; in each of 
 attempts read row by row, one per pull request, every row the preview failed also failed on the
 full lane's `chromium` project. The other 8 were the only browser reading of those rows, on
 #3513 and #5677, and neither was a flake: each failed on every attempt at its head. The term
-reads the full-lane output rather than any label and remains as the preview's duplicate-work
-exclusion. check-ci-filters.sh reads such a term as gating on no filter (its rule 3), so the
-preview's filter stays EXCLUDED and the called file's jobs stay read under the gated callers.
+reads the full-lane output rather than any label, and check-ci-filters.sh reads such a term as
+gating on no filter (its rule 3), so the preview's filter stays EXCLUDED and the called file's
+jobs stay read under the gated callers.
 
 No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
 Each job of dispatch-browser.yaml carries its own limit.

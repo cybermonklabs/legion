@@ -291,9 +291,8 @@ case "$mode" in
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
-    # The jobs API lists every job of the run, including other callers of this workflow, such as
-    # dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-    # rows' inputs. Their legs have the same names after their own caller segment
+    # The jobs API lists every job of the run, those of any other caller of this workflow in it
+    # included. Their legs have the same names after their own caller segment
     # (`dispatch-references / shard (1)` and `dispatch-browser-pr / shard (1)`, under an outer
     # job's name or not). Without that segment, a read could attribute another caller's red legs
     # to this lane or count rows no blob of this lane holds. A segment that merely starts with

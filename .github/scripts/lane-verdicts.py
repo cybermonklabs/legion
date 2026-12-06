@@ -37,7 +37,11 @@ wrote, and holds each line to the output it is about.
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; SCOPE,
 `toJSON(steps.scope.outputs)`; FILTERS_FILE, the filters file the paths-filter step read; FILTER,
 `toJSON(steps.filter.outputs)`. The job each output selects is read off ci.yaml's own jobs
-(ci_ok_classes.py, the reading ci-ok makes).
+(ci_ok_classes.py, the reading ci-ok makes); an output no class maps, as `dispatch_references`, is
+named by the job whose `if:` tests it for `'true'`. The two browser previews' jobs start on a pull
+request alone, so on any other event a preview's line says that its rows run in the full lane where
+that lane runs, and that it does not run elsewhere; on a pull request its held-back line says that a
+request of `dispatch-browser` runs the full lane, which supplies its rows.
 
 Run from anywhere: .github/scripts/lane-verdicts.py"""
 import json
@@ -56,6 +60,8 @@ from ci_ok_classes import Unreadable, classes  # noqa: E402
 from ci_router_outputs import Evaluator, Refused, expression_of, held_back, text_of  # noqa: E402
 
 WORKFLOW = Path(__file__).resolve().parent.parent / "workflows" / "ci.yaml"
+# The browser previews' outputs: their rows run in the full lane, and a request of either is refused.
+PREVIEWS = ("dispatch_browser_pr", "dispatch_references")
 
 
 def read_json(name, default):
@@ -135,12 +141,16 @@ def line(job, name, runs, event, every_job, scoped, wide, paths):
         return f"{job}: not selected: its paths did not match", False
     if event != "pull_request":
         return f"::error::{job}: {matched}, and output {name} is false on this {event} run", True
-    requested_job = "dispatch-browser" if name in ("dispatch_browser_pr", "dispatch_references") else job
+    if name in PREVIEWS:
+        request = ("`gh workflow run ci.yaml --ref <branch> -f job=dispatch-browser -f pull-request=<n> "
+                   "-f head-sha=<sha> -f issue=<key> -f check=<id>` at this head runs the full lane, which "
+                   "supplies its rows, for a check that names `dispatch-browser / <leg>`")
+    else:
+        request = (f"request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={job} "
+                   f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`")
     return (f"{job}: does not run on this head: {matched}, so changes holds it back on pull-request pushes "
-            f"(request it at this head with `gh workflow run ci.yaml --ref <branch> -f job={requested_job} "
-            f"-f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>`); the merge queue runs the "
-            f"suites its own generator selects against its own base, which may be fewer than this head's "
-            f"selection"), False
+            f"({request}); the merge queue runs the suites its own generator selects against its own base, "
+            f"which may be fewer than this head's selection"), False
 
 
 def main():
@@ -158,7 +168,7 @@ def main():
         read = classes(document)
     except Unreadable as refusal:
         print(f"::error::lane-verdicts.py cannot read ci-ok's classes off {WORKFLOW}, so it cannot say which "
-              f"outputs hold a suite back or which job each selects: {refusal}")
+              f"job each output selects: {refusal}")
         return 1
     jobs_of = {}
     for job, output in read["selected_by"].items():
@@ -183,11 +193,15 @@ def main():
         if name not in jobs_of:
             jobs_of[name] = [job for job, spec in document["jobs"].items()
                              if re.search(r"needs\.changes\.outputs\." + re.escape(name) + r"\s*==\s*'true'",
-                                          str(spec.get("if", "")))]
-        if name in ("dispatch_browser_pr", "dispatch_references") and decided.get("dispatch_browser"):
-            print(f"{', '.join(jobs_of[name])}: rows run in the full dispatch-browser lane on this {event} run")
+                                          str(spec.get("if", "")))] or [name]
+        jobs = ", ".join(jobs_of[name])
+        if name in PREVIEWS and event != "pull_request":
+            if decided.get("dispatch_browser"):
+                print(f"{jobs}: rows run in the full dispatch-browser lane on this {event} run")
+            else:
+                print(f"{jobs}: does not run on this {event} run: its job starts on a pull request alone")
             continue
-        text, error = line(", ".join(jobs_of.get(name, [name])), name, runs, event, every_job,
+        text, error = line(jobs, name, runs, event, every_job,
                            bool(scope_outputs.get(name)),
                            None if widened_names is None else ("*" in widened_names or name in widened_names),
                            filter_outputs.get(name) == "true")

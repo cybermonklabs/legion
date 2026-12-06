@@ -153,9 +153,9 @@ case "$lane" in
     # nine of the reading list's walk (e2e/reading-rows.ts), and main's parse-count walk,
     # which holds every page those rows draw to no parse of a stored text on the page's
     # own thread, and the one place they are written: ci.yaml's dispatch-references job
-    # runs them on a pull request that changes what they test and whose run does not run
-    # the full lane, whose `chromium` project holds every one of them, so that document's
-    # checks read CI at the head rather than a run of an hour and a half by hand. Every
+    # passes this lane and starts on no event, and the full lane's `chromium` project holds
+    # every one of them, so a request of `dispatch-browser` lets that document's checks
+    # read CI at the head rather than a run of an hour and a half by hand. Every
     # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
     # filter, a regular expression matched against a spec's absolute path, and each
     # matches the one file of that name under e2e/ and no other. A file added to this
@@ -164,7 +164,7 @@ case "$lane" in
     # .github/scripts/check-ci-filters.sh (rule 24) fails naming
     # an entry here that filter does not match, read from the directory of the
     # dispatch-browser.yaml step that runs this script. A reading spec this list does not
-    # name runs on no pull request, so the walk's gate reads this arm the same way and
+    # name is no row of this lane, so the walk's gate reads this arm the same way and
     # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
     lane_grep=""

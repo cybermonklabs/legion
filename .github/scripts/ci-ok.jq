@@ -18,7 +18,8 @@
 # output is the filter's verdict and this reading never fires. The verdict itself does not move:
 # such a job was not selected, and ci-ok accepts its skip exactly as before. `gated` marks it, so
 # ci-ok.sh can name it apart from the jobs that ran: its paths chose it and it did not run at this
-# head, and a request of it runs it there.
+# head, and a request of it runs it there, or, for the two browser previews, a request of
+# `dispatch-browser` runs the full lane, which supplies their rows.
 
 # `and_list` is a list of names written as a sentence names them: "a", "a and b", "a, b and c". It
 # is read by ci-ok.sh's request line and its pass line.
@@ -28,10 +29,16 @@ def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[
 # why and ci-ok.sh's not-run line both give it.
 def queue_runs:
   "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
-def request_job($job):
-  if $job == "dispatch-browser-pr" or $job == "dispatch-references" then "dispatch-browser" else $job end;
+# `not_run` is ci-ok.sh's line for such a job. The two browser previews start on no event, so their
+# line requests `dispatch-browser`, whose full lane supplies their rows, for a check that names
+# `dispatch-browser / <leg>`.
 def not_run($job):
-  "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and `gh workflow run ci.yaml --ref <branch> -f job=\(request_job($job)) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)";
+  "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and "
+  + if $job == "dispatch-browser-pr" or $job == "dispatch-references" then
+      "`gh workflow run ci.yaml --ref <branch> -f job=dispatch-browser -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs the full lane, which supplies its rows, here only for a check that names `dispatch-browser / <leg>`)"
+    else
+      "`gh workflow run ci.yaml --ref <branch> -f job=\($job) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)"
+    end;
 def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
