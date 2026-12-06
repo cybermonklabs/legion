@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // reviewFixture is a shared clone standing on an issue's branch at origin, made as the issue's
@@ -243,12 +244,12 @@ func (f reviewFixture) archive(t *testing.T) string {
 	return f.commitFiles(t, files, "archive")
 }
 
-// fullClone makes at dir a clone of the shared clone as #6377 made a review clone, of every commit
-// and tree (`git clone --filter=blob:none`) over the shared clone's file:// URL, with the refs a
-// review clone holds: origin's branches as the shared clone records them, origin's HEAD at main,
-// reviewHeadRef at head, and no branch of its own; then a checkout of head and jj colocated with
-// it. Where shallow names commits, its .git/shallow lists them before jj's colocation, so git and
-// jj both read its history as stopping there.
+// fullClone makes at dir a clone of the shared clone of every commit and tree (`git clone
+// --filter=blob:none`) over the shared clone's file:// URL, with the refs a review clone holds:
+// origin's branches as the shared clone records them, origin's HEAD at main, reviewHeadRef at
+// head, and no branch of its own; then a checkout of head and jj colocated with it. Where shallow
+// names commits, its .git/shallow lists them before jj's colocation, so git and jj both read its
+// history as stopping there.
 func (f reviewFixture) fullClone(t *testing.T, dir, head string, shallow []string) {
 	t.Helper()
 	parent := filepath.Dir(dir)
@@ -267,7 +268,9 @@ func (f reviewFixture) fullClone(t *testing.T, dir, head string, shallow []strin
 	if len(shallow) > 0 {
 		writeFiles(t, dir, map[string]string{".git/shallow": strings.Join(shallow, "\n") + "\n"})
 	}
-	f.setup.Run(parent, f.jj, "git", "init", "--colocate", dir)
+	initJJ := fixturegit.JJInit(dir, true)
+	initJJ[0] = f.jj
+	f.setup.Run(parent, initJJ...)
 }
 
 // reviewReads is what each read of the review answers in the checkout at dir, jj's before git's,
@@ -633,10 +636,7 @@ func TestAReviewCloneHoldsTheTreesJJReadsOfAMergedHead(t *testing.T) {
 	f.setup.Run(f.origin, f.git, "checkout", "--quiet", "-B", branch, f.base)
 	first := f.commitFile(t, "first.txt")
 	merge := f.mergeInto(t, m3)
-	// The shared clone fetches it, and its own branch, which the review clone's is cloned from,
-	// follows.
 	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
-	f.setup.Run(f.request.Clone, f.git, "checkout", "--quiet", "-B", branch, merge)
 	request := f.request
 	request.Head = merge
 	f.provision(t, request)
@@ -726,9 +726,10 @@ func TestAReviewClonesTreesStopAtTheLimitOfCommitsPastTheMergeBase(t *testing.T)
 // criss-cross, whose own merge base lies below both. The head holds every content of f.txt
 // (archive), so each checkout holds each blob jj's reads read. The reviewer's checkout
 // (ProvisionReviewClone), whose history stops at shallow roots, must answer every read of the
-// review (reviewReads) as a full clone of the shared clone does, as #6377 made one (fullClone),
-// and the naive checkout, a full clone whose .git/shallow lists the parents of each of the head's
-// merge bases with main, must answer at least one otherwise, or the fixture tests no bound.
+// review (reviewReads) as a full clone of the shared clone does, one of every commit and tree
+// (`--filter=blob:none`, fullClone), and the naive checkout, a full clone whose .git/shallow lists
+// the parents of each of the head's merge bases with main, must answer at least one otherwise, or
+// the fixture tests no bound.
 func TestAReviewClonesBoundedHistoryReadsAsAFullClone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1356,17 +1357,23 @@ func TestAReviewCloneFetchesAHeadTheSharedCloneLacksFromOrigin(t *testing.T) {
 // clone, and the clone stands on the head with the head's files. In the third row GitHub holds the
 // head's parent too, which the shared clone lacks as well: the provision fetches it from GitHub
 // (walkGitHubFrontier), and their parent from the shared clone, so the head's log shows all
-// three. In each row the clone then names the shared clone, its origin, as its one promisor
-// remote, though git recorded GitHub's URL as one at each fetch from it.
+// three. In the fourth row the head, which only GitHub holds, carries one more `parent` header
+// after `committer`, whose text is an option that runs a command (`--upload-pack=touch
+// <marker>;git-upload-pack`): `git hash-object -t commit -w` stores such a commit and git reads
+// the header as no parent, and so does the provision (recordedParents), so the text reaches no
+// fetch's command line, the marker is not made, and the clone stands on the head, whose one parent
+// the shared clone holds. In each row the clone then names the shared clone, its origin, as its one
+// promisor remote, though git recorded GitHub's URL as one at each fetch from it.
 func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHelper(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		nested, behind bool
+		name                        string
+		nested, behind, extraParent bool
 	}{
-		{"a head that changes the one file", false, false},
-		{"a head that leaves a nested directory unchanged", true, false},
-		{"a head whose parent only GitHub holds too", false, true},
+		{"a head that changes the one file", false, false, false},
+		{"a head that leaves a nested directory unchanged", true, false, false},
+		{"a head whose parent only GitHub holds too", false, true, false},
+		{"a head whose last header is one more parent, an option that runs a command", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1386,6 +1393,19 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 				behind = f.commit(t, "base\nfirst\nbehind\n")
 			}
 			second := f.commit(t, "base\nfirst\nsecond\n")
+			marker := filepath.Join(t.TempDir(), "upload-pack-ran")
+			if tc.extraParent {
+				// The head is made again with one more parent header after committer, and the
+				// branch moves to it.
+				headers, message, _ := strings.Cut(f.setup.Raw(f.origin, f.git, "cat-file", "commit", second), "\n\n")
+				objects := t.TempDir()
+				writeFiles(t, objects, map[string]string{"commit": headers + "\nparent --upload-pack=touch " + marker + ";git-upload-pack\n\n" + message})
+				second = f.setup.Run(f.origin, f.git, "hash-object", "-t", "commit", "-w", filepath.Join(objects, "commit"))
+				f.setup.Run(f.origin, f.git, "update-ref", "refs/heads/"+Bookmark("ACME-4"), second)
+				if parents := f.setup.Run(f.origin, f.git, "log", "-1", "--format=%P", second); parents != f.first {
+					t.Fatalf("git reads the parents of the head %s as %q, want %s alone, so this row tests no header git reads as no parent", second, parents, f.first)
+				}
+			}
 			f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
 			for _, commit := range []string{second, behind} {
 				if commit == "" {
@@ -1397,7 +1417,11 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 			}
 			f.request.Head = second
 			f.request.Origin = OriginWithHelper(GitHubURL(f.request.Repo))
-			if err := ProvisionReviewClone(context.Background(), run, f.request); err != nil {
+			err := ProvisionReviewClone(context.Background(), run, f.request)
+			if _, statErr := os.Lstat(marker); !os.IsNotExist(statErr) {
+				t.Errorf("the provision ran the command the head's extra parent header names (marker %s: %v)", marker, statErr)
+			}
+			if err != nil {
 				t.Fatalf("a provision at %s, which the shared clone lacks and GitHub holds: %v", second, err)
 			}
 			if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
@@ -1740,34 +1764,78 @@ func TestAReviewClonePrintsIdsAbbreviatedAsTheSharedClonePrintsThem(t *testing.T
 
 // The count a review clone's core.abbrev is set from is the number of objects the shared clone's
 // pack indexes hold, as git counts them (`git count-objects -v`, in-pack), read from each
-// version-2 index without running git. An index of version 1, which git index-pack writes here of
-// the shared clone's pack, and one of version 3, one too short to hold its fanout table, a link
-// and a FIFO are each left out, with a line to log naming it and why, and the read of the FIFO
-// waits on no writer. git reads none of them, since none has a pack beside it.
+// version-2 index without running git. An index with no pack beside it, here a copy of the shared
+// clone's one index, counts nothing and is told to no log, as git counts nothing of it (git's own
+// count, read with that index in place, is unchanged). Beside a pack each, an index of version 1,
+// which git index-pack writes here of the shared clone's pack, and one of version 3, one too short
+// to hold its fanout table, one whose fanout table names more objects than its size holds, one
+// whose fanout table goes down, a link and a FIFO are each left out, with a line to log naming it
+// and why, in rolefile.OpenRegular's words for the link and the FIFO. The FIFO stays bare, with no
+// reader or writer, and the count is waited for with no span of its own (testwait.Receive), so a
+// read that waits on the FIFO fails this row by name before the test binary's deadline.
 func TestAReviewClonesAbbreviationCountsTheSharedClonesPackedObjects(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
 	f.setup.Run(f.request.Clone, f.git, "repack", "--quiet", "-a", "-d")
-	var packed uint64
-	for line := range strings.SplitSeq(f.setup.Run(f.request.Clone, f.git, "count-objects", "-v"), "\n") {
-		if count, ok := strings.CutPrefix(line, "in-pack: "); ok {
-			var err error
-			if packed, err = strconv.ParseUint(count, 10, 64); err != nil {
-				t.Fatal(err)
+	inPack := func() uint64 {
+		t.Helper()
+		for line := range strings.SplitSeq(f.setup.Run(f.request.Clone, f.git, "count-objects", "-v"), "\n") {
+			if count, ok := strings.CutPrefix(line, "in-pack: "); ok {
+				packed, err := strconv.ParseUint(count, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return packed
 			}
 		}
+		t.Fatal("git count-objects -v printed no in-pack line")
+		return 0
 	}
+	packed := inPack()
 	pack := filepath.Join(f.request.Clone, ".git", "objects", "pack")
 	indexes, err := filepath.Glob(filepath.Join(pack, "pack-*.idx"))
 	if err != nil || len(indexes) != 1 || packed == 0 {
 		t.Fatalf("the repacked shared clone holds the pack indexes %q (%v) and %d packed objects, want one index of them", indexes, err, packed)
 	}
+	copied, err := os.ReadFile(indexes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pack, "pack-orphan.idx"), copied, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if counted := inPack(); counted != packed {
+		t.Fatalf("git counts %d packed objects with an index of no pack beside it, want %d, as without it", counted, packed)
+	}
+
+	refused := map[string]string{
+		"pack-v1.idx":        "is of version 1, not 2",
+		"pack-v3.idx":        "is of version 3, not 2",
+		"pack-short.idx":     "fanout table",
+		"pack-unsized.idx":   "is of 1032 bytes, which no index of the 1048576 objects its fanout table names is",
+		"pack-unordered.idx": "fanout table whose entries go down",
+		"pack-link.idx":      "is a symlink",
+		"pack-fifo.idx":      "is a fifo",
+	}
+	for name := range refused {
+		if err := os.WriteFile(filepath.Join(pack, strings.TrimSuffix(name, ".idx")+".pack"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.setup.Run(pack, f.git, "index-pack", "--index-version=1", "-o", filepath.Join(pack, "pack-v1.idx"), strings.TrimSuffix(indexes[0], ".idx")+".pack")
 	fanout := make([]byte, 256*4)
 	binary.BigEndian.PutUint32(fanout[len(fanout)-4:], 1<<20)
+	// One object, a fanout table whose first entry names two, and the size of an index of one.
+	unordered := make([]byte, 256*4+28+40)
+	for entry := range 256 {
+		binary.BigEndian.PutUint32(unordered[4*entry:], 1)
+	}
+	binary.BigEndian.PutUint32(unordered, 2)
 	for name, body := range map[string][]byte{
-		"pack-v3.idx":    slices.Concat([]byte("\xfftOc\x00\x00\x00\x03"), fanout),
-		"pack-short.idx": []byte("\xfftOc\x00\x00\x00\x02"),
+		"pack-v3.idx":        slices.Concat([]byte("\xfftOc\x00\x00\x00\x03"), fanout),
+		"pack-short.idx":     []byte("\xfftOc\x00\x00\x00\x02"),
+		"pack-unsized.idx":   slices.Concat([]byte("\xfftOc\x00\x00\x00\x02"), fanout),
+		"pack-unordered.idx": slices.Concat([]byte("\xfftOc\x00\x00\x00\x02"), unordered),
 	} {
 		if err := os.WriteFile(filepath.Join(pack, name), body, 0o600); err != nil {
 			t.Fatal(err)
@@ -1776,20 +1844,19 @@ func TestAReviewClonesAbbreviationCountsTheSharedClonesPackedObjects(t *testing.
 	if err := os.Symlink(indexes[0], filepath.Join(pack, "pack-link.idx")); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(pack, "pack-fifo.idx"), 0o600); err != nil {
+	fifo := filepath.Join(pack, "pack-fifo.idx")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var logged []string
-	if count := sharedCloneObjects(f.request.Clone, func(line string) { logged = append(logged, line) }); count != packed {
+	done := make(chan uint64, 1)
+	go func() {
+		done <- sharedCloneObjects(f.request.Clone, func(line string) { logged = append(logged, line) })
+	}()
+	if count := testwait.Receive(t, "sharedCloneObjects of a shared clone whose pack directory holds the FIFO "+fifo, done); count != packed {
 		t.Errorf("the shared clone's pack indexes hold %d objects by sharedCloneObjects, want git's count of its packed objects, %d", count, packed)
 	}
-	for name, why := range map[string]string{
-		"pack-v1.idx":    "is of version 1, not 2",
-		"pack-v3.idx":    "is of version 3, not 2",
-		"pack-short.idx": "fanout table",
-		"pack-link.idx":  "too many levels of symbolic links",
-		"pack-fifo.idx":  "is no regular file",
-	} {
+	for name, why := range refused {
 		index := filepath.Join(pack, name)
 		if !slices.ContainsFunc(logged, func(line string) bool {
 			return strings.Contains(line, index) && strings.Contains(line, why) && strings.Contains(line, "left out of the count")
@@ -1797,8 +1864,8 @@ func TestAReviewClonesAbbreviationCountsTheSharedClonesPackedObjects(t *testing.
 			t.Errorf("sharedCloneObjects logged %q, want a line saying %s %s and is left out of the count", logged, index, why)
 		}
 	}
-	if len(logged) != 5 {
-		t.Errorf("sharedCloneObjects logged %d lines, want one for each of the 5 indexes it leaves out: %q", len(logged), logged)
+	if len(logged) != len(refused) {
+		t.Errorf("sharedCloneObjects logged %d lines, want one for each of the %d indexes beside a pack it leaves out, and none for the index of no pack: %q", len(logged), len(refused), logged)
 	}
 }
 
@@ -1825,6 +1892,88 @@ func TestAReviewClonesAbbreviationIsGitsLengthForTheSharedClonesCount(t *testing
 		if got := reviewAbbrev(row.count); got != row.want {
 			t.Errorf("reviewAbbrev(%d) = %d, want %d", row.count, got, row.want)
 		}
+	}
+}
+
+// A review clone reads a commit's parents as git reads them (recordedParents): the `parent` lines
+// that directly follow its `tree` line, and no later `parent` header, such as one after
+// `committer` whose text is an option that runs a command, nor a line of the message that reads
+// like one. A parent git reads that is no full commit id, and a commit whose first header is no
+// tree, are each refused, naming the commit and what it records.
+func TestAReviewCloneReadsACommitsParentsAsGitReadsThem(t *testing.T) {
+	t.Parallel()
+	commit, tree := strings.Repeat("c", 40), strings.Repeat("e", 40)
+	first, second, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 64)
+	const people = "author A <a@example.com> 1 +0000\ncommitter A <a@example.com> 1 +0000\n"
+	for _, tc := range []struct {
+		name, object string
+		parents      []string
+		refused      string
+	}{
+		{"a commit with no parent", "tree " + tree + "\n" + people + "\nroot\n", nil, ""},
+		{"a merge", "tree " + tree + "\nparent " + first + "\nparent " + second + "\n" + people + "\nmerge\n", []string{first, second}, ""},
+		{"a parent of SHA-256's length", "tree " + tree + "\nparent " + sha256 + "\n" + people + "\none\n", []string{sha256}, ""},
+		{"one more parent header after committer", "tree " + tree + "\nparent " + first + "\n" + people + "parent --upload-pack=touch marker;git-upload-pack\n\nevil\n", []string{first}, ""},
+		{"a message line that reads as a parent", "tree " + tree + "\nparent " + first + "\n" + people + "\nparent " + second + "\n", []string{first}, ""},
+		{"a parent git reads that is no full commit id", "tree " + tree + "\nparent " + first + "\nparent --upload-pack=touch marker\n" + people + "\nevil\n", nil, `records the parent "--upload-pack=touch marker", which is no full commit id`},
+		{"a parent of upper-case hex", "tree " + tree + "\nparent " + strings.ToUpper(first) + "\n" + people + "\none\n", nil, "which is no full commit id"},
+		{"a commit whose first header is no tree", "parent " + first + "\ntree " + tree + "\n" + people + "\none\n", nil, "not its tree"},
+	} {
+		parents, err := recordedParents(commit, tc.object)
+		switch {
+		case tc.refused == "" && (err != nil || !slices.Equal(parents, tc.parents)):
+			t.Errorf("%s: recordedParents = %q, %v, want %q", tc.name, parents, err, tc.parents)
+		case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), commit) || !strings.Contains(err.Error(), tc.refused)):
+			t.Errorf("%s: recordedParents = %q, %v, want a refusal naming %s and saying %q", tc.name, parents, err, commit, tc.refused)
+		}
+	}
+}
+
+// A review clone's remote of GitHub fetches by one refspec, the default branch's, and with no
+// default branch by none, and never by git remote add's wildcard, by which a bare `git fetch
+// github` in the shallow clone would fetch from GitHub the whole history of each branch whose
+// history passes through no commit the clone holds. A new clone holds that refspec alone; then
+// the reviewer's git removes the remote and adds it again as `git remote add` adds one, at another
+// URL, with the wildcard refspec and no mark of gh's default, as an earlier release's clone holds
+// it, and the next provision sets the remote again as a new clone has it: GitHub's URL, the one
+// refspec or none, and gh's default.
+func TestAReviewClonesGitHubRemoteFetchesTheDefaultBranchAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, defaultBranch string
+		fetch               []string
+	}{
+		{"a request that names the default branch", "main", []string{"+refs/heads/main:refs/remotes/github/main"}},
+		{"a request that names no default branch", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			f.request.DefaultBranch = tc.defaultBranch
+			dir := f.request.Dir
+			remote := func(when string) {
+				t.Helper()
+				// git config exits 1 where the key is not there, which prints nothing.
+				fetch, _ := f.setup.Try(dir, f.git, "config", "--get-all", "remote.github.fetch")
+				if got := strings.Fields(fetch); !slices.Equal(got, tc.fetch) {
+					t.Errorf("%s, the review clone's remote.github.fetch is %q, want %q", when, got, tc.fetch)
+				}
+				for key, want := range map[string]string{"remote.github.url": GitHubURL(f.request.Repo), "remote.github.gh-resolved": "base"} {
+					if got, err := f.setup.Try(dir, f.git, "config", "--get-all", key); err != nil || strings.TrimSpace(got) != want {
+						t.Errorf("%s, the review clone's %s is %q (%v), want %q", when, key, got, err, want)
+					}
+				}
+			}
+			f.provision(t, f.request)
+			remote("in a new review clone")
+			f.setup.Run(dir, f.git, "remote", "remove", ReviewGitHubRemote)
+			f.setup.Run(dir, f.git, "remote", "add", ReviewGitHubRemote, "https://github.com/acme/elsewhere")
+			if wildcard := f.setup.Run(dir, f.git, "config", "--get-all", "remote.github.fetch"); wildcard != "+refs/heads/*:refs/remotes/github/*" {
+				t.Fatalf("git remote add gave the remote github the refspec %q, want its wildcard, else this row tests no wildcard", wildcard)
+			}
+			f.provision(t, f.request)
+			remote("after the reviewer added the remote again with git remote add and the clone was provisioned again")
+		})
 	}
 }
 

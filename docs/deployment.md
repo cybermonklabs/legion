@@ -1458,13 +1458,30 @@ is whole, the history the review reads: the head's merge bases with the default 
 common ancestors jj merges for each of those that is a merge and for each merge from them to the
 head, every commit on a path from the head or the default branch down to those, and the parents
 of each of the head's merge bases. git and jj read the history as stopping at the clone's
-shallow roots (`.git/shallow`): a read below them stops there, the clone takes no more history,
-and the reviewer reads older history from GitHub. git's own `git fetch --deepen=<n>` is no way to
-more of it: it marks each commit n below an old shallow root as a root whether or not the clone
-holds that commit's parents through another path, so it can cut history the clone holds. The
+shallow roots (`.git/shallow`): a read below them (`git log`, `jj log`, `git blame`) stops there.
+A git read by id of a commit the clone does not hold (`git show <id>`, `git diff <id> <head>`,
+`git merge-base --is-ancestor <id> <head>`) does not stop: git's lazy fetch, which sends no
+`have` line, takes that commit and every commit and tree of its history from the shared clone
+(a `--filter=tree:0 --depth=1` clone over `file://` that held 1 commit held 51 commits and 50
+trees after `git show <tip~250>`, git 2.53.0), and on a repository of millions of commits such
+a read can need more memory than the pod has free, and the pod's memory guard may stop it. So
+the reviewer reads a commit the clone does not hold, and older history, from GitHub (`gh api
+repos/<owner>/<repo>/commits/<commit>`, `gh api repos/<owner>/<repo>/compare/<base>...<head>`,
+or GraphQL `blame`), as its role prompt (`packages/daemon/internal/prompts/roles/reviewer.md`)
+tells it, and tests for a commit without fetching it (`GIT_NO_LAZY_FETCH=1 git cat-file -e
+<commit>^{commit}`). git's own `git fetch --deepen=<n>` is no way to more of it: it marks each
+commit n below an old shallow root as a root whether or not the clone holds that commit's
+parents through another path, so it can cut history the clone holds. The
 clone's one fetch refspec makes a bare `git fetch origin` in it fetch only the shared clone's
 record of the default branch, never the shared clone's HEAD, a local branch of the issue's
-workspace, with that commit's whole history. No whole history of a large repository fits beside
+workspace, with that commit's whole history. The clone's remote `github`, the issue's repository
+on GitHub, which gh reads as its default repository (`remote.github.gh-resolved base`), is set
+again at every launch with one fetch refspec too, the default branch's
+(`+refs/heads/<default>:refs/remotes/github/<default>`), or none where the daemon names no
+default branch: `git remote add`'s `+refs/heads/*:refs/remotes/github/*` would make a bare `git
+fetch github`, `git fetch --all` or `git remote update` fetch from GitHub the whole history of
+each branch whose history passes through no commit the clone holds, with every tree and blob.
+No whole history of a large repository fits beside
 a pod's other roles: a clone of every commit and tree (`--filter=blob:none`) of a repository of
 15 million objects peaked above 3.9 GB and the pod's memory guard ended it, and on a synthetic history of
 1.1 million commits a clone of the commits alone peaked at 1112 MiB and jj's import of them at
