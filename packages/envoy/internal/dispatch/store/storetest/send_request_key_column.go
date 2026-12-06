@@ -43,8 +43,8 @@ const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_car
 // message_send_request_keys. A test writes the rows that release wrote, then calls Migrate, as the
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
 // migrates over every embedded migration but the files of 20261206082611, with the text of
-// 20261204090404 in place of this tree's (sendRequestKeyColumnText), and in which autovacuum is
-// off for embeddings, as in Open's (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is
+// 20261204090404 in place of this tree's (sendRequestKeyColumnText), and on which it then runs
+// each of templateSteps, as on Open's (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is
 // unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
