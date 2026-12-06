@@ -601,6 +601,10 @@ export interface PiEventContract {
   readonly auto_retry_end: { readonly event: AutoRetryEndEvent; readonly result: undefined };
   /** Every provider request the session's agent loop sends, each turn and each tool round. */
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };
+  /** A provider request about to go out, once the provider has built its payload (`onPayload`,
+   *  `ExtensionRunner.emitBeforeProviderRequest`): a run's request, a compaction's or a side
+   *  request's alike. A handler may replace the payload; no handler of these packages does. */
+  readonly before_provider_request: { readonly event: unknown; readonly result: undefined };
   /** A compaction is about to summarize; a handler may change what it summarizes and keeps. */
   readonly session_before_compact: {
     readonly event: SessionBeforeCompactEvent;
