@@ -146,8 +146,8 @@ A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`script
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
 `bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
 
-A run at `production-10x` may not fit an issue pod's shared memory.
-Record the peak memory of a `production` run's own processes first; where it is above 3 GiB, run `production-10x` as a Job of the cluster's builds namespace with the same command and counts.
+A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
+A run in an issue pod is for `ci` and `empty` alone.
 
 ## Local instance
 
