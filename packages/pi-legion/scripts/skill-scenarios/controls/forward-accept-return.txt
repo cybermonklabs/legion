@@ -1,8 +1,10 @@
 # ctl-accept-return (W9): remove instructions for returning work from accepting.
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-owner-rule.txt
+drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-fault-return.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-old-base.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-news-prompt.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-red-head.txt
+drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-retarget-red.txt
 drop packages/daemon/internal/prompts/roles/architect-root.md controls/drops/forward-accept-role-root.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-root.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-child-news.txt

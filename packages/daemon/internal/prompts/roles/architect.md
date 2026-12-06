@@ -200,9 +200,12 @@ Accept a child whose pull request is based on another issue's unmerged branch on
 has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
 `base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
 `compare/<merge commit>...<head>`, says the rest.
-If a parent's pass names an older base commit or none, return to `testing` under **Owner
-acceptance** in the shared daemon prompt.
-Return to `implementing` instead if no tester step comes before acceptance.
+Decide a head whose base moved, parent integration and stacked work included, by **A head whose base
+moved** in the shared daemon prompt.
+A parent's pass naming no base commit, or one without a needed child's merge, goes back to `testing`
+(`implementing` where no tester step comes before acceptance).
+A later base commit that carries no needed child's merge asks for no new round.
+A merge of the base by itself restarts no phase.
 File a child for a parent's code fix.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what

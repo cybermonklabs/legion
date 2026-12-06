@@ -1,36 +1,37 @@
 # Acceptance, the merge and the close
 
 Read your step's section of `skill://legion-architect`, sections 4–7.
-A child's architect sends each question for a person to the architect above it.
+Send a child's questions for a person to the architect above it.
 
 ## Retro's result
 
-Retro's output is in `skill://legion-retro`, steps 3 to 5.
+Read retro's output in `skill://legion-retro`, steps 3–5.
 If retro cannot compute, read or write the PR body, it has not completed.
 Answer on its deployment role topic, or ask for the missing instruction with `dispatch ask`.
 
 ## Accepting
 
 Only a task whose steps name `acceptance:owner` enters `accepting`.
-Read, against the goal, every check and every requirement:
+Read each check and requirement against the goal:
 
-1. where a tester step comes before yours, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
+1. the tester's handoff if its step comes before yours: `dispatch handoff-read --issue <issue> --phase test`;
 
-2. `dispatch results --issue <issue>`, the results recorded against the issue's checks: whether a pass stands for each `before_merge` check at the head the step before yours passed;
+2. `dispatch results --issue <issue>`: a standing pass for each `before_merge` check at the preceding step's head;
 
-3. where a reviewer step comes before yours, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
+3. the reviewer's approval if its step comes before yours: the head its Legion footer names, not its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and its prose against that code;
 
 4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
+  After a change of base, require the other pull request's merge commit as your prompt's "A head whose base moved" says.
+  Read a head holding that commit as any other.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
-- A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
+- An `owner-step` or `catch-up` naming an issue awaiting acceptance wakes you even without a `phase-finished`.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath in the workflow, `verifying` aside: run each to done, then sign off.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names issues beneath still in the workflow, `verifying` aside: run each to done, then sign off.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
@@ -104,7 +105,10 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off, and the merger merges that head once the checks the repository requires pass.
+A merge of the base restarts no phase.
+In `accepting`, read its head and sign off once the finished workers judge their passes there.
+A clean merge needs no new approval.
+After a conflict resolution, sign off once an agent that made neither the merge nor an implementation commit reads the resolution and approves the new head by SHA.
 A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve

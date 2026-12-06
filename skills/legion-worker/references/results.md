@@ -33,7 +33,16 @@ A gap that a result lists, and that its author could close with the data and too
   A pass and a fail at one required head read not known until one of them is retracted.
   Results at a head that is not required do not decide the check.
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
-  Run it again only when the change since its pass can affect what it drives; otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  Run it again with its negative control only when the change since its pass can affect what it drives or an input it reads.
+  Otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
+  After a merge of the base in a later phase, ask the finished worker of the step that decides each check through its role topic.
+  Use the task's deciding step under its evidence rule.
+  The testing step decides non-CI `before_merge` checks.
+  Where no testing step attests the task, an attesting review step decides those checks.
+  That worker judges its earlier passes at the new head when the merger or the architect asks.
+  Its phase does not restart, and it writes no handoff and makes no completion for that judgment.
+  A missing carried record is no reason to restart a phase.
+  A merge that resolved a conflict also needs the independent approval in `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`.
 
 - An `after_merge` result counts only at a commit on the branch the issue's pull request merged into, or on the default branch.
   That commit must also be the merge of the work on that branch, or have it in its history.
@@ -47,7 +56,11 @@ A gap that a result lists, and that its author could close with the data and too
 - The tester tries to break the changed surface (wrong and boundary inputs, the second and the concurrent run, the party it must refuse) and writes a failing test for each way it breaks that no existing test catches.
   Lint, types and the unit and integration suites are CI's: read on GitHub the ones the head ran, rerun no lane as evidence, and wait for none; a slow suite the repository holds back on a pull request has no run at the head unless a label turns it on, and that is no gap in the tester's evidence.
 
-- On a new head, the tester reruns each check the change since the head it last tested can reach (for a merge of the base, `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`) and records each other check with no `ci_check` at the new head unrun, its `--observed` naming the earlier pass and why the merge misses it.
+- On a new head, the tester reruns each check whose behaviour or inputs the change since its earlier pass can affect.
+  For a merge of the base, use `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`.
+  Record each unaffected check with no `ci_check` at the new head as carried, naming the earlier pass and why it still holds.
+  After the tester's phase finished, the merger or the architect asks for that judgment through its role topic.
+  It writes no handoff and makes no completion, and its phase does not restart.
 
 ## Never waiting on CI
 

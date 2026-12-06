@@ -1023,11 +1023,11 @@ export function createLegionTool(deps: {
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
         "workflow and not in verifying, on a head that need not carry " +
         "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
-        "every needed child's merge; send one whose pass names an older base commit, or none, back to testing (implementing " +
+        "every needed child's merge; send one whose pass names no base commit, or one that lacks a needed child's merge, back to testing (implementing " +
         "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +
         "merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that " +
-        "base commit) with request_backward_move. " +
-        "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
+        "base commit) with request_backward_move; a later base commit that carries no needed child's merge asks for no new round; " +
+        "run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
         "End a child with your own status write in Dispatch. " +
