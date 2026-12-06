@@ -11,6 +11,8 @@ export function drawFormula(
 ): () => void {
   let cancelled = false;
   target.replaceChildren();
+  if (display) target.removeAttribute("title");
+  else target.title = source;
   renderer ??= import("./math-katex");
   void renderer.then(
     ({ renderFormula }) => {

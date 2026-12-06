@@ -94,6 +94,10 @@ export const FORMULA_PROSE = [
 ] as const;
 /** The text of the math routes' document and comment: a paragraph, the formula, a paragraph. */
 export const WIDE_FORMULA_MARKDOWN = `${FORMULA_PROSE[0]}\n\n$$\n${WIDE_FORMULA}\n$$\n\n${FORMULA_PROSE[1]}\n`;
+/** One unbreakable inline piece wider than even the widest comment column. */
+export const WIDE_INLINE_FORMULA = String.raw`\text{${Array(4)
+  .fill("the number of open questions in this release")
+  .join(" and ")}}`;
 /** A display formula's own box: the preview `packages/proof-editor/src/math-katex.css` lets
  *  scroll sideways, the one box `measureLayout` lets scroll for a formula (its `SCROLLS_FOR`). */
 const FORMULA_BOX = "[data-math='block'] > [data-math-preview]";
@@ -544,11 +548,6 @@ interface WideFormulaReading {
     readonly widestLine: number;
     readonly lines: number;
   }[];
-  /** Every other box that scrolls sideways, as its tag and test id. */
-  readonly otherScrollers: readonly string[];
-  /** How wide the document is, and the viewport. */
-  readonly page: number;
-  readonly viewport: number;
 }
 
 /** Reads the page's display formulas in their own boxes (`box`) and the paragraphs of
@@ -599,39 +598,17 @@ function readWideFormula({
         widestLine: Math.max(...lines.map((rect) => rect.width)),
       };
     });
-  const otherScrollers = [...document.body.querySelectorAll("*")]
-    .filter((el) => {
-      const overflow = getComputedStyle(el).overflowX;
-      return (
-        (overflow === "auto" || overflow === "scroll") &&
-        shown(el) &&
-        el.scrollWidth > el.clientWidth + 1 &&
-        !el.matches(box)
-      );
-    })
-    .map((el) => {
-      const testId = el instanceof HTMLElement ? el.dataset.testid : undefined;
-      return `${el.tagName.toLowerCase()}${testId === undefined ? "" : `[data-testid="${testId}"]`}`;
-    });
-  const root = document.documentElement;
-  return {
-    formulas,
-    otherScrollers,
-    page: Math.max(root.scrollWidth, document.body.scrollWidth),
-    prose,
-    viewport: root.clientWidth,
-  };
+  return { formulas, prose };
 }
 
 /** One pixel of slack on every edge, as `measureLayout` allows: a box's edges are fractional,
  *  its scroll sizes whole. */
 const SLACK_PX = 1;
 
-/** What a page that holds `WIDE_FORMULA_MARKDOWN` shows at every width (the Verification of
- *  dispatch://LINUX-2768, c-staged step 8): the formula draws at its full size - what its box
- *  holds is as wide as the formula laid out alone - and is wider than that box, so it scrolls
- *  sideways inside it; the box stands in the column of the paragraphs around it, and their lines
- *  fit that column; and no other box and not the page scroll sideways. */
+/** What a page that holds `WIDE_FORMULA_MARKDOWN` shows at every width: the formula draws at its
+ *  full size - what its box holds is as wide as the formula laid out alone - and is wider than
+ *  that box, so it scrolls sideways inside it. The box stands in the column of the paragraphs
+ *  around it, and their lines fit that column. */
 async function holdsWideFormula(page: Page): Promise<RouteFacts> {
   // Read after the route settled and its layout reading was taken, as `measureLayout` reads the
   // page: the formula, the paragraphs and every box are drawn by then.
@@ -678,14 +655,6 @@ async function holdsWideFormula(page: Page): Promise<RouteFacts> {
       }
     }
   }
-  if (reading.otherScrollers.length > 0) {
-    unheld.push(
-      `boxes other than a display formula's own scroll sideways: ${reading.otherScrollers.join(", ")}`
-    );
-  }
-  if (reading.page > reading.viewport + SLACK_PX) {
-    unheld.push(`the page is ${px(reading.page)} wide in a ${px(reading.viewport)} viewport`);
-  }
   const read = [
     ...reading.formulas.map(
       (formula) =>
@@ -695,10 +664,81 @@ async function holdsWideFormula(page: Page): Promise<RouteFacts> {
       (paragraph) =>
         `prose${paragraph.paragraph + 1} widest-line=${px(paragraph.widestLine)} lines-span=${px(paragraph.linesRight - paragraph.linesLeft)} column=${px(paragraph.right - paragraph.left)} lines=${paragraph.lines}`
     ),
-    `other-scrollers=${reading.otherScrollers.length}`,
-    `page=${px(reading.page)} viewport=${px(reading.viewport)}`,
   ].join(" ");
   return { read, unheld };
+}
+
+/** The comment's wide inline piece is cut with an ellipsis and a source title, while the words
+ *  beside it stay in the column. The display formula keeps the same facts as the document's. */
+async function holdsWideInlineFormula(page: Page): Promise<RouteFacts> {
+  const display = await holdsWideFormula(page);
+  // The route settled on the drawn inline formula before its layout and formula readings.
+  const inline = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("p [data-math='inline'] > [data-math-preview]")]
+      .filter((preview) => preview.checkVisibility({ visibilityProperty: true }))
+      .map((preview) => {
+        const piece = preview.querySelector(".base");
+        const paragraph = preview.closest("p");
+        if (piece === null || paragraph === null) return null;
+        const edge = piece.getBoundingClientRect();
+        const column = paragraph.getBoundingClientRect();
+        const words = [...paragraph.childNodes].flatMap((node) => {
+          if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? "").trim() === "") return [];
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return [...range.getClientRects()].filter((rect) => rect.width > 0);
+        });
+        return {
+          client: piece.clientWidth,
+          columnLeft: column.left,
+          columnRight: column.right,
+          content: piece.scrollWidth,
+          ellipsis: getComputedStyle(piece).textOverflow,
+          left: edge.left,
+          proseLeft: Math.min(...words.map((rect) => rect.left)),
+          proseRight: Math.max(...words.map((rect) => rect.right)),
+          right: edge.right,
+          title: preview.title,
+          words: words.length,
+        };
+      })
+  );
+  const unheld = [...display.unheld];
+  if (inline.length !== 1)
+    unheld.push(`the comment draws ${inline.length} inline previews, not one`);
+  for (const formula of inline) {
+    if (formula === null) {
+      unheld.push("the inline preview has no formula piece or paragraph");
+      continue;
+    }
+    if (
+      Math.abs(formula.left - formula.columnLeft) > SLACK_PX ||
+      Math.abs(formula.right - formula.columnRight) > SLACK_PX
+    ) {
+      unheld.push("the wide inline formula's piece does not end at its column's edges");
+    }
+    if (formula.ellipsis !== "ellipsis" || formula.content <= formula.client + SLACK_PX) {
+      unheld.push("the wide inline piece is not cut with an ellipsis");
+    }
+    if (formula.title !== WIDE_INLINE_FORMULA) {
+      unheld.push("the inline preview's title is not its whole source");
+    }
+    if (
+      formula.words === 0 ||
+      formula.proseLeft < formula.columnLeft - SLACK_PX ||
+      formula.proseRight > formula.columnRight + SLACK_PX
+    ) {
+      unheld.push("the words beside the inline formula do not stay in its column");
+    }
+  }
+  const read = inline
+    .filter((formula) => formula !== null)
+    .map(
+      (formula) =>
+        `inline-piece=${Math.round(formula.left)}-${Math.round(formula.right)}px column=${Math.round(formula.columnLeft)}-${Math.round(formula.columnRight)}px content=${formula.content}px client=${formula.client}px text-overflow=${formula.ellipsis} source-title=${formula.title === WIDE_INLINE_FORMULA} prose=${Math.round(formula.proseLeft)}-${Math.round(formula.proseRight)}px`
+    )
+    .join(" ");
+  return { read: `${display.read} ${read}`, unheld };
 }
 
 /** The wide formula drawn by KaTeX in its own box, and the paragraph after it. */
@@ -812,12 +852,10 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     ],
   },
   // The math routes: a display formula wider than its column between two paragraphs, in a
-  // document and in a comment (the Verification of dispatch://LINUX-2768, c-staged step 8). The
-  // formula may scroll sideways in its own box alone, and each reading also holds it to its full
-  // size, the paragraphs to their column, and every other box and the page to no sideways scroll
-  // (`holdsWideFormula`). The page is the ordinary dashboard, which draws a stored formula; only
-  // staged creation stores one, so the recording run's server is a staged one
-  // (`e2e/layout-rule.stub.e2e.ts`).
+  // document and in a comment. Its own box scrolls, at full size, while the paragraphs stay in
+  // their column. The comment also holds an inline formula whose wide piece is cut with an
+  // ellipsis and whose preview's title holds its source. The ordinary dashboard draws stored
+  // formulas; only staged creation stores them, so the recording run's server is staged.
   {
     holds: holdsWideFormula,
     name: "math-document",
@@ -833,12 +871,15 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     ],
   },
   {
-    holds: holdsWideFormula,
+    holds: holdsWideInlineFormula,
     name: "math-comment",
     // The comment's own address, which opens its thread as the page lands: in the Conversation's
     // list from 768 px up, and in the thread view that takes the screen below it.
     path: (seed) => `/issues/${seed.mathIssue}/comments/${seed.mathComment}`,
     pattern: "/issues/:key/*",
-    ready: wideFormulaDrawn,
+    ready: (page) => [
+      ...wideFormulaDrawn(page),
+      page.locator("p [data-math='inline'][data-math-state='ready']").filter({ visible: true }),
+    ],
   },
 ];

@@ -495,6 +495,25 @@ test("the layout measure reports nothing of what the rule allows @pr", async ({ 
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
   ).toEqual([]);
   expect([...reading.groups].sort()).toEqual(["components", "labels"]);
+  // A formula piece's ellipsis stands for its internal atomic boxes. The same boxes cut without
+  // an ellipsis, or cut outside a formula, still lose their drawing with no sign.
+  for (const { formula, ellipsis, cut } of [
+    { formula: true, ellipsis: true, cut: false },
+    { formula: true, ellipsis: false, cut: true },
+    { formula: false, ellipsis: true, cut: true },
+  ]) {
+    const piece =
+      `<span class="base" style="display: inline-block; overflow: clip; white-space: nowrap; width: 100px; text-overflow: ${ellipsis ? "ellipsis" : "clip"}">` +
+      '<span data-testid="ink" style="display: inline-block; height: 20px; width: 300px">a wide drawing</span></span>';
+    const reading = await measure(
+      page,
+      formula ? `<span data-math="inline"><span data-math-preview>${piece}</span></span>` : piece
+    );
+    expect(
+      reading.breaches.map(({ kind, locator }) => ({ kind, locator })),
+      `formula=${formula} ellipsis=${ellipsis}`
+    ).toEqual(cut ? [{ kind: "clipped", locator: '[data-testid="ink"]' }] : []);
+  }
 });
 
 /** The rules of the built sheets that set a font stack the pin does not open, each with why the

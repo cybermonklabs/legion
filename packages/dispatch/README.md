@@ -39,7 +39,8 @@ No browser runtime setting enables math.
 An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.
 A stored math node still draws and can be edited, without changing its formula source.
 KaTeX and its stylesheets load only when a math node draws.
-Each formula draws only inside its own boxes: each piece KaTeX lays out for an inline formula clips, keeping its baseline on the line's, while the formula still breaks across lines as words do, and a display formula scrolls sideways and clips above and below; a size a formula sets itself is at most 20em.
+Each formula draws only inside its own boxes: an inline formula breaks only between the pieces KaTeX lays out, at top-level relations or operators, and each piece clips without moving its baseline; a piece wider than its column is cut with an ellipsis, with the whole source as the preview's title.
+A one-line preview keeps its clamp, and a display formula scrolls sideways inside its own box and clips above and below; a size a formula sets itself is at most 20em.
 Native display math serializes with dollar fences longer than any dollar run in its source.
 An empty display formula uses two fence lines with no blank body line, including in tight lists.
 An erased inline formula has no Markdown spelling: writers omit it, and the editor removes it when the caret leaves.
@@ -207,9 +208,9 @@ Verification document opened by its own row, whatever item the Inbox lists first
 read once what it opened is drawn.
 At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
 `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
-layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
+does for anything but a code block, one picture wider than the box, a data table, a board's
+lanes or a display formula's own box, something cut off at a side with no ellipsis (a code
+block's text, a picture and a fixed layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
 Each direct child of a `data-layout-group` element is one entry, except the one "+N" control,

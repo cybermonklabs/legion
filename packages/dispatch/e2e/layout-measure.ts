@@ -26,13 +26,13 @@
  *      `hidden` or `clip`): only the outermost such element is reported, since its children are
  *      cut because it is. That ancestor's ellipsis excuses a plain `inline` element that draws
  *      in the ancestor's own lines - every element between them is `inline` too - whose text it
- *      stands in for, and nothing else: a span in a block or a flex item draws in that box's
- *      lines, which the ellipsis does not reach (`text-overflow` is not inherited), a chip
- *      (`inline-flex`), an `inline-block` or a block that runs past is pushed out of its row
- *      (point 2 of the rule), a picture loses the part the ellipsis does not stand in for, and an
- *      element's own ellipsis is cut away with the rest. A line clamp excuses only its last
- *      visible line, and only when it hides a line below the box: only then does it draw its
- *      ellipsis there.
+ *      stands in for. An inline formula piece's ellipsis also stands for KaTeX's internal drawing
+ *      boxes. Elsewhere a span in a block or a flex item draws in that box's lines, which the
+ *      ellipsis does not reach (`text-overflow` is not inherited), and a chip (`inline-flex`),
+ *      an `inline-block` or a block that runs past is pushed out of its row (point 2 of the rule).
+ *      A picture loses the part the ellipsis does not stand in for, and an element's own ellipsis
+ *      is cut away with the rest. A line clamp excuses only its last visible line, and only when
+ *      it hides a line below the box: only then does it draw its ellipsis there.
  *    - A box that clips holds more than its width of its own content (`scrollWidth` past
  *      `clientWidth`), which is how a line of text is cut, with no `text-overflow: ellipsis`; or,
  *      for a line-clamped box, a line runs past its side that the clamp's ellipsis does not mark:
@@ -116,6 +116,9 @@ export function measureLayout(): LayoutReading {
   /** A display formula's own box, which scrolls itself and nothing around it may scroll for: an
    *  inline formula's preview and the formula's wrapper match nothing here. */
   const FORMULA_BOX = "[data-math='block'] > [data-math-preview]";
+  /** A clipped inline piece's ellipsis stands for its whole formula drawing, including KaTeX's
+   *  atomic inline boxes such as a rule or a fraction. */
+  const INLINE_FORMULA_PIECE = "[data-math='inline'] > [data-math-preview] .base";
   /** The boxes that may scroll sideways inside their own box. */
   const SCROLLS_FOR = `${HOLDS_WIDE}, ${FORMULA_BOX}`;
   /** A line's or a box's horizontal extent. */
@@ -410,6 +413,7 @@ export function measureLayout(): LayoutReading {
     if (box.width === 0) continue;
     const edge = clipper.getBoundingClientRect();
     const clipStyle = styleOf(clipper);
+    if (clipStyle.textOverflow === "ellipsis" && clipper.matches(INLINE_FORMULA_PIECE)) continue;
     const inline = styleOf(el).display === "inline";
     const within = (span: Span) =>
       span.right <= edge.right + SLACK && span.left >= edge.left - SLACK;

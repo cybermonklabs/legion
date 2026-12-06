@@ -55,16 +55,10 @@ const edited = "Earlier $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the
  *  text; the version this build writes of it is its `/markdown/round-trip` answer. */
 const dollars = fixture("math-marks").markdown;
 
-// c-read step 5, on a server with no test setting. Each document's latest version is stored as
-// the Go route test of the step stores it, in packages/envoy/internal/dispatch/api/rebuild_test.go:
-// TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfThisBuildsVersionAsText.
-// Each stored update of the document's history becomes the one byte 0xff, the update that test's
-// store hands a load, so the history does not decode. That test also holds the step's creating
-// build, which then saves the room and writes each formula byte for byte; this file starts no
-// second server for it.
-// The words beside the formulas change in the dashboard's editor rather than through `dispatch
-// doc-edit`: the step changes them in the rebuilt room, which the editor edits, and the route
-// test already saves them through the edit route that `dispatch doc-edit` calls.
+// On a server with no test setting, each document's latest version is stored with its renderer
+// version. Each stored update of the document's history becomes the one byte 0xff, so the history
+// does not decode and the room rebuilds from its latest version. The dashboard's editor changes
+// the words beside the formulas in that rebuilt room, then the CLI reads the saved text.
 // SLOW(>=2s): two rebuilds, a document drawn with math, edited and reloaded, a second document
 // drawn, and two runs of the actual CLI, each a Bun process of its own.
 test("a rebuild keeps the formulas of a newer renderer's version and reads this build's dollars as text", async ({

@@ -87,6 +87,7 @@ import {
   type LayoutSeed,
   STRESS_LABELS,
   WIDE_FORMULA_MARKDOWN,
+  WIDE_INLINE_FORMULA,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";
@@ -581,9 +582,8 @@ export async function seedLayoutStress({
     ),
   });
 
-  // The math routes' document and comment (`math-document`, `math-comment` in
-  // `e2e/layout-routes.ts`), each a paragraph, a display formula wider than its column and a
-  // paragraph.
+  // The document and comment each hold a display formula wider than their column between two
+  // paragraphs. The comment also holds one inline piece wider than its column.
   const mathIssue = await createIssue({
     force: true,
     project: "STRESS",
@@ -593,7 +593,9 @@ export async function seedLayoutStress({
     content: WIDE_FORMULA_MARKDOWN,
     name: "wide-formula.md",
   });
-  const mathComment = await createComment(mathIssue.key, { body: WIDE_FORMULA_MARKDOWN });
+  const mathComment = await createComment(mathIssue.key, {
+    body: `${WIDE_FORMULA_MARKDOWN}\nBefore the inline formula $${WIDE_INLINE_FORMULA}$ after the inline formula.\n`,
+  });
 
   // The agent pages: a replayed conversation and a picture of the live session.
   const live = stressSession(7);

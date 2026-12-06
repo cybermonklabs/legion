@@ -231,6 +231,47 @@ test("prose edits keep formula bytes and math source edits reach a second browse
   }
 });
 
+// SLOW(>=2s): a document saved through the live editor and read by the actual CLI.
+test("one-line percent formulas keep every source byte through adjacent prose edits", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const markdown = "Before $a % b$ after.\n\nBelow $50% off$ beside.\n";
+  const issue = await createIssue({
+    project: "CORE",
+    title: "One-line percent formula source",
+    spec: markdown,
+  });
+  const home = mkdtempSync(join(tmpdir(), "math-percent-cli-"));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openSpec(page, issue.key, "Before");
+    const formulas = documentEditor(page).locator("[data-math='inline']");
+    await expect(formulas).toHaveCount(2);
+    await expect(formulas.locator("[data-math-source]")).toHaveText(["a % b", "50% off"]);
+    expect((await getArtifactText(issue.primary_artifact_id)).markdown).toBe(markdown);
+    await selectTextIn(page, documentEditor(page), "Before");
+    await page.keyboard.type("Earlier");
+    await selectTextIn(page, documentEditor(page), "Below");
+    await page.keyboard.type("Under");
+    const saved = markdown.replace("Before", "Earlier").replace("Below", "Under");
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toBe(saved);
+    const read = await runDispatch(["doc-read", "--issue", issue.key], home);
+    expect(read.code, read.stdout + read.stderr).toBe(0);
+    expect(read.stdout.startsWith(saved)).toBe(true);
+    await testInfo.attach("stored-percent-formulas-cli.txt", {
+      body: read.stdout + read.stderr,
+      contentType: "text/plain",
+    });
+  } finally {
+    await alice.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // A comment whose quote lies inside an inline formula's source is refused in words that name the
 // formula (the route answers it 400 INVALID_ANCHOR) and stores nothing; one whose quote holds the
 // formula's whole source and the words beside it is taken, quotes that source, and the editor
