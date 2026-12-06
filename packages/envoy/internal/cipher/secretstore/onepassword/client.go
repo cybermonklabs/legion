@@ -153,11 +153,9 @@ func newSectionID(taken []string) string {
 
 // sectionOps reads and makes one client's item sections, for cipherSections and writeItem.
 type sectionOps[S any] struct {
-	// idOf is s's id.
 	idOf func(s S) string
 	// labelOf is s's label, which the SDK calls its title.
-	labelOf func(s S) string
-	// newCipher is a section labelled cipherSection whose id is id.
+	labelOf   func(s S) string
 	newCipher func(id string) S
 }
 
@@ -196,20 +194,13 @@ func writeItem[S, F any](sections []S, fields []F, item Item, so sectionOps[S], 
 
 // fieldOps reads and makes one client's fields, for readFields and mergeFields.
 type fieldOps[F any] struct {
-	// isCredential is whether f is the built-in credential field.
-	isCredential func(f F) bool
-	// sectionOf is the id of the section f is in, "" for none.
-	sectionOf func(f F) string
-	// labelOf is f's label.
-	labelOf func(f F) string
-	// valueOf is f's value.
-	valueOf func(f F) string
-	// withValue is f with value.
-	withValue func(f F, value string) F
-	// newCredential is a credential field holding value.
+	isCredential  func(f F) bool
+	sectionOf     func(f F) string
+	labelOf       func(f F) string
+	valueOf       func(f F) string
+	withValue     func(f F, value string) F
 	newCredential func(value string) F
-	// newCipher is a text field of the section section, labelled label, holding value.
-	newCipher func(section, label, value string) F
+	newCipher     func(section, label, value string) F
 }
 
 // readFields answers the value of the credential field among fields, and the label and value of
