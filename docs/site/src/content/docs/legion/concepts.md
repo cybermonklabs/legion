@@ -333,8 +333,8 @@ past review when the daemon upgrades to a release that records bindings.
 Such an issue's work sent back from there waits for a slot again, and so does a step after
 `accepting` whose phase keeps a slot.
 A new pull request, a restart or a replacement of the task, the merge that moves the issue out of
-`merging`, and a new generation of the issue end what the approval keeps; a forward merge of the
-base does not.
+`merging`, a new generation of the issue, and leaving Legion's work (a stop) end what the approval
+keeps; a forward merge of the base does not.
 So an issue holds its slot through the other waits in a phase that keeps one: on a person, and on a
 review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.

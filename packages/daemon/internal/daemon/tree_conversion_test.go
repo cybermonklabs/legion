@@ -842,15 +842,11 @@ func TestALandedHandOverCarriesItsPlanIntoItsNewRun(t *testing.T) {
 	}
 }
 
-// A landed hand-over keeps the slot binding of its member's approval only where it carries the
-// member's run (finishHandOver), as the release before's re-admission of a carried orphan moves
-// it: the carried run keeps its task, so the approval that kept the member's slot still holds at
-// the run's new generation, and a member that carries nothing starts its new run at admitted with
-// no approval. This is #6706's "the task carries" and "the task does not carry" of
-// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds (admit) on the one path of this
-// release that carries a run into a new generation, the conversion. CAPTURE-80 lingers at
-// generation 2; CAPTURE-81, a member of its tree with a bound approval, was handed over, and the
-// listing shows that the write landed.
+// A landed hand-over keeps the member's approval binding only when it carries the run
+// (finishHandOver). The carried run keeps its task and approval at the new generation.
+// A member that carries no run starts at admitted with no approval.
+// CAPTURE-80 lingers at generation 2. CAPTURE-81 has a bound approval in that tree,
+// and the listing shows that its hand-over write landed.
 func TestALandedHandOverCarriesTheSlotBindingOnlyWithItsRun(t *testing.T) {
 	t.Parallel()
 	const root, member = "CAPTURE-80", "CAPTURE-81"
@@ -894,14 +890,7 @@ func TestALandedHandOverCarriesTheSlotBindingOnlyWithItsRun(t *testing.T) {
 			if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
 				t.Fatalf("the first boot's conversion ended with %v, want it to reach its last step", err)
 			}
-			var carried *record.Issue
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				carried, err = records.Issue(ctx, tx, member)
-				return err
-			}); err != nil || carried == nil {
-				t.Fatalf("read %s: %v (recorded %t)", member, err, carried != nil)
-			}
+			carried := memberRecord(t, pool, member)
 			if carried.Generation != 2 || carried.Phase != tc.stands || carried.TakenBack != tc.carries {
 				t.Fatalf("%s after the conversion stands at generation %d in %s, taken back %t; want generation 2 in %s, taken back %t: the case's premise",
 					member, carried.Generation, carried.Phase, carried.TakenBack, tc.stands, tc.carries)

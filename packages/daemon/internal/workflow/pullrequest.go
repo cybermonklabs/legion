@@ -891,10 +891,7 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // parent rule holds that close while a child is not done (closeRefused). The boot's sweep takes a
 // migrated issue's merge the same way (sweepMerged). An issue out of Legion's work, and a merge
 // recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase), which is
-// no merge of the issue, move nothing. The move out of merging ends the slot binding of the
-// approval: enterVerifying ends it once the table's merge row moves the issue, so a merge that
-// moves nothing here, or a merge taken later (takeAwaitedMerge, closeMergedOn), ends it only where
-// the issue moves.
+// no merge of the issue, move nothing. enterVerifying ends the approval's slot binding.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one predicate
 	// written over that wait), and the move goes on from the phase itself, so every row reads one

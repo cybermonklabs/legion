@@ -21,10 +21,9 @@ type SlotBinding struct {
 	Owed        bool
 }
 
-// LiveSlotBinding returns the binding of the issue's own tree and generation, or nil when none
-// stands. A move that doesn't carry the task must not carry its slot binding. The tree is the one
-// the record stored at the issue's insert (Issue.Tree), which no later write changes, so the
-// generation decides: a new run and a next change each raise it, and each ends the binding.
+// LiveSlotBinding returns the binding for the issue's stored tree (Issue.Tree) and generation,
+// or nil when none stands. A move that does not carry the task must not carry its slot binding.
+// A new run or a next change raises the issue's generation and ends the binding.
 func (issue Issue) LiveSlotBinding() *SlotBinding {
 	if b := issue.SlotBinding; b != nil && b.Tree == issue.Tree && b.Generation == issue.Generation {
 		return b

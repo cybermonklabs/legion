@@ -64,7 +64,7 @@ type slotRuleReader struct {
 // The choice of which phases keep a slot is read once for each phase of phase.All, taken as data,
 // each row under a rule that flips the phase's membership in KeepsSlotIn alone. Its outcome is
 // whether the seeded issue keeps its slot (KeepsSlotAt), provided it is in the workflow
-// (record.InWorkflow). The three phases past the review start with a live approval binding so
+// (record.InLegionsWork). The three phases past the review start with a live approval binding so
 // the list decides whether the issue keeps its slot; a done issue is out of the workflow either way.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 	for _, row := range slotRuleReaders() {
@@ -236,28 +236,9 @@ func statusIn(stands phase.Phase) string {
 //     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers those two passes.
 //     A rule that keeps a slot in retro by phase alone can also keep it through the hold.
 //
-// The return of a re-admitted tree's members adds or changes readers beside the rule that read
-// none of its choices, so none of them is a row:
-//
-//   - record.Waiting's hold of the members of a tree whose root waits for the promotion that opens
-//     it (record.AwaitsPromotion, read once for the line and its starting part's holds), and
-//     of a root whose label a person took off while its members are still owed
-//     (record.Issue.MembersOwed): the root's design gate, its tree's lifecycle and the mark decide
-//     it, and the slot row it reads says only whether the root was promoted already, whichever
-//     phases a rule keeps a slot in. No row.
-//   - record.HeldReasonOf's tree_closed word for those members (reopensAtPromotion) reads the same
-//     gate and lifecycle with no slot term. No row.
-//   - blockers.waitsOf and the stalled-tree measure (lineHolds.waitsByDesign) read the queued-root
-//     rule over the root's tree lifecycle beside its gate (record.QueuedRoot): which roots wait for
-//     their tree to be opened, not which phases keep a slot. No row.
-//   - admit's releaseTreeSlots frees every row of a re-admitted root's tree and clears each mark
-//     of a release for a wait: the rows releaseSlots frees for a tree that lingers under every
-//     rule, since record.LineFacts.NeedsSlot answers false under a root that lingers whatever
-//     phases the rule keeps a slot in. No row.
-//   - admit's returnMembersOfRunningTrees and promotedByEarlierRelease read the mark, the tree's
-//     lifecycle and gate (record.MembersReturnOwed), a slot row, the mark of a release for a wait
-//     and whether the root stands past admitted, which every phase past admitted answers alike
-//     under every rule; the earlier release it names ran the daemon's own. No row.
+// blockers.waitsOf and the stalled-tree measure (lineHolds.waitsByDesign) read the queued-root
+// rule (record.QueuedRoot): which roots wait for their first start, not which phases keep a slot.
+// That read takes no choice of the slot rule. No row.
 //
 // The order of the line (record.SlotRule.Order) is read by record.Waiting's sort of the returned
 // part: oldest first under the daemon's own, and by the board's rank under LineReturnedByRank. A
@@ -315,7 +296,7 @@ func slotRuleReaders() []slotRuleReader {
 	}
 	rows = append(rows,
 		slotRuleReader{
-			reader:  "record.NeedsSlot in releaseSlots: the mark of a release for a wait",
+			reader:  "record.LineFacts.KeepsSlot in releaseSlots: the mark of a release for a wait",
 			changes: []string{"BindsPastReview"},
 			rule:    keepingByPhaseAlone(),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
@@ -336,7 +317,7 @@ func slotRuleReaders() []slotRuleReader {
 				"when its phase alone keeps a slot, the mark keeps its place in the line while the cap is full",
 		},
 		slotRuleReader{
-			reader:  "record.NeedsSlot in record.Waiting",
+			reader:  "record.LineFacts.KeepsSlot in record.Waiting",
 			changes: []string{"KeepsSlotIn"},
 			rule:    keepingNoSlotIn(phase.Implementing),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
@@ -892,8 +873,7 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 
 // releaseForWaitAt takes key's slot back for a wait at the moment at, which the mark carries, as
 // the pass's release for a wait does: the row goes and the mark that says why is written with it
-// (record.Store.ReleaseSlotForWait). readmitted_members_test.go's releaseForWait is this at the
-// pass's own clock.
+// (record.Store.ReleaseSlotForWait).
 func releaseForWaitAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {

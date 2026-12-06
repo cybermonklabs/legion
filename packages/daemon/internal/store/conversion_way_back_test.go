@@ -173,7 +173,7 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	const root, carried, admitted, other = "LEGION-1", "LEGION-2", "LEGION-3", "OTHER-7"
+	const root, carried, admitted, other, otherCarried = "LEGION-1", "LEGION-2", "LEGION-3", "OTHER-7", "OTHER-9"
 	for _, issue := range []struct {
 		key, tree     string
 		at            phase.Phase
@@ -185,11 +185,20 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		{key: carried, tree: root, at: phase.Implementing, generation: 3, carried: 3, gate: "true", project: "LEGION"},
 		{key: admitted, tree: root, at: phase.Admitted, generation: 2, carried: 2, gate: "false", project: "LEGION"},
 		{key: other, tree: other, at: phase.Implementing, generation: 1, project: "OTHER"},
+		{key: otherCarried, tree: other, at: phase.Implementing, generation: 4, carried: 4, project: "OTHER"},
 	} {
 		exec("record "+issue.key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 			carried_generation, carried_gate) values ($1, $2, $5, $1, $3, $4, 'todo', 'B', 1, $6, coalesce(nullif($7, '')::boolean, false))`,
 			issue.key, issue.tree, string(issue.at), issue.generation, issue.project, issue.carried, issue.gate)
 	}
+	// The carried approval names the old stored tree. A binding to a different tree stays stale,
+	// and another project's carried issue must keep its stored tree and approval unchanged.
+	approved := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	exec("bind the approvals", `update issues
+		set slot_binding_tree = case when key = $1 then 'LEGION-9' else tree end,
+			slot_binding_generation = generation, slot_binding_task = 'build', slot_binding_pr = 42,
+			slot_binding_entry = 5, slot_binding_head = 'head-42', slot_binding_at = $4, slot_binding_owed = true
+		where key in ($1, $2, $3)`, admitted, carried, otherCarried, approved)
 	// LEGION-1 came back into Legion's work once under this release (record.Issue.Returns), so each
 	// row of it below carries that count of returns (outbox.returns, which the insert trigger
 	// outbox_returns gives every row), the new part of the fence a return raises.
@@ -453,6 +462,36 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	issues := rowsAsText(t, store, `select key || ' ' || tree || ' ' || handed_over_from from issues where key in ('LEGION-1', 'LEGION-2', 'LEGION-3', 'OTHER-7') order by key`)
 	if want := []string{"LEGION-1 LEGION-1 ", "LEGION-2 LEGION-2 ", "LEGION-3 LEGION-3 LEGION-1", "OTHER-7 OTHER-7 "}; !slices.Equal(issues, want) {
 		t.Errorf("the issues, their stored trees and the trees they left read %q after the way back, want %q: each converted root stores its own key, and the one that never started names the tree it left", issues, want)
+	}
+	for _, tc := range []struct {
+		key, tree, bindingTree string
+		generation             uint64
+		live                   bool
+	}{
+		{key: carried, tree: carried, bindingTree: carried, generation: 3, live: true},
+		{key: admitted, tree: admitted, bindingTree: "LEGION-9", generation: 2},
+		{key: otherCarried, tree: other, bindingTree: other, generation: 4, live: true},
+	} {
+		var issue *record.Issue
+		if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			issue, err = record.NewStore().Issue(ctx, tx, tc.key)
+			return err
+		}); err != nil || issue == nil {
+			t.Fatalf("read %s's approval after the way back: %v (recorded %t)", tc.key, err, issue != nil)
+		}
+		if issue.Tree != tc.tree || issue.Generation != tc.generation {
+			t.Errorf("%s after the way back has stored tree %q and generation %d, want %q and %d",
+				tc.key, issue.Tree, issue.Generation, tc.tree, tc.generation)
+		}
+		want := record.SlotBinding{Tree: tc.bindingTree, Generation: tc.generation, Task: "build", PullRequest: 42,
+			ReviewEntry: 5, Head: "head-42", ApprovedAt: approved, Owed: true}
+		if got := issue.SlotBinding; got == nil || *got != want {
+			t.Errorf("%s's binding after the way back = %+v, want %+v", tc.key, got, want)
+		}
+		if got := issue.LiveSlotBinding(); (got != nil) != tc.live {
+			t.Errorf("%s's live binding after the way back = %+v, want live %t", tc.key, got, tc.live)
+		}
 	}
 	if roots, want := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || gate_carried from handed_over_roots order by issue`),
 		[]string{"LEGION-2 3 true", "LEGION-3 2 false"}; !slices.Equal(roots, want) {
