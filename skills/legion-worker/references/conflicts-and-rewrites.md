@@ -1,51 +1,40 @@
 # Conflicts, retargets, and a wrong pushed commit
 
-Read it before any merge of the base, when the daemon's message asks you to stop writing the workspace, when you read a merge of the base, or when a commit you pushed is wrong.
+Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-forward message asks you to merge the base forward or to stop writing the workspace, your own architect asks you to resolve a conflict another tree reported, the change needs something only the base has, the pull request is retargeted, you read a merge of the base, or a commit you pushed is wrong.
 
 ## Reintegrating the base
 
-A merge of the default branch into a branch needs one of two reasons: a conflict with its tip that you confirmed, or a named check that cannot run on an unpushed merge tree.
-This holds for the implementer and the merger, and after a retarget onto the default branch.
-A merge of another base, such as a stacked pull request's base, needs a confirmed conflict or code only that base has.
-Each merge is a new head that reruns CI and can void a review.
-Never merge with `jj rebase`, which rewrites pushed commits.
-
-No reason to merge the default branch: the branch's age, refreshing CI, picking up the default branch, a retarget, or a plan, task, term or message that asks that the head merged the default branch within a time window, such as 2 hours.
-Such a request asks for reads: run them on the unpushed merge tree, merge nothing, and tell whoever asked (for a plan task, in a departure comment on its block).
-
-The daemon's merge-forward message (*The daemon's ask*, below) is a confirmed conflict; confirm an ask from your architect or the merger yourself.
-Past the review the merger merges the base forward when it merges (its role prompt), so the implementer merges then only when the daemon's message or the merger asks it.
-While the pull request is in the merge queue, no role merges the default branch into a queued head that `git merge-tree` reads clean onto the default branch's tip, whatever GitHub reads.
-
-Confirm a conflict with *The conflict read*, and run a check on *The unpushed merge tree*, both in `skill://legion-worker/references/conflicts-and-rewrites-steps.md`.
-Two `DIRTY` reads of `mergeStateStatus` at least a minute apart also confirm a conflict.
-One `DIRTY` read can be stale and confirms nothing.
-`BEHIND` is no conflict, and starts a merge only on a strict base with no merge queue, where a ruleset or classic protection requires a head current with the base, once the head is approved (*The strict base* in that file).
-GitHub merges no head behind such a base, a named check that cannot run on an unpushed merge tree, which the forward-merge comment names as the reason.
-On any other base, `BEHIND` starts no merge.
-
-Run a check that needs the base's newer code (a test of code only the base has, a check its code breaks, a required check whose fix landed there) first on the unpushed merge tree; a result there needs no push.
-Merge for the check only where it cannot pass on the branch without the base's code, and write why, such as a required check that GitHub runs only on a pushed head, or a fix that needs code only the base has.
+Before queue entry, merge `main` into the pull request only for a confirmed conflict or a named check that cannot run on an unpushed integration tree.
+Confirm a conflict as `skill://legion-worker/references/conflicts-and-rewrites-steps.md#confirming-a-conflict` says.
+After queue entry, the merger follows its queued-entry rules; a base conflict alone removes no entry.
+While the pull request is queued, no role pushes a merge of `main` into a head that merges cleanly onto `main`'s tip.
+A retarget, a `behind` head, age, or a missing squash ancestor alone is no trigger for a pushed merge of `main`.
+A plan, task or message that asks for a merge within a time window, such as 2 hours, asks only for reads: run them on an unpushed integration checkout, merge nothing, and tell whoever asked.
+On a strict base with no merge queue (`skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-strict-base`), GitHub merges no `behind` head: that rule is a named check, and its merge comes only once the head is approved.
+Run checks that need newer `main` code on an unpushed integration checkout whenever possible, and record each result at the reviewed head with that base commit.
+Its commands are in `skill://legion-worker/references/conflicts-and-rewrites-steps.md#an-unpushed-integration-checkout`.
+A base other than `main` keeps its existing triggers: GitHub reports the pull request `CONFLICTING`, the daemon asks for a forward merge, the architect asks for a conflict another tree reported, the change needs something only the base has, or the pull request was retargeted.
+In `merging`, the merger integrates under the same trigger rule for that base.
+Outside `implementing`, the implementer merges only when the daemon or merger asks, or its architect asks in `accepting` or `reviewing`, naming a trigger for that base.
+Never merge merely to refresh CI or pick up newer base code.
+Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
-   Where the conflict read failed, list its files first with `jj -R "$LEGION_WORKSPACE" resolve --list`.
 
-3. Build the branch: a clean merge can change a function's signature under the branch's own callers.
-   Run again each check the merge can reach (*Reading a merge of the base*, below).
+3. Before pushing, post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha> onto <base-sha>; <the trigger>`.
+   For the named-check trigger, name the check and explain why it cannot run on the unpushed integration tree.
+   For a conflict, name its files, both `DIRTY` reads with the time of each, or the daemon's merge-forward message.
 
-4. Before the push, post one PR comment with the Legion footer, `forward merge <old-tip-sha> → <new-tip-sha>; base <base> <base-sha>; conflict: <file>, <file>`, `<base-sha>` being the base commit it merges.
-   For a check, `check: <check>; not on an unpushed merge tree: <why>` replaces `conflict: …`; `DIRTY` reads or the daemon's message replace the files (*The conflict read*, step 3).
-   A merge of another base writes `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
-
-5. Push the merge as any code push.
-   Record each check you ran again at the merge head, and each other check there as carried from its earlier pass (`skill://legion-worker/references/results.md#what-a-result-is`).
+4. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
+   Run again each check the merge can reach (*Reading a merge of the base*, below), and record each other check again at the merge head as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
-   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head.
+   The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt, "A head that conflicts with its base").
 
+After a retarget onto a base other than `main`, do the same merge onto the new base, and cite the new head's run in the PR body.
 Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj undo`, `jj abandon` or `jj op restore`.
 
 ## Reading a merge of the base

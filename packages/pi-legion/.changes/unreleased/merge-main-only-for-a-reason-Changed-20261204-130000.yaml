@@ -1,20 +1,8 @@
 kind: Changed
 body: |-
-  `legion-worker`'s conflicts reference merges the default branch into a branch for two reasons
-  only: a confirmed conflict, or a named check that cannot run on an unpushed merge tree. Its
-  commands file gains *The conflict read* (`git merge-tree --write-tree --name-only` of the head
-  onto the base's tip, read by its exit status) and *The unpushed merge tree* (`git commit-tree` of
-  that tree, checked out in a scratch worktree), and the forward-merge comment, posted before the
-  push, names the conflict's files (or its two `DIRTY` reads with the time of each, or the daemon's
-  merge-forward message) or the check, why an unpushed merge tree cannot run it, and the base SHA.
-  A retarget, one `DIRTY` read, the branch's age and a time window for merging the default branch
-  are no reason to merge it, and a `BEHIND` state is one only on a base whose required checks are
-  strict and that has no merge queue, once the head is approved. `results.md`, `ci-checks.md` and
-  `merge-gate.md` of `legion-worker`, and `acceptance.md` of `legion-architect`, merge for a
-  missing check's or a parent's conflict only once the conflict is confirmed. The commands file and
-  the architect's own enqueue in `legion-architect`'s `operations.md` read a base's merge queue from
-  GitHub's GraphQL `mergeQueue(branch:)`, which also answers a queue that classic branch protection
-  requires, in place of the base's ruleset rules.
+  `legion-worker`'s conflicts reference states that rule once. Its steps file gains *Confirming a
+  conflict*, *An unpushed integration checkout* and *The strict base*, and `results.md` and
+  `ci-checks.md` point to the rule.
 time: 2026-12-04T13:00:00Z
 custom:
     Issue: merge-main-only-for-a-reason

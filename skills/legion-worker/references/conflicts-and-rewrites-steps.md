@@ -2,6 +2,22 @@
 
 Read this when `skill://legion-worker/references/conflicts-and-rewrites.md` sends you here; that file states the rule each command here carries out.
 
+## Confirming a conflict
+
+Fetch the pull request's current head and base with the repository's fetch procedure.
+Use their full commit SHAs as `<head-sha>` and `<base-sha>`.
+Any one of these confirms a conflict:
+
+- Run `git merge-tree --write-tree <head-sha> <base-sha>`.
+  A report of conflicting files confirms the conflict.
+  A command failure without that report does not.
+
+- Read `gh pr view <n> -R <owner>/<repo> --json headRefOid,baseRefName,baseRefOid,mergeable,mergeStateStatus`.
+  Two reads of the same head and base branch, at least a minute apart, confirm a conflict if both report `DIRTY` or `CONFLICTING`.
+  Use a later wake for the second read, not a polling loop.
+
+- The daemon's merge-forward message for that head and base confirms the conflict.
+
 ## The forward merge
 
 The merge of step 1 of *Reintegrating the base*: one new commit of the bookmark and the base, left as `@`.
@@ -32,65 +48,33 @@ Replace `<KEY>`, `<message>`, `<n>` and `<owner>/<repo>` with the issue key, mer
 Leave the merge as `@` for step 2 of *Reintegrating the base*.
 If the block fails, stop and report its output to your architect.
 
-## The conflict read
+## An unpushed integration checkout
 
-The read of *Reintegrating the base* that confirms a conflict: the head onto the tip of the base.
-`<base>` is the pull request's base branch, and `<head>` is the sha of its tip.
+For a check that needs newer base code, check out the merge of `<head-sha>` and `<base-sha>` (*Confirming a conflict*) as a commit that nothing references, outside the issue workspace:
 
-1. Fetch the base, then read the head onto its tip:
+```bash
+tree=$(git -C "$LEGION_WORKSPACE" merge-tree --write-tree <head-sha> <base-sha>) &&
+  merge=$(git -C "$LEGION_WORKSPACE" commit-tree "$tree" -p <head-sha> -p <base-sha> -m 'unpushed integration tree') &&
+  d=$(mktemp -d) && git -C "$LEGION_WORKSPACE" worktree add --detach "$d/tree" "$merge"
+```
 
-   ```bash
-   git -C "$LEGION_WORKSPACE" fetch --no-tags origin '+refs/heads/<base>:refs/remotes/origin/<base>'
-   git -C "$LEGION_WORKSPACE" merge-tree --write-tree --name-only refs/remotes/origin/<base> <head>
-   ```
-
-2. Read the exit status and the first line.
-   A tree id is 40 hexadecimal characters, or 64 in a SHA-256 repository.
-   Exit status 0 with a tree id as the first line is a clean merge: the read names no conflict.
-   Exit status 1 with a tree id as the first line is a conflict: the lines after the tree id, up to the first blank line, name the files that conflict.
-   Any other result is a failed read, which decides nothing: `git merge-tree` also exits 1 for a revision it cannot read, and then prints no tree id.
-
-3. A clean read answers a single `DIRTY` read, which was stale: merge nothing for it, and tell whoever asked for the merge, quoting the read.
-   Outside the merge queue, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message, confirm the conflict even so: merge, and in place of the files the forward-merge comment names both reads with the time of each, or the message by the head it names and the time it reached you.
-   That comment still names the base SHA, and you post it before the push.
-
-## The unpushed merge tree
-
-The run of *Reintegrating the base* for a check that needs the base's newer code: the check runs on a merge of the head and the base's tip that nothing references and nothing pushes.
-It needs the fetch of *The conflict read*.
-
-1. Run these commands one at a time, and stop where the first exits other than 0: the head then conflicts, and *The conflict read* decides.
-
-   ```bash
-   tree=$(git -C "$LEGION_WORKSPACE" merge-tree --write-tree refs/remotes/origin/<base> <head>)
-   merge=$(git -C "$LEGION_WORKSPACE" commit-tree "$tree" -p <head> -p refs/remotes/origin/<base> -m 'unpushed merge tree')
-   d=$(mktemp -d) && git -C "$LEGION_WORKSPACE" worktree add --detach "$d/tree" "$merge"
-   ```
-
-2. Run the check in `$d/tree`, a worktree outside the issue workspace.
-
-3. Remove the worktree: `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.
+A `merge-tree` that exits other than 0 stops the block: the head conflicts, or the read failed.
+Run the check in `$d/tree`, and record its result at `<head-sha>` with `<base-sha>` in its observed line.
+Then run `git -C "$LEGION_WORKSPACE" worktree remove --force "$d/tree" && rm -rf -- "$d"`.
 
 ## The strict base
 
-The read of *Reintegrating the base* that decides whether a `BEHIND` head needs the base merged forward.
-GitHub merges no head that is behind a strict base, which is either a ruleset's `required_status_checks` rule with `strict_required_status_checks_policy: true` or classic branch protection whose required status checks are `strict`.
-A merge for a strict base, whether a read below shows the strict rule or step 3 takes it from `BEHIND`, comes only once the head is approved: through the architect's send-back of a `behind` head, or by the merger in `merging`, never before the review.
-`<base_path>` is the base branch escaped as `jq -rn --arg b '<base>' '$b | split("/") | map(@uri) | join("/")'` prints it, since a raw `#` or `%` reads another branch.
+GitHub merges no `behind` head into a strict base: one whose ruleset's `required_status_checks` rule sets `strict_required_status_checks_policy: true`, or whose classic protection marks its required status checks `strict`.
+`<base_path>` is the base escaped as `jq -rn --arg b '<base>' '$b | split("/") | map(@uri) | join("/")'` prints it.
+Run one command at a time:
 
-1. Read the base's rules, its classic protection and its merge queue, one command at a time:
+```bash
+gh api graphql -f query='query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}' -f o='<o>' -f r='<r>' -f b='<base>' --jq '.data.repository.mergeQueue.id // "none"'
+gh api --paginate "repos/<o>/<r>/rules/branches/<base_path>" --jq '.[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'
+gh api "repos/<o>/<r>/branches/<base_path>/protection/required_status_checks" --jq .strict
+```
 
-   ```bash
-   gh api --paginate "repos/<o>/<r>/rules/branches/<base_path>" --jq '.[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'
-   gh api "repos/<o>/<r>/branches/<base_path>/protection/required_status_checks" --jq .strict
-   gh api graphql -f query='query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeQueue(branch:$b){id}}}' -f o='<o>' -f r='<r>' -f b='<base>' --jq '.data.repository.mergeQueue.id // "none"'
-   ```
-
-2. A queue id from the third read is a base with a merge queue, where `BEHIND` starts no merge: that read answers a queue that a ruleset or classic protection requires, and the first read shows a ruleset's alone.
-   Otherwise the base is strict where the first or the second read prints `true`.
-   A `404` from the second read is a base with no classic required status checks.
-
-3. The second read needs the repository's administration read.
-   Where GitHub refuses it or the first read, GitHub's own `BEHIND` is its up-to-date rule: a head that GitHub reads `BEHIND` on a base whose third read prints `none` is on a strict base.
-   The forward-merge comment of that merge names GitHub's `BEHIND` read, the refused read and the base SHA.
-   Where the third read fails, the base's merge queue is unknown: merge nothing for `BEHIND`, and tell your architect.
+A queue id from the first read is a base with a merge queue, where `behind` starts no merge.
+With `none`, the base is strict where the second or the third read prints `true`; a `404` from the third is a base with no classic required status checks.
+Where GitHub refuses the third read, which needs the administration read, a head GitHub reads `BEHIND` on a base with no merge queue is on a strict base: the forward-merge comment names the `BEHIND` read and the refused read.
+Where the first read fails, merge nothing for `behind`, and tell your architect.

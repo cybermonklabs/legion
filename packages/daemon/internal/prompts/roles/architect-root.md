@@ -274,8 +274,8 @@ requirement of its spec, the plan, the body and the diff; `wait` for its report,
 each `unmet` finding there.
 Accept an issue whose pull request is based on another issue's unmerged branch only once that issue
 has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
-`base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which runs
-the conflict read of the head onto the default branch's tip, says the rest.
+`base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
+`compare/<merge commit>...<head>`, says the rest.
 Then
 `sign_off` (which moves the task to its next step, or, where your acceptance is its last step,
 starts the merger and the retro together; a run that started before this release keeps the retro
