@@ -735,14 +735,14 @@ exports_files(
 )
 
 # The one action of the rule dispatch_build (bazel/dispatch/defs.bzl), the script that rule names;
-# dispatch-browser's multiprocess job runs it outside Bazel too, in its retention step
-# (//.github/ci/jobs:dispatch-browser_steps).
+# //packages/dispatch:e2e_multiprocess holds it too, since its two-builds rows run the retention
+# tool, whose builder it is (packages/dispatch/e2e/tools/retention-pair.ts).
 # keep
 exports_files(
     ["build-dispatch-build.sh"],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//bazel/dispatch:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
 )
 
@@ -811,8 +811,9 @@ dispatch_build(
 )
 
 # This tree, built the same way from its own files, for dispatch-two-builds-same, which runs the
-# twobuild suite with this tree's build as the previous build (--config=twobuild-same). srcs are
-# what the build reads: the install's inputs (and the postinstall's
+# twobuild suite with this tree's build as the previous build (--config=twobuild-same), and for the
+# browser targets of //packages/dispatch, which serve its web/ as the dashboard (:e2e_dashboard).
+# srcs are what the build reads: the install's inputs (and the postinstall's
 # packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
 # `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
 # root Go workspace, the dispatch command's bundle by packages/envoy-client's
@@ -838,7 +839,10 @@ dispatch_build(
         "no-sandbox",
         "requires-network",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # The Go sources `go build ./cmd/dispatch` reads, for :dispatch_head_build.

@@ -36,8 +36,8 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc4807319078
 // grows a collection; that file says why a write must not.
 const collection = "tests3"
 
-// oneCollection is one-collection.sh, the one implementation of that rule, which the shard job of
-// .github/workflows/dispatch-browser.yaml runs for the browser suite's server too.
+// oneCollection is one-collection.sh, the one implementation of that rule, which each shard leg of
+// the Dispatch browser suite runs for its file store too (.github/scripts/dispatch-browser-shard-suite.sh).
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -69,10 +69,10 @@ const requestDeadline = time.Minute
 
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job, whose seconds
+// .github/scripts/dispatch-browser-wait-for-store.sh in each browser shard leg, whose seconds
 // TestTheStoreStepsRunTheRuleWholeUnderTheirBounds holds to this. The wait ends when the
-// port answers; its 2 minutes decide only a store that never does, and come from the shard job's
-// budget rule over the slowest store start read in CI, 66.2 s
+// port answers; its 2 minutes decide only a store that never does, and come from the budget rule
+// over the slowest store start read in CI, 66.2 s
 // (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
 const portDeadline = 2 * time.Minute
 

@@ -407,20 +407,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and the step
-# targets of //.github/ci/jobs (dispatch-browser-latest-blobs.sh reads the workflow).
-# keep
-exports_files(
-    [
-        ".github/workflows/dispatch-browser.yaml",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/tests3:__pkg__",
-    ],
-)
-
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
@@ -482,6 +468,7 @@ exports_files(
         ".github/actionlint.yaml",
         ".github/agent-secrets-client-targets.json",
         ".github/ci-notes/ci-job-daemon-go.md",
+        ".github/ci/configurations.json",
         ".github/envoy-infra-targets.json",
         ".github/workflows/private-names.yaml",
         "docs/plans/2026-10-14-dispatch-gcp-plan.md",

@@ -261,8 +261,8 @@ images:
 
   # The browser image this repository builds from the row above, and the one row of this file
   # with `built:` where every other has `upstream:`: .github/workflows/browser-image.yaml builds
-  # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
-  # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
+  # and pushes it, and nothing copies it. Every browser target that can launch WebKit or Firefox
+  # runs in it, pinned at this digest by .github/scripts/dispatch-browser-target.sh.
   - built: .github/docker/browser.Dockerfile
     tag: browser-b12f94e6
     digest: sha256:b12f94e6637c3358b843a67f785cf7b21265b7f57f9b85a7b231f39cb0cc157f

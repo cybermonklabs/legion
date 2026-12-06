@@ -89,7 +89,7 @@ def run_jobs(repo: str, run: str) -> list:
     (2026-11-27), pages of 100 jobs, with or without filter=all, answered HTTP 502 on every try,
     and pages of 50 answered; for run 46179591750's 122 jobs (2026-11-28), a page of 50 took 2.6 to
     9.0 s, within about 2 s of the 11 s at which pages of 100 were answered HTTP 502, and each
-    page of 30 answered in 0.9 to 5.5 s (dispatch-browser-run-reads.sh's head)."""
+    page of 30 answered in 0.9 to 5.5 s."""
     attempts = gh(repo, f"actions/runs/{run}")["run_attempt"]
     jobs = {}
     for attempt in range(1, attempts + 1):

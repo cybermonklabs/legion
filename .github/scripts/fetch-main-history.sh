@@ -2,15 +2,15 @@
 # fetch-main-history.sh: fetches main's history and the release tags (legion-envoy-v*) into the
 # checkout it runs in, without their files, for the steps that read them: the dispatch-two-builds
 # job's check of the first-rollout tag against its pin and its hold of a dispatched previous build
-# to HEAD's history, and the retention walk of dispatch-browser.yaml's multiprocess job
+# to HEAD's history, and the retention walk of the Dispatch browser suite's multiprocess leg
 # (packages/dispatch/e2e/tools/retention-pair.ts), which lists the release tags in the history of
 # `git merge-base HEAD origin/main` and builds each it tries from its `git archive`. Run from the
 # repository root: .github/scripts/fetch-main-history.sh
 #
 # The step "Fetch main's history and the release tags, without their files" of
-# ci-job-dispatch-two-builds.yaml's dispatch-two-builds job and of dispatch-browser.yaml's
-# multiprocess job runs it, each within its two-minute budget
-# (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).
+# ci-job-dispatch-two-builds.yaml's dispatch-two-builds job runs it within its two-minute budget,
+# and .github/scripts/dispatch-browser-multiprocess-suite.sh runs it first
+# (.github/ci-notes/dispatch-browser.md#why-the-multiprocess-leg-fetches-mains-history-and-the-release-tags).
 # A shallow checkout (actions/checkout's one commit) is unshallowed; `--filter=blob:none` leaves
 # every file out, which git archive fetches later, commit by commit, as it reads them.
 #

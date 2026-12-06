@@ -55,24 +55,6 @@ harness_test(
     ],
 )
 
-# Job test: the browser lane's run reads. Its negative control traces the read with strace
-# (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-# /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
-# alone.
-harness_test(
-    name = "dispatch_browser_run_reads_test",
-    src = "dispatch-browser-run-reads.test.sh",
-    data = [
-        "dispatch-browser-run-reads.sh",
-        "gh-read.sh",
-        "test-lib.sh",
-    ],
-    tags = [
-        "exclusive",
-        "no-sandbox",
-    ],
-)
-
 # Job test: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
 # installs from are inputs too.
@@ -688,7 +670,7 @@ harness_test(
 )
 
 # Job test: the fetch of main's history and the release tags that the two-build jobs and the
-# browser suite's multiprocess job run (a fixture git remote; pkill and pgrep stand-ins).
+# browser suite's multiprocess leg run (a fixture git remote; pkill and pgrep stand-ins).
 harness_test(
     name = "fetch_main_history_test",
     src = "fetch-main-history.test.sh",
@@ -698,35 +680,16 @@ harness_test(
     ],
 )
 
-# Job test: the browser lane's blob attempt selection.
+# Job test: what every Dispatch browser target runs before its leg: the placement of its binaries,
+# dashboard and contracts' dist, the refusal of a connection limit the store does not count, the
+# JSON report it names, and the json reporter the shard leg runs (stand-in bun, bunx and weed).
 harness_test(
-    name = "dispatch_browser_latest_blobs_test",
-    src = "dispatch-browser-latest-blobs.test.sh",
+    name = "dispatch_browser_target_test",
+    src = "dispatch-browser-target.test.sh",
     data = [
-        "dispatch-browser-latest-blobs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-target.sh",
         "test-lib.sh",
-    ],
-)
-
-# Job test: the browser lane's second read of its binaries (a stand-in GitHub). The stand-in
-# answers on 127.0.0.1.
-harness_test(
-    name = "dispatch_browser_fetch_binaries_test",
-    src = "dispatch-browser-fetch-binaries.test.sh",
-    data = [
-        "dispatch-browser-fetch-artifact.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the browser lane's reading of its rows. Cases read the browser lane's workflow.
-harness_test(
-    name = "dispatch_browser_reading_rows_test",
-    src = "dispatch-browser-reading-rows.test.sh",
-    data = [
-        "dispatch-browser-reading-rows.sh",
-        "test-lib.sh",
-        "//:.github/workflows/dispatch-browser.yaml",
     ],
 )
 
@@ -1597,13 +1560,14 @@ exports_files(
     ["dispatch-browser-wait-for-store.sh"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/tests3:__pkg__",
     ],
 )
 
 # The scripts a job's steps run and the files they read, which the step targets of
-# //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
+# //.github/ci/jobs name (each in the data of a job's _steps target), the scripts the browser
+# targets of //packages/dispatch and the docs site's build (//docs/site:build) run,
 # go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
 # ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
 exports_files(
@@ -1631,19 +1595,15 @@ exports_files(
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
-        "dispatch-browser-fetch-artifact.sh",
-        "dispatch-browser-latest-blobs.sh",
-        "dispatch-browser-merge-reports.sh",
-        "dispatch-browser-postgres.sh",
+        "dispatch-browser-multiprocess-suite.sh",
         "dispatch-browser-reading-flake-rate.sh",
-        "dispatch-browser-reading-leg-exits.sh",
         "dispatch-browser-reading-row-durations.sh",
-        "dispatch-browser-reading-rows.sh",
-        "dispatch-browser-run-reads.sh",
+        "dispatch-browser-report.sh",
+        "dispatch-browser-run-legs.sh",
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
-        "dispatch-browser-verdict.sh",
+        "dispatch-browser-target.sh",
         "dispatch-browser-visual-suite.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
@@ -1655,7 +1615,6 @@ exports_files(
         "go-cpu-runner.py",
         "go-release-notices.sh",
         "go_build_tags.py",
-        "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
         "pg-connection-ceiling.sh",
@@ -1684,6 +1643,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/internal/tests3:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],

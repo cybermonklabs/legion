@@ -78,17 +78,20 @@ ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the 
 
 Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, whose image's own configuration runs JetStream.
 A shard holds labels of every configuration of its architecture, so it starts every service a test of any of them reaches.
-The job's `env:` sets each address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service, LEGION_TEST_NATS_URL the NATS service, and DISPATCH_E2E_PG_IMAGE the service's image by digest.
+The job's `env:` sets each address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service, and LEGION_TEST_NATS_URL the NATS service.
+The browser targets' own values, the Postgres image of the legs that start one among them, are fixed `--test_env` values of their configurations (.github/ci-notes/dispatch-browser.md#the-values-a-browser-target-reads-fixed-in-its-configuration).
 Each value is the same string in every run of an architecture, so a variable that `.bazelrc`'s ci configuration or a configuration's bare `--test_env` passes keeps each target's key.
 Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these services as the jobs it replaced did; the pull request that lands second of the two makes each shard start the services its labels' lines name (dispatch://INFRA-8065/comment/8717c57c-62a0-4487-b199-e79922c61adc).
 
 ## The browser-report job
 
-`browser-report` needs `shard` and `browser`, and merges the blob reports of the browser targets that ran: each of those jobs uploads `$RUNNER_TEMP/leg-report` as `browser-blob-<entry>-<attempt>`.
-It runs the scripts of `dispatch-browser.yaml`'s merge job: the newest attempt of each blob report, the merge, reading two (the flake rate) and reading four (the row durations).
-A target the cache served ran no row and wrote no blob, so a run whose every browser target was served has nothing to merge, and the job says so and succeeds.
-Its verdict reads the merged report alone and fails on a failed row, which failed its target too, so the job gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
+`browser-report` needs `shard` and `browser`, and merges the blob reports of the browser targets that ran.
+A target writes its blob report under its test outputs, which the job's kept test logs carry, so `browser-report` downloads the kept test logs of the entries that run browser targets, `bazel-kept-shard-x86-64-*` and `bazel-kept-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
+That target takes the newest attempt of each target's blob report, merges them, reads two readings, the flake rate and the row durations, and fails on a failed row (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets); the job uploads the merged report as `browser-report-<attempt>` and installs no tool, since the target holds the pinned Bun and `@bun_deps`' install.
+A target the cache served brings its kept outputs only where its served result does, so a run whose every browser target was served with none has nothing to merge, and the job says so and succeeds.
+A failed row failed its target too, so the job gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
 It runs on arm64 for the reason the merge job does (.github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64).
+Its 10 minutes hold Bazel's setup, the two downloads and the merge, which the replay of the issue's first runs measures; the merge job it replaced held 5 with Bun's own install.
 
 ## The router: every check a pull request or the merge queue runs
 
@@ -150,7 +153,7 @@ check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py
 
 Caches: no step of this workflow saves an Actions cache entry.
 Its jobs restore only `setup-bazel`'s three families, `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches).
-The Go families that ci-caches.yaml still fills, go-envoy, go-envoy-test and go-browser-binaries, serve the release, results and nightly browser workflows that restore them, and no job of this workflow.
+The Go families that ci-caches.yaml still fills, go-envoy and go-envoy-test, serve the release and results workflows and the nightly's re-record job, which restore them, and no job of this workflow.
 A build or test result comes from the remote cache (#the-remote-cache-each-bazel-job-reads).
 
 Runners: a job of this workflow runs on ubuntu-24.04-arm unless it needs an x86_64 machine, and runs on ubuntu-24.04 then. The two pools queue apart, and both
@@ -886,140 +889,16 @@ contents: read is the checkout's; actions: read and checks: write are the ci-ok-
 step's. Both sources serve this job's bytes without a credential, so it needs no other
 scope.
 
-## The browser suite jobs: their lanes, their inputs, and why the matrix is in the called file
+## The browser suite's targets in this router
 
-Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
-holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
-builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
-shard and alone reports into one and posts its caller's ci-ok report, and beside it the pull-request
-lane's merge job for the reference rows. Two jobs of this file call it.
+Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`, which this router requests in every run as it requests every other target, and the remote cache decides which run.
+The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
+No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
+The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 
-Two lanes, and which run pays for which. dispatch-browser-pr runs `pull-request` on an ordinary
-pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-reads). Such a run
-proves those rows and no more - it is not the run that proves the suite before main.
-dispatch-browser runs `full` - every project, the three `-alone` ones, the two-process job and
-the visual review - in the merge group, on a workflow_dispatch and on a pull request carrying
-`lane:dispatch_browser`, replacing the subset. The merge group also runs the whole
-suite before it lands, and the nightly
-(.github/workflows/dispatch-browser-nightly.yaml, which calls the same file with the full
-lane, from main, under the job id dispatch-browser) runs it again on main's tip. The reference rows,
-a second selection the pull-request lane's legs run after their own, are a preview that gates nothing
-(.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs).
-
-Two inputs, each a literal of its caller's. `lane` decides the projects each job of the called
-workflow runs, so nothing here chooses them a second time; it picks no browser to install any
-more: the shard and alone jobs run in the image this repository builds, which carries all three
-engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
-`job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
-`<outer> / <caller> / <job>` where the caller is itself in a called workflow. The nightly's
-browser checks are `dispatch-browser / shard (1)` and the like. The merge job reads only the jobs
-named under its own caller, every artifact name starts with the id so callers that share a run
-share none, and the merge job's ci-ok report names it.
-
-The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
-job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from
-the job whose own result decides that run, as that job's last step: legs written here would
-each be `dispatch-browser`, so a decided group would take one such post per leg that failed,
-each posting under a job id several legs answer to. A called workflow's legs are jobs of
-that workflow, and one job of it - the merge job, which needs every other - posts the single
-report its caller's id gets.
-
-No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
-Each job of dispatch-browser.yaml carries its own limit.
-
-## Why the dispatch-browser job declares the scopes the called workflow needs
-
-The same rule as the docs job's: a caller that declares no `permissions:` hands the
-called workflow the default GITHUB_TOKEN permissions rather than this file's block, so
-dispatch-browser and dispatch-browser-pr each declare the same three.
-`contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
-merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
-that job's last step, the ci-ok report.
-
-## What the lane input reads
-
-`.github/workflows/dispatch-browser.yaml#lane`, which each of its two callers here passes as a
-literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
-the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
-(.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
-dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
-and the visual review over every row.
-Which lane a run gets is which caller runs: dispatch-browser-pr on a
-pull request alone, and dispatch-browser wherever its `dispatch_browser` output is true, which
-a pull request gets only under `lane:dispatch_browser`
-(.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file). On the pull-request lane
-the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
-jobs of a lane it does not run.
-No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job
-that held a slow suite beside steps a pull request runs is two jobs now
-(.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-
-## The reference rows run on the pull-request lane's legs
-
-What they run, where, and why they gate nothing.
-
-The reference rows: every Chromium row of the eleven spec files the reference framework's
-Verification document names and the nine of the reading list's walk, with main's parse-count walk
-beside them (the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh). The
-pull-request lane runs only the few of those rows that carry `@pr`, so without these rows a change
-to the reference framework would get the rest only from a run by hand.
-
-They run in the shard legs of dispatch-browser-pr, after that lane's own rows, on the same machine:
-one binaries job, one dashboard job and six runners serve both selections. The second selection is a Playwright run of its
-own, so its rows, its row lists and its blob report stay apart from the lane's. Its Bazel unit is
-`dispatch-browser-pr/references`, whose leg `<n>` runs `e2e_references_shard_<n>` in a step that
-follows the lane's own uploads, and the script clears what the lane's run left before it writes; its
-artifacts carry `references` after the caller's id
-(`dispatch-browser-pr-references-blob-shard-<n>-<attempt>` and the like), which the lane's merge job's
-pattern `dispatch-browser-pr-blob-*` matches none of; and its stacks make their buckets under their
-own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its bucket
-(packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
-its own four stacks, which took 13 to 17 s on a leg.
-
-What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
-in all in one run), with the merge job of their own below.
-
-Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
-the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
-dispatch-browser.yaml beside the lane's merge job, merges these rows' blob reports alone and reads
-them as the lane's merge job reads its own (without the reading of the legs that did not succeed,
-which are the lane's); it carries `continue-on-error` too, so GitHub shows its failure as that
-job's own red check, `dispatch-browser-pr / merge-references`, and lets the run of the called
-workflow pass: ci.yaml's dispatch-browser-pr job, and ci-ok through it, read no failure of it. What a
-required check runs is the repository owner's decision, and the `@pr` budget the pull-request lane is
-held to (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so these rows add
-rows to no check that gates. A red here does not block a merge: it is a reading for the author and
-the reviewer of the pull request. What gates these rows is the merge queue: every merge group whose
-change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
-same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
-
-Which changes start them. The unit's targets read what the lane's own do: every lane's shard
-targets name `:e2e_data` (packages/dispatch/BUILD.bazel), and `bazel query 'deps(//packages/dispatch:e2e_references_shard_1)
-except deps(//packages/dispatch:e2e_pull_request_shard_1)'` names the target itself and nothing
-else, as the same query the other way round does. So the first job reaches both units for the
-same changes, and no change starts the reference rows without the pull-request lane: they have no
-output in `changes`, no job in this file, no class of ci-ok's and no list of paths of their own,
-which would be a selector the router does not have. A list of the files they read is their data,
-which Bazel holds to the sources (`packages/dispatch/web/src/features/refs/surface-lists.test.ts`
-holds each covered writing box's file to it, and the spec files the arm names to files that exist).
-
-Pull requests alone, and not beside the full lane: dispatch-browser-pr runs on a pull request alone,
-the merge queue's full lane holds these rows already, and a pull request that selects the full lane
-(`lane:dispatch_browser`) runs it in place of the pull-request lane
-(.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file), whose `chromium` project
-holds every one of them.
-
-Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step carries 18, and
-the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
-over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum).
-`merge-references` carries `timeout-minutes: 5`.
-
-Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
-`actions: read` the merge jobs' read of this run's jobs, and `checks: write` the lane's ci-ok report,
-which `merge-references` does not post.
+There is one lane in a run: the full lane, which holds every row the pull-request lane and the reference rows held.
+The pull-request and references lanes' targets stay in the BUILD file and are requested by no run, so a pull request's run and a merge group's run the same browser targets, as every other target, and a target a change does not reach is served.
+`.github/workflows/dispatch-browser.yaml` is no longer called from here: `dispatch-browser-nightly.yaml` calls it to run the same targets with the same configurations' flags at night, with no cache (.github/ci-notes/dispatch-browser.md#the-nightly-full-lane).
 
 ## The gorilla/websocket hold
 
@@ -1380,8 +1259,8 @@ the same rule's build of this tree's own files in place of a release's archive.
 
 ## Why the two-builds jobs restore go-envoy-test
 
-Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
-dispatch-browser.yaml's multiprocess job does. setup-go's own cache is off,
+Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing.
+setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
 The earlier builds are Bazel actions with caches of their own, so the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
@@ -2135,12 +2014,13 @@ The steps that ran a tool a job installed became targets, and stay targets:
 CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (the local acceptance run),
 `//packages/envoy/infra:provider_schema_test` (the provider schema check),
 `//packages/envoy/internal/cipher/proxyrules:airlock_model` (the Lean model's build and its
-axioms), `//packages/dispatch:e2e_builds` (the contracts, dashboard and server builds the browser
-targets read), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
+axioms), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
 `:biome_tree_check` and `:image_build_inputs_check`. A manual one runs in the configuration whose
 patterns name it, since `bazel-shards plan` keeps a manual target a pattern names: `differential`
-in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`, and `e2e_builds` in
-`x86-64-two-builds-browser`. #what-the-lint-job-runs lists the lint job's checks.
+in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`. The builds the browser targets read
+became build targets they hold, `//packages/dispatch:e2e_binaries` and `:e2e_dashboard`
+(.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
+#what-the-lint-job-runs lists the lint job's checks.
 
 ## The remote cache each Bazel job reads
 

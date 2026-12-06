@@ -220,6 +220,15 @@ YAML
 #!/usr/bin/env bash
 export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
 YAML
+  # The shape of the real dispatch-browser-target.sh: a leg's `docker run` of the browser image,
+  # with its flags and mounts before the reference.
+  cat > "$root/.github/scripts/dispatch-browser-target.sh" <<YAML
+#!/usr/bin/env bash
+docker run --name "\$container" --rm --init --network host --cpus 4 --memory 15g \\
+  -v "\$root:\$root" -w "\$PWD" \\
+  $REGISTRY@$NATS \\
+  "\$@"
+YAML
   cat > "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh" <<YAML
 #!/usr/bin/env bash
 judge_image=$REGISTRY@$NATS

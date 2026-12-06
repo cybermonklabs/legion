@@ -722,17 +722,15 @@ step_test(
 # keep
 go_vet_darwin(name = "go_vet_darwin")
 
-# The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
-# builds them for the legs, and the multiprocess and embedder jobs build the server), and the
-# connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
-# sources in their data, so a change to the server's Go reaches them. The sources,
-# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
-# them. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# The Go binaries the Dispatch browser suite's stacks run, and the connection-limit command whose
+# number each browser target holds its fixed DISPATCH_E2E_PG_CONNECTIONS to: //packages/dispatch's
+# :e2e_binaries copies them under the names the suite's scripts exec, and each browser target
+# holds that copy, so a change to the server's Go builds them again and runs every leg. The
+# binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
-go_srcs(
+filegroup(
     name = "dispatch_e2e_binaries",
-    visibility = ["//packages/dispatch:__pkg__"],
-    deps = [
+    srcs = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch",
@@ -740,6 +738,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each

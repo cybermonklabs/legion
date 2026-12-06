@@ -259,53 +259,6 @@ filegroup(
     ],
 )
 
-# .github/scripts/dispatch-browser-latest-blobs.sh
-filegroup(
-    name = "dispatch_browser_latest_blobs",
-    srcs = [
-        "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/scripts:dispatch-browser-latest-blobs.sh",
-    ],
-)
-
-# .github/scripts/dispatch-browser-reading-rows.sh
-filegroup(
-    name = "dispatch_browser_reading_rows",
-    srcs = [
-        "//.github/scripts:dispatch-browser-reading-rows.sh",
-        "//.github/scripts:dispatch-browser-run-reads.sh",
-        "//.github/scripts:gh-read.sh",
-        "//packages/dispatch:e2e/tools/leg-rows.ts",
-    ],
-)
-
-# .github/scripts/dispatch-browser-run-reads.sh
-filegroup(
-    name = "dispatch_browser_run_reads",
-    srcs = [
-        "//.github/scripts:dispatch-browser-run-reads.sh",
-        "//.github/scripts:gh-read.sh",
-    ],
-)
-
-# .github/scripts/dispatch-browser-shard-suite.sh
-filegroup(
-    name = "dispatch_browser_shard_suite",
-    srcs = [
-        "//.github/scripts:dispatch-browser-samples.sh",
-        "//.github/scripts:dispatch-browser-shard-suite.sh",
-    ],
-)
-
-# .github/scripts/dispatch-browser-wait-for-store.sh
-filegroup(
-    name = "dispatch_browser_wait_for_store",
-    srcs = [
-        "//.github/scripts:dispatch-browser-wait-for-store.sh",
-        "//packages/envoy/internal/tests3:one-collection.sh",
-    ],
-)
-
 # .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
 # in packages/envoy, so it reads the command's Go sources and the workspace/module files).
 filegroup(
@@ -460,71 +413,28 @@ job_steps_test(
     ],
 )
 
-# dispatch-browser: .github/workflows/dispatch-browser.yaml. The suite scripts each leg's target
-# runs stay in these two lists: the merge job reads what every leg's script writes (its blob
-# report, its row count), and a leg alone has no report its merge can hold to the lane, so a
-# change to one of them runs every leg of the job rather than that leg alone.
+# dispatch-browser: .github/workflows/dispatch-browser.yaml, which dispatch-browser-nightly.yaml
+# calls under that job id. Its leg jobs run the browser targets of a configuration of
+# .github/ci/configurations.json with its flags (dispatch-browser-run-legs.sh); its merge job runs
+# //packages/dispatch:e2e_report_merge, a target that holds its own scripts, as every leg's target
+# holds its suite's.
 job_steps_test(
     name = "dispatch-browser_steps",
     data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
-        ":dispatch_browser_shard_suite",
-        ":dispatch_browser_wait_for_store",
-        "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
-        "//.github/scripts:dispatch-browser-postgres.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-verdict.sh",
-        "//.github/scripts:dispatch-browser-visual-suite.sh",
-        # The multiprocess job's step "Fetch main's history and the release tags, without their
-        # files".
-        "//.github/scripts:fetch-main-history.sh",
-        # The dashboard job's step "Run bun install --frozen-lockfile".
-        "//.github/scripts:install-frozen-bun.sh",
-        # The multiprocess job's step "Find the retention pair the roll rows need".
-        "//packages/dispatch:e2e/tools/retention-pair.ts",
-        "//packages/envoy:go.mod",
-        # The multiprocess job's step "Find the retention pair the roll rows need" runs it on the
-        # `git archive` of each release its walk builds.
-        "//packages/envoy/scripts:build-dispatch-build.sh",
+        "//:.github/ci/configurations.json",
+        "//.github/scripts:dispatch-browser-run-legs.sh",
     ],
 )
 
-# dispatch-browser-pr: .github/workflows/dispatch-browser.yaml.
+# dispatch-browser-pr: the pull-request lane's former caller of the same file, whose steps are the
+# ones above.
 job_steps_test(
     name = "dispatch-browser-pr_steps",
     data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
-        ":dispatch_browser_shard_suite",
-        ":dispatch_browser_wait_for_store",
-        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
-        "//.github/scripts:dispatch-browser-postgres.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard job's step "Run bun install --frozen-lockfile".
-        "//.github/scripts:install-frozen-bun.sh",
-        "//packages/envoy:go.mod",
+        "//:.github/ci/configurations.json",
+        "//.github/scripts:dispatch-browser-run-legs.sh",
     ],
 )
 
@@ -582,7 +492,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_setup_bazel",
         ":action_setup_bun",
-        "//.github/scripts:dispatch-browser-reading-rows.sh",
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:reads_dispatch_census",
