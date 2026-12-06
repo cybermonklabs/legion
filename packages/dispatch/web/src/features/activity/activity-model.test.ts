@@ -301,8 +301,8 @@ test("a message receipt says a queued message waits for the session's agent to s
   ]);
 });
 
-// A role-routed message the listener defers for the next holder of a role no live session holds
-// names no session.
+// A role-routed message to a Legion role no live session holds, whose publish the listener
+// answered 202 (publishForRole), is deferred for the role's next holder and names no session.
 test("a message receipt deferred for a role says the listener defers it for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
