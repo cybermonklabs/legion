@@ -27,6 +27,7 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -164,6 +165,7 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -288,6 +290,7 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
 		path := filepath.Join(repo, name)
@@ -375,6 +378,7 @@ func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
 		path := filepath.Join(repo, name)
@@ -427,6 +431,7 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the file names "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +441,7 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 	// Use the destination path as the remote name, as Git does for a push by URL.
 	remote := filepath.Join(root, "remote with a space.git")
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
+	noAutoMaintenance(fixture, "git", remote)
 	fixture.Run(repo, "git", "push", "--quiet", remote, "main")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	// The destination holds the commit on main. Only the new ref name needs to be read.
@@ -462,6 +468,7 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(t *testing.T, name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -524,6 +531,7 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 			repo := filepath.Join(root, "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("the runner answers at "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -560,6 +568,7 @@ func TestAMergesOwnResolutionIsRead(t *testing.T) {
 			repo := filepath.Join(root, "repo")
 			fixture := fixturegit.Isolated(t, home)
 			fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
 			write := func(name, content string) {
 				t.Helper()
 				if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -626,6 +635,7 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	write := func(name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -729,6 +739,7 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+	noAutoMaintenance(fixture, "git", remote, seed)
 	write := func(t *testing.T, repo, name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
@@ -765,6 +776,7 @@ func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
 	// a fetch of one branch of a clone of another leaves it. Three deep from b2 is m3 on the
 	// base's side and m6 on main's: both are shallow commits, and m4 and m5 are not here.
 	fixture.Run(root, "git", "clone", "--quiet", "--depth=2", "--branch=main", "file://"+remote, clone)
+	noAutoMaintenance(fixture, "git", clone)
 	fixture.Run(clone, "git", "fetch", "--quiet", "--depth=3", "file://"+seed, "base")
 	if shallow := fixture.Run(clone, "git", "rev-parse", "--is-shallow-repository"); shallow != "true" {
 		t.Fatalf("the clone's --is-shallow-repository is %q, want true", shallow)
@@ -834,6 +846,26 @@ exec `+git+` "$@"
 	}
 	if err := guard.Push(bound(t), request("refs/heads/work", own)); err != nil {
 		t.Errorf("the push after the unshallow: %v", err)
+	}
+}
+
+// noAutoMaintenance turns git's automatic maintenance off in each of repos, a fixture's
+// repositories, by its own configuration: gc.auto=0 and maintenance.auto=false, the pair
+// internal/workspace's isolation_test.go (TestProvisionStartsNoGitMaintenance) pins for a
+// provision's gits. Every git repository a fixture of this package makes, by init or clone, is
+// pinned right after it is made, before anything runs in it or is pushed into it: under git 2.47 a
+// commit, a merge or a fetch in a repository, and a push into one, each start `git maintenance run
+// --auto --detach`, which outlives the command and makes and removes objects/maintenance.lock
+// behind it, so a test that walks the repository's objects (cloneState) can list the lock and then
+// find it gone, and the removal of the test's TempDir can meet it. A jj repository's own store is
+// not pinned: jj writes its commits without git, and a push out of a repository starts no
+// maintenance in it (measured with git 2.47.3 and jj 0.46.0); the bare remote a jj push lands in is
+// pinned like any other.
+func noAutoMaintenance(fixture fixturegit.Runner, git string, repos ...string) {
+	fixture.TB.Helper()
+	for _, repo := range repos {
+		fixture.Run(repo, git, "config", "gc.auto", "0")
+		fixture.Run(repo, git, "config", "maintenance.auto", "false")
 	}
 }
 

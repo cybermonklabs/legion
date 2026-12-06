@@ -4,85 +4,15 @@
  * every replica ends on; two editors that split the same paragraph at once still leave every
  * block an id of its own; and a block that arrives without one - a peer's, or the server's
  * before settlement wrote it - is left alone by both editors until the server's id arrives.
- *
- * The harness is the two closest ones joined: marks-editor.ts's editor over a Y.Doc, twice,
- * and editor.test.ts's `linkedDocs` relay, with a third Y.Doc for the server. The relay holds
- * every update until `sync`, so two browsers can edit at the same time before either sees the
- * other, which is the whole point of the second case.
  */
 
 import { expect, test } from "bun:test";
 import { splitBlock } from "@milkdown/kit/prose/commands";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { createProofEditor, type ProofEditorHandle } from "../src/lib";
-import {
-  BLOCK_ID_ATTR,
-  blockIdOf,
-  createHeadlessProof,
-  isIdentifiedBlock,
-} from "../src/lib-headless.js";
-import { withDomWindow } from "./dom-window";
-
-const RELAY = "relay";
-
-interface Room {
-  alice: EditorView;
-  bob: EditorView;
-  server: Y.Doc;
-  sync(): void;
-}
-
-async function withTwoEditors(
-  markdown: string,
-  run: (room: Room) => void | Promise<void>
-): Promise<void> {
-  const { parseMarkdown } = await createHeadlessProof();
-  const server = new Y.Doc();
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
-  const browsers = [new Y.Doc(), new Y.Doc()];
-  const docs = [...browsers, server];
-  const pending: { from: Y.Doc; update: Uint8Array }[] = [];
-  for (const doc of browsers) Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), RELAY);
-  for (const doc of docs) {
-    doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== RELAY) pending.push({ from: doc, update });
-    });
-  }
-  const sync = (): void => {
-    for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
-      for (const doc of docs) {
-        if (doc !== next.from) Y.applyUpdate(doc, next.update, RELAY);
-      }
-    }
-  };
-  await withDomWindow(async (window) => {
-    const handles: ProofEditorHandle[] = [];
-    try {
-      for (const [index, name] of ["alice", "bob"].entries()) {
-        const root = window.document.body.appendChild(window.document.createElement("div"));
-        handles.push(
-          await createProofEditor(root as unknown as HTMLElement, {
-            heatMapMode: "hidden",
-            onMarkClick: () => {},
-            onMarkHover: () => {},
-            user: { color: "#0369a1", name },
-            ydoc: browsers[index],
-          })
-        );
-      }
-      await run({ alice: handles[0].view, bob: handles[1].view, server, sync });
-    } finally {
-      for (const handle of handles) {
-        // The editor's own teardown runs after its view's, and its plugins' teardown needs the DOM.
-        await handle.destroy();
-      }
-    }
-  });
-}
+import { BLOCK_ID_ATTR, blockIdOf, isIdentifiedBlock } from "../src/lib-headless.js";
+import { endOfParagraph, withTwoEditors } from "./two-editors";
 
 function blockIds(doc: ProseMirrorNode): (string | null)[] {
   const ids: (string | null)[] = [];
@@ -90,12 +20,6 @@ function blockIds(doc: ProseMirrorNode): (string | null)[] {
     if (isIdentifiedBlock(node)) ids.push(blockIdOf(node));
   });
   return ids;
-}
-
-function endOfParagraph(doc: ProseMirrorNode, index: number): number {
-  let pos = 0;
-  for (let i = 0; i < index; i += 1) pos += doc.child(i).nodeSize;
-  return pos + doc.child(index).nodeSize - 1;
 }
 
 test("a block one browser adds reaches the other with the id that browser minted", async () => {
