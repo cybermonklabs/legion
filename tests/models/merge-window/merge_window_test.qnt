@@ -1418,9 +1418,83 @@ module merge_window_test {
       current(state, 3), state.posted.get(3).verdict.members.get(3) == verdict(3, "free", Set(), Set()),
       state.posted.get(4).verdict.members.get(4) == capWaits(4, 1, 2, 0), capRespected, not(capByRank),
     }))
+  // capRespected reads whether a head's check passes (R26: no window step lets a request in at the cap). 2 enters
+  // under a cap of 1; 3 moves to 1's head, and 1's rank read fails, so the cap does not judge head 1: 3 is Free on
+  // every other rule, but 1 is Not judged on its own rank, so the head's one check fails and lets no one in.
+  run capRespectedReadsThePassTest = init
+    .then(configureCap(1))
+    .then(evaluate)
+    .then(enter(2, true))
+    .then(push(3, true, 1, true))
+    .then(reconcile)
+    .then(failedRead(1, "rank", 2))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 1), not(givesWay(state.facts)), queueLength(state.facts) == 1, state.facts.queueCap == 1,
+      state.posted.get(1).verdict.members.get(3).kind == "free",
+      state.posted.get(1).verdict.members.get(1).kind == "not-judged",
+      not(state.posted.get(1).verdict.passes), capRespected,
+    }))
+  // The cap sets aside, Not judged, only a head whose rank sources were not read (queuecap.go, admit: a source whose
+  // Rank is not Known). An unread order completion is the order's own fact, which the order part of a head judges
+  // before the cap: 3 (P0, EXAMPLE-1) must merge after ACME-2, whose completion was not read, so 3 is Not judged and
+  // no candidate; 2 (ACME-2), whose effective rank holds 3's lent rank as unread, is ranked by the ranks it has read
+  // and takes the one place above 4. 1 has no approval at its head.
+  pure val capUnreadOrderFacts: Facts = { ...initialFacts,
+    conflicts: Set(), queueCap: 1, mergeAfter: Set(("EXAMPLE-1", "ACME-2")), completionUnread: Set("ACME-2"),
+    prs: initialFacts.prs
+      .setBy(3, p => { ...p, rank: { ...p.rank, priority: 0 } })
+      .setBy(4, p => { ...p, approvals: Set(4) }) }
+  run capUnreadOrderRankTest = all { state' = startState(capUnreadOrderFacts, List()) }
+    .then(inspect(and {
+      evaluateHeadIn(state.facts, ctxOf(state.facts), 2, SOUND).members.get(2).kind == "free",
+      state.posted.get(3).verdict.members.get(3).kind == "not-judged",
+      state.posted.get(2).verdict.members.get(2).kind == "free", state.posted.get(2).verdict.passes,
+      state.posted.get(4).verdict.members.get(4) == capWaits(4, 0, 1, 0),
+      capRespected, capByRank,
+    }))
+  // The architect's decision on R26 (README, "The queue cap and the read gap"), (a): a layer whose run waits for a
+  // lower layer that is not freed is not freed by every other rule, since its run cannot land (root R7), so it takes
+  // no place and counts above no one. 1 (P0) is approved and stacked on 4, whose approval is dismissed; 3 (P1 B) is
+  // ready, and the cap of 1 has one free place: 1 waits for its layer 4, and 3 takes the place.
+  run capBlockedLayerCountsAboveNoOneTest = init
+    .then(approve(1, true))
+    .then(dismiss(4, true))
+    .then(restack(1, "p4", 1, true))
+    .then(configureCap(1))
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 1), current(state, 3), not(givesWay(state.facts)),
+      state.posted.get(1).verdict.members.get(1).kind == "waits-for-layer",
+      state.posted.get(3).verdict.members.get(3).kind == "free",
+      capRespected, capByRank,
+    }))
+  // (b): places go by effective rank, then the earliest ready, then the number, and the first head that does not fit
+  // stops every head after it (queuecap.go, capOrder and admit), so a head of two requests is never passed by a head
+  // of one of equal rank. 1 is queued under a cap of 2, so one place is free; 2 and 4 share head 2 and tie with 3
+  // (P1 in project A, P1 in project B): head 2 needs two places and stops, and 3 waits behind it, naming the two above.
+  pure val capTieFacts: Facts = { ...initialFacts,
+    conflicts: Set(), queueCap: 2,
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, queued: true })
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2) }) }
+  run capTieStopsEqualRanksTest = all { state' = startState(capTieFacts, List(1)) }
+    .then(inspect(and {
+      subjectsAt(state.facts, 2) == Set(2, 4),
+      not(ranksAbove(capRanksAt(state.facts, ctxOf(state.facts), 2), capRanksAt(state.facts, ctxOf(state.facts), 3))),
+      not(ranksAbove(capRanksAt(state.facts, ctxOf(state.facts), 3), capRanksAt(state.facts, ctxOf(state.facts), 2))),
+      state.posted.get(2).verdict.members.get(2) == capWaits(2, 1, 2, 0),
+      state.posted.get(2).verdict.members.get(4) == capWaits(4, 1, 2, 0),
+      state.posted.get(3).verdict.members.get(3) == capWaits(3, 1, 2, 2),
+      capRespected, capByRank,
+    }))
+    // A post that let 3 pass head 2, ahead of it in that order, breaks capByRank.
+    .then(all { state' = { ...state, posted: state.posted.set(3,
+      postAt(state.facts, 3, { members: Map(3 -> verdict(3, "free", Set(), Set())), passes: true })) } })
+    .then(inspect(and { current(state, 3), not(capByRank) }))
 
   // R4: the one removal of the queue's tail when the cap first applies. 1, 2 and 3 are queued, GitHub builds a group
-  // of 1, and 4 is ready outside; nothing conflicts.
+  // of 1, and 4 is ready outside; nothing conflicts. Only the entries behind the group GitHub builds leave.
   pure val tailFacts: Facts = { ...initialFacts, conflicts: Set(), prs: initialFacts.prs
     .setBy(1, p => { ...p, queued: true }).setBy(2, p => { ...p, queued: true }).setBy(3, p => { ...p, queued: true })
     .setBy(4, p => { ...p, approvals: Set(4) }) }
@@ -1428,13 +1502,13 @@ module merge_window_test {
     state' = { ...startState(tailFacts, List(1, 2, 3)), groups: List({ members: List(1), result: "building" }) },
   }
   run tailRemovalTest = tailInit
-    .then(inspect(not(tailRemovalAllowed(state))))
+    .then(inspect(and { not(state.tailPending), not(tailRemovalAllowed(state)) }))
     .then(configureCap(1))
-    .then(inspect(and { tailRemovalAllowed(state), tailBehindBuilds(state) == Set(2, 3) }))
+    .then(inspect(and { state.tailPending, tailRemovalAllowed(state), tailBehindBuilds(state) == Set(2, 3) }))
     .then(removeTail)
     .then(inspect(and {
       state.queue == List(1), state.groups == List({ members: List(1), result: "building" }),
-      state.lastExit == { members: Set(2, 3), cause: "window-tail", actor: "window" }, state.tailRemoved,
+      state.lastExit == { members: Set(2, 3), cause: "window-tail", actor: "window" }, not(state.tailPending),
       not(state.facts.prs.get(2).queued), not(state.recorded.prs.get(3).queued), windowNeverDequeues,
       not(tailRemovalAllowed(state)),
     }))
@@ -1446,9 +1520,11 @@ module merge_window_test {
       state.posted.get(3).verdict.members.get(3).kind == "waits-for-cap",
       state.posted.get(4).verdict.members.get(4).kind == "waits-for-cap",
     }))
-  // With no group built, every entry leaves; and the removal checks the members on the step, not the exit label.
+  // With no group built, every entry leaves; and the removal checks the members on the step, not the exit label, and
+  // only while the cap first applies.
   run tailRemovalMembersTest = {
-    val pre = { ...startState({ ...tailFacts, queueCap: 1 }, List(1, 2, 3)), groups: List({ members: List(1), result: "building" }) }
+    val pre = { ...startState({ ...tailFacts, queueCap: 1 }, List(1, 2, 3)),
+      groups: List({ members: List(1), result: "building" }), tailPending: true }
     val unbuilt = { ...pre, groups: List() }
     val dropOnly3 = { ...pre, queue: List(1, 2) }
     val dropTail = { ...pre, queue: List(1) }
@@ -1457,12 +1533,12 @@ module merge_window_test {
       assert(windowExitAllowed(pre, dropTail, true)),
       assert(not(windowExitAllowed(pre, dropOnly3, true))),
       assert(not(windowExitAllowed(pre, dropTail, false))),
-      assert(not(windowExitAllowed({ ...pre, tailRemoved: true }, dropTail, true))),
+      assert(not(windowExitAllowed({ ...pre, tailPending: false }, dropTail, true))),
       assert(windowExitAllowed(pre, pre, false)),
     }
   }
   // No other window step removes a queued entry, the evaluator's included, even on the pass after the cap applies;
-  // and nothing leaves during a give-way, or more than once.
+  // and nothing leaves during a give-way, or when the reads come back after one (R8).
   run noExtraTailRemovalTest = tailInit
     .then(configureCap(1))
     .then(evaluateWith({ ...SOUND, dequeue: true }))
@@ -1471,13 +1547,35 @@ module merge_window_test {
     .then(configureCap(1))
     .then(readGap)
     .then(readGap)
-    .then(inspect(and { givesWay(state.facts), not(tailRemovalAllowed(state)) }))
+    .then(inspect(and { givesWay(state.facts), not(state.tailPending), not(tailRemovalAllowed(state)) }))
     .then(evaluate)
     .then(inspect(and { state.queue == List(1, 2, 3), windowNeverDequeues, giveWayOnlyPastReadGap }))
     .then(reconcile)
-    .then(inspect(tailRemovalAllowed(state)))
-    .then(removeTail)
-    .then(inspect(and { state.queue == List(1), windowNeverDequeues, not(tailRemovalAllowed(state)) }))
+    .then(evaluate)
+    .then(inspect(and {
+      not(givesWay(state.facts)), state.queue == List(1, 2, 3), windowNeverDequeues, not(tailRemovalAllowed(state)),
+      not(windowExitAllowed(state, { ...state, queue: List(1) }, true)),
+    }))
+  // The removal runs only while the cap first applies: an entry after the cap was set ends that, so entries admitted
+  // under the cap never leave by it (R26). 3 and then 2 enter under a cap of 2.
+  run noTailRemovalAfterEntryTest = init
+    .then(configureCap(2))
+    .then(evaluate)
+    .then(enter(3, true))
+    .then(evaluate)
+    .then(enter(2, true))
+    .then(inspect(and { state.queue == List(3, 2), entryRespectsCurrent, not(tailRemovalAllowed(state)) }))
+  // A give-way ends it too: when the reads come back, the window removes no queued entry (R8), here 4, which entered
+  // during the give-way, or 2 and 3, which the cap first applying would have taken out.
+  run noTailRemovalAfterGiveWayTest = tailInit
+    .then(configureCap(1))
+    .then(readGap)
+    .then(readGap)
+    .then(evaluate)
+    .then(inspect(state.posted.get(4).verdict.passes))
+    .then(enter(4, true))
+    .then(reconcile)
+    .then(inspect(and { state.queue == List(1, 2, 3, 4), not(tailRemovalAllowed(state)) }))
 
   // ## The read gap (R8)
   //

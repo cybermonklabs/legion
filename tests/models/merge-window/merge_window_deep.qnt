@@ -9,7 +9,10 @@
 /// - Queue: GitHub's merge queue by its effects. With three requests every prefix group can be built, so a group
 ///   result and its merge or ejection is one step: the queue's first one or two requests land, or one request is
 ///   ejected for a failed or timed-out group, with the same budgets. The group bookkeeping that the full model
-///   carries between those steps is read by no property.
+///   carries between those steps is not carried, so here GitHub builds no group and the one tail removal, which
+///   reads the groups (`tailBehindBuilds`), takes every entry. The removal behind a group GitHub builds, where only
+///   the entries behind it leave, is checked on the full environment by the simulator (`merge_window_full`), on the
+///   fixtures' `cap-tail` start by TLC, and at `ci` by `tailRemovalTest` (README, "The deep module").
 module merge_window_deep {
   import merge_window(PRS = Set(1, 2, 4), HEADS = Set(1, 2, 3, 4, 5, 6)) as W from "./merge_window"
 
@@ -296,7 +299,7 @@ module merge_window_deep {
     nondet flags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
     nondet raceEntry = Set(true, false).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
-    nondet tailRemoved = Set(true, false).oneOf()
+    nondet tailPending = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
@@ -312,7 +315,7 @@ module merge_window_deep {
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: false, badOrderEntry: false, raceEntry: raceEntry, badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailRemoved: tailRemoved,
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending,
     }
     // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
     // typed facts, so this start is exactly the states of the inductive invariant.
@@ -382,7 +385,7 @@ module merge_window_deep {
     nondet entryFlags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
     nondet orderEntry = Set(true, false).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
-    nondet tailRemoved = Set(true, false).oneOf()
+    nondet tailPending = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
       factsHead, queued, status, approvals, carried, failed, checksHead, known, rankUnread, hasIssue, issueKey,
@@ -404,7 +407,7 @@ module merge_window_deep {
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: entryFlags.get(true), badOrderEntry: orderEntry, raceEntry: entryFlags.get(false), badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailRemoved: tailRemoved,
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending,
     }
     all { holdersSound(s, t), W::state' = s, transitions' = t }
   }

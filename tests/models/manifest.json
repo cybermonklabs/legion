@@ -2515,17 +2515,38 @@
         {
           "name": "no-cap",
           "patch": "tests/models/merge-window/faults/no-cap.patch",
-          "violates": "capRespected"
+          "violates": "capRespected",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "With no cap, a request is freed while the queue is at its cap, so its entry breaks the sound verdict of the current facts, which makes it wait for the cap"
+            }
+          ]
         },
         {
           "name": "cap-lowest-first",
           "patch": "tests/models/merge-window/faults/cap-lowest-first.patch",
-          "violates": "capByRank"
+          "violates": "capByRank",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The free place goes to the lower-ranked request, so its entry breaks the sound verdict of the current facts, which makes it wait for the cap"
+            }
+          ]
         },
         {
           "name": "early-give-way",
           "patch": "tests/models/merge-window/faults/early-give-way.patch",
-          "violates": "giveWayOnlyPastReadGap"
+          "violates": "giveWayOnlyPastReadGap",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "A give-way at the read bound frees a request that the sound verdict of the current facts still holds, so its entry breaks that verdict"
+            }
+          ]
         },
         {
           "name": "unread-as-none-at-ci",
