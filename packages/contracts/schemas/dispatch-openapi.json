@@ -603,7 +603,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/MessageRead"
+                    "$ref": "#/components/schemas/AgentConversationRead"
                   },
                   "type": "array"
                 }
@@ -7360,7 +7360,7 @@
     },
     "/api/v1/issues/{key}/collaborators": {
       "get": {
-        "description": "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:\u003cPROJECT\u003e writer left out), merged with every session the listener's Legion agent registry records for the issue, which adds legion {role, role_token, started_at, replaced_by, replaced_at} and its title. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. legion_registry is unavailable when the listener did not answer, and the rest still answers. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:\u003cPROJECT\u003e writer left out), merged with every session that holds or held a role of the issue, as the issue's role holders and their issue.role_holders_changed events record it, which adds legion {role, role_token, started_at, replaced_by, replaced_at}. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. The route asks no listener, so legion_registry is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions the events name. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1IssuesByKeyCollaborators",
         "parameters": [
           {
@@ -15703,6 +15703,147 @@
           "state",
           "open_asks",
           "last_activity"
+        ],
+        "type": "object"
+      },
+      "AgentConversationMessage": {
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "body": {
+            "type": "string"
+          },
+          "body_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "broadcast_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deleted_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deleted_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deliveries": {
+            "items": {
+              "$ref": "#/components/schemas/MessageDelivery"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "edited_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "issue_key": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reply_block": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyBlockWithTrees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "send_request_key": {
+            "description": "The request key of a direct Send, returned only to its author acting as themselves.",
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "issue_key",
+          "author",
+          "body",
+          "target",
+          "in_reply_to",
+          "broadcast_id",
+          "created_at",
+          "edited_at",
+          "deleted_at",
+          "deleted_by",
+          "deliveries",
+          "reply_block"
+        ],
+        "type": "object"
+      },
+      "AgentConversationRead": {
+        "properties": {
+          "message": {
+            "$ref": "#/components/schemas/AgentConversationMessage"
+          },
+          "replies": {
+            "items": {
+              "$ref": "#/components/schemas/AgentConversationMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unread": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "message",
+          "replies"
         ],
         "type": "object"
       },
@@ -28476,9 +28617,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -28698,9 +28836,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [

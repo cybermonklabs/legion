@@ -20,6 +20,8 @@ export type AgentStreamStatus =
 
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
+  /** Message IDs supplied by the last replay, not incremental frames received with it. */
+  readonly replayedIds: ReadonlySet<string>;
   readonly status: AgentStreamStatus;
   /** The one signal that the whole transcript was rebuilt from the session's replay, counted up
    *  once per rebuild: the first subscription, every time the socket sends it again (a reconnect,
@@ -40,6 +42,7 @@ export interface AgentStreamState {
 /** What the view has heard on its subscription to one session. */
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
   /** Whether any of the session's frames has arrived since the view subscribed. */
@@ -53,6 +56,7 @@ interface Heard {
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  replayedIds: new Set<string>(),
   refused: false,
   replays: 0,
   responding: undefined,
@@ -113,10 +117,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           return;
         }
         const frames: readonly unknown[] = replay.frames;
+        const conversation = applyFrames(EMPTY_CONVERSATION, frames);
+        const replayedIds = new Set<string>();
+        for (const { id } of conversation.messages) replayedIds.add(id);
         setHeard((previous) => ({
           ...previous,
           answered: true,
-          conversation: applyFrames(EMPTY_CONVERSATION, frames),
+          conversation,
+          replayedIds,
           replays: previous.replays + 1,
         }));
       },
@@ -135,6 +143,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   return {
     conversation: heard.conversation,
     hasReplayOrCommands: heard.replays > 0 || heard.conversation.commands !== undefined,
+    replayedIds: heard.replayedIds,
     replays: heard.replays,
     responding: heard.responding,
     status: streamStatus(heard, connection),
