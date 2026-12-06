@@ -23,7 +23,9 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake).
+// before it takes a project's starting point (EarlierLegionIntake), and whether it reads the
+// excerpts a document owes from the document's owed row (ExcerptsOwedByDocument, migration
+// 20261205112557), which a version write that owes its document reads (ExcerptsOwedByRow).
 package processes
 
 import (
@@ -40,6 +42,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -68,7 +71,8 @@ var (
 
 // heartbeatTimeout bounds one heartbeat's transaction, well inside HeartbeatInterval so that a
 // database that has stopped answering costs a heartbeat and not the loop: the next tick tries
-// again.
+// again. It runs on the wall clock whatever the registration's clock is (Instance.Clock), since
+// what it bounds is a round trip to the database.
 const heartbeatTimeout = 2 * time.Second
 
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
@@ -93,7 +97,8 @@ const pruneLease = "server-processes"
 var ErrKeySetMismatch = errors.New("this process's signing key set does not match a live server process's")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537).
+// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
+// timers in the registry run on, which no row holds.
 type Instance struct {
 	// Commit is the legion commit the binary was stamped with, "" for an unstamped build.
 	Commit string
@@ -112,6 +117,11 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
+	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
+	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
+	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
+	// stays live by the database's now().
+	Clock clock.Clock
 }
 
 // Process is one row of the registry.
@@ -132,6 +142,10 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
+	// ExcerptsOwedByDocument is as the process registered it: ExcerptsOwedByDocument for a process
+	// of this build. A process of a build before migration 20261205112557 writes no such column,
+	// and its row holds null, which reads as false (ExcerptsOwedByRow).
+	ExcerptsOwedByDocument bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -155,7 +169,8 @@ type Querier interface {
 // the oldest process first.
 const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)
+		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
+		coalesce(excerpts_owed_by_document, false)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -168,6 +183,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// ExcerptsOwedByDocument is what this build registers in server_processes
+// (excerpts_owed_by_document, migration 20261205112557_reference_excerpt_owed; admit): true, a
+// build that reads the excerpts a document owes from the document's owed row
+// (reference_excerpt_owed) as well as from each of its refs rows. A row at null, the column's
+// default, is written by a build before this one, which reads them from each refs row alone; while
+// one is live, a version that owes its document also sets each of its mention rows null
+// (ExcerptsOwedByRow).
+const ExcerptsOwedByDocument = true
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -202,7 +226,7 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
-			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore); err != nil {
+			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.ExcerptsOwedByDocument); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -228,6 +252,34 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 		}
 	}
 	return bucketless, nil
+}
+
+// selectExcerptsOwedByRow is ExcerptsOwedByRow's read: whether a row whose heartbeat is within $1
+// seconds of the database's now(), the live window Live reads, holds excerpts_owed_by_document
+// other than true.
+const selectExcerptsOwedByRow = `
+	select exists (
+		select from server_processes
+		where excerpts_owed_by_document is not true
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// ExcerptsOwedByRow reports whether a live process (one Live returns) is of a build that reads
+// the excerpts a document owes from each of its refs rows alone (a null excerpt_version), not from
+// the document's owed row (reference_excerpt_owed): one that registers no
+// excerpts_owed_by_document, a build before migration 20261205112557, whose row holds null. While
+// one lives, a version that owes its document also sets each of its mention rows null (docs'
+// replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
+// and its reconciliation finds the document.
+func ExcerptsOwedByRow(ctx context.Context, db Querier) (bool, error) {
+	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
+	}
+	byRow, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
+	}
+	return byRow, nil
 }
 
 // Registration is this process's row in the registry, kept live by a heartbeat until Deregister.
@@ -294,20 +346,23 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
 	}
 	id := uuid.NewString()
-	if err := waitForAdmission(ctx, own, id, instance); err != nil {
+	clk := cmp.Or[clock.Clock](instance.Clock, clock.Real())
+	if err := waitForAdmission(ctx, clk, own, id, instance); err != nil {
 		own.Close()
 		return nil, err
 	}
 	beating, stop := context.WithCancel(context.Background())
 	registration := &Registration{ID: id, instance: instance, pool: own, stop: stop, stopped: make(chan struct{}), lost: make(chan error, 1)}
-	go registration.heartbeat(beating)
+	go registration.heartbeat(beating, clk)
 	return registration, nil
 }
 
 // waitForAdmission is Register's wait: tryRegister every HeartbeatInterval until it admits the
 // process, or until LiveWindow and one HeartbeatInterval have passed since its first refusal, when
-// that last refusal is returned. A refusal naming another process than the one before is logged
-// again, so the log names every process the wait was on.
+// that last refusal is returned. Both spans are read on clk, the registration's clock
+// (Instance.Clock); whether a refusing row is still live is the database's clock's to say. A
+// refusal naming another process than the one before is logged again, so the log names every
+// process the wait was on.
 //
 // ctx ending ends the wait with an error wrapping ctx's error, whether it ends between two tries
 // or during one. A try's own error does not always carry it: when ctx ends while a statement is
@@ -317,7 +372,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
 // tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
 // clean stop - and the log still reads what the statement hit.
-func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) error {
+func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
 	for {
@@ -331,21 +386,22 @@ func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instan
 		if refusal == nil {
 			return nil
 		}
+		now := clk.Now()
 		if giveUp.IsZero() {
-			giveUp = time.Now().Add(LiveWindow + HeartbeatInterval)
+			giveUp = now.Add(LiveWindow + HeartbeatInterval)
 		}
-		if !time.Now().Before(giveUp) {
+		if !now.Before(giveUp) {
 			return refusal
 		}
 		if refusal.Error() != logged {
 			logged = refusal.Error()
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
-				"instance", id, "refusal", refusal, "gives_up_in", time.Until(giveUp).Round(time.Millisecond))
+				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("register this server process: %w", ctx.Err())
-		case <-time.After(HeartbeatInterval):
+		case <-clk.After(HeartbeatInterval):
 		}
 	}
 }
@@ -379,7 +435,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). And it names ExcerptsOwedByDocument, which no Instance carries either:
+// the column's default, null, is an earlier build's, which a version that owes its document reads
+// (ExcerptsOwedByRow).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -397,12 +455,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			legion_state_intake, excerpts_owed_by_document)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, ExcerptsOwedByDocument); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -432,23 +490,28 @@ func describe(peer Process) string {
 	return fmt.Sprintf("%s, started %s", peer.Build(), peer.StartedAt.UTC().Format(time.RFC3339))
 }
 
-// heartbeat stamps the row's heartbeat_at every HeartbeatInterval until ctx ends. It runs for as
-// long as the process serves, through its HTTP drain, so a draining process counts as live until
-// its last request is answered and Deregister ends it. It ends early, once, when a beat refuses
-// to count this process as live again (beat); Lost delivers that refusal.
-func (r *Registration) heartbeat(ctx context.Context) {
+// heartbeat stamps the row's heartbeat_at every HeartbeatInterval of clk, the registration's clock
+// (Instance.Clock, clock.Real() where that is nil), until ctx ends. It runs for as long as the
+// process serves, through its HTTP drain, so a draining process counts as live until its last
+// request is answered and Deregister ends it. It ends early, once, when a beat refuses to count
+// this process as live again (beat); Lost delivers that refusal. Its ticks are a clock.Ticker's,
+// which come as a time.Ticker's do: a beat that overran its period is followed at once by the tick
+// it overran, and only the ones after it are dropped.
+func (r *Registration) heartbeat(ctx context.Context, clk clock.Clock) {
 	defer close(r.stopped)
-	ticker := time.NewTicker(HeartbeatInterval)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(clk, HeartbeatInterval, false)
+	defer ticks.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks.C():
+			ticks.Took()
 			if refusal := r.beat(ctx); refusal != nil {
 				r.lost <- refusal
 				return
 			}
+			ticks.Next()
 		}
 	}
 }

@@ -12,9 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -154,7 +156,7 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	assertNothingKept(t, client, role)
 	requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 
-	unheld := legionagents.RoleToken("infra", "INFRA-208", "reviewer")
+	unheld := legionclaim.RoleToken("infra", "INFRA-208", "reviewer")
 	recorder, kept := publishToRole(t, d, unheld, publish(unheld))
 	if recorder.Code != http.StatusAccepted || !kept.Kept || kept.KeptReason != "unclaimed" {
 		t.Fatalf("control: a publish to the role %s the registry holds no entry for: status %d, body %s; want 202 kept unclaimed for its first holder",
@@ -204,7 +206,7 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	}
 	requireNoWake(t, rig.deps.wakes, wakes, wakeKindRole, role)
 
-	unheld := legionagents.RoleToken("infra", "INFRA-210", "planner")
+	unheld := legionclaim.RoleToken("infra", "INFRA-210", "planner")
 	refused := sendMarkedByDispatch(t, rig.mux, principal, "ses_unheld_marked", unheld, "who plans this?")
 	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
 		t.Fatalf("control: a send marked with the role %s the registry holds no entry for: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",
@@ -221,10 +223,11 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // place of its wake. The control, a session the registry does not name in the same shape, reports
 // its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
 // no delivery exception. The hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
-// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of the bucket's open and of
-// each get and put it makes.
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
+// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
+// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
+// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
+// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -240,9 +243,9 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: unmovedClock(),
+		clock: heldToTheGiveUp(t),
 	}
-	cfg.handoffGiveUpClock = unmovedClock()
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 	reply := func(sessionID string) (contracts.Envelope, *natsgo.Subscription) {
@@ -258,7 +261,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 			t.Fatalf("subscribe the exception probe: %v", err)
 		}
 		t.Cleanup(func() { _ = probe.Unsubscribe() })
-		if err := harness.client.Conn.Flush(); err != nil {
+		if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the exception probe: %v", err)
 		}
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})

@@ -1104,6 +1104,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
+	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+		codes = append(codes, apicode.BrowserSignInRequired)
+	}
 	// The limited-token gate answers a results token on every route that does not state
 	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
 	if !route.ResultsScope {
@@ -1688,7 +1691,10 @@ type openAPIAnswer struct {
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it.
+// named the richer body alone would refuse every errorBody answered at it. A /api/v2 GET that the
+// conditional-read layer serves (apiRoute.tagsItsAnswers) and whose success is JSON at 200 answers
+// a 304 with no body too, whether the layer tags its answer or its handler sets an ETag of its own
+// (conditional_reads.go).
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1746,6 +1752,11 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err := answer(also.Status).hold(schema); err != nil {
 			return nil, err
 		}
+	}
+	if route.tagsItsAnswers() && shape.Status == http.StatusOK &&
+		(shape.Response != nil || slices.Contains(shape.OpaqueContentTypes, "application/json")) {
+		answer(http.StatusNotModified).description = "The answer the caller holds under the ETag it sent in " +
+			"If-None-Match stands: this answer carries that ETag and no body."
 	}
 	// A status that answers a richer refusal answers writeError's plain body as well: the default
 	// answer below covers only the statuses the document does not name, and a route's handler

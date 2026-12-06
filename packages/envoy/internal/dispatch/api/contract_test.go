@@ -36,6 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -46,10 +48,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -76,11 +83,13 @@ const (
 // a secret request on the broker's own page, where alone one is decided, and to read a request's
 // grant and its value back as the session that holds it.
 type contractRig struct {
-	Dispatch    http.Handler
-	BrokerURL   string
-	brokerStore *store.Store
-	issuer      *oidctest.Issuer
-	issuerKey   *oidctest.Key
+	Dispatch      http.Handler
+	BrokerURL     string
+	brokerStore   *store.Store
+	dispatchStore *dispatchstore.Store
+	dispatchToken string
+	issuer        *oidctest.Issuer
+	issuerKey     *oidctest.Key
 	// requestMachine and machineLogins are the broker's own services behind its routes, held so
 	// a test runs their expiry sweeps (requests.Machine.ExpirePending and
 	// machine.Service.ExpirePending) as the broker's sweeper does.
@@ -98,7 +107,9 @@ type contractRig struct {
 	clock *clocktest.Fake
 }
 
-func newContractRig(t *testing.T) *contractRig {
+// Passing an introspection stub also enables Dispatch sign-ins for the credential approval
+// contract. The decisions themselves still go to the real broker routes.
+func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) *contractRig {
 	t.Helper()
 	brokerStore := brokerstoretest.Open(t)
 	stamps := clocktest.New(databaseNow(t, brokerStore.Pool).Truncate(time.Second).Add(-time.Second))
@@ -135,6 +146,21 @@ func newContractRig(t *testing.T) *contractRig {
 	}
 	reqMachine.Chain = requests.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, brokerStore, issuer)
+	if len(introspection) != 0 {
+		oauthStore := oauthstore.New(brokerStore.Pool)
+		secret, err := oauthStore.Secret(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider, err = oauth.New(oauth.Config{
+			Secret: secret, DeviceLifetime: ciphertest.DeviceLifetime, AccessLifetime: 15 * time.Minute,
+			RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: ciphertest.MachineLoginURL,
+			ProofSkew: time.Minute, DispatchSignIn: true,
+		}, oauthStore)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	// A person's machine login waits pending from the rig's clock, which stands still where the rig
 	// was made, for the whole of a test's run, and the race job's 70-minute guard outlasts any
 	// shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
@@ -177,11 +203,15 @@ func newContractRig(t *testing.T) *contractRig {
 		}
 	})
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
 		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
-	})
+	}
+	if len(introspection) != 0 {
+		input.BrokerTokens = stubBrokerTokens(t, introspection[0])(dispatchDB)
+	}
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
@@ -191,6 +221,7 @@ func newContractRig(t *testing.T) *contractRig {
 
 	return &contractRig{
 		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
+		dispatchStore: dispatchDB, dispatchToken: dispatchToken,
 		requestMachine: reqMachine, machineLogins: mach, clock: stamps,
 	}
 }
@@ -755,13 +786,16 @@ func (rig *contractRig) startMachineLogin(t *testing.T, key *ecdsa.PrivateKey, c
 
 // deviceAuthorize posts compact, signed by key, to the broker's POST /v1/oauth/device_authorization
 // as the helper's `machine login` does, answering the status and body.
-func (rig *contractRig) deviceAuthorize(t *testing.T, key *ecdsa.PrivateKey, compact string) (int, []byte) {
+func (rig *contractRig) deviceAuthorize(t *testing.T, key *ecdsa.PrivateKey, compact string, scopes ...string) (int, []byte) {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "request": {compact}, "dpop_jkt": {jkt}}
+	if len(scopes) == 0 {
+		scopes = []string{oauthwire.Scope}
+	}
+	form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {strings.Join(scopes, " ")}, "request": {compact}, "dpop_jkt": {jkt}}
 	response, err := http.Post(rig.BrokerURL+"/v1/oauth/device_authorization", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("POST /v1/oauth/device_authorization: %v", err)
@@ -1216,4 +1250,186 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 
 	rig.dismissThroughDispatch(t, expired, contractApprover, map[string]any{"approver": contractOther})
 	rig.inboxFor(t, contractApprover, live+"=pending")
+}
+
+// openBoxApprove records the first flagged trade on the real broker's store.
+func (rig *contractRig) openBoxApprove(t *testing.T, machineAccount string) (store.ApproveRequest, string) {
+	t.Helper()
+	thumbprint, err := proof.Thumbprint(&contractSigningKey(t).PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := rig.brokerStore.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	state, err := store.RecordPersonSignIn(t.Context(), tx, store.SignInTrade{
+		Person: contractApprover, Thumbprint: thumbprint, MachineAccount: machineAccount,
+		Account:    store.IssuerSubject{Issuer: rig.issuer.URL(), Subject: "box-owner"},
+		AskApprove: true, NewCode: oauth.NewUserCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if state.Request == nil || state.Request.Code == "" || state.Approve {
+		t.Fatalf("recording a new flagged sign-in gave %+v, want a pending approve request", state)
+	}
+	return *state.Request, thumbprint
+}
+
+func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
+	t.Parallel()
+	introspection := ciphertokentest.NewStubBroker(t)
+	rig := newContractRig(t, introspection)
+	caller := newBrokerCaller(t)
+	const proxyToken, boxToken = "proxy-approve", "confirmed-box"
+	proxy, box := approveOnlyAnswer(caller.jkt), signInApproveAnswer(caller.jkt)
+	proxy.Person, box.Person = contractApprover, contractApprover
+	introspection.Says(proxyToken, proxy)
+	introspection.Says(boxToken, box)
+	personal := personalTokenOwnedBy(t, rig.dispatchStore, contractApprover, model.ScopePerson, model.ScopeApprove)
+	const machine = "box@machines.example"
+	first, firstKey := rig.openBoxApprove(t, machine)
+	second, secondKey := rig.openBoxApprove(t, machine)
+	third, thirdKey := rig.openBoxApprove(t, machine)
+	const browserRequired = "BROWSER_SIGN_IN_REQUIRED"
+
+	browser := func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, rig.Dispatch, method, path, body, contractApprover)
+	}
+	send := func(r *http.Request) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		rig.Dispatch.ServeHTTP(w, r)
+		return w
+	}
+	assertStored := func(t *testing.T, thumbprint string, want bool) {
+		t.Helper()
+		var got bool
+		err := rig.brokerStore.Pool.QueryRow(t.Context(), `select approve from person_signins where person=$1 and thumbprint=$2`,
+			contractApprover, thumbprint).Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("stored approve = %t (%v), want %t for %s", got, err, want, thumbprint)
+		}
+	}
+	assertRefusal := func(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+		t.Helper()
+		if response.Code != status || decodeBody[refusalAnswer](t, response).Code != code {
+			t.Fatalf("Dispatch = %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+		}
+	}
+	t.Run("browser looks up and confirms", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/credential-requests/machine-lookup", "/api/v2/machine-login-lookups"} {
+			t.Run(path, func(t *testing.T) {
+				response := browser(t, http.MethodPost, path, map[string]string{"code": first.Code})
+				got := decodeBody[wire.RecordResponse](t, response)
+				if response.Code != http.StatusOK || got.Kind != wire.KindPersonSignInApprove || got.RecordID != first.ID ||
+					got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
+					got.Thumbprint == nil || *got.Thumbprint != firstKey {
+					t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
+				}
+			})
+		}
+		response := browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.ID+"/approve",
+			map[string]any{"code": first.Code, "scopes": []string{"approve"}})
+		if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "approved" {
+			t.Fatalf("approve = %d %s, want 200 approved", response.Code, response.Body.String())
+		}
+		assertStored(t, firstKey, true)
+		assertStored(t, secondKey, false)
+	})
+	t.Run("browser on v2 has no scopes, but may deny", func(t *testing.T) {
+		path := "/api/v2/credential-requests/" + second.ID + "/state"
+		assertRefusal(t, browser(t, http.MethodPut, path, map[string]string{"state": "approved", "code": second.Code}),
+			http.StatusBadRequest, apicode.ScopesRequired.Name())
+		assertStored(t, secondKey, false)
+		response := browser(t, http.MethodPut, path, map[string]string{"state": "denied", "code": second.Code})
+		if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "denied" {
+			t.Fatalf("deny = %d %s, want 200 denied after reading the decision", response.Code, response.Body.String())
+		}
+		assertStored(t, secondKey, false)
+	})
+	t.Run("token decisions and lookups", func(t *testing.T) {
+		for _, action := range []string{"approve", "deny"} {
+			for _, row := range machineCredentialRelays(third.ID, third.Code, action) {
+				t.Run(row.path+"/"+action, func(t *testing.T) {
+					proxy := caller.presenting(t, row.method, row.path, proxyToken, row.body)
+					person := brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
+					for _, r := range []*http.Request{proxy, person} {
+						r.Header.Set(wire.HeaderApproverBrowser, "true")
+						assertRefusal(t, send(r), http.StatusForbidden, browserRequired)
+						assertStored(t, thirdKey, false)
+					}
+				})
+			}
+		}
+		// With no code the v2 route makes no preliminary lookup, so this tests the decision
+		// refusal mapping independently of the lookup refusal mapping.
+		path := "/api/v2/credential-requests/" + third.ID + "/state"
+		assertRefusal(t, send(caller.presenting(t, http.MethodPut, path, proxyToken, map[string]string{"state": "approved"})),
+			http.StatusForbidden, browserRequired)
+		assertStored(t, thirdKey, false)
+	})
+	t.Run("direct broker decision without the browser header", func(t *testing.T) {
+		status, body := rig.brokerReq(t, http.MethodPost, "/v1/credential-requests/"+third.ID+"/approve",
+			map[string]string{"Authorization": "Bearer " + rig.dispatchToken},
+			map[string]any{"approver": contractApprover, "code": third.Code, "scopes": []string{"approve"}})
+		var refusal refusalAnswer
+		if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusForbidden || refusal.Code != browserRequired {
+			t.Fatalf("broker without header = %d %s, want 403 %s", status, body, browserRequired)
+		}
+		assertStored(t, thirdKey, false)
+	})
+	t.Run("box token can still dismiss", func(t *testing.T) {
+		id, _ := rig.expiredMachineLogin(t, "expired-box", "BCDF-2345")
+		path := "/api/v1/credential-requests/" + id + "/dismiss"
+		response := send(caller.presenting(t, http.MethodPost, path, boxToken, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("box token dismissal = %d %s, want 200", response.Code, response.Body.String())
+		}
+	})
+	for _, dispatchSignIn := range []bool{false, true} {
+		name := "machine login"
+		if dispatchSignIn {
+			name = "Dispatch sign-in"
+		}
+		t.Run("approve-only token still decides a "+name, func(t *testing.T) {
+			key := contractSigningKey(t)
+			detail := record.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
+			scope := oauthwire.Scope
+			if dispatchSignIn {
+				detail.Actions = []string{oauthwire.ScopePerson}
+				scope = oauthwire.ScopeDispatch
+			}
+			compact, err := record.Sign(key, rig.BrokerURL, []record.AuthorizationDetail{detail}, "A contract sign-in", contractApprover, nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, body := rig.deviceAuthorize(t, key, compact, scope)
+			var created struct {
+				Code string `json:"user_code"`
+			}
+			if err := json.Unmarshal(body, &created); err != nil || status != http.StatusOK || created.Code == "" {
+				t.Fatalf("device authorization = %d %s, want a code for the %s", status, body, name)
+			}
+			input := map[string]any{"code": created.Code}
+			response := send(caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", proxyToken, input))
+			got := decodeBody[wire.RecordResponse](t, response)
+			if response.Code != http.StatusOK || got.Kind != "launcher_credential" || got.State != "pending" || (got.DispatchScopes != nil) != dispatchSignIn {
+				t.Fatalf("approve-only lookup = %d %s, want the pending %s", response.Code, response.Body.String(), name)
+			}
+			if dispatchSignIn {
+				input["scopes"] = detail.Actions
+			}
+			path := "/api/v1/credential-requests/" + got.RecordID + "/approve"
+			response = send(caller.presenting(t, http.MethodPost, path, proxyToken, input))
+			if response.Code != http.StatusOK || decodeBody[wire.RecordResponse](t, response).State != "approved" {
+				t.Fatalf("approve-only decision = %d %s, want 200 approved", response.Code, response.Body.String())
+			}
+		})
+	}
 }

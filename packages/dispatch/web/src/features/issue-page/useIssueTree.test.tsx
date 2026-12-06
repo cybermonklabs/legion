@@ -203,7 +203,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, open_questions: [] };
+      return { decisions: [], document: null, entries: [], open_questions: [] };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
@@ -1413,21 +1413,23 @@ test("a failed one more read's kept answer stands over no name the first read no
 });
 
 // One block read for every document of the issue was 25 of a first load's 47
-// requests. The tree reads the blocks of the spec and of the plan, Verification and decisions
-// documents, whose typed blocks the page draws, and of no other document: each the one the issue
-// read names by its id, as the server answers which document plays which part.
-test("Only the spec and the plan, Verification and decisions documents have their blocks read", async () => {
+// requests. The tree reads the blocks of the spec and of the plan and Verification documents,
+// whose typed blocks the page draws, and of no other document: each the one the issue read names
+// by its id, as the server answers which document plays which part. A decision is a block of the
+// spec, so no decisions document plays a part: one an earlier release stored, which the issue
+// read still names while it stands, has its blocks read no more than any other document.
+test("Only the spec and the plan and Verification documents have their blocks read", async () => {
   const notes = issueDocument("artifact-notes", "notes-md");
+  const decisions = issueDocument("artifact-decisions", "decisions-md", { role: "decisions" });
   const read = [
     issueDocument("artifact-spec", "spec", { primary: true }),
     plan,
     issueDocument("artifact-verification", "verification-md", { role: "verification" }),
-    issueDocument("artifact-decisions", "decisions-md", { role: "decisions" }),
   ];
   const withDocuments: IssueDetails = {
     ...issue,
-    artifacts: [...read, notes],
-    decisions_artifact_id: "artifact-decisions",
+    artifacts: [...read, decisions, notes],
+    decisions_artifact_id: decisions.id,
     plan_artifact_id: plan.id,
     primary_artifact_id: "artifact-spec",
     verification_artifact_id: "artifact-verification",
@@ -1449,6 +1451,7 @@ test("Only the spec and the plan, Verification and decisions documents have thei
     for (const one of read) {
       expect(api.getArtifactBlocks).toHaveBeenCalledWith(one.id);
     }
+    expect(api.getArtifactBlocks).not.toHaveBeenCalledWith(decisions.id);
     expect(api.getArtifactBlocks).not.toHaveBeenCalledWith(notes.id);
     view.unmount();
   } finally {
@@ -1801,7 +1804,8 @@ function refreshedNames(event: DispatchEvent, held: readonly string[][]): string
 const NAMING_ISSUE = [[`dispatch://${KEY}/comment/comment-1`, "dispatch://ACME-2"], [TASK_REF]];
 
 /** A names read whose key names the issue by its own address alone, as a child's page names its
- *  parent. The read answers that address with the issue's title and nothing else. */
+ *  parent. The read answers that address with the issue's title and its status and nothing
+ *  else. */
 const NAMING_KEY = [[`dispatch://${KEY}`]];
 
 /** Names reads whose key names no address of the issue: another issue's, and a document of the
@@ -1814,17 +1818,18 @@ const NAMING_ELSEWHERE = [
 // A names read is keyed by the addresses it names, so only words that change under an address
 // already named need a rule - a comment's edit and delete, an issue message's edit and delete,
 // an ask's edit and a document's new version - and so do a document's rename and its removal,
-// which rename or empty every address to it, and an issue's write that changes its title, which
-// renames the issue's own address. The feed is the workspace's, so each refreshes only the names
-// reads whose key names an address it can change of the issue the event is on: an event on an
-// issue no read names changes no name that read holds, and only a title change changes the name
-// of the issue's own address, which the names read answers with the issue's title and nothing
-// else. A child's page names its parent by that address, and the parent's documents take new
-// versions often: none of those, nor any other change under the parent, reads the child's names
-// again, where the parent's new title, and an older server's update that names none of its
-// changes, does. A new comment is a new address, which the tree reads under a key of its own, a
-// person's edit of a document is the notice after the versions that already refreshed them, and
-// an issue's write that leaves its title alone and a follower joining an ask rename nothing.
+// which rename or empty every address to it, and an issue's write that changes its title or its
+// status, which renames the issue's own address. The feed is the workspace's, so each refreshes
+// only the names reads whose key names an address it can change of the issue the event is on: an
+// event on an issue no read names changes no name that read holds, and only a change of the title
+// or the status changes what the read answers for the issue's own address, its title and its
+// status beside it. A child's page names its parent by that address, and the parent's documents
+// take new versions often: none of those, nor any other change under the parent, reads the child's
+// names again, where the parent's new title, its new status, its close and its reopen, and an older
+// server's update or close that names none of its changes, do. A new comment is a new address,
+// which the tree reads under a key of its own, a person's edit of a document is the notice after
+// the versions that already refreshed them, and an issue's write that leaves its title and its
+// status alone and a follower joining an ask rename nothing.
 test("an edit on an issue refreshes the names reads whose key names the issue and no other, a new comment none", () => {
   const editsWords = [
     feedEvent("comment.edited", { anchor: null, ask_id: null, id: "comment-1" }),
@@ -1842,20 +1847,23 @@ test("an edit on an issue refreshes the names reads whose key names the issue an
       event.type
     ).toEqual(NAMING_ISSUE);
   }
-  for (const payload of [{ changed: ["title"] }, {}]) {
+  const renamesIssue = [
+    ...[{ changed: ["title"] }, { changed: ["status"] }, { changed: ["closed_at"] }, {}].map(
+      (payload) => feedEvent("issue.updated", payload)
+    ),
+    feedEvent("issue.closed", { changed: ["status", "closed_at"] }),
+    feedEvent("issue.closed", {}),
+  ];
+  for (const event of renamesIssue) {
     expect(
-      refreshedNames(feedEvent("issue.updated", payload), [
-        ...NAMING_KEY,
-        ...NAMING_ISSUE,
-        ...NAMING_ELSEWHERE,
-      ]),
-      JSON.stringify(payload)
+      refreshedNames(event, [...NAMING_KEY, ...NAMING_ISSUE, ...NAMING_ELSEWHERE]),
+      `${event.type} ${JSON.stringify(event.payload)}`
     ).toEqual(NAMING_KEY);
   }
   const editsNoWords = [
     feedEvent("comment.created", { anchor: null, ask_id: null, id: "comment-2" }),
     feedEvent("artifact.human_edited", { artifact_id: plan.id, from_version: 1, to_version: 2 }),
-    feedEvent("issue.updated", { changed: ["status"] }),
+    feedEvent("issue.updated", { changed: ["priority"] }),
     feedEvent("ask.follower_added", { ask_id: "ask-1", session_id: "s1" }),
   ];
   for (const event of editsNoWords) {

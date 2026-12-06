@@ -35,7 +35,6 @@ second_keeper_pid=
 retry_port=
 proxy_pid=
 proxy_port=
-# Step 4's: the port the second daemon's keeper holds (keep_port).
 second_port=
 ok=
 container=legion-e2e-pg-$$
@@ -167,7 +166,8 @@ readyz_200() {
 # server's environment (`tmux show-environment`) and reads that exit as a failure, not as no
 # server, so boot refuses.
 # So when the first tmux is a script or mise itself, the run's PATH, and so the daemon's, starts
-# with the real binary (lib/rig.sh, real_bin_path), which fails loudly when mise cannot name it.
+# with the real binary (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no
+# tmux, the first real tmux on PATH; any other failure of mise, and no real tmux, fail loudly.
 # CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
 # trusted under XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
@@ -430,7 +430,6 @@ stop_daemon SIGTERM
 kill -TERM "$proxy_pid"
 wait "$proxy_pid"
 proxy_pid=
-# The daemon's keeper is the step's own too, and exits 0 on SIGTERM (lib/held-port.py keep).
 kill -TERM "$retry_keeper_pid"
 wait "$retry_keeper_pid"
 retry_keeper_pid=
@@ -575,8 +574,6 @@ second_waited() {
       and ((.detail // "") | startswith("project \($p) is held by another live daemon on this database: ")
         and contains(", pid \($holder), host ")))] | length > 0' "$work/logs/second_daemon.log"
 }
-# second_took PID succeeds once B's log holds the line a daemon logs when it has taken its
-# project's hold (takeProjectHold), for project $project and the process PID.
 second_took() {
   jq -Rne --arg p "$project" --argjson pid "$1" --arg msg "legion daemon took its project's hold" \
     '[inputs | fromjson? | objects | select(.msg == $msg and .project == $p and .pid == $pid)] | length > 0' \

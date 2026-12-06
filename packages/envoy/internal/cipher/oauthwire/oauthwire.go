@@ -1,13 +1,13 @@
 // Package oauthwire is the wire contract of the broker's OAuth endpoints that the broker and the
 // callers it answers share: the clients they present, the scope a machine login asks for, the
-// ones a read token, a result entry's token, a Legion daemon's token and an approve-only token
-// hold (ScopeApprove), the names the token exchange knows a subject token by, the header of a
-// read trade's holder proof, the fields the broker adds to a token answer, the run a result
-// entry's token carries and the one reading of it every reader holds it to (ParseCIRun), the
-// session prefix a Legion daemon's own entry fixes, and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// ones a read token, a result entry's token, a Legion daemon's token, an approve-only token and a
+// confirmed box sign-in's token hold (ScopeApprove), the names the token exchange knows a subject
+// token by, the header of a read trade's holder proof, the fields the broker adds to a token
+// answer, the run a result entry's token carries and the one reading of it every reader holds it
+// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, and the one grammar of a
+// token's list of projects. It imports nothing of the broker — only the standard library and the
+// project-key rule internal/contracts generates — so the agent-secrets helper reads it without the
+// broker's storage.
 package oauthwire
 
 import (
@@ -48,15 +48,16 @@ const (
 	// entry's trade that names no scope holds it beside ProjectScopeNone, as before.
 	ScopeRead = "read"
 	// ScopeApprove is the one OAuth scope of the token the broker mints for a person's approve
-	// grant and spends through its proxy: beside the project scope person it is an approve-only
+	// grant and spends through its proxy. Beside the project scope person it is an approve-only
 	// token, which a resource server that serves one holds to its approve routes and every other
-	// service refuses (ciphertoken). No exchange grants it to a token it hands out.
+	// service refuses (ciphertoken). The exchange grants it beside ScopePerson when the person
+	// confirmed approve for that box sign-in. A read trade does not retain ScopeApprove.
 	ScopeApprove = "approve"
 	// ScopePerson is the OAuth scope a token narrowed to reading holds beside ScopeRead when it
 	// acts for its person: a ProjectScopeReadPerson token that names a person, whose answer's
 	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside ScopeP0,
-	// when its person approved it for that Dispatch sign-in (ConsentableScopes). No other token
-	// holds it.
+	// when its person approved it for that Dispatch sign-in (ConsentableScopes). A confirmed box
+	// sign-in's ordinary exchange holds it beside ScopeApprove. No other token holds it.
 	ScopePerson = "person"
 	// ScopeResults is the one OAuth scope a token minted from a result entry
 	// (BROKER_EXCHANGE_RESULT_WORKFLOWS) holds, beside the project scope ProjectScopeResults: a
@@ -93,6 +94,17 @@ const (
 	// ExtraCredentialExpiresAt is the token answer's field holding that credential's expiry
 	// (RFC 3339).
 	ExtraCredentialExpiresAt = "credential_expires_at"
+	// ExtraApproveRequest carries the state of a box sign-in's approve request. Only the trade
+	// that opens the request receives its code, expiry and verification URI.
+	ExtraApproveRequest = "approve_request"
+	// ApproveRequestPending is a request that awaits the person's decision.
+	ApproveRequestPending = "pending"
+	// ApproveRequestApproved is a request the person confirmed.
+	ApproveRequestApproved = "approved"
+	// ApproveRequestRefused is a request the person denied.
+	ApproveRequestRefused = "refused"
+	// ApproveRequestExpired is a request whose deadline passed without a decision.
+	ApproveRequestExpired = "expired"
 	// ExtraDispatchScopes is the token answer's field holding a Dispatch sign-in's approved
 	// scopes, a JSON array of none or more of ConsentableScopes, on each answer of its device code
 	// grant and its refresh grant. A machine login's answers carry none. The login's session
@@ -143,6 +155,9 @@ const (
 	// the broker refuses any other cut invalid_request, naming this parameter. The token keeps the
 	// cut, and its introspection answer names it (Introspection.AsOf).
 	FormAsOf = "as_of"
+	// FormApprove asks to open an approve request on the first trade of a box sign-in.
+	// "true" is the only accepted value. This is not an OAuth scope parameter.
+	FormApprove = "approve"
 	// HeaderDPoPHolder is the request header of a read trade's second proof: a JWT of the DPoP
 	// shape (typ dpop+jwt, ES256, the P-256 key it is signed with embedded as jwk, htm, htu,
 	// iat and jti, and the server's nonce when it asks for one) over the same request as the
@@ -795,6 +810,7 @@ type Introspection struct {
 	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
+	// A confirmed box sign-in's ordinary exchange holds "person approve".
 	// Every other exchanged token holds no scope, and a machine login's own token holds Scope.
 	Scope string `json:"scope,omitempty"`
 	// CI is the run a result entry's token was minted for. It is set exactly beside

@@ -41,9 +41,9 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
 // what that reference points at: its kind, the words a reader is shown for its target in place of
 // the target's text (refs.TargetNames, the same words GET /api/v1/references shows beside an edge
-// at that node), and whether the target is gone. The answer holds one member per ?ref= in the
-// request's order, each echoing the reference as the request wrote it, so a caller reads the
-// answer by index or by reference; a reference named twice is answered twice.
+// at that node), an issue's status, and whether the target is gone. The answer holds one member
+// per ?ref= in the request's order, each echoing the reference as the request wrote it, so a
+// caller reads the answer by index or by reference; a reference named twice is answered twice.
 //
 // It is a GET with one repeated parameter, not a POST of a list: a POST of the page goes through
 // the write store with an Idempotency-Key (packages/dispatch/web/src/features/writes/), so a POST
@@ -113,14 +113,15 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 
 // referenceTargets reads every reference raw holds - the ?ref= values of the request, in its
 // order - writes each id that a reference writes short as its whole id in one batch
-// (wholeReferences), and then resolves the references in one query per node kind. The kind of
-// each answer is the kind the reference itself names, which is the kind its node resolves to
-// (refs.TargetOf stores a block of an ask, a comment or a message under its item's block kind,
-// and those resolve to nodes of kind block), so a gone target is answered under its kind too. A
-// reference whose short id two items or more carry names no one target, so it is looked up as
-// nothing (the zero refs.Target, which has no name and no tree), and is answered gone and
-// ambiguous. Both versions of the read answer what this reads: GET /api/v1/reference-targets
-// from its raw query, and GET /api/v2/reference-targets from its decoded one.
+// (wholeReferences), and then resolves the references in one query per node kind, which reads
+// an issue's status beside its title (refs.TargetNames). The kind of each answer is the kind the
+// reference itself names, which is the kind its node resolves to (refs.TargetOf stores a block
+// of an ask, a comment or a message under its item's block kind, and those resolve to nodes of
+// kind block), so a gone target is answered under its kind too. A reference whose short id two
+// items or more carry names no one target, so it is looked up as nothing (the zero refs.Target,
+// which has no name, no status and no tree), and is answered gone and ambiguous. Both versions
+// of the read answer what this reads: GET /api/v1/reference-targets from its raw query, and GET
+// /api/v2/reference-targets from its decoded one.
 //
 // A reference is read past the whitespace around it, and echoed as the request wrote it, that
 // whitespace and an id written short included: the answer is read by index or by reference, and
@@ -169,7 +170,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	for index, target := range named {
 		if name, found := names[target]; found {
 			answer := &answers[index]
-			answer.Name, answer.Gone = name.Name, name.Gone
+			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
@@ -633,19 +634,19 @@ func withoutBlankEnds(lines string) string {
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
 // whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
-// document's name, its name and its tree, each of the last four after its length so no name's
-// own line endings can read as another member's fields. The answer depends on nothing else, so a
-// set whose members all stand as they did is answered 304, and a member renamed, deleted or
-// restored changes the tag, as does one whose author, part type or document's name changed, the
-// member of an item of a project document that was renamed among them; for a caller given
-// trees, a block whose text changed anywhere changes the tag, and so does a footnote definition
-// added or removed elsewhere in its document, which changes how the block reads a call of it and
-// not its stored text (calledFootnotes). An edit of a post changes the tag of every member naming
-// it or a block of it, the block the edit left as it was included, and so does its delete. A
-// member gone because its short id is ambiguous and a member gone because its target is deleted
-// never share a tag, so a short id that stops being ambiguous, or starts to be, changes the tag
-// too. A caller given trees and one given none are answered different bodies wherever a block is
-// named, and different tags with them.
+// document's name, its name, its status and its tree, each of the last five after its length so
+// no name's own line endings can read as another member's fields. The answer depends on nothing
+// else, so a set whose members all stand as they did is answered 304, and a member renamed,
+// deleted or restored changes the tag, as does one whose author, part type or document's name
+// changed, the member of an item of a project document that was renamed among them, and an issue
+// whose status moved; for a caller given trees, a block whose text changed anywhere changes the
+// tag, and so does a footnote definition added or removed elsewhere in its document, which
+// changes how the block reads a call of it and not its stored text (calledFootnotes). An edit of
+// a post changes the tag of every member naming it or a block of it, the block the edit left as
+// it was included, and so does its delete. A member gone because its short id is ambiguous and a
+// member gone because its target is deleted never share a tag, so a short id that stops being
+// ambiguous, or starts to be, changes the tag too. A caller given trees and one given none are
+// answered different bodies wherever a block is named, and different tags with them.
 func referenceTargetsETag(targets []model.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
@@ -656,10 +657,10 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
-			len(target.Name), target.Name, len(target.TextTree), target.TextTree)
+			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree)
 	}
 }
 

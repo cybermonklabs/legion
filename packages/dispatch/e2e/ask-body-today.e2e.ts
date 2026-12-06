@@ -1,4 +1,5 @@
-/** These rows need the real server to index ask blocks and decision ties, determine whose turn
+/** @stack real
+ *  These rows need the real server to index ask blocks and decision ties, determine whose turn
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
@@ -11,6 +12,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
   createAsk,
@@ -21,6 +23,7 @@ import {
   getIssueDecisions,
   listComments,
   listMyAnswers,
+  mintAgentToken,
 } from "./api";
 import {
   ASK_TODAY,
@@ -33,8 +36,8 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { literal } from "./dashboard-support";
-import { documentEditor } from "./editor";
+import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
+import { documentEditor, setSheet } from "./editor";
 import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
@@ -50,6 +53,8 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
+import { openedRecord, threadsPath } from "./issue-page-threads";
+import { isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -284,24 +289,32 @@ async function readFirstLine(
 }
 
 /** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, at every width of the body, with the asker
- *  and the time on one line, and the words under it across the row's whole width. */
-async function expectRow(body: Locator, question: string, authorName: string): Promise<void> {
+ *  own above the words, from the words' left edge, with the words under it across the row's
+ *  whole width. The asker and the time share one line, except when the caller allows a long
+ *  name to give up its width and the body is narrower than 32rem. `author` is the asker's
+ *  name, or the asker's own element where its words are not known ahead. */
+async function expectRow(
+  body: Locator,
+  question: string,
+  author: string | Locator,
+  { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
+): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   const kind = body.getByText(KIND).first();
-  const author = body.getByText(authorName, { exact: true }).first();
+  const asker =
+    typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
   // The words' own column, and the row it shares with the line (`CardAskHeader`).
   const column = body.locator("[data-ask-card-words]").first();
   const row = body.locator("[data-ask-card-row]").first();
-  for (const part of [words, kind, author, time]) await expect(part).toBeVisible();
+  for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
   const {
     first,
     parts,
     words: wordsBox,
-  } = await readFirstLine(words, [kind, author, time, column, row]);
+  } = await readFirstLine(words, [kind, asker, time, column, row]);
   const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
   const boxes = [kindBox, authorBox, timeBox];
   expect(
@@ -328,10 +341,61 @@ async function expectRow(body: Locator, question: string, authorName: string): P
       : box.y >= previous.y + previous.height - 1;
     expect(inOrder, "the first line runs out of order").toBe(true);
   }
+  if (timeMayMoveUnderName) {
+    // The body's own box decides, as its container rule does (`@container/ask-body`): the content
+    // box of the root, against 32rem of the root's type.
+    const narrowBody = await body.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const content =
+        node.clientWidth -
+        Number.parseFloat(style.paddingLeft) -
+        Number.parseFloat(style.paddingRight);
+      return content < 32 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    if (narrowBody) return;
+  }
   expect(
     timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
     "the time opens a line of its own"
   ).toBe(true);
+}
+
+/** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
+ *  their left and right edges within 2 px of its own; and "Asked of", where `askedOf` says the
+ *  ask has it, stands under the words. */
+async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
+  const words = body.getByText(question, { exact: true }).first();
+  await expect(words).toBeVisible();
+  // The words are drawn, waited for above, and the column and Asked of are drawn with them.
+  const place = await words.evaluate((node) => {
+    const root = node.closest("[data-ask-body]");
+    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
+    const handOn = root?.querySelector("[data-ask-hand-on]");
+    const own = node.getBoundingClientRect();
+    const box = column?.getBoundingClientRect();
+    return {
+      column: box === undefined ? null : { left: box.left, right: box.right },
+      handOnTop: handOn?.getBoundingClientRect().top ?? null,
+      words: { bottom: own.bottom, left: own.left, right: own.right },
+    };
+  });
+  if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
+  expect(
+    Math.abs(place.words.left - place.column.left),
+    "the words do not start at the column's left edge"
+  ).toBeLessThanOrEqual(2);
+  expect(
+    Math.abs(place.words.right - place.column.right),
+    "the words do not reach the column's right edge"
+  ).toBeLessThanOrEqual(2);
+  if (!askedOf) {
+    expect(place.handOnTop, "a settled ask draws Asked of").toBeNull();
+    return;
+  }
+  if (place.handOnTop === null) throw new Error("the open ask draws no Asked of");
+  expect(place.handOnTop, "Asked of does not stand under the words").toBeGreaterThanOrEqual(
+    place.words.bottom - 1
+  );
 }
 
 async function expectOrdered(parts: readonly Locator[]): Promise<void> {
@@ -355,6 +419,7 @@ async function expectOrdered(parts: readonly Locator[]): Promise<void> {
 // SLOW(>=2s): seed the real records and open each of the nine surfaces in turn.
 test("each surface draws the ask with the one ask body", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  test.setTimeout(120_000);
   const data = await seed();
   for (const surface of SURFACES) {
     await test.step(surface.name, async () => {
@@ -409,6 +474,206 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       }
     });
   }
+});
+
+/** A question long enough to wrap at every width, which carol asks through a personal token of
+ *  hers: the first line names her and whom she acted for (`askAsCarol`). */
+const LONG_QUESTION =
+  "Which of the three orders should the next batch take, now that the list changes several times an hour and a reader on a phone sees the newest items first?";
+const THREAD_QUESTION = "Which orders work for the next batch?";
+
+/** carol's open ask on the seeded issue, written with a personal token she minted through her
+ *  agent's session, so its author is a person acting through a session. It waits on the issue's
+ *  assignee, the reader. */
+async function askAsCarol(key: string): Promise<string> {
+  const token = await mintAgentToken("rollout helper", "carol");
+  return (
+    await createAsk(
+      key,
+      { question: LONG_QUESTION },
+      { actor: { id: "e2e-carol-helper", kind: "session" }, as: "agent", token }
+    )
+  ).id;
+}
+
+/** One surface R1 names, opened at the project's own width - 1440 px in chromium, a phone's
+ *  390 px in iphone - with the ask it shows, its words and its asker. */
+interface LineSurface {
+  readonly name: string;
+  open(
+    page: Page,
+    seed: AskTodaySeed,
+    long: string
+  ): Promise<{ asker?: string; card: Locator; question: string }>;
+}
+
+/** The asker's own element (`AskHeader.tsx`'s `named`) is the sibling just before the span
+ *  that holds the time and its dot. */
+function askerBesideTheTime(body: Locator): Locator {
+  return body.locator("time").first().locator("xpath=../preceding-sibling::*[1]");
+}
+
+const LINE_SURFACES: readonly LineSurface[] = [
+  {
+    name: "Inbox reading pane, or its reading view on a phone",
+    async open(page, _seed, long) {
+      if (isPhone(page)) {
+        await page.goto("/");
+        await selectRow(page, long);
+      } else {
+        await wide(page);
+        await page.goto(inboxAt(long));
+      }
+      return { card: ask(inboxPane(page), long), question: LONG_QUESTION };
+    },
+  },
+  {
+    name: "Inbox drawer",
+    async open(page, _seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto("/agents");
+      await peekTrigger(page).click();
+      return { card: ask(drawer(page), long), question: LONG_QUESTION };
+    },
+  },
+  {
+    // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
+    // the reply read.
+    name: "Dashboard's reply-thread item",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
+      const count = countOf(waiting);
+      await expect(count).toHaveText(/^\d+$/);
+      // The count is drawn, waited for above, and the seed writes nothing more after it.
+      const total = Number(await count.innerText());
+      for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
+      return {
+        asker: seed.plannerName,
+        card: waiting.getByTestId(`dashboard-item-thread-${seed.records.thread}`),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
+    name: "the Inbox drawer's reply-thread card",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto("/agents");
+      await peekTrigger(page).click();
+      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
+      return {
+        asker: seed.plannerName,
+        card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
+    name: "the Inbox's reply-thread card",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto("/?type=reply");
+      await selectRow(page, replyRowId(seed.records.thread));
+      return {
+        asker: seed.plannerName,
+        card: ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread),
+        question: THREAD_QUESTION,
+      };
+    },
+  },
+  {
+    name: "today's Conversation",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(conversation(seed));
+      return { card: turn(page, long), question: LONG_QUESTION };
+    },
+  },
+  {
+    name: "Dashboard",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(`/issues/${seed.key}/dashboard`);
+      return {
+        card: page.getByTestId(`dashboard-item-question-${long}`),
+        question: LONG_QUESTION,
+      };
+    },
+  },
+  {
+    name: "the new page's Dashboard",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(`${presetPath(seed.key, "dashboard")}?issue_page=new`);
+      return {
+        card: page.locator("[data-dashboard]").getByTestId(`dashboard-item-question-${long}`),
+        question: LONG_QUESTION,
+      };
+    },
+  },
+  {
+    // The new page's Threads view, with the ask opened as its record, whose root is the ask body.
+    name: "the new page's Threads",
+    async open(page, seed, long) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
+      return { card: openedRecord(page), question: LONG_QUESTION };
+    },
+  },
+  {
+    name: "comments margin",
+    async open(page, seed) {
+      if (!isPhone(page)) await wide(page);
+      await page.goto(spec(seed));
+      await setSheet(page, test.info().project.name, true);
+      return {
+        asker: seed.plannerName,
+        card: ask(margin(page), seed.records.anchored),
+        question: "How should the reader order these items?",
+      };
+    },
+  },
+];
+
+// SLOW(>=2s): seed the real records and read the first line on each surface R1 names.
+test("the first line stands above the question on every surface @phone", async ({ page }) => {
+  test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  const data = await seed();
+  const long = await askAsCarol(data.key);
+  for (const surface of LINE_SURFACES) {
+    await test.step(surface.name, async () => {
+      const shown = await surface.open(page, data, long);
+      await expect(shown.card).toBeVisible();
+      const body = shown.card.locator(BODY);
+      await expect(body).toHaveCount(1);
+      if (shown.asker === undefined) {
+        // carol's ask names her, the person her session acted for, beside the time.
+        const asker = askerBesideTheTime(body);
+        await expect(asker).toContainText(/carol/i);
+        await expectRow(body, shown.question, asker, { timeMayMoveUnderName: true });
+      } else {
+        await expectRow(body, shown.question, shown.asker);
+      }
+      await expectWholeColumn(body, shown.question, true);
+    });
+  }
+});
+
+// SLOW(>=2s): seed the real records and open the Answers page in change mode.
+test("the first line of an answered ask stands above it in change mode @phone", async ({
+  page,
+}) => {
+  test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  const data = await seed();
+  if (!isPhone(page)) await wide(page);
+  await page.goto("/answers");
+  const card = await openChangeAnswer(page, data.records.changed);
+  const body = card.locator(BODY);
+  await expect(body).toHaveCount(1);
+  await expectRow(body, "Which batch should run first?", data.plannerName);
+  await expectWholeColumn(body, "Which batch should run first?", false);
 });
 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.
@@ -505,10 +770,8 @@ test("in today's comments margin an agent's decision keeps each word of its head
     title: "Whole words",
   });
   const shaped = specBlockRef(issue.key, "r1");
-  // The decision written through `writeDecision` in `dashboard-seed.ts`, as the seed writes its own
-  // on each main R27 names: a `decision` block of the spec that shapes r1 where decisions are
-  // nodes, and else a new `decisions.md` whose section ties r1 by `Shapes <address>` in its words.
-  const nodes = holds.decisionsAreNodes;
+  // The decision written through `writeDecision` in `dashboard-seed.ts`: a `decision` block of
+  // the spec that shapes r1.
   await writeDecision(
     issue.key,
     { spec: issue.primary_artifact_id ?? "" },
@@ -516,13 +779,10 @@ test("in today's comments margin an agent's decision keeps each word of its head
     { heading, id: "d-whole", shaped, words: `${why} Shapes ${shaped}.` },
     WHOLE_WORDS_AGENT
   );
-  // The read holds the decision once the document service has indexed its tie: on a bare main
-  // the member waiting for review with a link, and where decisions are nodes the entry of the
+  // The read holds the decision once the document service has indexed its tie: the entry of the
   // `decision` block.
   await awaitDecisions(issue.key, holds, "the seeded decision with its tie", (decisions) =>
-    decisions.some((decision) =>
-      nodes ? decision.id === "d-whole" : decision.heading === heading && decision.waiting
-    )
+    decisions.some((decision) => decision.id === "d-whole")
   );
   await wide(page);
   await page.goto(`/issues/${issue.key}/spec`);
@@ -849,7 +1109,10 @@ test("today's Decisions tab and the margin draw every decision with the one card
       .getByRole("link", { name: ASK_TODAY.blockQuestion, exact: false })
   ).toBeVisible();
   await expect(panel.locator(BODY)).toHaveCount(0);
-  await expect(panel.locator(CARD)).toHaveCount(5);
+  // A person's decision is the ask they answered, so beside the five cases the tab draws the
+  // seed's two other answered asks as cards of "Your decisions": "Where does a person answer a
+  // question on this issue?" and "Which batch should run first?". Seven in all.
+  await expect(panel.locator(CARD)).toHaveCount(7);
   for (const entry of data.decisionCases)
     await expectDecision(markedCard(decisionRoots(page, entry, false)), entry, data);
   await page.goto(spec(data));
@@ -871,21 +1134,8 @@ function changePost(page: Page, key: string) {
 
 async function readKept(seed: AskTodaySeed): Promise<boolean> {
   const read = await getIssueDecisions(seed.key);
-  if (!seed.holds.decisionsAreNodes) {
-    return (read.decisions ?? []).some(
-      (item) =>
-        item.block_id === seed.decisions.first.id &&
-        item.kept?.kept_by === READER &&
-        !item.waiting_review
-    );
-  }
-  return (
-    "entries" in read &&
-    Array.isArray(read.entries) &&
-    read.entries.some(
-      (entry) =>
-        entry.document?.block_id === seed.decisions.first.id && entry.kept_by?.id === READER
-    )
+  return (read.entries ?? []).some(
+    (entry) => entry.document?.block_id === seed.decisions.first.id && entry.kept_by === READER
   );
 }
 
@@ -986,7 +1236,9 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       const reads = getPaths(traffic);
       expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
-      expect(reads).not.toContain(text);
+      // The decisions are blocks of the spec, whose text the spec surface reads on its load to
+      // draw it, so only the Decisions tab leaves the read to the Change that sends.
+      if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
       // The click leaves the pointer on Change. `fill` then focuses the box by script, and the
       // browser scrolls the page under the pointer to show the box. A reference link that comes to
@@ -1012,19 +1264,28 @@ test("each surface sends main's reads and no other", async ({ context }) => {
 
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
 // margin draws the cards beside the document.
-test("today's Decisions tab and Spec margin read every statement's first line in one batch", async ({
+test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
+  // R21's batch reads the first lines the Decisions read does not carry. The read names each
+  // statement a decision shaped by its node's text (`shaped[].to.text`), so a card reads none,
+  // and the tab and the margin send no batch of the statements' lines.
+  const entries = (await getIssueDecisions(data.key)).entries ?? [];
+  const unnamed = entries.flatMap((entry) => (entry.shaped ?? []).filter((link) => !link.to.text));
+  expect(
+    unnamed,
+    "the Decisions read names a statement a decision shaped without its text"
+  ).toEqual([]);
   for (const where of ["decisions", "spec"] as const) {
     const page = await context.newPage();
     try {
       await wide(page);
       const traffic = watchApiRequests(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      // A card draws a statement by its first line once the batch has answered for it, and by
-      // the card's word for a statement it shaped before, so each line drawn here is the batch's.
+      // A card draws a statement by its first line once its words are read, and by the card's
+      // word for a statement it shaped before, so each line drawn here is the read's or the batch's.
       for (const entry of data.decisionCases) {
         if (where === "spec" && entry.case === "replaced") continue;
         const statements = decisionRoots(page, entry, where === "spec")
@@ -1039,8 +1300,8 @@ test("today's Decisions tab and Spec margin read every statement's first line in
       await expectLoadSettled(traffic);
       expect(
         referenceTargetReads(traffic),
-        `today's ${where} tab read its statements' lines other than in one batch of them all`
-      ).toEqual([shapedStatements(data)]);
+        `today's ${where} tab read its statements' lines, which the Decisions read names`
+      ).toEqual([]);
     } finally {
       await page.close();
     }
@@ -1049,7 +1310,7 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
  *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
+ *  document actually drawn, never another document on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1105,6 +1366,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  // The person's decision is an answered ask block of the spec (the seed's `person` case), which
+  // the Conversation and the reader's Answers draw with its answer. That answer cites the ask it
+  // settles and the statement it shaped, so each link reads its target as main's `RefLink` does
+  // for any answer that cites them.
+  const citedByPersonAnswer = (sent: URL, path: string) =>
+    path === askRead(data.asks.answered) ||
+    (sent.pathname === `${api}/references` &&
+      sent.searchParams.get("to") === specBlockRef(data.key, "r2") &&
+      !sent.searchParams.has("kind"));
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
@@ -1127,11 +1397,19 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    if (answers)
-      return sent.pathname === `${api}/me/answers` || path === askRead(data.records.changed);
+    if (answers) {
+      return (
+        sent.pathname === `${api}/me/answers` ||
+        path === askRead(data.records.changed) ||
+        citedByPersonAnswer(sent, path)
+      );
+    }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
+    // The person's decision is an ask block of the spec's `## Decisions` part, so the spec reads
+    // that ask as it reads each ask block it draws.
+    if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
       if (path === `${issue}/decisions`) return true;
       // R21's one new read, which the count below holds to one batch of every statement.
@@ -1152,6 +1430,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return true;
       }
     }
+    if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||

@@ -22,7 +22,7 @@ type Model struct {
 	Faults        []Fault
 	Inputs        []Input
 	Depths        map[string]Depth
-	root          string // The repository root with its symlinks resolved, for the link targets.
+	root          string
 }
 
 // LinkTargets returns every repository path the resolution of each of paths passes through, where
@@ -145,14 +145,14 @@ type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
-	GeneratorFiles                    []string // Repository files named in generate.
+	GeneratorFiles                    []string
 	Shards                            int
 }
 
 type Depth struct {
 	Simulate, Exhaustive *Search
 	Faults               *FaultModule
-	Seeds                []string // Go test seeds in decimal.
+	Seeds                []string
 	Cases                json.Number
 	Fuzz, Limit          string
 	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
@@ -192,7 +192,7 @@ type FaultModule struct {
 func (m Manifest) Models() []Model {
 	root, err := filepath.EvalSymlinks(m.root)
 	if err != nil {
-		root = "" // LinkTargets then finds none.
+		root = ""
 	}
 	return objects(m.models, func(o object) Model {
 		q, l, depths := o.obj("quint"), o.obj("lean"), o.obj("depths")

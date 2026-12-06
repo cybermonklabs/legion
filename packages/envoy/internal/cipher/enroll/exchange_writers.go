@@ -59,27 +59,43 @@ func (s *Service) MachineCredentials() oauth.MachineCredentials {
 // one whose sign-in was made on another machine or by another account
 // store.ErrSignInMachineChanged or store.ErrSignInSubjectChanged; the exchange answers each
 // invalid_grant saying which.
+// The answer carries the sign-in's approve state. A trade asking on a sign-in that never opened
+// a request answers oauth.ErrApproveNeedsNewSignIn.
 func PersonSignIns(endUnrecorded bool) oauth.PersonSignIns {
-	return func(ctx context.Context, in oauth.PersonSignIn) error {
+	return func(ctx context.Context, in oauth.PersonSignIn) (oauth.SignInState, error) {
 		tx, ok := oauthstore.TxFrom(ctx)
 		if !ok {
-			return errors.New("broker: a person's sign-in is recorded in the exchange's transaction")
+			return oauth.SignInState{}, errors.New("broker: a person's sign-in is recorded in the exchange's transaction")
 		}
-		err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+		state, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
 			Person: in.Person, Thumbprint: in.Thumbprint, MachineAccount: in.Machine,
 			Account:       store.IssuerSubject{Issuer: in.Issuer, Subject: in.Subject},
 			EndUnrecorded: endUnrecorded,
+			AskApprove:    in.AskApprove,
+			NewCode:       oauth.NewUserCode,
 		}, in.CredentialSubject)
 		switch {
 		case errors.Is(err, store.ErrSubjectReplaced):
-			return fmt.Errorf("%w: %v", oauth.ErrSignInSubjectReplaced, err)
+			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrSignInSubjectReplaced, err)
 		case errors.Is(err, store.ErrSignInRevoked):
-			return fmt.Errorf("%w: %v", oauth.ErrSignInRevoked, err)
+			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrSignInRevoked, err)
 		case errors.Is(err, store.ErrSignInMachineChanged):
-			return fmt.Errorf("%w: %v", oauth.ErrSignInMachineChanged, err)
+			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrSignInMachineChanged, err)
 		case errors.Is(err, store.ErrSignInSubjectChanged):
-			return fmt.Errorf("%w: %v", oauth.ErrSignInSubjectChanged, err)
+			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrSignInSubjectChanged, err)
+		case errors.Is(err, store.ErrApproveNeedsNewSignIn):
+			return oauth.SignInState{}, fmt.Errorf("%w: %v", oauth.ErrApproveNeedsNewSignIn, err)
+		case err != nil:
+			return oauth.SignInState{}, err
 		}
-		return err
+		answer := oauth.SignInState{Approve: state.Approve}
+		if state.Request != nil {
+			answer.Request = &oauth.ApproveRequest{State: state.Request.State}
+			if state.Request.Code != "" {
+				answer.Request.Code = state.Request.Code
+				answer.Request.ExpiresAt = state.Request.ExpiresAt
+			}
+		}
+		return answer, nil
 	}
 }

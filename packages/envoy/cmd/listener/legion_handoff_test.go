@@ -669,10 +669,11 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
 // is offered and not assumed: what it does not take keeps the answer it has without it. The
 // hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
-// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of the bucket's open and of
-// each get and put it makes.
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
+// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
+// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
+// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
+// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -695,9 +696,9 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: unmovedClock(),
+		clock: heldToTheGiveUp(t),
 	}
-	cfg.handoffGiveUpClock = unmovedClock()
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 
@@ -739,12 +740,13 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 }
 
 // handoffRegistryOptions are the Legion agent registry store's options for t's hand-off rows: a
-// listing's scan idle bound (legionagents.ReadTimeout) on a clock nothing moves (unmovedClock), and
-// the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of the bucket's open
-// (legionagents.WithOpenWait) and of each get and put the store makes (legionagents.WithReadWait),
-// where production's are 10 s and ReadTimeout.
+// listing's scan idle bound (legionagents.ReadTimeout) on a clock held to the give-up
+// (heldToTheGiveUp), so a scan whose watch never delivers ends at the shared give-up, where the row
+// fails by name, and the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of
+// the bucket's open (legionagents.WithOpenWait) and of each get and put the store makes
+// (legionagents.WithReadWait), where production's are 10 s and ReadTimeout.
 func handoffRegistryOptions(t testing.TB) []legionagents.Option {
-	return []legionagents.Option{legionagents.WithScanClock(unmovedClock()), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
+	return []legionagents.Option{legionagents.WithScanClock(heldToTheGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
 }
 
 // untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the
@@ -760,13 +762,14 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return end.Sub(testwait.Now())
 }
 
-// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the JetStream request wait of a bus
-// client whose requests a row needs answered, the time left to the shared give-up in place of the
-// bus's 10 s, which a loaded runner can pass, read once as the client connects. A request the
-// server answers late is not ended early, and one it never answers ends no sooner than the
-// give-up, where the row's own wait fails naming what it waited for. A helper that connects a
-// client puts it before its caller's options, so a caller's own wait still wins: the options apply
-// in order, each over the ones before it.
+// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client
+// (bus.WithRequestWait's doc names each wait it bounds) whose answers a row needs, the time left
+// to the shared give-up in place of the bus's own waits, which a loaded runner can pass, read once
+// as the client connects. A request the server answers late is
+// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
+// wait fails naming what it waited for. A helper that connects a client puts it before its
+// caller's options, so a caller's own wait still wins: the options apply in order, each over the
+// ones before it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
 }
@@ -823,7 +826,7 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	return wakes

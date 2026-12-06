@@ -15,8 +15,8 @@ import (
 // entry (record.PhaseRowOf), as the admission pass weighs it: the served entry is that row's, and
 // so is the served worker's handoff record, whichever of the rows comes first or last. Here the
 // implementer's row of step 3 is its row now, with no report yet, and then its row of step 1, whose
-// entry stands above step 3's, which holds a report. The phases table keys a row by issue and role,
-// so the rows are handed to the state as the store's AllPhases would answer them.
+// entry stands above step 3's, which holds a report. The rows are handed to the state as the
+// store's AllPhases would answer them.
 func TestTheStateServesARolesRowNow(t *testing.T) {
 	t.Parallel()
 	implementer := claim.Token("legion-legion-legion-208-implementer")

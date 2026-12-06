@@ -15,7 +15,8 @@ import (
 )
 
 // checker is a role the deployment defines: no phase of Legion's is its, so a step of it runs as
-// the phase step, and the plan rows name it as the issue's running role (record.Issue.StepRole).
+// the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const checker claim.Role = "checker"
 
 // runAtCheckerStep writes key's plan `implementer checker` at generation, its task a running at
@@ -49,8 +50,8 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 	})
 }
 
-// The admission's repairs over phase workers select the worker of an issue's open phase with the
-// issue (phaseWorkerOf, workflow.OpenRoleOf), so at step it is the role of the running step, which
+// The admission's repairs over phase workers select the workers of an issue's steps that take work
+// with the issue (phaseWorkersOf, workflow.OpenStepsOf), so at step it is the role of the running step, which
 // no phase of Legion's names (phase.RoleFor answers none for step): the tick's silent list
 // (silentWorkers) names a silent checker of an issue at step, and the entry repair
 // (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its phases

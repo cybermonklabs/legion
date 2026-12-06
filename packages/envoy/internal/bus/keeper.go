@@ -52,10 +52,12 @@ func withKeeperStepGuard(guard time.Duration) ConnectOption {
 // client's connection (EnsureKeyValue), each update of such a bucket's age (SetKeyValueMaxAge) and
 // the client's own ensure of the stream (ensureStreamWithConfig) arm, and which each step of its
 // keeper's passes arms too, unless withKeeperStepGuard set that one. A d of zero or less keeps
-// startHangGuard. It is for a test build of a program that connects through this package, whose
-// process no clock or option of a test reaches: cmd/listener sets it only from its test-build
-// variable (storeRequestWaitBuild), which is empty in every deployed build. No deployment sets it,
-// and production keeps startHangGuard's 36 s.
+// startHangGuard. It serves two kinds of caller: a test build of a program that connects through
+// this package, whose process no clock or option of a test reaches (cmd/listener's main sets it
+// only from its test-build variable, storeRequestWaitBuild, which is empty in every deployed
+// build), and a client in a test's own process whose start the row needs answered, which sets the
+// time left to the shared give-up. No deployment sets it, and production keeps startHangGuard's
+// 36 s.
 func WithStartHangGuard(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startGuard = d })
 }

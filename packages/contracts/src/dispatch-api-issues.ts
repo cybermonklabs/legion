@@ -142,12 +142,14 @@ export const issueFields = {
   updated_at: z.string(),
   closed_at: z.string().nullable(),
   primary_artifact_id: z.string(),
-  /** The issue's Verification document, the one created as `verification.md`, its Plan, the one
-   *  created as `plan.md`, and its decisions document, the one created as `decisions.md`
-   *  (`Artifact.role`); `""` when the issue holds none. Absent from a Dispatch older than
-   *  document roles, and `decisions_artifact_id` from one older than the design gate's steps. */
+  /** The issue's Verification document, the one created as `verification.md`, and its Plan, the
+   *  one created as `plan.md` (`Artifact.role`); `""` when the issue holds none. Absent from a
+   *  Dispatch older than document roles. */
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
+  /** The id of the issue's decisions document while it stands, `""` once the decisions step
+   *  retires it. No reader of this build reads it; a page of the release before does. */
+  // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
 };
@@ -438,4 +440,25 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
+>;
+
+/** `issue.pull_request_closed`: Dispatch closed a pull request and posted the GitHub comment
+ *  named here. The event goes on the attributed issue. `status` is the issue's status at the
+ *  close; `since` is when the issue entered that status, or the pull request's GitHub update
+ *  time for the `idle` rule. */
+export const IssuePullRequestClosedEventPayloadSchema = z
+  .strictObject({
+    repo: z.string(),
+    number: z.number().int(),
+    url: z.string(),
+    rule: z.enum(["done", "backlog", "idle"]),
+    status: z.string(),
+    since: z.iso.datetime(),
+    comment_id: z.number().int(),
+    comment_url: z.string(),
+  })
+  .readonly();
+
+export type IssuePullRequestClosedEventPayload = z.output<
+  typeof IssuePullRequestClosedEventPayloadSchema
 >;

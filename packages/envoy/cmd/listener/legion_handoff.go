@@ -45,13 +45,12 @@ func isLegionHandoffSubject(subject string) bool {
 // is a send, whose envelope gets its sender stamp (senderStamp) only when it is handed off, as it
 // would have before its delivery; a role publish stamps the sender before it resolves the holder
 // (sendToRole) and a bus message already carries the stamp its publishing listener gave it.
-// optedOut is a publish or send body that carried "handoff": false, as every one the daemon makes
-// does. confirmMiss, which only a role token's target carries, is its caller's last check before
-// the registry is scanned for the role's newest session (answeringAgent): it is asked once the
-// role's project is found to answer, and a false answer hands nothing off. The publish route's
-// role send sets it to its confirmation, from the buckets' stream leaders, that the role still has
-// no live holder (roleSend.missConfirmed), so a role whose project does not answer costs no leader
-// read.
+// optedOut skips hand-off. The route sets it (sendHandler, handOffOrKeepRoleSend,
+// roleSend.noHolder).
+// confirmMiss is a role caller's last check before answeringAgent scans the
+// registry for the role's newest session. The check runs only if the role's project answers. A
+// false result stops the hand-off. The publish route uses it to confirm from the buckets' stream
+// leaders that the role still has no live holder (roleSend.missConfirmed).
 type legionHandoffTarget struct {
 	envelope    contracts.Envelope
 	session     string
@@ -107,7 +106,7 @@ type legionHandedOff struct {
 // session took gets, when all of these hold:
 //
 //   - the source is not envoy, whose messages (the broker's wake sends, the listener's own
-//     exceptions) are not questions, and the body did not opt out with "handoff": false;
+//     exceptions) are not questions, and the target has not opted out;
 //   - the Legion agent registry names the session: the session addressed, or the role token's
 //     newest session, whether that entry's issue has left the workflow or not, while that entry
 //     names the token's own project (answeringAgent). A role the registry holds no entry for
@@ -176,7 +175,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadBound(), notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -215,13 +214,10 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	return &handoff, nil
 }
 
-// mayHandOff reports whether handOffToLegion can hand target off at all, before any read: this
-// listener has a hand-off, the body did not opt out with "handoff": false, the source is not
-// envoy, and a role token is a Legion workflow role's (legionagents.ValidateRoleToken), since the
-// registry names no session for any other. handOffToLegion asks it first, and a read a caller pays
-// for a hand-off alone is the target's confirmMiss, asked only once this holds and the role's
-// project answers, so a message that can never be handed off, a plain Envoy role's among them,
-// and one for a role whose project does not answer pay nothing for it (roleSend.noHolder).
+// mayHandOff reports whether handOffToLegion can hand target off before any read. The listener
+// needs a hand-off service, the target must not have opted out, and the source must not be envoy.
+// A role token must belong to a Legion workflow role (legionagents.ValidateRoleToken). The caller
+// pays for the confirmMiss read only after these checks pass and the role's project answers.
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
 		(target.roleToken == "" || legionagents.ValidateRoleToken(target.roleToken) == nil)
@@ -238,11 +234,12 @@ func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 // untouched when nothing was handed off, and duplicate as answerHandedOff answers it. The error is
 // a hand-off whose publish failed, or whose copy could not be read back: each caller refuses on it
 // as it refuses a publish of its own that failed, and otherwise builds its own answer. A hand-off
-// the bus refused before it sent anything, because the deployed stream, as the bus client last
-// read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed), as while a hub
-// move's quiesce narrows the stream, is such an error: its publish costs the sender nothing
-// (senderCharge.published), and each route answers it the not-sent 503 recorded
-// subject_not_deployed (writeBusUnavailable, notSent), as it answers its own publish refused so.
+// the bus refused before it sent anything, because the deployed stream does not capture its
+// subject (bus.ErrSubjectNotDeployed), as while a hub move's quiesce narrows the stream, as a read
+// of its subjects made for the hand-off's publish confirms (bus.Client.PublishRetained), is such
+// an error: its publish costs the sender nothing (senderCharge.published), and each route answers
+// it the not-sent 503 recorded subject_not_deployed (writeBusUnavailable, notSent), as it answers
+// its own publish refused so.
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)
@@ -438,8 +435,7 @@ const legionHandoffGiveUpWindow = 10 * time.Second
 // wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
 // set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
 // 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
-// (consumerAckWaitBuild), as the window must stay inside the ack wait
-// (dispatch://INFRA-3149/comment/a2b5cd33-ce60-406e-a0e6-e11105caeb88, item 2).
+// (consumerAckWaitBuild), as the window must stay inside the ack wait.
 func legionHandoffWindow() time.Duration {
 	return max(legionHandoffGiveUpWindow, publishAckWait())
 }
@@ -472,9 +468,9 @@ const legionHandedOffDeliveryStatus = "handed_off"
 //     from being swallowed as an attempt-dedupe skip before the handler runs again. At the stream's
 //     last delivery the NAK gets no redelivery, and a core delivery is never sent again
 //     (deliveryMessage.finalize does nothing to one), so there the message ends with the ERROR
-//     line alone. A hand-off the bus refused because the deployed stream, as the bus client last
-//     read its subjects, does not capture its subject (bus.ErrSubjectNotDeployed) is such a
-//     failure.
+//     line alone. A hand-off the bus refused because the deployed stream does not capture its
+//     subject, as a read of its subjects made for the hand-off's publish confirms
+//     (bus.ErrSubjectNotDeployed), is such a failure.
 //
 // It answers false when nothing was handed off - no registry entry for the session, a project
 // that does not answer, a session that is not gone, a message that opted out, a registry that

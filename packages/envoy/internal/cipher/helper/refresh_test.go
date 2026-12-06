@@ -91,11 +91,12 @@ func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	var out syncBuffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	held := b.cred.Load()
 	f.mu.Lock()
@@ -374,16 +375,18 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	var out syncBuffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
-	// The held credential, as one whose stored expiry has just passed; its watch is started below,
-	// once the refresh is in flight, so the order of the two is the test's, not the timer's.
+	// The held credential, as one whose stored expiry has just passed by the Broker's clock, which
+	// its watch reads; its watch is started below, once the refresh is in flight, so the order of
+	// the two is the test's, not the timer's.
 	login := b.cred.Load()
-	lapsing := &machineCredential{key: login.key, id: login.id, expiresAt: time.Now().Add(-time.Second), refreshToken: login.refreshToken, gone: make(chan struct{})}
+	lapsing := &machineCredential{key: login.key, id: login.id, expiresAt: b.Clock.Now().Add(-time.Second), refreshToken: login.refreshToken, gone: make(chan struct{})}
 	b.stateMu.Lock()
 	b.cred.Store(lapsing)
 	b.stateMu.Unlock()
@@ -543,7 +546,7 @@ func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	f := newFakeBroker(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -551,6 +554,7 @@ func TestALauncherRefusalSettlesTheMachineFileAtOnce(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	f.mu.Lock()
 	f.enrollUnauthorizedNext = 1
@@ -576,7 +580,7 @@ func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	f := newFakeBroker(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client()}
+	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Clock: clocktest.New(time.Now())}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -584,6 +588,7 @@ func TestALauncherRefusalTheBrokerStillRefreshesKeepsTheFile(t *testing.T) {
 	if _, err := b.Login(ctx, "helper-host"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
 	held := b.cred.Load()
 	f.mu.Lock()

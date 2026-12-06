@@ -141,7 +141,7 @@ const (
 	// summary names that architect (NewsMember.Architect).
 	NewsYouAnswer NewsState = "you-answer"
 	// NewsWorkUnchanged is a member told nothing because no version it is owed changes anything of
-	// its work: each approved version differs from the version it took in decision blocks alone,
+	// its work: each approved version differs from the version it took in ask blocks alone,
 	// or in nothing at all (record.DesignChanges.WorkUnchanged). One state says both, because the
 	// reconcile raises such a member by one rule (the daemon's settlementOf) whatever mix of the
 	// two its steps hold, so its words must be true of each mix.
@@ -197,14 +197,14 @@ const (
 //
 // To a holder it then names, for each step, the version pair as the version its phase last took,
 // the sections and the typed blocks that changed (requirements and the other non-check blocks for
-// spec and decisions, checks for criteria), or the reason the change list could not be read, and
+// spec, checks for criteria), or the reason the change list could not be read, and
 // the `dispatch doc-read` command that prints the new version. A section is a `##` section, named
 // by its heading, or a run of the text outside every section, named by where it stands
 // (sectionName). A step whose earlier version Dispatch's review history could not give is named
 // as the new version since a version the daemon could not read, with the reason that history
 // could not be read, and the same command. One closing sentence names the rule the role's prompt
 // carries for answering it. A holder whose every item changed nothing of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all) is told only that
+// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) is told only that
 // nothing its issue holds changed, and why, with no list and no rule, since there is nothing to
 // answer: that is the one news task of such a version, sent where the opening is owed to it.
 //
@@ -216,8 +216,7 @@ const (
 // take no new work, so the work goes to an issue of the tree whose pull request is still open, or
 // to a person.
 //
-// It names no notice kind: a phase worker's session holds no notice, and the end-to-end proof
-// fails a run where one reads as if it did (scripts/e2e/lib/workflow.sh, worker_notices).
+// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
@@ -294,11 +293,11 @@ func holderNews(news News) []string {
 
 // nothingChanged is the words that tell a holder an item's new version changed nothing its issue
 // holds (record.DesignChanges.WorkUnchanged), and why: the new version holds the same text as the
-// version its phase took, or differs from it in decision blocks alone. It names no change list:
+// version its phase took, or differs from it in ask blocks alone. It names no change list:
 // such an item has none.
 func nothingChanged(item NewsChange) string {
 	changes := item.Changes
-	why := "differs from it only in decision blocks"
+	why := "differs from it only in ask blocks"
 	if changes.Unchanged {
 		why = fmt.Sprintf("holds the same text as version %d", changes.From)
 	}
@@ -307,7 +306,7 @@ func nothingChanged(item NewsChange) string {
 
 // holderRule is the closing paragraph of a holder's news: the rule its role's prompt carries for
 // answering it. The architect holding an issue in accepting answers by its sign-off or a move
-// back to back, the phases of the steps of its task before the acceptance (acceptingAnswer). The
+// back to back, the phases a move back of the issue reaches (MoveBackTargets, acceptingAnswer). The
 // planner revises its plan in place when it is stale, since the plan is its own work wherever its
 // task places its step (prompts/go/planner.md), and comments when it is current. Every other phase
 // worker moves back when its work is stale, and comments when it is current.
@@ -327,8 +326,8 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 }
 
 // acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
-// named as subject: its sign-off, or a move back to back, the phases of the steps of its task
-// before the acceptance (MoveBackTargets), which the daemon's send reads from the task and refuses
+// named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
+// move back reaches (MoveBackTargets), which the daemon's send reads from the task and refuses
 // to send without. It is written once for its two readers: the closing rule of the holder form
 // (holderRule) and the root architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
@@ -340,19 +339,27 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 }
 
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase before accepting, the phases of the
-// steps of the task before the acceptance, as the walk's backward rows reach them (backwardRows).
-// So the answer of the news (acceptingAnswer) names no phase a move would be refused for, where
-// the task has no step for it, and leaves out none a move reaches. A line that holds no accepting,
-// or no step before it, is an error: an issue stands in accepting only on a task with an
-// acceptance after its implementer step (plan.Supported), so such a line is a record the news
-// cannot answer.
+// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
+// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
+// more than one place before it, two steps of roles the deployment defines that run as step, names
+// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
+// answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
+// has no step for it or more than one, and leaves out none a move reaches. A line that holds no
+// accepting, or no phase before it that a move back reaches, is an error: an issue stands in
+// accepting only on a task with an acceptance after its implementer step (plan.Supported), so such
+// a line is a record the news cannot answer.
 func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	at := slices.Index(line, phase.Accepting)
-	if at < 1 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance", line)
+	before := line[:max(slices.Index(line, phase.Accepting), 0)]
+	var back []phase.Phase
+	for i, p := range before {
+		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
+			back = append(back, p)
+		}
 	}
-	return slices.Clone(line[:at]), nil
+	if len(back) == 0 {
+		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
+	}
+	return back, nil
 }
 
 // architectNews is the root architect's summary after its gate sentence: each pair of versions
@@ -380,7 +387,7 @@ func architectNews(news News) []string {
 			basis := basisWords(news.Gates, item)
 			line := fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, taker, basis != ""), basis)
 			if item.Changes.WorkUnchanged() {
-				why := "Only its decision blocks changed"
+				why := "Only its ask blocks changed"
 				if item.Changes.Unchanged {
 					why = fmt.Sprintf("It holds the same text as version %d", item.Changes.From)
 				}
@@ -469,7 +476,7 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	case NewsYouAnswer:
 		return fmt.Sprintf("%s. You hold it in accepting, so you answer it yourself: read what changed, then %s.", owes, acceptingAnswer("it", member.Back))
 	case NewsWorkUnchanged:
-		return "told nothing: the approved version holds the same text as the one it took, apart from decision blocks."
+		return "told nothing: the approved version holds the same text as the one it took, apart from ask blocks."
 	case NewsNotConcerned:
 		return "told nothing: only the root's checks changed, and they are the root's alone to prove."
 	case NewsAlreadyTaken:
@@ -643,7 +650,7 @@ func ordinal(n int) string {
 
 // blockLines names the typed blocks of step's document that changed, one line for each type in
 // the order the types first appear: the checks of the Verification document (criteria), and
-// every other block of the spec and the decisions document. A block's id is the document's own
+// every other block of the spec. A block's id is the document's own
 // text, so it is quoted (%q), as a heading is (headingName).
 func blockLines(step record.DesignStep, blocks []record.BlockChange) []string {
 	var types []string
@@ -681,7 +688,7 @@ func blockKind(blockType string) string {
 }
 
 // workUnchanged says whether no item changed anything of the work
-// (record.DesignChanges.WorkUnchanged): each changed decision blocks alone, or nothing at all.
+// (record.DesignChanges.WorkUnchanged): each changed ask blocks alone, or nothing at all.
 func workUnchanged(items []NewsChange) bool {
 	for _, item := range items {
 		if !item.Changes.WorkUnchanged() {

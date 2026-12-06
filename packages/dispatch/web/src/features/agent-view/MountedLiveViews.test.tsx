@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { Link, MemoryRouter, Route, Routes, useMatch } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import {
   type FakeLiveSocket,
@@ -12,12 +12,17 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
+import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
+import { liveViewsOf } from "./live-views";
 import { LiveViewRoute, MountedLiveViews } from "./MountedLiveViews";
 // The host loads the view's own module lazily, and the first row to mount it would otherwise
 // wait out that whole module graph inside a `findBy` timeout. Loading it with this file costs
@@ -45,6 +50,11 @@ beforeAll(async () => {
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
 const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
+const OPEN_ORDER_KEY = "dispatch.agents.open:sami";
+const PANE_SHARE_KEY = "dispatch.agents.pane-share:sami";
+const LAST_LIVE_KEY = "dispatch.agents.last-live:sami";
+const OTHER_LOGIN = "another-reader";
+const OTHER_PANE_SHARE_KEY = `dispatch.agents.pane-share:${OTHER_LOGIN}`;
 
 /** The id of the one streamed turn whose render the failing test refuses (below). */
 const BAD_TURN = "a-turn-this-build-cannot-read";
@@ -118,6 +128,8 @@ function assistantFrame(id: string): AgentStreamFrame {
 const spies: { mockRestore: () => void }[] = [];
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
+let resize: ResizeControl;
+let areaWidth: number;
 /** The sessions Dispatch lists, and each one's stored conversation: both change under the page,
  *  as a session renaming itself or answering a message changes them. */
 let registry: Agent[] = [];
@@ -125,6 +137,16 @@ let threads: Record<string, MessageRead[]> = {};
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
+  areaWidth = 807;
+  resize = installResizeObserver();
+  const rect = Element.prototype.getBoundingClientRect;
+  spies.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.getAttribute("data-testid") === "agent-pane-area"
+        ? new DOMRect(0, 0, areaWidth, 900)
+        : rect.call(this);
+    })
+  );
   registry = [
     agentOf(PLANNER, "Planner"),
     agentOf(REVIEWER, "Reviewer"),
@@ -135,6 +157,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resize.restore();
+  window.sessionStorage.removeItem(OPEN_ORDER_KEY);
+  window.sessionStorage.removeItem(PANE_SHARE_KEY);
+  window.sessionStorage.removeItem(LAST_LIVE_KEY);
+  window.sessionStorage.removeItem(`dispatch.agents.open:${OTHER_LOGIN}`);
+  window.sessionStorage.removeItem(`dispatch.agents.last-live:${OTHER_LOGIN}`);
+  window.sessionStorage.removeItem(OTHER_PANE_SHARE_KEY);
   for (const spy of spies.splice(0)) spy.mockRestore();
   for (const client of clients.splice(0)) liveSocketFor(client).close();
   sockets.restore();
@@ -158,43 +187,62 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
-/**
- * The shell as `app.tsx` lays it out: the address names the view in front, the live route itself
- * renders nothing, and the host mounts the views beside the routes. The links are the app's own
- * ways into a live view - an `AgentName`, the Inbox, a pasted address - which all push.
- */
-function Shell(): ReactNode {
-  const front = useMatch("/agents/:sessionId/live")?.params.sessionId ?? null;
+/** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
+function Shell({ login }: { login: string }): ReactNode {
+  const workspace = useAgentWorkspace(login, false);
+  const navigate = useNavigate();
+  const { pathname, search } = useLocation();
   return (
-    <>
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
       <nav aria-label="Test navigation">
         <Link to="/agents">Leave for Agents</Link>
-        <Link to={`/agents/${PLANNER}/live`}>Open Planner</Link>
-        <Link to={`/agents/${REVIEWER}/live`}>Open Reviewer</Link>
-        <Link to={`/agents/${TESTER}/live`}>Open Tester</Link>
+        <WorkspaceLink to={`/agents/${PLANNER}/live`}>Open Planner</WorkspaceLink>
+        <WorkspaceLink to={`/agents/${REVIEWER}/live`}>Open Reviewer</WorkspaceLink>
+        <WorkspaceLink to={`/agents/${TESTER}/live`}>Open Tester</WorkspaceLink>
+        <button onClick={() => navigate(-1)} type="button">
+          Back
+        </button>
       </nav>
+      <output data-testid="address">
+        {pathname}
+        {search}
+      </output>
       <Routes>
         <Route element={<h1>Agents</h1>} path="/agents" />
         <Route element={<LiveViewRoute />} path="/agents/:sessionId/live" />
+        <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
-      <MountedLiveViews front={front} />
-    </>
+      <MountedLiveViews
+        collapsed={false}
+        compact={false}
+        onCollapsedChange={() => {}}
+        onSheetClose={() => {}}
+        onWidthChange={() => {}}
+        sheetOpen={false}
+        width={240}
+        workspace={workspace}
+      />
+    </AgentWorkspaceNavigation.Provider>
   );
 }
 
-function renderShell(at: string): QueryClient {
+function renderShell(at: string, prepare?: (client: QueryClient) => void) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(queryClient);
-  render(
-    <MemoryRouter initialEntries={[at]}>
+  prepare?.(queryClient);
+  const tree = (login: string) => (
+    <MemoryRouter initialEntries={["/agents", at]}>
       <QueryClientProvider client={queryClient}>
-        <Shell />
+        <KeymapProvider>
+          <Shell login={login} />
+        </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return queryClient;
+  const { rerender } = render(tree("sami"));
+  return { queryClient, rerenderForLogin: (login: string) => rerender(tree(login)) };
 }
 
 /** The sessions whose views are on the page, in the order the host renders them. */
@@ -333,7 +381,7 @@ test("only the view in front marks the session's replies read", async () => {
     [PLANNER]: { unread_replies: 1 },
     [REVIEWER]: { unread_replies: 1 },
   });
-  const queryClient = renderShell(`/agents/${PLANNER}/live`);
+  const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
   await waitFor(() =>
     expect(readMarks(putAgentState)).toEqual([[PLANNER, "2026-09-27T21:20:28Z"]])
   );
@@ -367,7 +415,7 @@ test("only the view in front marks the session's replies read", async () => {
 test("a lingering view leaves the tab's name to the view in front", async () => {
   const user = userEvent.setup();
   mockDispatch();
-  const queryClient = renderShell(`/agents/${PLANNER}/live`);
+  const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
   await screen.findByTestId("agent-conversation");
   await waitFor(() => expect(document.title).toContain("Planner"));
 
@@ -417,4 +465,161 @@ test("a view that throws takes itself down and leaves the other view and the she
   expect(within(viewOf(REVIEWER)).queryByTestId("agent-conversation")).toBeNull();
   expect(within(viewOf(PLANNER)).getByTestId("agent-conversation")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Open Tester" })).toBeTruthy();
+});
+
+const column = () => within(screen.getByTestId("open-agents-column"));
+
+test("a split marks both conversations read and gives the tab title to the keyboard's pane", async () => {
+  const user = userEvent.setup();
+  threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
+  threads[REVIEWER] = [exchange(REVIEWER, "2026-09-27T21:20:28Z")];
+  const putAgentState = mockDispatch({
+    [PLANNER]: { unread_replies: 1 },
+    [REVIEWER]: { unread_replies: 1 },
+  });
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await waitFor(() => expect(readMarks(putAgentState)).toHaveLength(2));
+  expect(readMarks(putAgentState)).toContainEqual([PLANNER, "2026-09-27T21:20:28Z"]);
+  expect(readMarks(putAgentState)).toContainEqual([REVIEWER, "2026-09-27T21:20:28Z"]);
+  expect(document.title).toContain("Planner");
+
+  await user.keyboard("l");
+  expect(viewOf(REVIEWER)).toHaveFocus();
+  expect(document.title).toContain("Reviewer");
+  const composer = within(within(viewOf(REVIEWER)).getByTestId("agent-composer")).getByRole(
+    "textbox"
+  );
+  await user.type(composer, "jkoswhl");
+  expect(composer).toHaveValue("jkoswhl");
+  expect(viewOf(REVIEWER)).toHaveAttribute("data-pane", "right");
+  expect(viewOf(PLANNER)).toHaveAttribute("data-pane", "left");
+});
+
+test("a pane swap keeps both DOM nodes and drafts, and closing left promotes right without a history entry", async () => {
+  const user = userEvent.setup();
+  mockDispatch({ [PLANNER]: { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 } });
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  const planner = viewOf(PLANNER);
+  const reviewer = viewOf(REVIEWER);
+  const plannerBox = await within(planner).findByRole("textbox");
+  const reviewerBox = await within(reviewer).findByRole("textbox");
+  await user.type(reviewerBox, "Right draft");
+  await user.type(plannerBox, "Left draft");
+  await user.click(within(planner).getByRole("button", { name: "Move to right pane" }));
+  expect(viewOf(PLANNER)).toBe(planner);
+  expect(viewOf(REVIEWER)).toBe(reviewer);
+  expect(plannerBox).toHaveValue("Left draft");
+  expect(reviewerBox).toHaveValue("Right draft");
+  expect(planner).toHaveAttribute("data-pane", "right");
+  expect(screen.getByTestId("address")).toHaveTextContent(
+    `/agents/${REVIEWER}/live?beside=${PLANNER}`
+  );
+
+  await user.click(within(reviewer).getByRole("button", { name: "Close left pane" }));
+  expect(viewOf(PLANNER)).toBe(planner);
+  expect(planner).toHaveAttribute("data-pane", "left");
+  expect(planner).toHaveFocus();
+  expect(document.title).toContain("Planner");
+  expect(column().queryByRole("link", { name: "Reviewer" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${PLANNER}/live`);
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByTestId("address")).toHaveTextContent("/agents");
+  expect(screen.queryByTestId("open-agents-column")).not.toBeInTheDocument();
+});
+
+test("normal live links replace the active pane, and narrowing sleeps the right view but keeps its row", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  await user.keyboard("l");
+  await user.click(screen.getByRole("link", { name: "Open Tester" }));
+  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER, TESTER]));
+  expect(dropped(socket)).toEqual([REVIEWER]);
+  expect(viewOf(TESTER)).toHaveAttribute("data-pane", "right");
+  expect(viewOf(PLANNER)).toHaveAttribute("data-pane", "left");
+
+  act(() => viewOf(TESTER).focus());
+  expect(viewOf(TESTER)).toHaveFocus();
+  areaWidth = 803;
+  resize.resize(screen.getByTestId("agent-pane-area"));
+  await waitFor(() => expect(dropped(socket)).toEqual([REVIEWER, TESTER]));
+  expect(mountedSessions()).toEqual([PLANNER]);
+  expect(viewOf(PLANNER)).toHaveFocus();
+  expect(column().getByRole("link", { name: "Tester" }).closest("li")).toHaveAttribute(
+    "data-view-state",
+    "asleep"
+  );
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${PLANNER}/live`);
+  const split = screen.getByRole("button", { name: "Open next agent to the side" });
+  expect(split).toBeDisabled();
+  expect(split).toHaveAttribute("title", "The window is too narrow for two views.");
+});
+
+test("reload restores the open order and pane share while keyboard reorder does not change the address", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  areaWidth = 1500;
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER, TESTER, PLANNER]));
+  window.sessionStorage.setItem(PANE_SHARE_KEY, "0.7");
+  const path = `/agents/${PLANNER}/live?beside=${REVIEWER}`;
+  renderShell(path);
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  expect(
+    column()
+      .getAllByTestId("open-agent-row")
+      .map((row) => row.dataset.openAgent)
+  ).toEqual([REVIEWER, TESTER, PLANNER]);
+  const divider = screen.getByRole("separator", { name: "Resize agent panes" });
+  expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+  act(() => divider.focus());
+  await user.keyboard("{ArrowLeft}");
+  expect(Number(window.sessionStorage.getItem(PANE_SHARE_KEY))).toBeLessThan(0.7);
+  await user.keyboard("j{Shift>}J{/Shift}");
+  expect(
+    column()
+      .getAllByTestId("open-agent-row")
+      .map((row) => row.dataset.openAgent)
+  ).toEqual([TESTER, REVIEWER, PLANNER]);
+  expect(screen.getByTestId("address")).toHaveTextContent(path);
+});
+
+test("a mounted workspace uses the new login's divider share", async () => {
+  mockDispatch();
+  areaWidth = 1500;
+  window.sessionStorage.setItem(PANE_SHARE_KEY, "0.7");
+  window.sessionStorage.setItem(OTHER_PANE_SHARE_KEY, "0.35");
+  const { rerenderForLogin } = renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const divider = screen.getByRole("separator", { name: "Resize agent panes" });
+  expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+
+  rerenderForLogin(OTHER_LOGIN);
+  expect(divider).toHaveAttribute("aria-valuetext", "35% left pane");
+  rerenderForLogin("sami");
+  expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+});
+
+test("the workspace address opens the first row when this tab has no last assignment", async () => {
+  mockDispatch();
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER, PLANNER]));
+  renderShell("/agents/workspace");
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  expect(mountedSessions()).toEqual([REVIEWER]);
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
+});
+
+test("the workspace address does not carry another login's last pane into this login", async () => {
+  mockDispatch();
+  window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER]));
+  renderShell("/agents/workspace", (client) => {
+    const views = liveViewsOf(client);
+    views.restore(OTHER_LOGIN);
+    views.show(PLANNER);
+  });
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  expect(mountedSessions()).toEqual([REVIEWER]);
+  expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
+  expect(JSON.parse(window.sessionStorage.getItem(OPEN_ORDER_KEY) ?? "[]")).toEqual([REVIEWER]);
 });

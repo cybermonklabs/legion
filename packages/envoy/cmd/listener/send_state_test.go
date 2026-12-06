@@ -152,14 +152,18 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 // start waits for that read only where its first open of the bucket succeeded. A row waits for the
 // open as well: under load the first open can give up on its own bound and leave a store that opens
 // the bucket on a later attempt of its own, and a session the row registers before then is
-// recorded with no principal, so the handover gate refuses every claim that names it. options are
-// added to the store's own, so a row that needs each call of the store answered passes
-// session.WithKnownSessionServeWait(untilGiveUp(t)).
+// recorded with no principal, so the handover gate refuses every claim that names it. The store's
+// open waits to the shared give-up for each attempt's request for the bucket
+// (session.WithKnownSessionOpenWait(untilGiveUp(t))), in place of its 2 s, a margin a loaded
+// runner can pass. options are added to the store's own, so a row that needs each call of the store
+// answered passes session.WithKnownSessionServeWait(untilGiveUp(t)), and one that sets an open wait
+// of its own wins over this one.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
+		session.WithKnownSessionOpenWait(untilGiveUp(t)),
 	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
@@ -420,8 +424,8 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	// Not parallel: it requires the send to answer within 1.5 s of a session whose connection
 	// closed, half a second past the probe's 1 s connectionProbeTimeout.
-	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
-	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// The routes keep the real clock: the row measures the probe's 1 s on it, and the route's budget,
+	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -472,8 +476,8 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// half a second past the probe's 1 s connectionProbeTimeout.
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
-	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// The routes keep the real clock: the row measures the probe's 1 s on it, and the route's budget,
+	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
@@ -513,8 +517,8 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	// Not parallel: it requires the send to an entry it must not probe to answer within 900 ms,
 	// just under the probe's 1 s connectionProbeTimeout.
-	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
-	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// The routes keep the real clock: the row measures the probe's 1 s on it, and the route's budget,
+	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -551,8 +555,8 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	// Not parallel: it requires the send to answer within the 3.5 s sendRequestBudget after a
 	// probe that waits out its 1 s connectionProbeTimeout.
-	// The routes keep the real clock: the row measures the probe's 1 s on it (INFRA-3149 is asked
-	// about these rows). The listener client's own timers and its bound on an acknowledgement are
+	// The routes keep the real clock: the row measures the probe's 1 s on it, and the route's budget,
+	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -567,7 +571,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	if _, err := conn.Subscribe(bus.DeliverSubject(quiet), func(msg *natsgo.Msg) { heard <- msg }); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the silent subscriber: %v", err)
 	}
 
@@ -911,11 +915,14 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // (bus.WithPublishAcknowledgementClock), are held to the give-up on one clock (heldToTheGiveUp),
 // so a report is one attempt that ends when the stream answers it, however late: the stream stores
 // it once, and a row that reads it and then forbids another of the same name (awaitWake, then
-// requireNoWake) reads no second copy of it. The rig's own client keeps the bus's bound, which the
-// rows that freeze, cut or restart its server read. requireNoWake publishes its marker over the
-// reporter's client, so the reports and the marker go out on one connection. The reporter's
-// lifetime, and with it every report still in flight, ends with t. The client's JetStream requests
-// wait to the shared give-up (answeredRequests).
+// requireNoWake) reads no second copy of it. The rig's own client is its caller's, with the clocks
+// its caller gives it: the rows of sender_limit_test.go and send_state_test.go hold its bound on
+// the stream's acknowledgement (heldToTheGiveUp, or the reconnect row's own fake) and, all but
+// the reconnect row, whose client must reconnect, its own timers (bus.WithClock); a rig built with
+// neither keeps the bus's bounds. requireNoWake publishes its marker over the reporter's client,
+// so the reports and the marker go out on one connection. The reporter's lifetime, and with it
+// every report still in flight, ends with t. The client's JetStream requests wait to the shared
+// give-up (answeredRequests).
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
 	held := heldToTheGiveUp(t)
@@ -960,7 +967,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", bus.LegionWakeTopic, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 

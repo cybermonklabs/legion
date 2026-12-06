@@ -1,6 +1,5 @@
 import {
   type CSSProperties,
-  createContext,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -14,9 +13,11 @@ import { createPortal } from "react-dom";
 
 import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
-import { PAGE_KEYS_ATTRIBUTE, PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
+import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
 const PANEL_WIDTH = 256;
@@ -30,17 +31,11 @@ const PANEL_WIDTH = 256;
  * Version list presses its options rather than the bar drawn over them. Only the browser's top
  * layer is above it, a modal `<dialog>` (the picture lightbox), which no panel is opened over. A
  * panel opened inside another stands in the same layer, after it in the body, so over it. Any
- * press outside a panel closes it, so nothing it covers is left under it for long.
+ * press outside a panel closes it, so nothing it covers is left under it for long, and a dialog
+ * that opens while it is open closes it first, so no dialog opens under it but one of its own
+ * (`closeUnderDialogs`).
  */
 const PANEL_LAYER = 300;
-
-/** Counts `panel`, opened from inside the panel that hands this out, as part of that panel for
- *  as long as it stands open, and of every panel around that one. Answers what stops counting it. */
-type HoldPanel = (panel: HTMLElement) => () => void;
-
-/** What the panel a panel is opened inside hands its content: a filter panel's multi-selects,
- *  the search bar's Project and Status lists. Null outside every panel. */
-const EnclosingPanel = createContext<HoldPanel | null>(null);
 
 /** A Tab stop of the panel's own on either side of it, drawn nowhere and pressed by nothing. */
 const EDGE: CSSProperties = {
@@ -53,9 +48,6 @@ const EDGE: CSSProperties = {
 /** The keymap's mark on the panel's element: a key pressed inside it is the panel's own
  *  (`PANEL_ATTRIBUTE`). */
 const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
-/** The keymap's mark on the element of a panel whose host keeps the page's keys on its controls
- *  (`PAGE_KEYS_ATTRIBUTE`). */
-const PAGE_KEYS_MARK = { [PAGE_KEYS_ATTRIBUTE]: "" };
 
 /** Where the panel stands in the window, and the height it is cut to where it is cut. */
 interface Placement {
@@ -215,11 +207,11 @@ function moveAnchor(anchor: HTMLElement, by: number): void {
 }
 
 /** What dismissed a panel, which `onDismiss` hands its host: Escape, Tab or Shift+Tab past its
- *  last or first control, a pointer press outside it and its anchor, or its anchor gone from the
- *  page or drawn nowhere. A host whose next move depends on how the reader left - the Agents
- *  composer's Issue list, whose Escape is one level out to the row - reads it; any other host
- *  ignores it. */
-export type PanelDismissal = "escape" | "gone" | "press" | "tab";
+ *  last or first control, a pointer press outside it and its anchor, its anchor gone from the
+ *  page or drawn nowhere, or a dialog opening over it (`closeUnderDialogs`). A host whose next
+ *  move depends on how the reader left - the Agents composer's Issue list, whose Escape is one
+ *  level out to the row - reads it; any other host ignores it. */
+export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
 
 /**
  * The one panel that hangs off a control: portalled to the body so no ancestor can clip it,
@@ -227,9 +219,10 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * on the roomier side where it has room on neither, so it never covers its anchor - and kept
  * there while the page resizes or scrolls, and dismissed by the same rules everywhere — a
  * pointer press outside it or its anchor, Escape, or Tab or Shift+Tab past its last or first
- * control, the last three of which also return focus to the anchor. Opening moves focus to the
- * panel's first control that takes it, by the rule its edges and every dialog's trap follow
- * (`focusableIn`), else to the panel itself, unless the host opens it without (`focusOnOpen`).
+ * control, the last three of which also return focus to the anchor, or a dialog opening over it.
+ * Opening moves focus to the panel's first control that takes it, by the rule its edges and every
+ * dialog's trap follow (`focusableIn`), else to the panel itself, unless the host opens it
+ * without (`focusOnOpen`).
  *
  * A cut panel is never cut below its least height (`leastHeight`): the shared list's text box,
  * one option and its Clear foot. Where the roomier side has less room than that, the panel takes
@@ -256,6 +249,11 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * the panel they picked it from. Escape and Tab stay each panel's own, so Escape in the inner
  * list closes that list alone.
  *
+ * A dialog that opens while the panel is open (`useDialog`) and is not its own closes it first,
+ * as a press outside it does, and the panel tells its host `"dialog"` (`closeUnderDialogs`, the
+ * rule `usePanelDismiss`'s popovers follow too). While a dialog drawn inside the panel stands
+ * open, Escape is that dialog's (`dialogOpenWithin`).
+ *
  * A control the focus reaches inside the panel stands whole in the part of the panel's box no
  * sticky child of the panel covers, which scrolls the least that shows it, in every engine
  * (`scrollPanelToShow`); a focus in a panel opened from inside this one is that panel's own, and
@@ -263,10 +261,7 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  *
  * The panel's element carries the keymap's `PANEL_ATTRIBUTE`, so a key pressed anywhere inside
  * it fires only the page's bindings that fire in a text field (`inEditable`): a radio or a
- * checkbox here stands where a select used to, and `j` on it must not walk the table behind. A
- * host that keeps the page's keys on the panel's controls (`pageKeys`) marks it with the
- * keymap's `PAGE_KEYS_ATTRIBUTE` too, and there a key on a button, a checkbox or a radio is the
- * page's, as on `main`.
+ * checkbox here stands where a select used to, and `j` on it must not walk the table behind.
  *
  * The host owns whether it is open: it renders the panel or it does not. Every popover in
  * Dispatch is built on this, so a dismissal fix is made once (`MultiSelect`, and the issues
@@ -282,7 +277,6 @@ export function AnchoredPanel({
   label,
   onDismiss,
   overflowAnchor,
-  pageKeys = false,
   role,
 }: {
   align?: "left" | "right";
@@ -298,10 +292,6 @@ export function AnchoredPanel({
   onDismiss: (how: PanelDismissal) => void;
   /** The browser's scroll anchoring of the panel box itself. Defaults to the browser's own. */
   overflowAnchor?: CSSProperties["overflowAnchor"];
-  /** Whether the panel's host keeps the page's keys on its controls, as on `main`: a button, a
-   *  checkbox or a radio inside it leaves the page's keys to the page, and only a control that
-   *  takes typed text or a `<select>` keeps a key its own (`PAGE_KEYS_ATTRIBUTE`). */
-  pageKeys?: boolean;
   role?: "dialog";
 }): ReactNode {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -337,11 +327,25 @@ export function AnchoredPanel({
     },
     [enclosing, inner]
   );
-  useEffect(() => {
+  // Counted by the panel this one was opened from inside, for as long as it stands open. A layout
+  // effect, so a dialog drawn after this panel that opens in the commit that opens it finds it
+  // counted already, and it stays open as part of that panel (`closeUnderDialogs`).
+  useLayoutEffect(() => {
     const panel = panelRef.current;
     if (panel === null || enclosing === null) return;
     return enclosing(panel);
   }, [enclosing]);
+
+  // A dialog that opens while this panel is open closes it, unless the dialog is this panel's own
+  // (`closeUnderDialogs`). It is heard in the layout phase of the commit that opens it, before it
+  // reads where the focus is, so the focus handed to the anchor there is the focus it gives back.
+  // A layout effect, so a panel that the same commit closes stops hearing before the dialog
+  // opens, and its host is told nothing.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    return closeUnderDialogs(panel, anchorRef, inner, () => dismiss.current("dialog"));
+  }, [anchorRef, inner]);
 
   // Placed after every render - the anchor moves when its own row reflows - and on resize and
   // scroll, which is when the viewport coordinates it is placed at change. A scroll inside the
@@ -526,16 +530,19 @@ export function AnchoredPanel({
       // cancels what the reader was composing in the panel's text box, and the panel stays open.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       // Escape belongs to whatever the reader is in. This panel takes it only while the press
-      // comes from inside the panel or from its anchor; a press in the command bar opened over
-      // the panel, or in any other layer, travels on to whoever owns that layer. The listener
-      // is still at the document's capture phase, so a panel inside a dialog closes itself and
-      // leaves the dialog open.
+      // comes from inside the panel or from its anchor; a press in any other layer - the dialog
+      // the panel was opened from, a panel opened from inside this one - travels on to whoever
+      // owns that layer. The listener is still at the document's capture phase, so a panel inside
+      // a dialog closes itself and leaves the dialog open.
       const target = event.target;
       const mine =
         target instanceof Node &&
         (panelRef.current?.contains(target) === true ||
           anchorRef.current?.contains(target) === true);
       if (!mine) return;
+      // A dialog drawn inside the panel was opened from it and stands in front of it while it is
+      // open: its Escape is its own (`dialogOpenWithin`), and the panel stays open behind it.
+      if (dialogOpenWithin([panelRef.current])) return;
       event.preventDefault();
       event.stopPropagation();
       anchorRef.current?.focus();
@@ -575,7 +582,6 @@ export function AnchoredPanel({
         tabIndex={-1}
         {...named}
         {...PANEL_MARK}
-        {...(pageKeys ? PAGE_KEYS_MARK : undefined)}
       >
         <EnclosingPanel.Provider value={hold}>{children}</EnclosingPanel.Provider>
       </div>

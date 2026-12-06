@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -16,19 +17,21 @@ import (
 // and the server. Once hold is called it holds each new connection before it dials the server,
 // reporting it on held: the client's dial has connected and waits for the server's INFO, which is
 // how a dial to a server that has not answered yet looks. open relays the connections held and
-// every later one; those still held when the proxy closes are closed. With refuse set it closes
-// each new connection instead of dialling the server, after the hold when there is one, which is
-// how a dial to a NATS that is gone looks. Once armed, it forwards nothing more the client sends on
-// the connections it relays at that moment, as a failing link loses a request in flight; drop
-// closes every connection it relays, so nats.go reconnects in place, through a relay that forwards
-// again.
+// every later one; those still held when the proxy closes are closed. With delay set it holds each
+// new connection that long before it dials the server, reporting it on held too, which is how a
+// slow dial looks. With refuse set it closes each new connection instead of dialling the server,
+// after the hold or the delay when there is one, which is how a dial to a NATS that is gone looks.
+// Once armed, it forwards nothing more the client sends on the connections it relays at that
+// moment, as a failing link loses a request in flight; drop closes every connection it relays, so
+// nats.go reconnects in place, through a relay that forwards again.
 type relayProxy struct {
 	listener net.Listener
 	target   string
 	relayed  string
 	holding  atomic.Bool
+	delay    atomic.Int64
 	refuse   atomic.Bool
-	// held receives once for each connection the relay holds.
+	// held receives once for each connection the relay holds or delays.
 	held   chan struct{}
 	opened chan struct{}
 	open   func()
@@ -115,6 +118,20 @@ func (p *relayProxy) relay(client net.Conn) {
 		}
 		select {
 		case <-p.opened:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+	}
+	if delay := time.Duration(p.delay.Load()); delay > 0 {
+		select {
+		case p.held <- struct{}{}:
+		case <-p.done:
+			_ = client.Close()
+			return
+		}
+		select {
+		case <-time.After(delay):
 		case <-p.done:
 			_ = client.Close()
 			return

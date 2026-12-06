@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,9 +31,10 @@ import (
 // daemon about one wait after it was queued, rather than waiting for a run that never comes, and
 // the delivery that handed it off acknowledges it, so the durable holds nothing pending. The
 // hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, and the registry
-// store opens with handoffRegistryOptions: its listings' scan idle bound on a clock nothing moves,
-// and the time left to the shared give-up as the JetStream MaxWait of each get and put it makes.
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
+// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
+// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
+// of each get and put it makes, so a hand-off read the server never answers ends at the give-up.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -47,7 +49,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 		SessionID: target, LegionProject: "infra", Issue: "INFRA-204", Role: "implementer",
 		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
 	}
-	entry.RoleToken, entry.Title = legionagents.RoleToken("infra", entry.Issue, entry.Role), "Legion implementer · INFRA-204"
+	entry.RoleToken, entry.Title = legionclaim.RoleToken("infra", entry.Issue, entry.Role), "Legion implementer · INFRA-204"
 	if _, err := agents.Put(ctx, entry); err != nil {
 		t.Fatalf("record the stopped implementer %s: %v", target, err)
 	}
@@ -81,9 +83,9 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
-		clock: unmovedClock(),
+		clock: heldToTheGiveUp(t),
 	}
-	cfg.handoffGiveUpClock = unmovedClock()
+	cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 	wakes := subscribeWakes(t, harness.client.Conn)
 	acks := watchHarnessAcks(t)
 	// inFlight counts the deliveries the handler has taken and not yet returned from. The hand-off

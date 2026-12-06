@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1299,7 +1299,7 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 // starts the backoff over (packages/dispatch/web/src/api/live-socket.ts, lost). 1008 would say its
 // caller no longer resolves. The page reads that end as the end of the stream, which gorilla
 // reports as a 1006 no frame carried, or as a reset, which gorilla reports with no code. So the row
-// requires each page's read to end on the transport (docstest.ReadEndedOnTransport), and reads
+// requires each page's read to end on the transport (docspeer.ReadEndedOnTransport), and reads
 // whether the server began a close frame off its own writes (servedCloseFrames), which record a frame
 // even where a reset after it can keep the frame from the page.
 //
@@ -1351,7 +1351,7 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	for i, page := range silent {
 		testwait.Receive(t, fmt.Sprintf("the end of silent page %d's socket, which answers no ping, at its pong deadline", i), page.ended)
 		// A close this side made, a timed-out read or a parse error is no drop by the server.
-		if !docstest.ReadEndedOnTransport(page.err) {
+		if !docspeer.ReadEndedOnTransport(page.err) {
 			t.Errorf("silent page %d's socket did not end in a transport disconnect: its last read: %v", i, page.err)
 		}
 		// The reader runs the ping handler for each ping it reads before the end, so the count is

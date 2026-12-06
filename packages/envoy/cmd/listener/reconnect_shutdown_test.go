@@ -360,16 +360,17 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	})
 	relay.drop()
 	// The role lane holds a connection of its own (bus.ConnectRoleLane), which reconnects, and sends
-	// its subscription again, beside the main client's.
-	listener.WaitForOutput(t, "envoy nats reconnected name=envoy ", "envoy nats reconnected name=envoy-role-lane ")
+	// its subscription again, beside the main client's. The main client is named
+	// `envoy-listener <instance>` (connectListenerBus), which slog quotes for its space.
+	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
 	const leftToBind = "envoy nats resubscribe left to the bind in flight"
 	output := testwait.Until(t, "the restore to report the bind in flight", func() (string, bool) {
 		output := listener.Output.String()
 		return output, strings.Contains(output, leftToBind) ||
 			strings.Contains(output, "envoy nats resubscribe failed") ||
-			strings.Contains(output, "envoy nats resubscribing name=envoy ")
+			strings.Contains(output, `envoy nats resubscribing name="envoy-listener `)
 	})
-	if !strings.Contains(output, " INFO "+leftToBind+" name=envoy ") {
+	if !strings.Contains(output, " INFO "+leftToBind+` name="envoy-listener `) {
 		t.Fatalf("the restore did not report the bind in flight at INFO:\n%s", output)
 	}
 	if line := firstErrorLine(output); line != "" {
@@ -418,7 +419,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	// Wait for a new recovery attempt to leave the bind in flight. Sending SIGTERM and
 	// releasing just after that restore gives shutdown the full backoff before recovery can
 	// try to bind the durable itself in the gap between the lookup returning and client close.
-	const recoveryAttempt = "envoy nats recovery attempt name=envoy attempt="
+	const recoveryAttempt = `envoy nats recovery attempt name="envoy-listener `
 	attempts := strings.Count(listener.Output.String(), recoveryAttempt)
 	testwait.Until(t, "the next main client recovery attempt to finish its restore", func() (string, bool) {
 		out := listener.Output.String()
@@ -426,7 +427,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 			return out, false
 		}
 		tail := out[strings.LastIndex(out, recoveryAttempt):]
-		return out, strings.Contains(tail, leftToBind+" name=envoy ") || firstErrorLine(out) != ""
+		return out, strings.Contains(tail, leftToBind+` name="envoy-listener `) || firstErrorLine(out) != ""
 	})
 	listener.Terminate(t)
 	relay.release(t, publisher)

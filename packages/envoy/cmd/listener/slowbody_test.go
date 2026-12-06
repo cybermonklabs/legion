@@ -158,7 +158,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 	bodies := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", "", pub, noCI{}, bodies),
+		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", pub, noCI{}, bodies),
 		"/webhook/slack":  webhook.SlackHandler(secret, &slowBodyPublisher{}, bodies, webhook.WithSlackClock(slackClock)),
 	})
 	split := len(body) / 20
@@ -191,7 +191,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	addr := serveWebhook(t, 10*time.Second, map[string]http.Handler{
-		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", "", &slowBodyPublisher{}, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
+		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
 	})
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
 		"X-GitHub-Delivery": "delivery-cut",
