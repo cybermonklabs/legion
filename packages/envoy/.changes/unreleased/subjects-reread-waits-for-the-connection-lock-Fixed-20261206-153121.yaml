@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A read of the deployed stream's subjects that a `bus.Client` starts again for a judgement while
+  nats.go holds its connection lock, as a reconnect's handshake holds it, now lands once the lock
+  is let go. nats.go arms the read's two-second bound before the read's request waits for that
+  lock, so such a read spent its whole bound waiting and failed. A publish whose transport joined
+  the read, which a publish does once the read is two seconds old, then went over core NATS on the
+  subjects the client held: a topic only a newer build's stream subject captures was stored with
+  no `Nats-Msg-Id` and no acknowledgement. A fresh judgement that waited for the read
+  (`SubjectsAsk.Uncaptured`) had no read to answer on and answered the topic captured. The read
+  now reads the connection's status first, on its own goroutine, which waits out a hold of the
+  lock already in progress, and its bound starts after that, so it no longer spends its bound
+  behind the lock; a publish or judgement that waits for the read still ends at its own context.
+  A reconnect that begins after that wait can still end the read, which then fails as any other
+  read does.
+time: 2026-12-06T15:31:21Z
+custom:
+    Issue: subjects-reread-waits-for-the-connection-lock
