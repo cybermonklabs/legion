@@ -6,9 +6,10 @@ import { createAsk, createComment, createIssue, createIssueArtifact, createProje
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { seedCommentThread, sidebarInbox } from "./inbox-threads";
-import { expect, type Page, test } from "./test";
+import { watchFrameTexts } from "./live-socket-watch";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-import { describeReads, recordWireReads } from "./wire-reads";
+import { describeReads, INBOX, recordWireReads, WAITING_COUNT } from "./wire-reads";
 
 // c-count (dispatch://INFRA-8052, the Verification document), steps 2 to 4: the sidebar draws its
 // one number from the count read (`GET /api/v1/me/asks/waiting-count`, whose body is the number
@@ -16,8 +17,7 @@ import { describeReads, recordWireReads } from "./wire-reads";
 // draws its owner's open asks from the issue's own ask list; and the project page's Blocked on you
 // pill reads the project's count read. No page of the three reads `GET /api/v1/inbox`.
 //
-// The seed and what each surface shows for it, the same at the base, which read the whole Inbox
-// for each of them:
+// The seed and what each surface shows for it:
 // - CORE, alice's project, holds the issue the row opens. On it a session asked an unanchored
 //   question, which waits on alice, and a question anchored to the issue's other document,
 //   `notes.md`, which alice answered in its thread, so it waits on the session. The margin lists
@@ -30,13 +30,9 @@ import { describeReads, recordWireReads } from "./wire-reads";
 // opened issue raises it to 5 on its event, and CORE's pill counts that one and the unanchored
 // one: 2.
 //
-// At the base the issue page and the project page read `GET /api/v1/inbox` (the sidebar, the
-// margin and the pill each read it), so step 2 and step 4 each find a request there, and no count
-// read answers in step 2 (UNKNOWN). Those findings are soft, so the base run still reads every
-// number this row states and fails on them alone.
+// The findings on the Inbox read and on the count read's answer are soft, so a failing run still
+// reads every number this row states.
 
-const INBOX = "/api/v1/inbox";
-const WAITING_COUNT = "/api/v1/me/asks/waiting-count";
 /** The session every question of the seed is written by. */
 const asker = writer("poll-cut-count-asker", "Asker");
 
@@ -84,17 +80,6 @@ async function seedCounts() {
   return { anchored: anchored.id, issue: issue.key, unanchored: unanchored.id };
 }
 
-/** Every frame the page's live socket brings from now on, as text. */
-function watchFrames(page: Page): string[] {
-  const frames: string[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      frames.push(typeof payload === "string" ? payload : payload.toString("utf8"));
-    });
-  });
-  return frames;
-}
-
 // SLOW(>=2s): two projects' asks, a document, a thread and a credential request seeded, the issue
 // page and the project page loaded, and an ask written and its event awaited.
 test("the sidebar's number, the margin's open asks and the project's pill read no Inbox, and the number rises on an ask's event", async ({
@@ -105,7 +90,7 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 800, width: 1280 });
-    const frames = watchFrames(page);
+    const frames = watchFrameTexts(page);
     const reads = await recordWireReads(page);
     await page.goto(`/issues/${seed.issue}/spec`);
 

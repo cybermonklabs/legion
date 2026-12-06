@@ -1,6 +1,6 @@
 /** @stack real a role's holder is the fake Envoy's registration, which Dispatch's states read lists
  *  for `role=T`, and each change of holder must reach the open page on the page's own poll */
-import { type FakeSession, setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
 import { expandedComment, RENDERED_BODY } from "./reference-surfaces";
 import { settledState } from "./settled";
@@ -8,9 +8,10 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import {
   describeReads,
+  failureSince,
   moveClockUntil,
-  pageNow,
   recordWireReads,
+  STATES,
   someAnswers,
   type WireRead,
 } from "./wire-reads";
@@ -20,14 +21,11 @@ import {
 // alone, and follows each change of holder - none, A, then B in A's place, then none again -
 // within 25 s of the change, on the page's own clock (`moveClockUntil`).
 //
-// What each drawing is, at the base as at the head for the same data, is `reference-target.ts`'s
-// rule: a role a listed session holds reads as its token, linked to `/agents?role=T`; a role no
-// listed session holds, which no collaborator of the issue records either, reads as the words its
-// writer wrote, marked missing (`data-dispatch-missing`) and linked nowhere. The base reads the
-// holder from the full agents list instead, which this row does not count: at the base step 1
-// records no states read and fails with UNKNOWN.
+// What each drawing is follows `reference-target.ts`'s rule: a role a listed session holds reads
+// as its token, linked to `/agents?role=T`; a role no listed session holds, which no collaborator
+// of the issue records either, reads as the words its writer wrote, marked missing
+// (`data-dispatch-missing`) and linked nowhere.
 
-const STATES = "/api/v1/agents/states";
 /** T: a role token no session holds when the row starts. */
 const ROLE = "e2e-on-call-reviewer";
 /** Each drawing's deadline from its change, the check's 25 s, on the page's clock. */
@@ -36,16 +34,8 @@ const DEADLINE_MS = 25_000;
  *  so a drawing is read at most this late, and a poll's change lands well inside the deadline. */
 const STEP_MS = 5_000;
 
-const holder = (id: string, title: string): FakeSession => ({
-  capabilities: ["aside", "btw"],
-  dir: `/srv/${id}`,
-  machine_id: "box-1",
-  roles: [ROLE],
-  session_id: id,
-  title,
-});
-const holderA = holder("role-holder-a", "First holder");
-const holderB = holder("role-holder-b", "Second holder");
+const holderA = boxSession("role-holder-a", "First holder", { roles: [ROLE] });
+const holderB = boxSession("role-holder-b", "Second holder", { roles: [ROLE] });
 
 // SLOW(>=2s): one issue page loaded, and three changes of the role's holder, each followed on the
 // page's clock until the drawing shows it.
@@ -82,13 +72,6 @@ test("a role reference reads its holder by role through the states read, and fol
         .filter((row) => row.roles?.includes(ROLE) === true)
         .map((row) => row.session_id);
     };
-    /** The step's failure: UNKNOWN where no states read answered after `mark`. */
-    const failure = (step: string, mark: number) => () => {
-      const since = reads.answers(STATES, mark);
-      return since.length === 0
-        ? `UNKNOWN: ${step}: no states answer was recorded since the change`
-        : `${step}, not within ${DEADLINE_MS} ms of the change; the states answers since:\n${describeReads(since)}`;
-    };
 
     // (1) No session holds T: the reference reads as written, and every states read names the
     // role alone - no id stands for it.
@@ -112,8 +95,12 @@ test("a role reference reads its holder by role through the states read, and fol
       page,
       reads,
       {
-        failure: failure("step 2: the reference is not drawn as a held role", takenUp),
-        from: await pageNow(page),
+        failure: failureSince(reads, {
+          change: takenUp,
+          pathname: STATES,
+          step: "step 2: the reference is not drawn as a held role",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [STATES],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,
@@ -131,8 +118,12 @@ test("a role reference reads its holder by role through the states read, and fol
       page,
       reads,
       {
-        failure: failure("step 3: no states answer names B as the holder", replaced),
-        from: await pageNow(page),
+        failure: failureSince(reads, {
+          change: replaced,
+          pathname: STATES,
+          step: "step 3: no states answer names B as the holder",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [STATES],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,
@@ -159,8 +150,12 @@ test("a role reference reads its holder by role through the states read, and fol
       page,
       reads,
       {
-        failure: failure("step 4: the reference is not drawn again as a role with no holder", left),
-        from: await pageNow(page),
+        failure: failureSince(reads, {
+          change: left,
+          pathname: STATES,
+          step: "step 4: the reference is not drawn again as a role with no holder",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [STATES],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,

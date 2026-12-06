@@ -15,16 +15,20 @@ import {
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
+import { watchFrameTexts } from "./live-socket-watch";
 import { openInboxDrawer } from "./pick-writes";
 import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 import {
+  CREDENTIALS,
   describeReads,
+  failureSince,
   moveClockUntil,
   moveClockUntilAnswers,
   pageNow,
   recordWireReads,
+  STATES,
   type WireReads,
 } from "./wire-reads";
 
@@ -33,14 +37,13 @@ import {
 // it, which is the worst case for a poll, and each step's deadline runs from its change on the
 // page's own clock (`moveClockUntil`): a new agent's name and a drawn agent gone unresponsive
 // within 25 s through the states read's poll, a credential request in the open Inbox drawer within
-// 25 s through the credential list's poll, and the sidebar's number on the ask's own event.
+// 25 s through the credential list's poll, and the sidebar's number on the ask's own event, from a
+// number the count read has already answered.
 //
 // The negative control sets the agents poll to an hour through the suite's knob
 // (`pollAgentListEvery(alice, 3_600_000)` beside the sign-in in `openIssuePage`), and the first
 // two rows then fail.
 
-const STATES = "/api/v1/agents/states";
-const CREDENTIALS = "/api/v1/credential-requests";
 /** Each change's deadline, the check's 25 s, on the page's clock. */
 const DEADLINE_MS = 25_000;
 /** How far a row moves the page's clock between two looks: a third of the shell's 15 s polls, so
@@ -59,16 +62,6 @@ async function openIssuePage(
   const reads = await recordWireReads(page);
   await page.goto(path);
   return { alice, page, reads };
-}
-
-/** A failure that names the answers on `pathname` since `mark`, UNKNOWN where there were none. */
-function since(reads: WireReads, pathname: string, mark: number, step: string): () => string {
-  return () => {
-    const answers = reads.answers(pathname, mark);
-    return answers.length === 0
-      ? `UNKNOWN: ${step}: no answer on ${pathname} was recorded since the change`
-      : `${step}, not within ${DEADLINE_MS} ms of the change; the answers on ${pathname} since:\n${describeReads(answers)}`;
-  };
 }
 
 /** A project, an issue, and a session's claim of it and a message on it, written while the session
@@ -115,8 +108,12 @@ test("an agent that registers while the page names it shows its name within 25 s
       page,
       reads,
       {
-        failure: since(reads, STATES, change, "step 1: the new agent's name does not show"),
-        from: await pageNow(page),
+        failure: failureSince(reads, {
+          change,
+          pathname: STATES,
+          step: "step 1: the new agent's name does not show",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [STATES],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,
@@ -157,8 +154,12 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
       page,
       reads,
       {
-        failure: since(reads, STATES, change, "step 2: the agent's shown state does not change"),
-        from: await pageNow(page),
+        failure: failureSince(reads, {
+          change,
+          pathname: STATES,
+          step: "step 2: the agent's shown state does not change",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [STATES],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,
@@ -221,13 +222,12 @@ test("a credential request opened while the Inbox drawer is open shows in it wit
       page,
       reads,
       {
-        failure: since(
-          reads,
-          CREDENTIALS,
+        failure: failureSince(reads, {
           change,
-          "step 3: the request does not show in the drawer"
-        ),
-        from: await pageNow(page),
+          pathname: CREDENTIALS,
+          step: "step 3: the request does not show in the drawer",
+          withinMs: DEADLINE_MS,
+        }),
         pathnames: [CREDENTIALS],
         stepMs: STEP_MS,
         withinMs: DEADLINE_MS,
@@ -252,36 +252,30 @@ test("an ask for the reader raises the sidebar's number on the ask's event", asy
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Fresh number" });
+  const asker = writer("fresh-asker", "Asker");
+  // One ask waits on the reader before the page loads, so the number the page draws first is the
+  // count read's own answer, and the ask below is written after that answer.
+  await createAsk(issue.key, { question: "Which branch goes first?" }, asker);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    // Every frame the live socket brings, as text, so the row reads the ask's own event arrive.
-    const frames: string[] = [];
-    page.on("websocket", (socket) => {
-      socket.on("framereceived", ({ payload }) => {
-        frames.push(typeof payload === "string" ? payload : payload.toString("utf8"));
-      });
-    });
+    // Every frame the page's sockets bring, as text, so the row reads the ask's own event arrive.
+    const frames = watchFrameTexts(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const inbox = sidebarInbox(page);
-    await expect(inbox).toHaveText("Inbox");
+    await expect(inbox, "step 4: the sidebar's number before the ask").toHaveText(/^Inbox\s*1$/);
 
-    // The page's clock does not move from the change on, so no poll can raise the number: only
-    // the ask's event can.
+    // The count reads poll nothing, so only the ask's event can raise the number.
     const from = await pageNow(page);
-    const ask = await createAsk(
-      issue.key,
-      { question: "Which way do we go?" },
-      writer("fresh-asker", "Asker")
-    );
+    const ask = await createAsk(issue.key, { question: "Which way do we go?" }, asker);
     await expect
       .poll(() => frames.some((frame) => frame.includes(ask.id)), {
         message: "step 4: the ask's event never reached the page",
       })
       .toBe(true);
     await expect(inbox, "step 4: the sidebar's number on the ask's event").toHaveText(
-      /^Inbox\s*1$/
+      /^Inbox\s*2$/
     );
     const took = (await pageNow(page)) - from;
     console.log(`c-fresh step 4: raised ${took} ms after the ask was written`);

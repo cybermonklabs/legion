@@ -4,15 +4,15 @@
 import { writer } from "./agent-name";
 import { agentRow, openAgents, setLiveSessions, shownAgentRows } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
+import { watchFrameTexts } from "./live-socket-watch";
 import { machineSession, openMachine, THREE_PANE_LAYOUT, tmuxPlace } from "./machines";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
-import { describeReads, recordWireReads } from "./wire-reads";
+import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
 // c-session-counts (dispatch://INFRA-8052, the Verification document), steps 2 and 3: the Agents
 // page and a machine page draw each session's counts from the per-session count read
-// (`GET /api/v1/me/asks/by-session`), not from `GET /api/v1/inbox`, and draw what the base drew
-// from the Inbox for the same seed:
+// (`GET /api/v1/me/asks/by-session`), not from `GET /api/v1/inbox`, and draw for this seed:
 // - the Asker's question on alice's issue A waits on her: `Needs you 1`, and its pane on the
 //   machine page is in `needs-you`;
 // - the Waiter's question on alice's issue B, which alice answered in its thread, waits on the
@@ -22,11 +22,9 @@ import { describeReads, recordWireReads } from "./wire-reads";
 // - the Idler wrote nothing: no count, and its pane is `idle`.
 // A new question of the Asker's for alice then raises its `Needs you` to 2 on the ask's event.
 //
-// At the base the Agents page and the machine page read `GET /api/v1/inbox`, so step 2 finds a
-// request there on each page. Those findings are soft, so the base run still reads every count
-// this row states and fails on them alone.
+// The findings on the Inbox read are soft, so a failing run still reads every count this row
+// states.
 
-const INBOX = "/api/v1/inbox";
 /** The one host every session reports, in one tmux window of three panes. */
 const HOST = "counts-box";
 /** Each seeded session: its id, its title and the pane of the window it sits in. */
@@ -76,17 +74,6 @@ function paneState(page: Page, sessionId: string) {
   return page.locator(`li[data-agent="${sessionId}"]`).getByTestId("window-pane-state");
 }
 
-/** Every frame the page's live socket brings from now on, as text. */
-function watchFrames(page: Page): string[] {
-  const frames: string[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      frames.push(typeof payload === "string" ? payload : payload.toString("utf8"));
-    });
-  });
-  return frames;
-}
-
 // SLOW(>=2s): three sessions' asks seeded, the Agents page loaded twice and searched, the machine
 // page loaded, and an ask written and its event awaited.
 test("the Agents page and a machine page draw each session's counts and issue keys from the per-session read, not the Inbox, and a count rises on an ask's event", async ({
@@ -96,7 +83,7 @@ test("the Agents page and a machine page draw each session's counts and issue ke
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const frames = watchFrames(page);
+    const frames = watchFrameTexts(page);
     const reads = await recordWireReads(page);
 
     // (2) The Agents page: each session's two counts, then the issue-key search, then no Inbox

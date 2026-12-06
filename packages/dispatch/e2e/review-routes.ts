@@ -672,6 +672,34 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
   route.layers.includes("shoot-phone")
 );
 
+/** The route group of `route`: the first segment of the router path it stands for, so the pages
+ *  of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
+export function routeGroup(route: ReviewedRoute): string {
+  return route.pattern.split("/")[1] ?? route.pattern;
+}
+
+/** Every reviewed route of `reviewRoutes`, in rows of at most `perRow`, in the list's order: a
+ *  group's routes (`routeGroup`) share a row, consecutive groups share one while they fit, and a
+ *  group larger than a row is split into rows of its own, whose last part may share the next
+ *  group's row. No route is left out. */
+export function routeRows(perRow: number): ReviewedRoute[][] {
+  const groups = new Map<string, ReviewedRoute[]>();
+  for (const route of reviewed) {
+    const group = routeGroup(route);
+    groups.set(group, [...(groups.get(group) ?? []), route]);
+  }
+  const rows: ReviewedRoute[][] = [];
+  for (const group of groups.values()) {
+    for (let start = 0; start < group.length; start += perRow) {
+      const part = group.slice(start, start + perRow);
+      const last = rows.at(-1);
+      if (last !== undefined && last.length + part.length <= perRow) last.push(...part);
+      else rows.push(part);
+    }
+  }
+  return rows;
+}
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
