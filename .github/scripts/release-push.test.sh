@@ -1172,11 +1172,12 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-# workflow_job <job>: the job's lines in $workflow, from its key to the next job's.
+# workflow_job <job>: the job's lines in $workflow, from its key to the next job's, whose id may
+# hold digits and hyphens after its first character.
 workflow_job() {
   awk -v job="  $1:" '
     $0 == job { in_job = 1; next }
-    in_job && /^  [A-Za-z_]+:/ { exit }
+    in_job && /^  [A-Za-z_][A-Za-z0-9_-]*:/ { exit }
     in_job { print }
   ' "$workflow"
 }
@@ -1192,12 +1193,21 @@ workflow_step_run() {
     body { sub(/^          /, ""); print }
   ' <<<"$(workflow_job "$1")"
 }
+printf '%s\n' 'jobs:' '  first:' '    steps:' '      - name: First step' '        run: |' '          echo first' \
+  '  second-job-2:' '    steps:' '      - name: Later step' '        run: |' '          echo later' \
+  > "$work/two-jobs.yaml"
+check "a job's lines end at the next job's key, a hyphen and a digit in its id" \
+  "$(is "$(workflow="$work/two-jobs.yaml" workflow_job first)" \
+    "$(printf '%s\n' '    steps:' '      - name: First step' '        run: |' '          echo first')")"
+check "  so a step of that next job is no step of this one" \
+  "$(is "$(workflow="$work/two-jobs.yaml" workflow_step_run first "Later step")" "")"
 name_step=$(workflow_step_run worker_image_release "Name the worker image on the legion release")
 check "that job's last step runs the checkout's release-push.sh release-section over the worker image reference" \
   "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\$RELEASE_TAG" .## Worker image. -')"
 ref='ghcr.io/example/repo/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111'
 printf 'Generated notes\n' > "$work/body.md"
-# run_name_step <dir>: that step's body in <dir>, under the shell GitHub runs a `run:` with and
+# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell GitHub runs a `run:`
+# with where neither the step nor the workflow's or the job's `defaults.run.shell` names one, and
 # with the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
 # environment this test runs in holds (a CI job sets its own); leaves rc, out (combined) and the
 # stub's call log in calls.
@@ -1207,7 +1217,7 @@ run_name_step() {
   set +e
   out=$(cd "$1" && env GITHUB_WORKSPACE="$1" GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" \
     GH_TEST_RELEASE=published GH_TEST_FAIL='' GH_TOKEN=token REF="$ref" RELEASE_TAG=legion-v1.2.3 \
-    PATH="$work/bin:$PATH" bash -e -o pipefail -c "$name_step" 2>&1)
+    PATH="$work/bin:$PATH" bash -e -c "$name_step" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -1231,25 +1241,52 @@ check "with the checkout: the body keeps its notes and gets the digest under ## 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
-# worker_image pushed has an attestation that verifies. It needs worker_image_attest and runs only
-# when that call succeeded. Its verify step, before the two steps that tag and name the image, runs
-# the consumers' `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over
-# that digest, and refuses a digest with no attestation whatever result the call reports, as when
-# the call's own attest job skipped. This case reads the job's needs, if: and step order out of the
-# workflow as text, and reads the verify step by name and runs it against a stub gh that passes,
-# or exits 1 as gh does on a digest with no attestation that verifies. A job without the needs
-# entry, the if: conjunct or the step fails the checks below; the check that no step runs past a
-# failed verify holds the gate against a later edit of the steps after it.
+# worker_image pushed has an attestation that verifies. Its verify step runs the consumers'
+# `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
+# refuses a digest with no attestation whatever result worker_image_attest reports, as when that
+# call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
+# that step could run past a failed verify.
 release_job=$(workflow_job worker_image_release)
 check "that job needs worker_image_attest" \
-  "$(contains "$release_job" '^    needs: \[\([a-z_][a-z_]*, \)*worker_image_attest\(, [a-z_][a-z_]*\)*]$')"
-release_if=$(awk '$0 == "    if: >-" { on = 1; next } on && !/^      / { exit } on { print }' <<<"$release_job")
-# The lines of the if: but its last that do not end in &&, and the lines that test
-# worker_image_attest's success as a conjunct of their own.
-unjoined_lines=$(sed '$d' <<<"$release_if" | grep -vc ' &&$' || true)
-attest_conjuncts=$(grep -cFx "      needs.worker_image_attest.result == 'success' &&" <<<"$release_if" || true)
-check "its if: is one conjunct a line, each line but the last ending in &&, and worker_image_attest's success is one" \
-  "$(is "$unjoined_lines|$attest_conjuncts" "0|1")"
+  "$(contains "$release_job" '^    needs: \[\([A-Za-z_][A-Za-z0-9_-]*, \)*worker_image_attest\(, [A-Za-z_][A-Za-z0-9_-]*\)*]$')"
+# job_if <job>: that job's if: in $workflow, as YAML reads it.
+job_if() {
+  PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""))
+' "$workflow" "$1"
+}
+# attest_gate <condition>: "held" where the condition has no || at its top level and
+# needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
+# whenever that call did not succeed; else what it lacks. The split is workflow_conditions.py's,
+# the one check-release-credentials.sh reads an if: with.
+attest_gate() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import sys
+from workflow_conditions import top_level_conjuncts
+conjuncts, term = top_level_conjuncts(sys.argv[1]), sys.argv[2]
+if conjuncts is None:
+    print("an || at its top level")
+elif term not in conjuncts:
+    print("no top-level conjunct " + term)
+else:
+    print("held")
+' "$1" "needs.worker_image_attest.result == 'success'"
+}
+release_if=$(job_if worker_image_release)
+check "its if: runs it only when worker_image_attest succeeded" "$(is "$(attest_gate "$release_if")" held)"
+check "  and an || after its last term, admitting a dispatch whatever that call's result, would not" \
+  "$(is "$(attest_gate "$release_if || github.event_name == 'workflow_dispatch'")" "an || at its top level")"
+first_term='always() &&'
+bypassed_term='always() || true &&'
+true_bypass=${release_if/"$first_term"/"$bypassed_term"}
+check "  nor an || true in an earlier term" \
+  "$(is "$([ "$true_bypass" != "$release_if" ] && attest_gate "$true_bypass")" "an || at its top level")"
+check "  nor worker_image_attest's success grouped with an || true" \
+  "$(is "$(attest_gate "always() && (needs.worker_image_attest.result == 'success' || true)")" \
+    "no top-level conjunct needs.worker_image_attest.result == 'success'")"
+check "  while an || inside parentheses, as publish's success-or-failure is, leaves it held" \
+  "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.worker_image_attest.result == 'success'")" held)"
 # step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
 step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
 verify_at=$(step_at "Verify the image's attestation")
@@ -1262,9 +1299,6 @@ tolerated_errors=$(contains "$release_job" '^  *\(- \)\{0,1\}continue-on-error:'
 check "no step of that job carries an if:, and nothing in it a continue-on-error:, so a failed verify skips every step after it" \
   "$(is "$step_ifs|$tolerated_errors" "false|false")"
 verify_step=$(workflow_step_run worker_image_release "Verify the image's attestation")
-# The stub gh: logs each call to $GH_TEST_DIR/calls as one line, each argument in brackets, and
-# answers `gh attestation verify` with success when $GH_TEST_VERIFY is ok, and otherwise as gh does
-# where no attestation verifies: an error line and exit 1. Any other call fails as unexpected.
 mkdir -p "$work/verify-bin"
 cat > "$work/verify-bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -1276,14 +1310,15 @@ chmod +x "$work/verify-bin/gh"
 verify_image=ghcr.io/example/repo-worker
 verify_digest=sha256:2222222222222222222222222222222222222222222222222222222222222222
 verify_sha=3333333333333333333333333333333333333333
-# run_verify_step <ok|refused>: that step's body, under the shell GitHub runs a `run:` with and the
-# environment worker_image_release and the runner give it; leaves rc, out (combined) and calls.
+# run_verify_step <ok|refused>: that step's body, under `bash -e` as run_name_step runs one, and
+# with the environment worker_image_release and the runner give it; leaves rc, out (combined) and
+# calls.
 run_verify_step() {
   : > "$work/calls"
   set +e
   out=$(cd "$work" && env GITHUB_REPOSITORY=example/repo GITHUB_SERVER_URL=https://github.com \
     GITHUB_SHA="$verify_sha" GH_TEST_DIR="$work" GH_TEST_VERIFY="$1" IMAGE="$verify_image" \
-    DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -o pipefail -c "$verify_step" 2>&1)
+    DIGEST="$verify_digest" PATH="$work/verify-bin:$PATH" bash -e -c "$verify_step" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -2086,9 +2121,10 @@ check "an argument: exits 1 printing nothing, with the usage" \
 
 echo
 echo "Case: release.yaml's legion archive check names the archives after legion-targets"
-# The step's own run: text, run as the publish job runs it: from a checkout of the run's commit,
-# with the archives the build job handed over in $RUNNER_TEMP/legion-assets. Each list is
-# committed, since the step checks the commit out again before it reads it.
+# The step's own run: text, run as the publish job runs it: under `bash -e`, as run_name_step says,
+# from a checkout of the run's commit, with the archives the build job handed over in
+# $RUNNER_TEMP/legion-assets. Each list is committed, since the step checks the commit out again
+# before it reads it.
 archive_step=$(workflow_step_run publish "\"legion: Check build's archives and write SHA256SUMS\"")
 check "the step reads the targets through the checkout's release-push.sh legion-targets" \
   "$(contains "$archive_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" legion-targets')"
@@ -2110,7 +2146,7 @@ archive_step_run() {
   : > "$pub/output"
   set +e
   out=$(cd "$pub/repo" && env GITHUB_WORKSPACE="$pub/repo" GITHUB_SHA="$(git -C "$pub/repo" rev-parse HEAD)" \
-    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -o pipefail -c "$archive_step" 2>&1)
+    RUNNER_TEMP="$pub/temp" GITHUB_OUTPUT="$pub/output" VERSION=1.2.3 bash -e -c "$archive_step" 2>&1)
   rc=$?
   set -e
   outputs=$(<"$pub/output")
@@ -2932,7 +2968,8 @@ echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's
 # `failed to authorize: failed to fetch anonymous token: unexpected status from GET request to
 # <url>: 404 Not Found`, which the step's earlier `grep -Eqi 'manifest unknown|name unknown|not
 # found'` read as no image. The function is read out of the step's own `run:` text and run with a
-# stand-in docker.
+# stand-in docker, under `bash -e`: release-envoy-listener.yaml names no shell for the step, nor a
+# `defaults.run.shell`, so that is the shell GitHub runs it with.
 listener_workflow="$script_dir/../workflows/release-envoy-listener.yaml"
 latest_step=$(workflow="$listener_workflow" workflow_step_run release_publish "Determine latest")
 image_digest_fn=$(awk '/^image_digest\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' <<<"$latest_step")
@@ -2951,7 +2988,7 @@ chmod +x "$work/buildx-bin/docker"
 latest_read() {
   set +e
   out=$(PATH="$work/buildx-bin:$PATH" IMAGE=ghcr.io/example/repo/envoy BUILDX_ANSWER="$1" \
-    bash -e -o pipefail -c "$image_digest_fn"'
+    bash -e -c "$image_digest_fn"'
 if image_digest latest; then echo "found $IMAGE_DIGEST"; else echo "no latest image"; fi' 2>&1)
   rc=$?
   set -e

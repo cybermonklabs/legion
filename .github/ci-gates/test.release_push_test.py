@@ -9,7 +9,10 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
     (RELEASE_BUILD_LEGION, "release-push.test.sh's go-release-notices.sh cases symlink it beside that script, which runs its "
                            "link mode for each legion target"),
     (".github/workflows/release.yaml", "release-push.test.sh's worker_image_release and legion archive check cases read "
-                                       "those steps out of it and run them"),
+                                       "those steps out of it and run them, and its gate case reads worker_image_release's "
+                                       "needs and if: there"),
+    (f"{SCRIPTS}/workflow_conditions.py", "release-push.test.sh's worker_image_release gate case splits that job's if: "
+                                          "into its top-level terms with it"),
     (".github/workflows/release-envoy-listener.yaml",
      "release-push.test.sh's Determine latest case reads release_publish's step out of it and runs its image read"),
     ("packages/pi-legion/.changie.yaml", "release-push.test.sh's fold-notes case for the shipped configuration copies it into its fixture"),
