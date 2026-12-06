@@ -54,9 +54,7 @@ func (c *create) held(active []Item, archived bool) (own *Item, err error) {
 
 // Begin refuses a title the vault holds, before the value is read; it makes nothing.
 func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) {
-	ctx, cancel := c.w.deadline.Bound(ctx)
-	defer cancel()
-	active, archived, err := c.w.titled(ctx, c.id)
+	active, archived, err := c.w.titledNow(ctx, c.id)
 	if err != nil {
 		return secretstore.MadeNothing, err
 	}
@@ -65,15 +63,14 @@ func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) 
 }
 
 // Store reads the items of the title, finishes with this create's own item where it finds one,
-// refuses a title another item holds, and otherwise makes the item with value, under
-// secretstore.CallDeadline. A Create that 1Password answered with no definite refusal may have
-// made the item, so the create reads the title once more and finishes with its own item when it
-// finds it; that read can make no second item, and where it cannot settle what the vault holds
-// the error stands and Unsettled names the command that checks.
+// refuses a title another item holds, and otherwise makes the item with value. Each of those
+// calls runs under a secretstore.CallDeadline of its own, taken from ctx, as the read back is:
+// a Create that 1Password answered with no definite refusal, a timeout among them, may have made
+// the item, so the create reads the title once more and finishes with its own item when it finds
+// it; that read can make no second item, and where it cannot settle what the vault holds the
+// error stands and Unsettled names the command that checks.
 func (c *create) Store(ctx context.Context, value string) error {
-	ctx, cancel := c.w.deadline.Bound(ctx)
-	defer cancel()
-	active, archived, err := c.w.titled(ctx, c.id)
+	active, archived, err := c.w.titledNow(ctx, c.id)
 	if err != nil {
 		return err
 	}
@@ -89,7 +86,9 @@ func (c *create) Store(ctx context.Context, value string) error {
 		cipher = map[string]string{}
 	}
 	cipher[CreateField] = c.token
-	_, err = c.w.client.Create(ctx, Item{Title: c.id, Credential: value, Cipher: cipher})
+	_, err = c.w.call(ctx, func(ctx context.Context) (Item, error) {
+		return c.w.client.Create(ctx, Item{Title: c.id, Credential: value, Cipher: cipher})
+	})
 	if err == nil {
 		return nil
 	}
@@ -97,7 +96,7 @@ func (c *create) Store(ctx context.Context, value string) error {
 	if definiteRefusal(err) {
 		return made
 	}
-	active, _, err = c.w.titled(ctx, c.id)
+	active, _, err = c.w.titledNow(ctx, c.id)
 	if err != nil {
 		return c.unsettled(made)
 	}

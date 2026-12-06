@@ -53,10 +53,19 @@ func tagsOf(item Item) map[string]string {
 	return tags
 }
 
+// titledNow is the store's fresh read of the items titled id (Store.titled) under a call deadline
+// of its own, taken from ctx: each read and write of the writer gets the whole deadline, so one
+// that used its deadline up leaves the next its own.
+func (w *Writer) titledNow(ctx context.Context, id string) (active []Item, archived bool, err error) {
+	ctx, cancel := w.deadline.Bound(ctx)
+	defer cancel()
+	return w.titled(ctx, id)
+}
+
 // active is the one active item titled id, read fresh: ErrNotFound where the vault holds none, and
 // a refusal naming each where it holds more than one, which no write may choose between.
 func (w *Writer) active(ctx context.Context, id string) (Item, error) {
-	active, _, err := w.titled(ctx, id)
+	active, _, err := w.titledNow(ctx, id)
 	if err != nil {
 		return Item{}, err
 	}

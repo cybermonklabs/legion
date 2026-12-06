@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
@@ -94,6 +95,42 @@ func TestALostCreateAnswerMakesOneItem(t *testing.T) {
 	held, err := w.CurrentTags(context.Background(), id)
 	if err != nil || !maps.Equal(held.Tags, owned()) {
 		t.Errorf("CurrentTags = %v, %v; want the created tags %v and no create token", held.Tags, err, owned())
+	}
+}
+
+// timingOutCreate is Client whose Create is carried out and then answers only once its call's
+// deadline has passed, as a create 1Password made whose answer did not come in time.
+type timingOutCreate struct{ onepassword.Client }
+
+func (c timingOutCreate) Create(ctx context.Context, item onepassword.Item) (onepassword.Item, error) {
+	if _, err := c.Client.Create(ctx, item); err != nil {
+		return onepassword.Item{}, err
+	}
+	<-ctx.Done()
+	return onepassword.Item{}, ctx.Err()
+}
+
+// TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem: a Create that 1Password carries out
+// and answers only past the writer's call deadline uses that deadline up; the read after it runs
+// under a deadline of its own, taken from the caller's context, finds the item its token marks,
+// and the create ends with that item rather than unsettled.
+func TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem(t *testing.T) {
+	fake := &onepasswordtest.Fake{}
+	opts := onepasswordtest.Failing(t)
+	signedInAs(t, &opts, timingOutCreate{fake}, ada)
+	w, err := onepassword.Backend{}.OpenWriter(context.Background(), testSettings(), secretstore.WriterOptions{
+		CallDeadline: secretstore.CallDeadline(200 * time.Millisecond), Stores: []secretstore.StoreOptions{opts},
+	})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	id := testPrefix + "deel-api-key"
+	c, err := createWith(w, id, "first-value")
+	if err != nil {
+		t.Fatalf("a create whose Create landed and then timed out = %v (unsettled %q); want it finished with its own item", err, c.Unsettled())
+	}
+	if items := itemsTitled(fake, id); len(items) != 1 || items[0].Credential != "first-value" {
+		t.Fatalf("the vault holds %d items titled %s (%+v); want one, with the value", len(items), id, items)
 	}
 }
 
