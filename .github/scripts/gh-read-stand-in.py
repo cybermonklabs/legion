@@ -44,6 +44,13 @@ the files a case writes to <state dir>, read at each request:
                after both requests opened.
   rate-limit-delay  seconds the rate_limit route holds its answer, read when it was asked.
   route-delay  seconds every other route holds its answer, read when it was asked.
+  hang         a path (`/rate_limit`, say): a request for it is answered nothing. The stand-in
+               holds its connection open, with no status line and no header, until the client
+               closes it, and then appends `<epoch> <path>` to hang-ended, so a case reads whether
+               the process that held the request has gone. A connection the client has not
+               closed after 60 s it closes itself, and appends nothing.
+  bearer       a token: a request whose Authorization header is not `Bearer <token>` is answered
+               401 Bad credentials, as GitHub answers a token it does not take.
   raw          present: GET /repos/o/r/raw answers this file's bytes as text/plain, a body gh's
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
@@ -79,6 +86,7 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import socketserver
 import sys
 import threading
@@ -167,6 +175,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def hang(self, path):
+        # Nothing is written: the connection is read to its end, the client's close, which a
+        # process that is killed makes as well.
+        self.close_connection = True
+        self.connection.settimeout(60)
+        try:
+            while self.connection.recv(4096):
+                pass
+        except socket.timeout:
+            return
+        except ConnectionError:
+            pass
+        write("hang-ended", f"{clock():.3f} {path}\n", "a")
+
     def handle_any(self):
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = b""
@@ -192,6 +214,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             arrivals[0] += 1
             mine = arrivals[0]
             EVENTS.notify_all()
+        if read("hang") == path:
+            self.hang(path)
+            return
+        bearer = read("bearer")
+        if bearer and self.headers.get("Authorization") != f"Bearer {bearer}":
+            self.answer(401, {"message": "Bad credentials", "documentation_url": "https://docs.github.com/rest",
+                              "status": "401"})
+            return
         with STATE_LOCK:
             if path != "/rate_limit" and read("spend-for") and not read("spent-until"):
                 with open(os.path.join(state, "spent-until"), "w") as handle:

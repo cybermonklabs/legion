@@ -52,7 +52,7 @@
 #        CI_OK_WAIT_AGE_SECONDS (10,200 s, 170 minutes), and check_suite_id. Refused at every
 #        attempt, the wait has no bound to wait within and no fallback: it ends at once.
 #        GH_READ_DEADLINE is that bound for every later read (gh-read.sh's header), the reads of
-#        ci-ok-replace.sh among them, and the wait checks the time left (_gh_read_left) before
+#        ci-ok-replace.sh among them, and the wait checks the time left (gh_read_left) before
 #        each read: with none left it makes no read, and a read in flight at the bound is cut
 #        there.
 #     2. Its cadence, on a grid anchored at t0, the whole second the first full read starts in:
@@ -340,44 +340,20 @@ RUN_AGE_SECONDS=10200
 # first: a read gh_read ran more than once was retried or waited for a spent budget.
 counted=(bash -c 'printf . >> "$0" && exec "$@"')
 
-# mg_now_ms: the clock in epoch milliseconds, read off `date +%s.%N` as _gh_read_left reads it.
-mg_now_ms() {
-  local now
-  now=$(date +%s.%N)
-  if ! [[ $now =~ ^([0-9]+)\.([0-9]{9})$ ]]; then
-    echo "ci-ok-merge-group.sh: date +%s.%N printed '$now', not a time" >&2
-    return 1
-  fi
-  echo $((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000000))
-}
-
 # mg_secs <ms>: milliseconds as seconds with three decimals, the form timeout and sleep take.
 mg_secs() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
 
-# mg_ms <seconds>: seconds with three decimals (as mg_secs and _gh_read_left print them) as
-# milliseconds.
-mg_ms() { echo $((10#${1%.*} * 1000 + 10#${1#*.})); }
-
-# mg_left: the time left to the run's bound, as _gh_read_left prints it; fails when none is left.
-mg_left() { _gh_read_left "$deadline"; }
-
-# mg_left_to <ms>: the time left to that time, as mg_secs prints it; fails when less than a
-# millisecond is left, so it never gives timeout the 0 that means no limit.
-mg_left_to() {
-  local left
-  left=$(($1 - $(mg_now_ms)))
-  [ "$left" -ge 1 ] || return 1
-  mg_secs "$left"
-}
+# mg_left: the time left to the run's bound, as gh_read_left prints it; fails when none is left.
+mg_left() { gh_read_left "$deadline"; }
 
 # mg_log <text>: one line of the wait's log, with the time as an offset from t0.
 mg_log() {
   local now
-  now=$(mg_now_ms)
+  now=$(gh_read_now_ms)
   if [ -n "${t0_ms:-}" ]; then
     echo "ci-ok-merge-group: [t0+$(mg_secs $((now - t0_ms))) s] $1"
   else
-    echo "ci-ok-merge-group: [$(_gh_read_utc $((now / 1000)))] $1"
+    echo "ci-ok-merge-group: [$(gh_read_utc $((now / 1000)))] $1"
   fi
 }
 
@@ -408,8 +384,8 @@ mg_warn() {
 # through gh_read under the run's bound, its stdout in <out>. It notes the read's time and runs
 # (mg_note). Refused at every attempt, the wait ends (wait_end_refused), the job --for names
 # unread, or else each job still unfinished; cut at the bound, refused because a wait or a pause
-# would run past it, or not made because none was left, the wait ends on the bound
-# (wait_end_bound).
+# would run past it, or not made because none was left, which gh_read returns
+# GH_READ_DEADLINE_STATUS for, or with no time left, the wait ends on the bound (wait_end_bound).
 mg_read() {
   local past='' job='' what out start status=0
   while :; do
@@ -423,12 +399,11 @@ mg_read() {
   shift 2
   mg_left > /dev/null || wait_end_bound "$what was not made: no time was left"
   : > "$tmp/runs"
-  start=$(mg_now_ms)
-  gh_read "${counted[@]}" "$tmp/runs" "$@" > "$out" 2> "$tmp/err" || status=$?
-  cat "$tmp/err" >&2
-  mg_note "$what" $(($(mg_now_ms) - start)) "$(wc -c < "$tmp/runs")" "$past"
+  start=$(gh_read_now_ms)
+  gh_read "${counted[@]}" "$tmp/runs" "$@" > "$out" || status=$?
+  mg_note "$what" $(($(gh_read_now_ms) - start)) "$(wc -c < "$tmp/runs")" "$past"
   if [ "$status" -ne 0 ]; then
-    if ! mg_left > /dev/null || grep -q -e GH_READ_DEADLINE -e "this run's limit" "$tmp/err"; then
+    if [ "$status" -eq "$GH_READ_DEADLINE_STATUS" ] || ! mg_left > /dev/null; then
       wait_end_bound "$what was cut, or refused, at it"
     fi
     wait_end_refused "$what" "$job"
@@ -512,9 +487,9 @@ wait_run() {
   notes_for="the read of run $GITHUB_RUN_ID"
   mg_log "reads run $GITHUB_RUN_ID"
   : > "$tmp/runs"
-  start=$(mg_now_ms)
+  start=$(gh_read_now_ms)
   (unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES; GH_READ_NO_BUDGET_WAIT=1 gh_read "${counted[@]}" "$tmp/runs" timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID") > "$tmp/run.json" || status=$?
-  mg_note "the read of run $GITHUB_RUN_ID" $(($(mg_now_ms) - start)) "$(wc -c < "$tmp/runs")"
+  mg_note "the read of run $GITHUB_RUN_ID" $(($(gh_read_now_ms) - start)) "$(wc -c < "$tmp/runs")"
   if [ "$status" -ne 0 ] || ! created=$(jq -r '.created_at | fromdate' "$tmp/run.json" 2> /dev/null) \
     || ! suite=$(jq -er '.check_suite_id | numbers' "$tmp/run.json" 2> /dev/null); then
     deadline=''
@@ -525,8 +500,8 @@ wait_run() {
   echo "$suite" > "$state/check_suite_id"
   echo $((created + age)) > "$state/deadline"
   wait_bound
-  mg_log "run $GITHUB_RUN_ID was created at $(<"$state/created_at"), so the wait ends at the latest at $(_gh_read_utc "$deadline"), when it is $age s old"
-  t0_ms=$(($(mg_now_ms) / 1000 * 1000))
+  mg_log "run $GITHUB_RUN_ID was created at $(<"$state/created_at"), so the wait ends at the latest at $(gh_read_utc "$deadline"), when it is $age s old"
+  t0_ms=$(($(gh_read_now_ms) / 1000 * 1000))
   echo $((t0_ms / 1000)) > "$state/t0"
 }
 
@@ -572,10 +547,10 @@ wait_resume() {
 replace_states() {
   local left start status=0
   left=$(mg_left) || wait_end_bound "the call of ci-ok-replace.sh verdict was not made: no time was left"
-  start=$(mg_now_ms)
+  start=$(gh_read_now_ms)
   CI_OK_REPLACE_STATE=$state MERGE_GROUP_WORK_UPLOAD=$upload_outcome \
     timeout "$left" "$replace_script" verdict "$1" > "$2" || status=$?
-  mg_note "the call of ci-ok-replace.sh verdict" $(($(mg_now_ms) - start)) 1
+  mg_note "the call of ci-ok-replace.sh verdict" $(($(gh_read_now_ms) - start)) 1
   if [ "$status" -ne 0 ]; then
     mg_left > /dev/null || wait_end_bound "the call of ci-ok-replace.sh verdict was cut at it"
     wait_end_refused "the call of ci-ok-replace.sh verdict, which exited $status"
@@ -595,7 +570,7 @@ replace_states() {
       + [$l[] | select(.[1] == "replacing" and .[2] == "pending") | .[0]]
     | unique[]' "$2" > "$tmp/nori"
   mv "$tmp/nori" "$state/nori"
-  jq -R -s -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" --argjson end "$(mg_now_ms)" \
+  jq -R -s -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" --argjson end "$(gh_read_now_ms)" \
     '{read: $read, read_start: $read_start, at: $at, end: $end, lines: [split("\n")[] | select(. != "")]}' "$2" >> "$state/calls.ndjson"
 }
 
@@ -604,7 +579,7 @@ replace_states() {
 full_read() {
   local page=1 past='' total
   read_n=$((read_n + 1))
-  read_start_ms=$(mg_now_ms)
+  read_start_ms=$(gh_read_now_ms)
   echo "$read_n" > "$state/full-reads"
   notes_for="full read $read_n"
   mg_log "full read $read_n ($1) starts"
@@ -679,7 +654,7 @@ call_again() { replace_states "$state/jobs.json" "$tmp/lines"; call_end; }
 
 # read_done: the full read's start and end, in reads.ndjson.
 read_done() {
-  jq -n -c --argjson read "$read_n" --argjson start "$read_start_ms" --argjson end "$(mg_now_ms)" \
+  jq -n -c --argjson read "$read_n" --argjson start "$read_start_ms" --argjson end "$(gh_read_now_ms)" \
     '{read: $read, start: $start, end: $end}' >> "$state/reads.ndjson"
 }
 
@@ -844,7 +819,7 @@ mg_http() {
 
 # mg_next <headers file>: the page number of the Link header's rel="next" page; nothing on the last.
 mg_next() {
-  _gh_read_curl_header link "$1" | tr ',' '\n' | sed -n 's/.*[?&]page=\([0-9][0-9]*\)[^>]*>; rel="next".*/\1/p'
+  gh_read_header link "$1" | tr ',' '\n' | sed -n 's/.*[?&]page=\([0-9][0-9]*\)[^>]*>; rel="next".*/\1/p'
 }
 
 # mg_pages <what> <route> <jq filter> <out>: every page of a listing, each page its own read
@@ -924,11 +899,11 @@ changes_authoritative() {
     if [ "$run" = "$GITHUB_RUN_ID" ]; then
       changes_outputs "$run" "$(changes_job "$state/jobs.json")"
     else
-      start=$(mg_now_ms)
+      start=$(gh_read_now_ms)
       job=$(changes_job "$state/replacement-$run.json")
       [ -n "$job" ] || wait_end_outputs "the attempt 1 of replacement run $run, which replaced changes, lists no changes job that ended success"
       changes_outputs "$run" "$job"
-      mg_log "the outputs of changes of replacement run $run, which replaced changes, were not read ahead: full read $read_n read them in $(mg_secs $(($(mg_now_ms) - start))) s"
+      mg_log "the outputs of changes of replacement run $run, which replaced changes, were not read ahead: full read $read_n read them in $(mg_secs $(($(gh_read_now_ms) - start))) s"
     fi
   fi
   if [ "$(cat "$state/changes-outputs.run" 2> /dev/null)" != "$run" ]; then
@@ -993,28 +968,31 @@ outputs_missing() {
 # poll: the header's step 4. Sets `decision`: `unfinished: <why>` (sleep to the next full read) or
 # `full: <why>` (a full read at once).
 poll() {
-  local status route left_dl left_full bound start code refused=''
-  notes_for="the poll at t0+$(mg_secs $(($(mg_now_ms) - t0_ms))) s"
+  local status route now end bound start code refused=''
+  notes_for="the poll at t0+$(mg_secs $(($(gh_read_now_ms) - t0_ms))) s"
   for status in queued in_progress; do
     route="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?status=$status&filter=all&per_page=100"
-    left_dl=$(mg_left) || wait_end_bound "the $status poll was not made: no time was left"
-    if ! left_full=$(mg_left_to "$due_full_ms"); then
+    # The clock rounded up, so the bound below is never rounded up.
+    now=$(gh_read_now_ms --up)
+    [ "$deadline_ms" -gt "$now" ] || wait_end_bound "the $status poll was not made: no time was left"
+    if [ "$due_full_ms" -le "$now" ]; then
       notes+=("the $status poll was not made: the next full read is due")
       refused=yes
       break
     fi
-    bound=$left_full
-    [ "$(mg_ms "$left_dl")" -ge "$(mg_ms "$left_full")" ] || bound=$left_dl
-    start=$(mg_now_ms)
+    end=$due_full_ms
+    [ "$deadline_ms" -ge "$end" ] || end=$deadline_ms
+    bound=$(mg_secs $((end - now)))
+    start=$(gh_read_now_ms)
     code=0
     timeout "$bound" bash -c 'source "$0" && gh_read_conditional "$1" "$2"' "$script_dir/gh-read.sh" "$state/poll" "$route" \
       > "$tmp/poll-$status.json" || code=$?
     if [ "$code" -ne 0 ]; then
       mg_left > /dev/null || wait_end_bound "the $status poll was cut at it"
-      notes+=("the $status poll was refused or cut after $(mg_secs $(($(mg_now_ms) - start))) s (status $code)")
+      notes+=("the $status poll was refused or cut after $(mg_secs $(($(gh_read_now_ms) - start))) s (status $code)")
       refused=yes
     else
-      mg_note "the $status poll" $(($(mg_now_ms) - start)) 1
+      mg_note "the $status poll" $(($(gh_read_now_ms) - start)) 1
     fi
   done
   if [ -n "$refused" ]; then
@@ -1056,7 +1034,7 @@ poll() {
 sleep_until() {
   local target=$1 now
   [ "$target" -le "$deadline_ms" ] || target=$deadline_ms
-  now=$(mg_now_ms)
+  now=$(gh_read_now_ms)
   if [ "$target" -gt "$now" ]; then
     sleep "$(mg_secs $((target - now)))"
   fi
@@ -1070,7 +1048,7 @@ sleep_until() {
 # names none.
 wait_loop() {
   local k poll_k now late start read_end
-  start=$(mg_now_ms)
+  start=$(gh_read_now_ms)
   judge "$1"
   k=$(((start - t0_ms) / full_ms))
   poll_k=$((start >= t0_ms + k * full_ms + poll_ms ? k : k - 1))
@@ -1079,7 +1057,7 @@ wait_loop() {
     if [ "$poll_k" -lt "$k" ]; then
       poll_k=$k
       sleep_until $((t0_ms + k * full_ms + poll_ms))
-      [ "$(mg_now_ms)" -lt "$due_full_ms" ] || continue
+      [ "$(gh_read_now_ms)" -lt "$due_full_ms" ] || continue
       poll
       mg_log "poll: ${decision}"
       case $decision in
@@ -1087,9 +1065,9 @@ wait_loop() {
       esac
       continue
     fi
-    read_end=$(mg_now_ms)
+    read_end=$(gh_read_now_ms)
     sleep_until "$due_full_ms"
-    now=$(mg_now_ms)
+    now=$(gh_read_now_ms)
     late=$((now - due_full_ms))
     k=$(((now - t0_ms) / full_ms))
     if [ "$read_end" -gt "$due_full_ms" ]; then
@@ -1127,7 +1105,7 @@ replacements_log() {
   jq -s . "$state/reads.ndjson" > "$tmp/reads.json" 2> /dev/null || echo '[]' > "$tmp/reads.json"
   if ! jq -n -r --slurpfile calls "$state/calls.ndjson" --slurpfile reads "$tmp/reads.json" --slurpfile runs "$tmp/runs.json" \
     --slurpfile kept "$kept" \
-    --slurpfile j "$state/jobs.json" --argjson top "$top" --argjson t0 "$t0_ms" --argjson now "$(mg_now_ms)" \
+    --slurpfile j "$state/jobs.json" --argjson top "$top" --argjson t0 "$t0_ms" --argjson now "$(gh_read_now_ms)" \
     --argjson cur "${read_n:-0}" --argjson cur_start "${read_start_ms:-0}" '
     def secs($ms): ($ms | floor) as $a | "\($a / 1000 | floor).\(($a % 1000) + 1000 | tostring | .[1:])";
     def off($ms): ($ms - $t0) as $d | if $d < 0 then "t0-\(secs(- $d)) s" else "t0+\(secs($d)) s" end;
@@ -1236,7 +1214,7 @@ wait_end_outputs() {
 wait_end_bound() {
   local ended bound
   ended=$(last_ended)
-  bound="the run's 170-minute bound, $(_gh_read_utc "$deadline") ($age s after its creation at $(<"$state/created_at")): $1; still unfinished: $(jq -r '[.jobs[] | select(.state == "unfinished") | .id] | join(", ") | if . == "" then "none" else . end' "$ended")"
+  bound="the run's 170-minute bound, $(gh_read_utc "$deadline") ($age s after its creation at $(<"$state/created_at")): $1; still unfinished: $(jq -r '[.jobs[] | select(.state == "unfinished") | .id] | join(", ") | if . == "" then "none" else . end' "$ended")"
   echo "::error::this verdict reached $bound, and it fails"
   wait_end "$ended" "$bound"
 }
@@ -1329,9 +1307,9 @@ cmd_reconcile() {
   if [ -n "$bound" ]; then
     export GH_READ_DEADLINE="$bound"
   fi
-  start=$(mg_now_ms)
+  start=$(gh_read_now_ms)
   "$script_dir/ci-ok-reconcile.sh" || status=$?
-  took=$(($(mg_now_ms) - start))
+  took=$(($(gh_read_now_ms) - start))
   if [ "$took" -gt "$SLOW_MS" ]; then
     echo "::warning::the reconcile step took $(mg_secs "$took") s, more than $((SLOW_MS / 1000)) s: its reads of this head's ci-ok check runs were slow, retried or waited for a spent API budget"
   fi

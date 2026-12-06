@@ -1160,11 +1160,18 @@ clock_move "+$(($(secs_ns "$1") + over))"
 printf '%s\t%s\n' "$(ns_text "$start")" "$(ns_text "$(clock_ns)")" >> "$logs/sleeps"
 SH
 } > "$fake/sleep"
+# The stand-in timeout takes the `--foreground --kill-after=<n>` that gh-read.sh gives each of its
+# timeouts before the seconds, and does as it does without them: a cut command's group, and every
+# nested one, is killed at once.
 {
   printf '#!/usr/bin/env bash\nsource %q\n' "$fake/clock.sh"
   cat <<'SH'
+given=$*
+while [[ ${1:-} == --foreground || ${1:-} =~ ^--kill-after=[0-9]+(\.[0-9]+)?$ ]]; do
+  shift
+done
 if ! [[ $# -ge 2 && $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-  echo "the fake clock's timeout takes a number of seconds and a command, not '$*'" >&2
+  echo "the fake clock's timeout takes [--foreground] [--kill-after=<seconds>], a number of seconds and a command, not '$given'" >&2
   exit 125
 fi
 supervise "$1" yes "${@:2}"
@@ -1665,7 +1672,7 @@ poll_finds_none_sleeps=(ci-ok-merge-group.sh '        full:*) judge "started by 
 split_sleep=(ci-ok-merge-group.sh '    sleep "$(mg_secs $((target - now)))"'
   '    sleep "$(mg_secs $(((target - now) / 2)))"; sleep "$(mg_secs $((target - now - (target - now) / 2)))"')
 # The next full read scheduled 60 s after a read ends rather than on the t0 grid.
-due_after_read=(ci-ok-merge-group.sh '    due_full_ms=$((t0_ms + (k + 1) * full_ms))' '    due_full_ms=$(($(mg_now_ms) + full_ms))')
+due_after_read=(ci-ok-merge-group.sh '    due_full_ms=$((t0_ms + (k + 1) * full_ms))' '    due_full_ms=$(($(gh_read_now_ms) + full_ms))')
 
 r11h_held() { chain_held 61 90; }
 r11h_data() {
@@ -2101,7 +2108,7 @@ check "R28 NC: without GH_READ_DEADLINE the wait sleeps to run age 180" \
   "$([ "$(fails_there "$(r28_held)")" = true ] && sleeps | awk -v t="$(off $((T0 - 1200 + 10800)))" '$2 >= t' | grep -q . && echo true || echo false)"
 fi
 
-pause_unchecked=(gh-read.sh '    _gh_read_pause_fits "$pause" || return 75' '    : || return 75')
+pause_unchecked=(gh-read.sh '    _gh_read_pause_fits "$pause" || return "$GH_READ_DEADLINE_STATUS"' '    : || return "$GH_READ_DEADLINE_STATUS"')
 r29_held() { [ "$(off "$wait_end")" = 55.000 ] && [ ! -s "$srv/sleeps" ] && grep -q "170-minute bound" "$mg/refused" && echo true || echo false; }
 r29_data() {
   gh_row r29 "$T0"
@@ -2210,7 +2217,7 @@ check "R16c NC: a wait that sleeps to its next grid time wakes at 170:15" \
   "$([ "$(fails_there "$(r16c_held)")" = true ] && [ "$(off "$wait_end")" = 60.000 ] && echo true || echo false)"
 fi
 
-poll_bound_full_only=(ci-ok-merge-group.sh '    [ "$(mg_ms "$left_dl")" -ge "$(mg_ms "$left_full")" ] || bound=$left_dl' '    :')
+poll_bound_full_only=(ci-ok-merge-group.sh '    [ "$deadline_ms" -ge "$end" ] || end=$deadline_ms' '    :')
 r16d_held() {
   [ "$(awk -F'\t' '$3 == "yes" { print $2 }' "$srv/timeouts")" = 15.000 ] && [ "$(off "$wait_end")" = 45.000 ] \
     && [ "$(lines "$(polls queued) | $(polls in_progress)")" = "30.000 | " ] && [ "$(requests . | tail -n 1)" = 30.000 ] \
@@ -2479,7 +2486,7 @@ check "R32: the step prints one ::warning:: with its time, and the job concludes
 fi
 
 # A gh_wait_reset that runs its command with no bound on the request.
-request_unbounded=(gh-read.sh '    set -- timeout "$left" "$@"' '    :')
+request_unbounded=(gh-read.sh '    set -- timeout --foreground --kill-after=1 "$left" "$@"' '    :')
 r36_held() {
   [ "$(lines "$(answered "$reconcile_list" | awk '$2 != "-"')")" = "48.000 502" ] && [ "$(cuts)" = "58.000 2.000 60.000" ] \
     && [ "$(off "$job_end")" = 60.000 ] && [ "$(reconcile_refused)" = true ] && echo true || echo false
@@ -2585,7 +2592,7 @@ check "R47 NC: a gh_wait_reset with no bound on the request gets that answer at 
 fi
 
 verdict_fails_past_bound=(ci-ok-merge-group.sh '  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"'
-  '  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"; _gh_read_left "$bound" > /dev/null || exit 1')
+  '  [ -z "$bound" ] || export GH_READ_DEADLINE="$bound"; gh_read_left "$bound" > /dev/null || exit 1')
 r47b_held() {
   [ "$verdict_status" = 0 ] && [ "$(spied ci-ok "length == 1 and (.[0].at - $T0) == 61")" = true ] \
     && [ "$(requests . | awk '$1 > 0' | wc -l)" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false
@@ -2613,7 +2620,7 @@ check "R47b: the same timing with lint failed: the runner-shutdown read makes no
     && [ "$hold_status" = 0 ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
 fi
 
-verdict_under_timeout=(ci-ok-merge-group.sh '  exec "$script_dir/ci-ok.sh"' '  exec timeout "$(_gh_read_left "$bound")" "$script_dir/ci-ok.sh"')
+verdict_under_timeout=(ci-ok-merge-group.sh '  exec "$script_dir/ci-ok.sh"' '  exec timeout "$(gh_read_left "$bound")" "$script_dir/ci-ok.sh"')
 r47c_held() {
   [ "$verdict_status" = 0 ] && [ "$(awk -F'\t' -v t0="$T0" '/judging/ { printf "%.3f %.3f\n", $1 - t0, $2 - t0 }' "$srv/steps")" = "59.000 62.000" ] \
     && [ "$(requests . | awk '$1 > 0' | wc -l)" = 0 ] && [ "$job_conclusion" = success ] && echo true || echo false
@@ -2635,7 +2642,7 @@ check "R47c NC: a step that wraps ci-ok.sh in timeout of the seconds left kills 
   "$([ "$(fails_there "$(r47c_held)")" = true ] && [ "$verdict_status" = 124 ] && [ "$job_conclusion" = failure ] && echo true || echo false)"
 fi
 
-probe_fixed_30=(gh-read.sh '    [ "$((10#${left/./}))" -ge 30000 ] || bound=$left' '    :')
+probe_fixed_30=(gh-read.sh '    [ "$left" -ge 30000 ] || bound=$(_gh_read_secs "$left")' '    :')
 r48_held() { [ "$(cuts)" = "59.000 1.000 60.000" ] && [ "$(reconcile_refused)" = true ] && echo true || echo false; }
 r48_data() {
   gh_row r48 "$T0"
@@ -2805,7 +2812,7 @@ r11f_held() {
   [ ! -s "$srv/sleeps" ] && [ "$(off "$wait_end")" = "$1" ] && [ "$(whole_time "$T0")" = true ] && echo true || echo false
 }
 skips_call_after_due_poll=(ci-ok-merge-group.sh '  replace_states "$state/jobs.json" "$tmp/lines"'
-  '  if [ "$read_n" = 1 ] && [ "$(mg_now_ms)" -ge $((t0_ms + poll_ms)) ]; then : > "$tmp/lines"; else replace_states "$state/jobs.json" "$tmp/lines"; fi')
+  '  if [ "$read_n" = 1 ] && [ "$(gh_read_now_ms)" -ge $((t0_ms + poll_ms)) ]; then : > "$tmp/lines"; else replace_states "$state/jobs.json" "$tmp/lines"; fi')
 r11f_data() {
   gh_row "$1" "$T0"
   serve_run "$envoy_first | pad(37) | last(-10; 2)"
