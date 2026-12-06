@@ -2,16 +2,13 @@
 # part of this verdict works out "ended" a different way (ci-ok-report.sh decides a job's end for
 # its own early post).
 #
-# Inputs (run with `jq -n -f`):
+# Inputs (run with `jq -n -L .github/scripts -f`):
 #   --slurpfile declared <file>  the JSON array `ci-ok-judged.jq` produced for this run's workflows
 #   --slurpfile jobs     <file>  one full read of this run's jobs (JSON array, or `{jobs: [...]}`)
-#   --rawfile   lines    <file>  stdout of the replacement script (`ci-ok-replace.sh`, which
+#   --rawfile   lines    <file>  stdout of the replacement script (`ci-ok-replace.sh verdict`, which
 #                                belongs to the work that runs a cancelled job again): zero or more
-#                                tab-separated lines:
-#                                  <job name>\tupload\t<dir>
-#                                  <job name>\treplacing\t<run id|pending>
-#                                  <job name>\treplaced\t<conclusion>\t<run id>
-#                                  <job name>\tno-replacement\t<cause>
+#                                lines, each read as the record that
+#                                `.github/scripts/ci-ok-replace-lines.jq#replace_records` gives it
 #
 # Output: one JSON object:
 #   {
@@ -42,34 +39,7 @@
 # Read by `.github/scripts/ci-ok-merge-group.sh#cmd_ended` and tested by
 # `.github/scripts/ci-ok-merge-group.test.sh` (R1-R5b, R10, N1, N2, overlay cases).
 
-def parse_lines:
-  split("\n")
-  | map(rtrimstr("\r") | select(. != ""))
-  | map(
-      split("\t") as $p
-      | if ($p | length) == 3 and $p[1] == "upload" then
-          {key: $p[0], value: {name: $p[0], state: "upload", dir: $p[2]}}
-        elif ($p | length) == 3 and $p[1] == "replacing" then
-          {key: $p[0], value: {name: $p[0], state: "replacing", run_id: $p[2]}}
-        elif ($p | length) == 4 and $p[1] == "replaced" then
-          {key: $p[0], value: {name: $p[0], state: "replaced", conclusion: $p[2], run_id: $p[3]}}
-        elif ($p | length) >= 3 and $p[1] == "no-replacement" then
-          {key: $p[0], value: {name: $p[0], state: "no-replacement", cause: ($p[2:] | join("\t"))}}
-        else
-          error("invalid replacement line: \(.)")
-        end
-    )
-  | from_entries;
-
-def job_is_ended($j): $j.status == "completed";
-
-def caller_is_skipped($w): $w != null and $w.state == "ended" and $w.result == "skipped";
-
-def whole_entry_state($w): $w;
-
-def legs_ended($states): all($states[]; .state == "ended");
-
-def caller_jobs_ended($cresults): all($cresults[]; .state == "ended");
+include "ci-ok-replace-lines";
 
 def fold_results($rs):
   if ($rs | length) == 0 then "skipped"
@@ -78,18 +48,6 @@ def fold_results($rs):
   elif any($rs[]; . == "success") then "success"
   else "skipped" end;
 
-def live_status($states):
-  if any($states[]; .why == "upload") then "upload"
-  elif any($states[]; .why == "replacing") then "replacing"
-  else ([$states[] | select(.state == "unfinished" and .why != "not listed") | .why] | first // "unlisted")
-  end;
-
-def caller_live($cresults):
-  if any($cresults[]; .why == "upload") then "upload"
-  elif any($cresults[]; .why == "replacing") then "replacing"
-  else ([$cresults[] | select(.state == "unfinished" and .live != null and .live != "unlisted") | .live] | first // "unlisted")
-  end;
-
 def strip_prefix($p): if $p != "" then ltrimstr($p) else . end;
 
 def overlaid($n; $listed; $overlay):
@@ -97,17 +55,17 @@ def overlaid($n; $listed; $overlay):
     $overlay[$n] as $ov
     | ($listed[$n].id // null) as $id
     | if $ov.state == "upload" then
-        {name: $n, id: $id, state: "unfinished", why: "upload", dir: $ov.dir, overlay: "upload"}
+        {name: $n, id: $id, state: "unfinished", why: "upload", dir: $ov.detail, overlay: "upload"}
       elif $ov.state == "replacing" then
-        {name: $n, id: $id, state: "unfinished", why: "replacing", run_id: $ov.run_id, overlay: "replacing"}
+        {name: $n, id: $id, state: "unfinished", why: "replacing", run_id: $ov.run, overlay: "replacing"}
       elif $ov.state == "replaced" then
-        {name: $n, id: $id, state: "ended", result: $ov.conclusion, run_id: $ov.run_id, overlay: "replaced"}
+        {name: $n, id: $id, state: "ended", result: $ov.detail, run_id: $ov.run, overlay: "replaced"}
       else
-        {name: $n, id: $id, state: "failed", result: "failure", cause: $ov.cause, overlay: "no-replacement"}
+        {name: $n, id: $id, state: "failed", result: "failure", cause: $ov.detail, overlay: "no-replacement"}
       end
   elif ($listed | has($n)) then
     $listed[$n] as $j
-    | if job_is_ended($j) then
+    | if $j.status == "completed" then
         {name: $n, id: $j.id, state: "ended", result: ($j.conclusion // "failure")}
       else
         {name: $n, id: $j.id, state: "unfinished", why: ($j.status // "unknown")}
@@ -116,22 +74,30 @@ def overlaid($n; $listed; $overlay):
     null
   end;
 
+# unfinished($parts; live; $why): the answer of a job that has not ended, read off its parts (a
+# step job's legs, or a caller's jobs), `live` giving a part's live status; $why is the job's `why`
+# where no part waits for the upload or for a replacement.
+def unfinished($parts; live; $why):
+  ([$parts[] | select(.why == "upload") | .dir] | first // null) as $dir
+  | (if $dir != null then "upload" elif any($parts[]; .why == "replacing") then "replacing" else null end) as $waits
+  | {state: "unfinished", result: null,
+     live: ($waits // ([$parts[] | select(.state == "unfinished") | live | values | select(. != "not listed" and . != "unlisted")] | first // "unlisted")),
+     why: ($waits // $why), dir: $dir, run_id: null};
+
 def judge_leaf($prefix; $e; $listed; $overlay):
   any($e.legs[]; . as $l | $overlay | has($l)) as $legs_overlaid
-  | ([$e.whole[] | overlaid(.; $listed; $overlay) | select(. != null)] | first // null) as $whole_hit
-  | if ($legs_overlaid | not) and $whole_hit != null then
-      whole_entry_state($whole_hit) as $w
-      | if $w.state == "failed" then
-          {id: $e.id, state: "failed", result: "failure", live: null, whole: true,
-           cause: $w.cause, causes: [{name: $w.name, cause: $w.cause}],
-           run_id: null, not_listed: [], legs: [$w]}
-        elif $w.state == "ended" then
-          {id: $e.id, state: "ended", result: $w.result, live: null, whole: true,
-           run_id: ($w.run_id // null), not_listed: [], legs: [$w]}
-        else
-          {id: $e.id, state: "unfinished", result: null, live: $w.why, whole: true,
-           why: $w.why, dir: ($w.dir // null), run_id: null, not_listed: [], legs: [$w]}
-        end
+  | ([$e.whole[] | overlaid(.; $listed; $overlay) | select(. != null)] | first // null) as $w
+  | if ($legs_overlaid | not) and $w != null then
+      if $w.state == "failed" then
+        {id: $e.id, state: "failed", result: "failure", live: null, whole: true,
+         cause: $w.cause, causes: [{name: $w.name, cause: $w.cause}],
+         run_id: null, not_listed: [], legs: [$w]}
+      elif $w.state == "ended" then
+        {id: $e.id, state: "ended", result: $w.result, live: null, whole: true,
+         run_id: ($w.run_id // null), not_listed: [], legs: [$w]}
+      else
+        {id: $e.id} + unfinished([$w]; .why; $w.why) + {whole: true, not_listed: [], legs: [$w]}
+      end
     else
       [$e.legs[] | . as $l | (overlaid($l; $listed; $overlay) // {name: $l, id: null, state: "unfinished", why: "not listed"})] as $states
       | [$states[] | select(.why == "not listed") | .name] as $missing
@@ -139,23 +105,18 @@ def judge_leaf($prefix; $e; $listed; $overlay):
           [$states[] | select(.state == "failed") | {name, cause}] as $cs
           | {id: $e.id, state: "failed", result: "failure", live: null, whole: false,
              cause: $cs[0].cause, causes: $cs, run_id: null, not_listed: $missing, legs: $states}
-        elif legs_ended($states) then
+        elif all($states[]; .state == "ended") then
           [$states[] | select(.state == "ended") | .result] as $rs
           | ([$states[] | .run_id // empty] | unique) as $rids
           | {id: $e.id, state: "ended", result: fold_results($rs), live: null, whole: false,
              run_id: (if ($rids | length) == 1 then $rids[0] else null end),
              not_listed: [], legs: $states}
         else
-          ([$states[] | select(.why == "upload") | .dir] | first // null) as $dir
-          | (if $dir != null then "upload"
-             elif any($states[]; .why == "replacing") then "replacing"
-             elif ($missing | length) > 0 then
-               "not listed: \($missing | map(strip_prefix($prefix)) | join(", "))"
-             else
-               [$states[] | select(.state != "ended") | .why] | unique | join(", ")
-             end) as $why
-          | {id: $e.id, state: "unfinished", result: null, live: live_status($states), whole: false,
-             why: $why, dir: $dir, run_id: null, not_listed: $missing, legs: $states}
+          {id: $e.id}
+          + unfinished($states; .why;
+              if ($missing | length) > 0 then "not listed: \($missing | map(strip_prefix($prefix)) | join(", "))"
+              else [$states[] | select(.state != "ended") | .why] | unique | join(", ") end)
+          + {whole: false, not_listed: $missing, legs: $states}
         end
     end;
 
@@ -165,7 +126,7 @@ def caller_has_child_in($e; $map):
 def judge_caller($e; $listed; $overlay):
   ($e.whole[0] + " / ") as $prefix
   | ([$e.whole[] | overlaid(.; $listed; $overlay) | select(. != null)] | first // null) as $w
-  | if caller_is_skipped($w) and (caller_has_child_in($e; $overlay) | not) then
+  | if $w != null and $w.state == "ended" and $w.result == "skipped" and (caller_has_child_in($e; $overlay) | not) then
       {id: $e.id, state: "ended", result: "skipped", live: null, skipped_caller: true,
        run_id: ($w.run_id // null), jobs: []}
     elif $w != null and $w.state == "failed" and (caller_has_child_in($e; $overlay) | not) then
@@ -180,18 +141,14 @@ def judge_caller($e; $listed; $overlay):
           [$cresults[] | select(.state == "failed") | .causes[]] as $cs
           | {id: $e.id, state: "failed", result: "failure", live: null, skipped_caller: false,
              cause: $cs[0].cause, causes: $cs, run_id: null, jobs: $cresults}
-        elif caller_jobs_ended($cresults) then
+        elif all($cresults[]; .state == "ended") then
           [$cresults[] | select(.state == "ended") | .result] as $rs
           | {id: $e.id, state: "ended", result: fold_results($rs), live: null, skipped_caller: false,
              run_id: null, jobs: $cresults}
         else
-          ([$cresults[] | select(.why == "upload") | .dir] | first // null) as $dir
-          | (if $dir != null then "upload"
-             elif any($cresults[]; .why == "replacing") then "replacing"
-             else [$cresults[] | select(.state != "ended") | "\(.id): \(.why)"] | join("; ")
-             end) as $why
-          | {id: $e.id, state: "unfinished", result: null, live: caller_live($cresults), skipped_caller: false,
-             why: $why, dir: $dir, run_id: null, jobs: $cresults}
+          {id: $e.id}
+          + unfinished($cresults; .live; [$cresults[] | select(.state != "ended") | "\(.id): \(.why)"] | join("; "))
+          + {skipped_caller: false, jobs: $cresults}
         end
     end;
 
@@ -201,11 +158,11 @@ def judge_caller($e; $listed; $overlay):
   elif ($raw_jobs | type) != "array" then error("jobs input is not a JSON array")
   else
     ($raw_jobs | map({key: .name, value: .}) | from_entries) as $listed
-    | ($lines | parse_lines) as $overlay
+    | ($lines | replace_records | map({key: .job, value: .}) | from_entries) as $overlay
     | [$decl[] | if has("jobs") then judge_caller(.; $listed; $overlay)
                  else judge_leaf(""; .; $listed; $overlay) end] as $judged
     | [$judged[] | select(.state == "failed") | .id as $jid | .causes[] | {job: $jid, name, cause}] as $failed
-    | ([$overlay[] | select(.state == "upload") | .dir] | first // null) as $upload_dir
+    | ([$overlay[] | select(.state == "upload") | .detail] | first // null) as $upload_dir
     | {
         state: (if ($failed | length) > 0 then "failed"
                 elif all($judged[]; .state == "ended") then "ended"

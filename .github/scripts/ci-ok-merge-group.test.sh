@@ -487,7 +487,8 @@ for listing in "${listings[@]}"; do
 done
 
 # --- Rule rows, NEEDS builder, overlay cases, and negative controls ---
-# Each NC copies ci-ok-merge-group.sh, the two programs of its rule, gh-read.sh, which it sources,
+# Each NC copies ci-ok-merge-group.sh, the two programs of its rule and the parse of the
+# replacement script's lines that the rule and the wait include, gh-read.sh, which it sources,
 # ci-ok-classes.sh and its program, which its wait runs, and the scripts its later steps run
 # (ci-ok.sh with its program and runner-shutdown.sh, ci-ok-hold.sh and ci-ok-reconcile.sh) into its
 # own `mktemp -d`, applies one mutation to a single line, and passes only when the row's check
@@ -500,8 +501,8 @@ mutant_copy() {
   local file=$1 old=$2 new=$3 dir content count
   dir=$(mktemp -d "$work/mutant.XXXXXX")
   cp "$script_dir/ci-ok-merge-group.sh" "$script_dir/ci-ok-judged.jq" "$script_dir/ci-ok-ended.jq" \
-    "$script_dir/gh-read.sh" "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" \
-    "$script_dir/ci-ok.sh" "$script_dir/ci-ok.jq" "$script_dir/runner-shutdown.sh" \
+    "$script_dir/ci-ok-replace-lines.jq" "$script_dir/gh-read.sh" "$script_dir/ci-ok-classes.sh" \
+    "$script_dir/ci-ok-classes.jq" "$script_dir/ci-ok.sh" "$script_dir/ci-ok.jq" "$script_dir/runner-shutdown.sh" \
     "$script_dir/ci-ok-hold.sh" "$script_dir/ci-ok-reconcile.sh" "$dir/"
   chmod +x "$dir/ci-ok-merge-group.sh" "$dir/ci-ok-classes.sh" "$dir/ci-ok.sh" "$dir/ci-ok-hold.sh" \
     "$dir/ci-ok-reconcile.sh"
@@ -733,8 +734,8 @@ r1_check() {
 check "R1: run 47066326538 concludes ended with browser-image and other skipped callers ended skipped" \
   "$(r1_check "$script_dir" "$work/r1.json")"
 r1_mut=$(mutant_copy ci-ok-ended.jq \
-  'def caller_is_skipped($w): $w != null and $w.state == "ended" and $w.result == "skipped";' \
-  'def caller_is_skipped($w): false;')
+  '  | if $w != null and $w.state == "ended" and $w.result == "skipped" and (caller_has_child_in($e; $overlay) | not) then' \
+  '  | if false then')
 check "R1 NC: a rule that waits for each declared job does not conclude" \
   "$(fails_there "$(r1_check "$r1_mut" "$work/r1-nc.json")")"
 fi
@@ -758,8 +759,8 @@ r2_check() {
 check "R2: worker-image is unfinished at 00:05:40Z (attest not listed) and ended at 00:05:41Z (attest listed by created_at)" \
   "$(r2_check "$script_dir" "$work/r2-out40.json" "$work/r2-out41.json")"
 r2_mut=$(mutant_copy ci-ok-ended.jq \
-  'def caller_jobs_ended($cresults): all($cresults[]; .state == "ended");' \
-  'def caller_jobs_ended($cresults): any($cresults[]; .state == "ended") and all($cresults[]; .state == "ended" or ((.not_listed // []) | length > 0));')
+  '        elif all($cresults[]; .state == "ended") then' \
+  '        elif any($cresults[]; .state == "ended") and all($cresults[]; .state == "ended" or ((.not_listed // []) | length > 0)) then')
 check "R2 NC: a rule that ends once every listed job ended answers ended for worker-image at 00:05:40Z" \
   "$(fails_there "$(r2_check "$r2_mut" "$work/r2-nc40.json" "$work/r2-nc41.json")")"
 fi
@@ -789,8 +790,8 @@ r3b_check() {
 check "R3b: dispatch-browser / shard stays unfinished naming shard (6) when legs 1..5 all succeeded" \
   "$(r3b_check "$script_dir" "$work/r3b.json")"
 r3b_mut=$(mutant_copy ci-ok-ended.jq \
-  'def legs_ended($states): all($states[]; .state == "ended");' \
-  'def legs_ended($states): any($states[]; .state == "ended") and all($states[]; .state == "ended" or .why == "not listed");')
+  '        elif all($states[]; .state == "ended") then' \
+  '        elif any($states[]; .state == "ended") and all($states[]; .state == "ended" or .why == "not listed") then')
 check "R3b NC: a rule that takes one listed leg for all reports dispatch-browser / shard as ended" \
   "$(fails_there "$(r3b_check "$r3b_mut" "$work/r3b-nc.json")")"
 fi
@@ -819,8 +820,8 @@ r4b_check() {
 check "R4b: run 47376410725 dispatch-browser-pr / shard is ended cancelled and NEEDS carries dispatch-browser-pr as cancelled" \
   "$(r4b_check "$script_dir" "$work/r4b.json" "$work/r4b-needs.json")"
 r4b_mut=$(mutant_copy ci-ok-ended.jq \
-  'def whole_entry_state($w): $w;' \
-  'def whole_entry_state($w): if $w.state == "ended" then $w + {result: "skipped"} else $w end;')
+  '  | if ($legs_overlaid | not) and $w != null then' \
+  '  | ($w | if . != null and .state == "ended" then .result = "skipped" else . end) as $w | if ($legs_overlaid | not) and $w != null then')
 check "R4b NC: reading every bare matrix entry as skipped fails R4b (shard becomes skipped while caller fold stays cancelled)" \
   "$([ "$(fails_there "$(r4b_check "$r4b_mut" "$work/r4b-nc.json" "$work/r4b-nc-needs.json")")" = true ] \
     && jq -e '(.jobs[] | select(.id == "dispatch-browser-pr")) as $c
@@ -885,8 +886,8 @@ r5b_check() {
 check "R5b: captured queued priority-conflicts and in_progress plugin-pack are unfinished (decided from status, not timestamps)" \
   "$(r5b_check "$script_dir" "$work/r5b-q.json" "$work/r5b-ip.json")"
 r5b_mut=$(mutant_copy ci-ok-ended.jq \
-  'def job_is_ended($j): $j.status == "completed";' \
-  'def job_is_ended($j): $j.status == "completed" or ($j.started_at != null and (($j.steps // []) | length) == 0);')
+  '    | if $j.status == "completed" then' \
+  '    | if $j.status == "completed" or ($j.started_at != null and (($j.steps // []) | length) == 0) then')
 check "R5b NC: deciding from timestamps (started_at set with no steps) wrongly ends the queued job" \
   "$(fails_there "$(r5b_check "$r5b_mut" "$work/r5b-nc-q.json" "$work/r5b-nc-ip.json")")"
 fi
@@ -2811,8 +2812,8 @@ envoy_first='(map(select(.name == "envoy-go / envoy-go")) + map(select(.name != 
 r11f_held() {
   [ ! -s "$srv/sleeps" ] && [ "$(off "$wait_end")" = "$1" ] && [ "$(whole_time "$T0")" = true ] && echo true || echo false
 }
-skips_call_after_due_poll=(ci-ok-merge-group.sh '  replace_states "$state/jobs.json" "$tmp/lines"'
-  '  if [ "$read_n" = 1 ] && [ "$(gh_read_now_ms)" -ge $((t0_ms + poll_ms)) ]; then : > "$tmp/lines"; else replace_states "$state/jobs.json" "$tmp/lines"; fi')
+skips_call_after_due_poll=(ci-ok-merge-group.sh '  replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"'
+  '  if [ "$read_n" = 1 ] && [ "$(gh_read_now_ms)" -ge $((t0_ms + poll_ms)) ]; then : > "$tmp/lines"; echo "[]" > "$tmp/records.json"; else replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"; fi')
 r11f_data() {
   gh_row "$1" "$T0"
   serve_run "$envoy_first | pad(37) | last(-10; 2)"
@@ -3823,7 +3824,7 @@ r11g_held() {
     && [ "$(call_lines "$(call_at 90.000)" | grep '^test / test	')" = "test / test	replaced	success	47500000151" ] && echo true || echo false
 }
 IFS= read -r -d '' ends_work_on_its_jobs <<'SH' || true
-    replacements_read; for f in "$state"/replacement-*.json; do jq -r --rawfile l "$tmp/lines" '. as $r | $l | split("\n") | map(select(. != "") | split("\t") | . as $p | if $p[1] == "replacing" and $p[2] == ($r.id | tostring) and all($r.jobs[]; .status == "completed") then [$p[0], "replaced", (first($r.jobs[] | select(.name == $p[0]) | .conclusion) // "success"), $p[2]] else $p end | join("\t")) | join("\n")' "$f" > "$tmp/l2" && mv "$tmp/l2" "$tmp/lines"; done; rule
+    replacements_read; for f in "$state"/replacement-*.json; do jq -r --rawfile l "$tmp/lines" '. as $r | $l | split("\n") | map(select(. != "") | split("\t") | . as $p | if $p[1] == "replacing" and $p[2] == ($r.id | tostring) and all($r.jobs[]; .status == "completed") then [$p[0], "replaced", (first($r.jobs[] | select(.name == $p[0]) | .conclusion) // "success"), $p[2]] else $p end | join("\t")) | join("\n")' "$f" > "$tmp/l2" && mv "$tmp/l2" "$tmp/lines"; done; jq -L "$script_dir" -R -s -c 'include "ci-ok-replace-lines"; replace_records' "$tmp/lines" > "$tmp/records.json"; rule
 SH
 ends_work_on_jobs=(ci-ok-merge-group.sh '    replacements_read' "${ends_work_on_its_jobs%$'\n'}")
 if case_; then
@@ -4808,8 +4809,8 @@ r35l_data() {
   echo 1 > "$srv/replace-seconds"
 }
 r35l_held() { [ "$(calls_in 60 63)" = 3 ] && [ "$(sleeps | awk '$1 >= 60' | wc -l)" = 0 ] && echo true || echo false; }
-listed_as_pending=(ci-ok-merge-group.sh '       | {job: .[0], run: .[2], top: $top[.[0]]}] as $rep'
-  '       | {job: .[0], run: (if (.[0] as $j | $nori | index([$j])) then "pending" else .[2] end), top: $top[.[0]]}] as $rep')
+listed_as_pending=(ci-ok-merge-group.sh '      [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]}] as $rep'
+  '      [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]} | if (.job as $j | $nori | index([$j])) then .run = null | .detail = "pending" else . end] as $rep')
 if case_; then
 echo "case R35l (+NC): changes' replacement dispatched with no run id is on the script's list completed at 60, its own attempt read says running: calls on that read until replaced"
 r35l_data r35l

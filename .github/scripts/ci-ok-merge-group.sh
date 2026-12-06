@@ -37,10 +37,10 @@
 #     `.none` where a replacement run's read ahead found none), `poll/` (the kept answer of each
 #     poll route), `upload_dir` (where the upload of merge-group-work was asked for),
 #     `replacements.json` and `replacement-<id>.json` (the group's replacement runs, and the
-#     attempt 1 of each, step 3), `lines-seen` and `nori` (the lines of ci-ok-replace.sh read so
-#     far, and the jobs whose replacement was dispatched with no run id), `calls.ndjson` and
-#     `reads.ndjson` (each call of ci-ok-replace.sh with its full read, its times and its lines,
-#     and each full read's start and end, which the log of each replacement run reads),
+#     attempt 1 of each, step 3), `records-seen.json` and `nori` (the records of ci-ok-replace.sh
+#     read so far, and the jobs whose replacement was dispatched with no run id), `calls.ndjson`
+#     and `reads.ndjson` (each call of ci-ok-replace.sh with its full read, its times and its
+#     records, and each full read's start and end, which the log of each replacement run reads),
 #     `poll-sets.json` (what the next poll counts, step 4) and `full-reads`. It exits 0
 #     whatever it found, so the verdict step always runs and fails on `refused`, or on a NEEDS that
 #     is not green; it exits non-zero, writing no `needs`, only when an input below is missing or
@@ -68,12 +68,14 @@
 #        replace_states over it, then the rule. A read that is not whole calls neither. The
 #        script's stdout holds one line for each job whose state is not its own listed
 #        conclusion: `upload <dir>`, `replacing <run id|pending>`, `replaced <conclusion> <run id>`
-#        or `no-replacement <cause>`, which the rule reads; its stderr, a class line for each ended
-#        job, goes to the log as it is. A `no-replacement` line ends the wait on that read, before
-#        any other read. An `upload` line ends `wait` with the ask for the upload (below). While a
-#        line says `replacing`, the read goes on to the group's replacement runs: every page of
-#        actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=<the branch's short name,
-#        which GitHub's filter matches>, each page its own read, keeping each run of
+#        or `no-replacement <cause>`. replace_states parses it once, through
+#        ci-ok-replace-lines.jq, into one record a line, `{job, state, detail, run}`, which every
+#        later step reads, and the rule reads the lines through that parse; its stderr, a class
+#        line for each ended job, goes to the log as it is. A `no-replacement` line ends the wait on
+#        that read, before any other read. An `upload` line ends `wait` with the ask for the upload
+#        (below). While a line says `replacing`, the read goes on to the group's replacement runs:
+#        every page of actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=<the branch's
+#        short name, which GitHub's filter matches>, each page its own read, keeping each run of
 #        github-actions[bot] at HEAD_SHA whose title is the replacement title of this run and
 #        head (`CI replacement: run <id>, work <job>, attempt <n>, head <sha>`), and each run id a
 #        line names, so a replacement no line names is kept too; then, for each kept run whose
@@ -205,11 +207,12 @@
 #     and the verdict as it stands. When the step took more than 5 s, it prints one ::warning::
 #     naming its time.
 #
-# Reads: <dir>/ci.yaml, called workflow files, ci-ok-judged.jq, ci-ok-ended.jq, and the
-# files passed on the command line; `wait` also sources gh-read.sh and runs ci-ok-classes.sh and
-# ci-ok-replace.sh, as `verdict` runs ci-ok-replace.sh when it resumes the wait; `verdict`, `hold`
-# and `reconcile` run ci-ok.sh, ci-ok-hold.sh and ci-ok-reconcile.sh. Needs jq (1.7), mikefarah's
-# yq v4, gh, curl and unzip.
+# Reads: <dir>/ci.yaml, called workflow files, ci-ok-judged.jq, ci-ok-ended.jq,
+# ci-ok-replace-lines.jq (which ci-ok-ended.jq and replace_states include), and the files passed on
+# the command line; `wait` also sources gh-read.sh and runs ci-ok-classes.sh and ci-ok-replace.sh,
+# as `verdict` runs ci-ok-replace.sh when it resumes the wait; `verdict`, `hold` and `reconcile`
+# run ci-ok.sh, ci-ok-hold.sh and ci-ok-reconcile.sh. Needs jq (1.7), mikefarah's yq v4, gh, curl
+# and unzip.
 # Tested by `.github/scripts/ci-ok-merge-group.test.sh`.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -286,7 +289,7 @@ cmd_ended() {
     echo "ci-ok-merge-group.sh ended: missing replace lines file: $lines_file" >&2
     exit 1
   fi
-  jq -n -f "$script_dir/ci-ok-ended.jq" \
+  jq -n -L "$script_dir" -f "$script_dir/ci-ok-ended.jq" \
     --slurpfile declared "$declared_file" \
     --slurpfile jobs "$jobs_file" \
     --rawfile lines "$lines_file"
@@ -450,7 +453,7 @@ wait_inputs() {
   wait_env ''
   rm -rf "$state/needs" "$state/refused" "$state/ended.json" "$state/changes-outputs.json" "$state/changes-outputs.run" \
     "$state/changes-outputs-"* "$state/upload_dir" "$state/replacements.json" "$state/replacement-"*.json \
-    "$state/lines-seen" "$state/nori" "$state/calls.ndjson" "$state/reads.ndjson" "$state/poll-sets.json" "$state/full-reads"
+    "$state/records-seen.json" "$state/nori" "$state/calls.ndjson" "$state/reads.ndjson" "$state/poll-sets.json" "$state/full-reads"
   if ! "$script_dir/ci-ok-classes.sh" "$workflow" --outputs > "$state/classes" \
     || ! (cmd_judged "$(dirname "$workflow")") > "$state/declared.json"; then
     echo "::error::ci-ok-merge-group.sh wait cannot read ci-ok's classes or the jobs it judges off $workflow; it writes no needs, so the verdict fails"
@@ -535,15 +538,17 @@ wait_resume() {
   wait_loop "the first after the upload"
 }
 
-# replace_states <jobs file> <lines file>: the one adapter of ci-ok-replace.sh: one call of
-# `ci-ok-replace.sh verdict <jobs file>` with CI_OK_REPLACE_STATE and MERGE_GROUP_WORK_UPLOAD, its
-# stdout in <lines file>, one line a job whose state is not its own listed conclusion, in one of
-# the four states the rule reads (`upload`, `replacing`, `replaced`, `no-replacement`), its stderr
-# (a class line a job) passed to the log as it is. A status other than 0 means the script could not
-# read and class every ended job: the wait ends on it (wait_end_refused). It logs each `replacing`
-# and `replaced` line once, the first time it reads it, and keeps in `nori` the jobs whose
-# replacement was dispatched with no run id: a job whose line says `replacing pending`, until its
-# line is no longer `replacing`.
+# replace_states <jobs file> <lines file> <records file>: the one adapter of ci-ok-replace.sh: one
+# call of `ci-ok-replace.sh verdict <jobs file>` with CI_OK_REPLACE_STATE and
+# MERGE_GROUP_WORK_UPLOAD, its stdout in <lines file> and its stderr (a class line a job) passed to
+# the log as it is. A status other than 0 means the script could not read and class every ended
+# job. <records file> is the one parse of that stdout, by ci-ok-replace-lines.jq: a JSON array of
+# `{job, state, detail, run}`, one a job whose state is not its own listed conclusion, which every
+# other reader of the call reads (the rule reads <lines file> through the same parse), and which
+# calls.ndjson keeps for each call. records-seen.json holds every record read so far, so that a
+# `replacing` or `replaced` one is logged once; `nori` holds the jobs whose replacement was
+# dispatched with no run id, from a `replacing pending` record until the job's record is no longer
+# `replacing`.
 replace_states() {
   local left start status=0
   left=$(mg_left) || wait_end_bound "the call of ci-ok-replace.sh verdict was not made: no time was left"
@@ -555,24 +560,30 @@ replace_states() {
     mg_left > /dev/null || wait_end_bound "the call of ci-ok-replace.sh verdict was cut at it"
     wait_end_refused "the call of ci-ok-replace.sh verdict, which exited $status"
   fi
-  touch "$state/lines-seen" "$state/nori"
-  jq -R -s -r --rawfile seen "$state/lines-seen" '
-    ($seen | split("\n")) as $s
-    | [split("\n")[] | select(. != "" and (. as $l | $s | index([$l]) | not)) | split("\t")
-       | select(.[1] == "replacing" or .[1] == "replaced")]
-    | group_by(.[1:]) | .[] | "ci-ok-replace.sh says \(.[0][1:] | join(" ")) for: \(map(.[0]) | join(", "))"' "$2" \
+  if ! jq -L "$script_dir" -R -s -c 'include "ci-ok-replace-lines"; replace_records' "$2" > "$3"; then
+    wait_end_refused "the lines ci-ok-replace.sh verdict printed, which ci-ok-replace-lines.jq could not read"
+  fi
+  [ -f "$state/records-seen.json" ] || echo '[]' > "$state/records-seen.json"
+  touch "$state/nori"
+  jq -r --slurpfile seen "$state/records-seen.json" '
+    [.[] | select((.state == "replacing" or .state == "replaced") and (IN($seen[0][]) | not))]
+    | group_by([.state, .detail, .run])[]
+    | "ci-ok-replace.sh says \(.[0] | [.state, .detail, .run] | map(values) | join(" ")) for: \(map(.job) | join(", "))"' "$3" \
     | while IFS= read -r line; do mg_log "$line"; done
-  sort -u "$state/lines-seen" "$2" > "$tmp/seen" && mv "$tmp/seen" "$state/lines-seen"
-  jq -R -s -r --rawfile nori "$state/nori" '
-    [split("\n")[] | split("\t") | select(length >= 3)] as $l
-    | ([$l[] | select(.[1] == "replacing") | .[0]]) as $replacing
-    | ([$nori | split("\n")[] | select(. != "")] | map(select(. as $j | $replacing | index([$j]))))
-      + [$l[] | select(.[1] == "replacing" and .[2] == "pending") | .[0]]
-    | unique[]' "$2" > "$tmp/nori"
+  jq -s -c 'add | unique' "$state/records-seen.json" "$3" > "$tmp/seen" && mv "$tmp/seen" "$state/records-seen.json"
+  jq -r --rawfile nori "$state/nori" '
+    [.[] | select(.state == "replacing")] as $replacing
+    | ([$nori | split("\n")[] | select(. != "")] | map(select(IN($replacing[].job))))
+      + [$replacing[] | select(.detail == "pending") | .job]
+    | unique[]' "$3" > "$tmp/nori"
   mv "$tmp/nori" "$state/nori"
-  jq -R -s -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" --argjson end "$(gh_read_now_ms)" \
-    '{read: $read, read_start: $read_start, at: $at, end: $end, lines: [split("\n")[] | select(. != "")]}' "$2" >> "$state/calls.ndjson"
+  jq -c --argjson read "$read_n" --argjson read_start "$read_start_ms" --argjson at "$start" --argjson end "$(gh_read_now_ms)" \
+    '{read: $read, read_start: $read_start, at: $at, end: $end, records: .}' "$3" >> "$state/calls.ndjson"
 }
+
+# call_says <state>...: whether a record of the last call of ci-ok-replace.sh is in one of those
+# states.
+call_says() { jq -e 'any(.[]; .state | IN($ARGS.positional[]))' "$tmp/records.json" --args "$@" > /dev/null; }
 
 # full_read <why>: the header's step 3: the run's jobs, every page, the adapter's call and what it
 # leads to (call_end).
@@ -597,7 +608,7 @@ full_read() {
     page=$((page + 1))
   done
   jq -s . "$tmp/jobs.ndjson" > "$state/jobs.json"
-  replace_states "$state/jobs.json" "$tmp/lines"
+  replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"
   call_end
 }
 
@@ -614,7 +625,7 @@ rule() {
 # call_end: what a call of ci-ok-replace.sh on a full read leads to: the rule over its lines; the
 # wait's end on a `no-replacement` line, before any other read (exit case 3); its pause for the
 # upload of merge-group-work on an `upload` line (exit case 1); and the reads of the group's
-# replacement runs (step 3), while a line says `replacing` or names a run not read yet.
+# replacement runs (step 3), where a record says `replacing` or `replaced`.
 call_end() {
   rule
   if [ "$read_state" = failed ]; then
@@ -623,7 +634,7 @@ call_end() {
   if [ "$(jq -r '.upload_dir // empty' "$state/ended.json")" != "" ]; then
     wait_end_upload
   fi
-  if grep -q -e $'\treplacing\t' -e $'\treplaced\t' "$tmp/lines"; then
+  if call_says replacing replaced; then
     replacements_read
   fi
 }
@@ -633,7 +644,7 @@ call_end() {
 # calls after the first made on it.
 read_calls() {
   local extra='' more more_calls=0
-  while grep -q $'\treplacing\t' "$tmp/lines"; do
+  while call_says replacing; do
     more=$(calls_more "$extra" "$more_calls")
     case $more in
       extra:* | again:*)
@@ -650,7 +661,7 @@ read_calls() {
 }
 
 # call_again: one more call of ci-ok-replace.sh over this full read's listing, and what it leads to.
-call_again() { replace_states "$state/jobs.json" "$tmp/lines"; call_end; }
+call_again() { replace_states "$state/jobs.json" "$tmp/lines" "$tmp/records.json"; call_end; }
 
 # read_done: the full read's start and end, in reads.ndjson.
 read_done() {
@@ -658,7 +669,7 @@ read_done() {
     '{read: $read, start: $start, end: $end}' >> "$state/reads.ndjson"
 }
 
-# calls_more <extra> <calls>: the stopping rule of the header's step 3b over the last call's lines
+# calls_more <extra> <calls>: the stopping rule of the header's step 3b over the last call's records
 # and the wait's own reads of the replacement runs on this full read; <extra> is `yes` once the one
 # call for a work dispatched with no run id was made on it, and <calls> counts the calls after the
 # first made on it. Prints `extra: <why>` (that one call), `again: <why>` (a call on this full
@@ -669,17 +680,16 @@ read_done() {
 calls_more() {
   kept_runs "$tmp/runs.json"
   [ -f "$tmp/raw.json" ] || (cmd_ended "$state/declared.json" "$state/jobs.json") > "$tmp/raw.json"
-  jq -n -r --rawfile lines "$tmp/lines" --rawfile nori "$state/nori" --slurpfile kept "$state/replacements.json" \
+  jq -n -r --slurpfile records "$tmp/records.json" --rawfile nori "$state/nori" --slurpfile kept "$state/replacements.json" \
     --slurpfile runs "$tmp/runs.json" --argjson top "$top" --slurpfile raw "$tmp/raw.json" --arg extra "$1" \
     --argjson calls "$2" '
     ($nori | split("\n") | map(select(. != ""))) as $nori
     | ($kept[0] // {}) as $k
     | ($runs[0] | map({key: (.id | tostring), value: .}) | from_entries) as $r
     | def done($i): $r[$i].status == "completed";
-      [$lines | split("\n")[] | split("\t") | select(.[1] == "replacing")
-       | {job: .[0], run: .[2], top: $top[.[0]]}] as $rep
-    | ([$rep[] | select(.run != "pending") | .run] | unique) as $named
-    | ([$rep[] | select(.run == "pending") | .top] | unique) as $pending
+      [$records[0][] | select(.state == "replacing") | . + {top: $top[.job]}] as $rep
+    | ([$rep[].run // empty] | unique) as $named
+    | ([$rep[] | select(.detail == "pending") | .top] | unique) as $pending
     | [$raw[0].jobs[] | select(.state != "unfinished") | .id] as $ended
     | [$named[] as $n
        | ([$rep[] | select(.run == $n) | .top] + [$k[$n].work // empty] | unique) as $works
@@ -722,31 +732,30 @@ judge() {
 # no run id.
 title_re='^CI replacement: run (?<run>[0-9]+), work (?<work>[a-z0-9_-]+), attempt (?<attempt>[12]), head (?<head>[0-9a-f]{40})$'
 
-# replacements_read: the header's step 3. While a line says `replacing`, every page of the
+# replacements_read: the header's step 3. While a record says `replacing`, every page of the
 # group's list of dispatched runs of ci.yaml on its branch (the short name, which GitHub's
 # `branch` filter matches), keeping each run of github-actions[bot] at HEAD_SHA whose title names
-# this run and head, beside each run id a line names: `replacements.json`, by run id, with its
-# work and attempt (off its title), whether a line named it, and the full read that first showed
+# this run and head, beside each run a record names: `replacements.json`, by run id, with its
+# work and attempt (off its title), whether a record named it, and the full read that first showed
 # it completed. Then, for each kept run whose attempt 1 has not been seen completed (a completed
-# attempt is never read again), or, where no line says `replacing`, only for each such run a line
-# names, its attempt 1 (`actions/runs/<id>/attempts/1`) and every page of its jobs
+# attempt is never read again), or, where no record says `replacing`, only for each such run a
+# record names, its attempt 1 (`actions/runs/<id>/attempts/1`) and every page of its jobs
 # (`attempts/1/jobs`, never the latest attempt's): `replacement-<id>.json`.
 replacements_read() {
   local id list=false
   [ -f "$state/replacements.json" ] || echo '{}' > "$state/replacements.json"
   : > "$tmp/listed.ndjson"
-  if grep -q $'\treplacing\t' "$tmp/lines"; then
+  if call_says replacing; then
     list=true
     mg_pages "the list of this group's replacement runs" \
       "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=${HEAD_REF#refs/heads/}&per_page=100" \
       '.workflow_runs[]' "$tmp/listed.ndjson"
   fi
   jq -s . "$tmp/listed.ndjson" > "$tmp/listed.json"
-  jq -n -c --slurpfile kept "$state/replacements.json" --slurpfile listed "$tmp/listed.json" --rawfile lines "$tmp/lines" \
+  jq -n -c --slurpfile kept "$state/replacements.json" --slurpfile listed "$tmp/listed.json" --slurpfile records "$tmp/records.json" \
     --arg run "$GITHUB_RUN_ID" --arg head "$HEAD_SHA" --arg re "$title_re" '
     def title: (.display_title // "") | capture($re);
-    ([$lines | split("\n")[] | split("\t") | if .[1] == "replacing" then .[2] elif .[1] == "replaced" then .[3] else empty end
-      | select(test("^[0-9]+$"))] | unique) as $named
+    ([$records[0][].run // empty] | unique) as $named
     | [$listed[0][] | select(.actor.login == "github-actions[bot]" and .head_sha == $head) | (title // empty) as $t | select($t.run == $run and $t.head == $head)
        | {id: (.id | tostring), work: $t.work, attempt: ($t.attempt | if . == null then null else tonumber end)}] as $found
     | reduce $found[] as $f ($kept[0]; .[$f.id] = ((.[$f.id] // {id: $f.id, named: false}) + {work: $f.work, attempt: $f.attempt}))
@@ -778,7 +787,7 @@ replacements_read() {
 
 # poll_sets: what the poll counts after this full read (the header's step 4), in poll-sets.json:
 # `ids`, the check runs whose id means a judged job still unfinished: each unfinished judged job
-# not under replacement, by its id in this run; while a line says `replacing`, each job of this
+# not under replacement, by its id in this run; while a record says `replacing`, each job of this
 # run under replacement that has not ended, and each unfinished judged job of the attempt 1 of each
 # kept replacement run; `names`, by check suite, the names of judged jobs a full read has not listed
 # yet (this run's, and those of each kept replacement run whose attempt 1 has not completed);
@@ -786,7 +795,7 @@ replacements_read() {
 # waits for a replacement dispatched with no run id (`nori`, by the job's name or its caller's).
 poll_sets() {
   local -a kept=()
-  if grep -q $'\treplacing\t' "$tmp/lines"; then
+  if call_says replacing; then
     mapfile -t kept < <(jq -r --arg d "$state" '.[] | "\($d)/replacement-\(.id).json"' "$state/replacements.json")
   fi
   jq -s '.' "${kept[@]}" < /dev/null > "$tmp/kept-runs.json" 2> /dev/null || echo '[]' > "$tmp/kept-runs.json"
@@ -1090,13 +1099,13 @@ last_ended() {
 }
 
 # replacements_log: the header's log of each replacement run, at the wait's end, one line a run the
-# wait kept or a line named, read off calls.ndjson, reads.ndjson (the full read in progress, where
+# wait kept or a record named, read off calls.ndjson, reads.ndjson (the full read in progress, where
 # the wait ends inside it, ending now), the kept runs and the last full read's listing. Where no
-# call printed a `replacing` or `replaced` line, there is no such run (the wait keeps one only
-# after such a line), and it logs nothing.
+# call's records hold a `replacing` or `replaced` one, there is no such run (the wait keeps one only
+# after such a record), and it logs nothing.
 replacements_log() {
   local kept=$state/replacements.json
-  grep -q -F -e '\treplacing\t' -e '\treplaced\t' "$state/calls.ndjson" 2> /dev/null || return 0
+  jq -e -s 'any(.[].records[]; .state == "replacing" or .state == "replaced")' "$state/calls.ndjson" > /dev/null 2>&1 || return 0
   if [ ! -f "$kept" ]; then
     kept=$tmp/kept-none.json
     echo '{}' > "$kept"
@@ -1112,21 +1121,20 @@ replacements_log() {
     def ms: fromdate * 1000;
     ($kept[0] // {}) as $k
     | ($runs[0] | map({key: (.id | tostring), value: .}) | from_entries) as $r
-    | [$calls[] | .lines |= map(split("\t") | {job: .[0], state: .[1], detail: .[2], top: $top[.[0]],
-        run: (if .[1] == "replacing" then .[2] elif .[1] == "replaced" then .[3] else null end)})] as $cs
+    | [$calls[] | .records |= map(. + {top: $top[.job]})] as $cs
     | ($reads[0] + (if any($reads[0][]; .read == $cur) then [] else [{read: $cur, start: $cur_start, end: $now}] end)) as $rd
-    | ([$k | keys[]] + [$cs[].lines[] | .run // empty | select(test("^[0-9]+$"))] | unique) as $ids
+    | ([$k | keys[]] + [$cs[].records[].run // empty] | unique) as $ids
     | $ids[] as $id
     | ($k[$id] // {}) as $kr
     | ($r[$id] // {}) as $run
-    | [$cs[] | select(any(.lines[]; .run == $id))] as $namedc
+    | [$cs[] | select(any(.records[]; .run == $id))] as $namedc
     | ($namedc[0] // null) as $named
-    | ([$kr.work // empty] + [$cs[].lines[] | select(.run == $id) | .top // empty] | unique) as $works
+    | ([$kr.work // empty] + [$cs[].records[] | select(.run == $id) | .top // empty] | unique) as $works
     | def of_work: .top as $t | $works | index([$t]) != null;
-      (first($cs[] | select(any(.lines[]; (.state == "replaced" or .state == "no-replacement") and of_work))) // null) as $decided
+      (first($cs[] | select(any(.records[]; (.state == "replaced" or .state == "no-replacement") and of_work))) // null) as $decided
     | (if $run.created_at then ($run.created_at | ms) else null end) as $created
     | any($cs[]; ($created == null or .at >= $created) and ($named == null or .read <= $named.read)
-          and any(.lines[]; .state == "replacing" and .detail == "pending" and of_work)) as $pending
+          and any(.records[]; .state == "replacing" and .detail == "pending" and of_work)) as $pending
     | (if $run.status == "completed" and $run.updated_at then ($run.updated_at | ms) else null end) as $completed
     | (if $named != null and ($pending | not) then "its dispatch returned its id"
        elif $pending then "its dispatch returned no run id" else "its dispatch is not known" end) as $dispatch
@@ -1135,7 +1143,7 @@ replacements_log() {
        else [$rd[] | select(.end > $completed)] as $after
          | first($after[] | select(.read as $x | $marked | index([$x]))) // (if $named == null then first($after[]) else null end) // null
        end) as $lower
-    | (if $decided == null then null else first($decided.lines[] | select((.state == "replaced" or .state == "no-replacement") and of_work)) end) as $answer
+    | (if $decided == null then null else first($decided.records[] | select((.state == "replaced" or .state == "no-replacement") and of_work)) end) as $answer
     | [$j[0][] | select(.name as $n | $top[$n] as $t | $t != null and ($works | index([$t])))] as $orig
     | "replacement run \($id) (work \($kr.work // "not known"), attempt \($kr.attempt // "not known")): \($dispatch); "
       + (if $completed then "completed at \($run.updated_at) (\(off($completed)))" else "not seen completed" end)

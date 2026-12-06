@@ -6,6 +6,9 @@ GATE = harness("ci_ok_merge_group_test", "Test the merge-group verdict's wait (a
     (f"{SCRIPTS}/ci-ok-merge-group.sh", "the script under test"),
     (f"{SCRIPTS}/ci-ok-judged.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_judged` runs it: the declared set"),
     (f"{SCRIPTS}/ci-ok-ended.jq", "`.github/scripts/ci-ok-merge-group.sh#cmd_ended` runs it: the rule"),
+    (f"{SCRIPTS}/ci-ok-replace-lines.jq",
+     "the one parse of the replacement script's lines: `.github/scripts/ci-ok-merge-group.sh#replace_states` and "
+     "`.github/scripts/ci-ok-ended.jq#ci-ok-replace-lines` include it, and the harness's NC rows copy it beside the rule"),
     (f"{SCRIPTS}/ci-ok-merge-group-stand-in.py",
      "the stand-in GitHub the harness starts, the as-of transform `.github/scripts/ci-ok-merge-group.test.sh#as_of` runs, "
      "and the stand-in of the replacement script that the harness's own ci-ok-replace.sh runs (`replace`)"),
