@@ -605,7 +605,7 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 	g.eventually("the pod of the Suspended Sandbox to go", func() bool { return g.pod(name) == nil && g.r.storedPod(name) == nil })
 	// From here the controller stand-in makes no pod, so the store holds none when the launch fails.
 	g.setHold(true)
-	apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+	apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 	var lost atomic.Bool
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
