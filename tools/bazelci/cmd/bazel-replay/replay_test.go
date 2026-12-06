@@ -65,6 +65,36 @@ func capturedRuns(t *testing.T, file string, ids []int64, trees []map[string]str
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 
+// ci is label's configured target in the configuration ci on arch.
+func ci(arch, label string) Configured { return Configured{arch, "ci", label} }
+
+// ciJob is a job whose one group tests the labels in the configuration ci.
+func ciJob(name, arch string, cores int, fixed float64, labels ...string) Job {
+	return Job{Name: name, Arch: arch, Cores: cores, Fixed: fixed, Groups: []Group{{Configuration: "ci", Command: "test", Labels: labels}}}
+}
+
+// writeShardPlan writes a shard plan in the shape bazel-shards plan writes it, at plan under a
+// directory of the test's own, and each label file at its path from the plan's directory. It
+// returns the plan's path.
+func writeShardPlan(t *testing.T, plan string, labels map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "shard-plan")
+	for path, body := range labels {
+		full := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "shard-plan.json")
+	if err := os.WriteFile(path, []byte(plan), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // twoBuilds replays c-replay's fixture: two merge-group builds in flight, the one behind built on
 // the one ahead. Both reach T (//:pass_test, 300 s): the build ahead's change edits pass_test.sh,
 // which the build behind's tree holds unchanged, so T has one key in both. The build behind's own
@@ -86,10 +116,10 @@ func twoBuilds(t *testing.T, s float64) (upload, perTest float64) {
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
-			{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:fail_test", "//:pass_test"}},
-			{Name: "shard-x64-1", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:timeout_test"}},
+			ciJob("shard-x86-64-1", archX86, 1, 120, "//:fail_test", "//:pass_test"),
+			ciJob("shard-x86-64-2", archX86, 1, 120, "//:timeout_test"),
 		},
-		Times:   Times{"//:fail_test": {s}, "//:pass_test": {300}, "//:timeout_test": {1800}},
+		Times:   Times{ci(archX86, "//:fail_test"): {s}, ci(archX86, "//:pass_test"): {300}, ci(archX86, "//:timeout_test"): {1800}},
 		Changes: 60,
 		Upload:  300,
 	}
@@ -153,10 +183,10 @@ func TestReplayColdAndWarmMinutes(t *testing.T) {
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
-			{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:fail_test", "//:pass_test"}},
-			{Name: "shard-arm64-0", Arch: archArm, Cores: 1, Fixed: 120, Targets: []string{"//:timeout_test"}},
+			ciJob("shard-x86-64-1", archX86, 1, 120, "//:fail_test", "//:pass_test"),
+			ciJob("shard-arm64-1", archArm, 1, 120, "//:timeout_test"),
 		},
-		Times:   Times{"//:fail_test": {100}, "//:pass_test": {200}, "//:timeout_test": {400}},
+		Times:   Times{ci(archX86, "//:fail_test"): {100}, ci(archX86, "//:pass_test"): {200}, ci(archArm, "//:timeout_test"): {400}},
 		Changes: 60,
 		Upload:  600,
 	}
@@ -201,29 +231,65 @@ func TestReplayColdAndWarmMinutes(t *testing.T) {
 
 func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	// One merge-group build whose change edits fail_test.sh, pass_test.sh and timeout_test.sh,
-	// which reach two shards. The plan and the fixed costs come from their files.
-	dir := t.TempDir()
-	plan := filepath.Join(dir, "shard-plan.json")
-	costs := filepath.Join(dir, "fixed-costs.json")
-	write := func(path, body string) {
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(plan, `{"jobs": [
-  {"name": "shard-x64-0", "architecture": "x86_64", "targets": ["//:fail_test", "//:flaky_test", "//:pass_test"]},
-  {"name": "shard-arm64-0", "architecture": "arm64", "targets": ["//:timeout_test"]}
-]}`)
-	write(costs, `{
+	// which reach two shards. The plan, in the shape bazel-shards plan writes it, and the fixed
+	// costs come from their files.
+	plan := writeShardPlan(t, `{
+  "head": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
+  "ci_base_sha": "0d51350de0ac78891abaf81b031eafd95655e418",
+  "registry_mode": "head",
+  "query_seconds": 12.5,
+  "shard": [
+    {
+      "entry": "x86-64-1",
+      "architecture": "x86-64",
+      "runs_on": "ubuntu-24.04",
+      "groups": [
+        {
+          "configuration": "x86-64-ci",
+          "command": "test",
+          "startup_flags": [],
+          "flags": ["--config=ci-x86"],
+          "labels_file": "shard-plan-labels/x86-64-1/x86-64-ci.txt",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "entry": "arm64-1",
+      "architecture": "arm64",
+      "runs_on": "ubuntu-24.04-arm",
+      "groups": [
+        {
+          "configuration": "arm64-ci",
+          "command": "test",
+          "startup_flags": [],
+          "flags": [],
+          "labels_file": "shard-plan-labels/arm64-1/arm64-ci.txt",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "browser": [],
+  "lint": []
+}
+`, map[string]string{
+		"shard-plan-labels/x86-64-1/x86-64-ci.txt": "//:fail_test\n//:flaky_test\n//:pass_test\n",
+		"shard-plan-labels/arm64-1/arm64-ci.txt":   "//:timeout_test\n",
+	})
+	costs := filepath.Join(t.TempDir(), "fixed-costs.json")
+	if err := os.WriteFile(costs, []byte(`{
   "upload_seconds": 300,
   "cores": {"x86_64": 2, "arm64": 1},
   "jobs": {
     "changes": {"start_to_first_action_seconds": 45, "analysis_seconds": 15},
     "default": {"start_to_first_action_seconds": 100, "analysis_seconds": 20},
-    "shard-arm64-0": {"start_to_first_action_seconds": 70, "analysis_seconds": 20}
+    "shard-arm64-1": {"start_to_first_action_seconds": 70, "analysis_seconds": 20}
   }
-}`)
-	jobs, err := ReadShardPlan(plan)
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := ReadShardPlan(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,17 +297,18 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.apply(jobs); err != nil {
+	if err := c.apply(p.Jobs); err != nil {
 		t.Fatal(err)
 	}
 	runs := capturedRuns(t, "runs-merge_group.json", []int64{buildPR3729}, []map[string]string{
 		{"fail_test.sh": "3729", "pass_test.sh": "3729", "timeout_test.sh": "3729"},
 	})
+	x86 := func(label string) Configured { return Configured{archX86, "x86-64-ci", label} }
 	rp := &Replay{
 		Runs:    runs,
 		Graph:   capturedGraph(t),
-		Jobs:    jobs,
-		Times:   Times{"//:fail_test": {200}, "//:flaky_test": {250}, "//:pass_test": {300}, "//:timeout_test": {500}},
+		Jobs:    p.Jobs,
+		Times:   Times{x86("//:fail_test"): {200}, x86("//:flaky_test"): {250}, x86("//:pass_test"): {300}, Configured{archArm, "arm64-ci", "//:timeout_test"}: {500}},
 		Changes: c.changes(),
 		Upload:  c.Upload,
 	}
@@ -254,8 +321,8 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	// other; the arm64 shard starts at 150 s and runs timeout until 650 s. The run's wall time is
 	// the arm64 shard's end.
 	r := res.Path(pathUpload).Run(buildPR3729)
-	if !near(r.Wall, 650) || r.Longest != "shard-arm64-0" {
-		t.Errorf("wall %v s, longest job %s; want 650 s and shard-arm64-0", r.Wall, r.Longest)
+	if !near(r.Wall, 650) || r.Longest != "shard-arm64-1" {
+		t.Errorf("wall %v s, longest job %s; want 650 s and shard-arm64-1", r.Wall, r.Longest)
 	}
 	walls := res.WallMinutes(pathUpload, eventMergeGroup)
 	if q50, q90 := quantile(walls, .5), quantile(walls, .9); !near(q50, 650.0/60) || !near(q90, 650.0/60) {
@@ -275,11 +342,11 @@ func TestReplayHeldBackSuitesOnlyInMergeGroups(t *testing.T) {
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
-			{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:fail_test", "//:pass_test"}},
-			{Name: "shard-x64-1", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:timeout_test"}},
+			ciJob("shard-x86-64-1", archX86, 1, 120, "//:fail_test", "//:pass_test"),
+			ciJob("shard-x86-64-2", archX86, 1, 120, "//:timeout_test"),
 		},
 		HeldBack: map[string]bool{"//:timeout_test": true},
-		Times:    Times{"//:fail_test": {100}, "//:pass_test": {200}, "//:timeout_test": {400}},
+		Times:    Times{ci(archX86, "//:fail_test"): {100}, ci(archX86, "//:pass_test"): {200}, ci(archX86, "//:timeout_test"): {400}},
 		Changes:  60,
 		Upload:   300,
 	}
@@ -287,10 +354,17 @@ func TestReplayHeldBackSuitesOnlyInMergeGroups(t *testing.T) {
 	if pr.Event != eventPullRequest || mg.Event != eventMergeGroup {
 		t.Fatalf("events %s and %s", pr.Event, mg.Event)
 	}
-	if got := strings.Join(rp.requested(pr), " "); got != "//:fail_test //:pass_test" {
+	labels := func(targets []Configured) string {
+		var out []string
+		for _, c := range targets {
+			out = append(out, c.Label)
+		}
+		return strings.Join(out, " ")
+	}
+	if got := labels(rp.requested(pr)); got != "//:fail_test //:pass_test" {
 		t.Errorf("the pull-request run requests %s, want every target but the held-back //:timeout_test", got)
 	}
-	if got := strings.Join(rp.requested(mg), " "); got != "//:fail_test //:pass_test //:timeout_test" {
+	if got := labels(rp.requested(mg)); got != "//:fail_test //:pass_test //:timeout_test" {
 		t.Errorf("the merge-group build requests %s, want every target", got)
 	}
 	res, err := rp.Run()

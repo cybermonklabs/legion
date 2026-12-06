@@ -12,54 +12,75 @@
 //     files it reads (sim.go): two runs share a result exactly where those files agree;
 //   - the Bazel graph of the required targets (graph.go), which holds the Bun and browser
 //     targets, data and aggregates such as //:tree;
-//   - each test's time from the bazel-results-* artifacts' build events (times.go, through
-//     tools/bazelci/bep), each job's fixed cost and cores, and the shard plan (plan.go).
+//   - the shard plan that bazel-shards plan wrote for the change's own full run (plan.go), each
+//     job's fixed cost and cores, and each configured target's time from that run's build events
+//     (times.go, through tools/bazelci/bep).
 //
 // It simulates every run cold (no lookup hits), warm under the upload job (a run's results
 // readable when the run and its upload end), and warm under writes as each test ends, and prints
 // the runner-minutes per merged change, the cache's own cost per merged change (cost.go), the
 // share of each merge-group build's test seconds that run again although a build ahead ran the
-// same target with the same inputs, the predicted wall times, and the 20 targets with the most
-// executed minutes.
+// same target with the same inputs, the predicted wall times, and the 20 configured targets with
+// the most executed minutes.
+//
+// A configured target is a label as one named configuration of the plan runs it on one
+// architecture. One label can be several configured targets: in two configurations, or on both
+// architectures. Each has its own place in its job, its own time, sizes and spawns, and its own
+// cache entry, which it shares with another configured target only where their test spawns have
+// the same input keys (execlog.InputKey). Its label alone names it in the graph and in the
+// held-back file.
 //
 // The model. A run starts at its recorded start (run_started_at). Its changes job takes the
-// changes job's fixed cost; then each job with a requested target starts, takes its fixed cost,
-// and runs its targets in the plan's order on as many workers as its runner has cores, each
-// tagged exclusive alone after the others. A merge-group build requests every target, a
-// pull-request run every one but the held-back suites'. A worker that reaches a target looks it
-// up: the warm cache holds every target at main's head at the window's start; a target whose key
-// a run executed is readable at that run's end plus the upload's time (upload job), or at the
-// test's end (writes as each test ends); a fork's run has no remote cache and writes nothing. A
-// cancelled run stops at its recorded end and writes what ended before it; any other run ends
-// when its last job ends. A run's wall time is its last job's end less its start; its runner
-// time, each job's span. A target's time is its build events' test time; a build-only target's
-// is 0. The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's
-// bazel-remote, which starts empty. A job first looks up the build spawns its requested targets
-// need (from the compact execution logs, logs.go), each keyed by the files its own target reads;
-// a served test adds one request and its bytes for each blob under testlogs, and a spawn that runs
-// on the runner fetches each input a served spawn made (--remote_download_minimal). Sizes come
-// from the logs, from a test's manifest.json where its log has none. A merge-group build's upload
-// writes every executed entry, a pull-request run's its tests' alone; a later write of an
-// entry writes its index row alone. Storage is in byte-hours, as S3 meters it
-// (tools/bazelci/bytehours): each entry from its write, under the bucket's lifecycle rules.
+// changes job's fixed cost; then each job of the plan with a requested target starts, takes its
+// fixed cost once, and runs its groups one after another, as bazel-shards run does: each group is
+// one Bazel invocation, which starts when the group before it ends. A group runs its targets in
+// the plan's order on as many workers as the job's runner has cores, each tagged exclusive alone
+// after the group's others. A later group's own analysis has no cost of its own: the job's fixed
+// cost is its first invocation's. A merge-group build requests every target, a pull-request run
+// every one but the held-back suites'. A worker that reaches a target looks it up: the warm cache
+// holds every target at main's head at the window's start; a target whose key a run executed is
+// readable at that run's end plus the upload's time (upload job), or at the test's end (writes as
+// each test ends); a fork's run has no remote cache and writes nothing. A cancelled run stops at
+// its recorded end and writes what ended before it; any other run ends when its last job ends. A
+// run's wall time is its last job's end less its start; its runner time, each job's span. A
+// target's time is its build events' test time; a target of a build group takes 0 s, and so does
+// a test that no stream the replay read gives a time, which the output lists as having no time.
+// The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's bazel-remote,
+// which starts empty. A group first looks up the build spawns its requested targets need and no
+// earlier group of its job needed (from the compact execution logs, logs.go), each keyed by the
+// files its own target reads; a served test adds one request and its bytes for each blob under
+// testlogs, and a spawn that runs on the runner fetches each input a served spawn made
+// (--remote_download_minimal). Sizes come from the logs, from a test's manifest.json where its
+// log has none. A merge-group build's upload writes every executed entry, a pull-request run's
+// its tests' alone; a later write of an entry writes its index row alone. Storage is in
+// byte-hours, as S3 meters it (tools/bazelci/bytehours): each entry from its write, under the
+// bucket's lifecycle rules.
 //
 // Inputs of the full replay (each a file the change's own full run gives):
 //
 //	--graph        bazel query 'deps(<required targets>)' --output=streamed_jsonproto at its head
-//	--artifacts    its downloaded bazel-results-* artifacts (each bep.json, and the manifest.json
-//	               and execution-log.binpb.zst beside it)
+//	--shard-plan   the shard plan bazel-shards plan wrote (shard-plan.json), and the label file
+//	               of each group, at its labels_file from the plan's directory
+//	--artifacts    its downloaded bazel-results-* or bazel-kept-* artifacts: each bep.json, and
+//	               the manifest.json and execution-log.binpb.zst beside it
 //	--fixed-costs  each job's start to first Bazel action and analysis seconds, cores, upload
 //	               seconds (plan.go, FixedCosts)
-//	--shard-plan   {"jobs": [{"name", "architecture", "targets"}, ...]}, or --required with
-//	               "<label> <x86_64|arm64> [<job>]" lines for the plan's rule
-//	--held-back    the held-back slow suites' targets, one label a line
+//	--held-back    the held-back slow suites' labels, one a line
 //
 // and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
 // With --dry-run it reads and maps the runs only, and prints how many it could map. With
 // --cost-out it also writes its cost per merged change as JSON, for the cost reading.
 //
-// Its subcommand costs is the cost reading after the cut-over (costs.go): the cost the jobs'
-// request records and the bucket's listings give, beside this estimate.
+// A job is named after its matrix and entry: shard-x86-64-1, browser-alone, lint. The plan's
+// x86-64 is the fixed costs' x86_64. A stream's configured targets are those of the configuration
+// and architecture its invocation's provenance names: its manifest's invocation token
+// (<configuration>-<ordinal>) and architecture, or else the name of its directory, which
+// bazel-shards run gives as that token, on the one architecture the plan runs the configuration
+// on. The output names each stream that no configuration of the plan takes, and why, and the
+// replay reads nothing of it.
+//
+// Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
+// request records and the bucket's listings, beside this estimate.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
@@ -122,17 +143,16 @@ func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 }
 
 type options struct {
-	repo, workflow        string
-	since, until          string
-	runs                  []string
-	saveRuns              string
-	gitDir                string
-	dryRun                bool
-	graph, required, plan string
-	heldBack, artifacts   string
-	fixedCosts            string
-	shardsX86, shardsArm  int
-	costOut               string
+	repo, workflow      string
+	since, until        string
+	runs                []string
+	saveRuns            string
+	gitDir              string
+	dryRun              bool
+	graph, plan         string
+	heldBack, artifacts string
+	fixedCosts          string
+	costOut             string
 }
 
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
@@ -160,13 +180,10 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.gitDir, "git-dir", "", "the blobless bare clone to read trees from, made where absent (default: $TMPDIR/bazel-replay/<owner>-<repo>.git)")
 	f.BoolVar(&o.dryRun, "dry-run", false, "read and map the runs only, and print how many it could map")
 	f.StringVar(&o.graph, "graph", "", "bazel query 'deps(<required targets>)' --output=streamed_jsonproto at the change's head")
-	f.StringVar(&o.required, "required", "", "the required targets, one a line: <label> <x86_64|arm64> [<job>]; with no --shard-plan, the plan's rule splits them")
-	f.StringVar(&o.plan, "shard-plan", "", `the jobs and their targets: {"jobs": [{"name", "architecture", "targets"}, ...]}`)
-	f.StringVar(&o.heldBack, "held-back", "", "the held-back slow suites' targets, one label a line: a pull-request run does not request them")
-	f.StringVar(&o.artifacts, "artifacts", "", "a directory of downloaded bazel-results-* artifacts; every bep.json under it is read")
+	f.StringVar(&o.plan, "shard-plan", "", "the shard plan that bazel-shards plan wrote, beside its label files")
+	f.StringVar(&o.heldBack, "held-back", "", "the held-back slow suites' labels, one a line: a pull-request run does not request them")
+	f.StringVar(&o.artifacts, "artifacts", "", "a directory of downloaded bazel-results-* or bazel-kept-* artifacts; every bep.json under it is read")
 	f.StringVar(&o.fixedCosts, "fixed-costs", "", "each job's fixed cost and cores, and the upload's time (JSON; see plan.go's FixedCosts)")
-	f.IntVar(&o.shardsX86, "shards-x86-64", 6, "x86-64 shards, with no --shard-plan")
-	f.IntVar(&o.shardsArm, "shards-arm64", 4, "arm64 shards, with no --shard-plan")
 	f.StringVar(&o.costOut, "cost-out", "", "write the cost per merged change under each write path to this JSON file, which costs --estimate reads")
 	return root
 }
@@ -196,13 +213,10 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 		return err
 	}
 	if !o.dryRun {
-		for _, f := range []struct{ name, value string }{{"--graph", o.graph}, {"--held-back", o.heldBack}, {"--artifacts", o.artifacts}, {"--fixed-costs", o.fixedCosts}} {
+		for _, f := range []struct{ name, value string }{{"--graph", o.graph}, {"--shard-plan", o.plan}, {"--held-back", o.heldBack}, {"--artifacts", o.artifacts}, {"--fixed-costs", o.fixedCosts}} {
 			if f.value == "" {
 				return usageError{fmt.Errorf("%s is needed, or --dry-run", f.name)}
 			}
-		}
-		if (o.plan == "") == (o.required == "") {
-			return usageError{errors.New("give one of --shard-plan and --required")}
 		}
 	}
 	var all []Run
@@ -274,18 +288,11 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var jobs []Job
-	if o.plan != "" {
-		jobs, err = ReadShardPlan(o.plan)
-	} else {
-		var required []requiredTarget
-		if required, err = ReadRequired(o.required); err == nil {
-			jobs, err = DefaultPlan(required, graph, o.shardsX86, o.shardsArm)
-		}
-	}
+	plan, err := ReadShardPlan(o.plan)
 	if err != nil {
 		return err
 	}
+	jobs := plan.Jobs
 	costs, err := ReadFixedCosts(o.fixedCosts)
 	if err != nil {
 		return err
@@ -297,20 +304,30 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	times, sizes, logs, read, err := ReadResults(o.artifacts)
+	times, sizes, logs, read, err := ReadResults(o.artifacts, jobs)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "graph: %d rules, %d source files; build events: %d streams, %d test targets timed (%d shards executed in more than one stream keep the longest); %d manifests, %d test targets with output sizes; %d execution logs, %d spawns\n", graph.Rules, graph.SourceFiles, read.Streams, len(times), read.Several, read.Manifests, len(sizes), read.Logs, len(logs.spawns))
+	fmt.Fprintf(stdout, "graph: %d rules, %d source files; shard plan at %s: %d jobs\n", graph.Rules, graph.SourceFiles, plan.Head, len(jobs))
+	fmt.Fprintf(stdout, "build events: %d streams, %d of them read; %d configured test targets timed (%d shards executed in more than one stream keep the longest); %d manifests, %d configured test targets with output sizes; %d execution logs, %d spawns (%d with no input key, each an entry of its configuration alone)\n",
+		read.Streams, read.Streams-len(read.Unused), len(times), read.Several, read.Manifests, len(sizes), read.Logs, len(logs.spawns), logs.Unkeyed)
+	for _, u := range read.Unused {
+		fmt.Fprintf(stdout, "build events not read: %s\n", u)
+	}
 	fmt.Fprintf(stdout, "changes job %.0f s; upload %.0f s after a run's end\n", costs.changes(), costs.Upload)
 	for _, j := range jobs {
-		back := 0
-		for _, t := range j.Targets {
-			if held[t] {
-				back++
+		var configurations []string
+		targets, back := 0, 0
+		for _, g := range j.Groups {
+			configurations = append(configurations, g.Configuration)
+			targets += len(g.Labels)
+			for _, t := range g.Labels {
+				if held[t] {
+					back++
+				}
 			}
 		}
-		fmt.Fprintf(stdout, "job %s: %s, %d cores, fixed %.0f s, %d targets, %d of them held back on pull requests\n", j.Name, j.Arch, j.Cores, j.Fixed, len(j.Targets), back)
+		fmt.Fprintf(stdout, "job %s: %s, %d cores, fixed %.0f s, %d groups (%s), %d targets, %d of them held back on pull requests\n", j.Name, j.Arch, j.Cores, j.Fixed, len(j.Groups), strings.Join(configurations, ", "), targets, back)
 	}
 	rp := &Replay{Runs: runs, Graph: graph, Jobs: jobs, HeldBack: held, Times: times, Sizes: sizes, Logs: logs, Changes: costs.changes(), Upload: costs.Upload, Since: since, Until: until}
 	res, err := rp.Run()
@@ -323,7 +340,7 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 			unknown++
 		}
 	}
-	fmt.Fprintf(stdout, "held back on pull requests: %d targets (%d the graph does not hold)\n", len(held), unknown)
+	fmt.Fprintf(stdout, "held back on pull requests: %d labels (%d the graph does not hold)\n", len(held), unknown)
 	res.Print(stdout, graph)
 	if o.costOut != "" {
 		return writeEstimate(o.costOut, res.Estimate(since, until))

@@ -11,22 +11,27 @@ import (
 )
 
 // Logs is what the invocation artifacts' compact execution logs give the replay: each spawn a
-// requested target needs, with the sizes of its outputs and the inputs that other spawns make.
-// A spawn is one cache entry, its ActionResult and the blobs of its outputs.
+// requested configured target needs, with the sizes of its outputs and the inputs that other
+// spawns make. A spawn is one cache entry, its ActionResult and the blobs of its outputs.
 type Logs struct {
 	spawns []spawnRec
 	byID   map[string]int32
-	// tests holds each target's test spawns (the test and, where the test writes none, the
-	// spawn that writes its test.xml).
-	tests map[string][]int32
-	// needs holds the build spawns each target needs: those that make an input of one of its
-	// spawns, and theirs, to the end.
-	needs map[string][]int32
+	// tests holds each configured target's test spawns (the test and, where the test writes
+	// none, the spawn that writes its test.xml).
+	tests map[Configured][]int32
+	// needs holds the build spawns each configured target needs: those that make an input of
+	// one of its spawns, and theirs, to the end.
+	needs map[Configured][]int32
+	// Unkeyed counts the spawns that have no input key: a spawn of a log whose digests are not
+	// SHA-256 or that holds what the reader does not know, or one whose inputs the key refuses.
+	Unkeyed int
 }
 
 type spawnRec struct {
-	id, label string
-	test      bool
+	// key is the spawn's input key (execlog.InputKey), "" where it has none.
+	key   string
+	label string
+	test  bool
 	// shard is a test spawn's shard (1 where the test has one).
 	shard int32
 	// outs are the outputs with their sizes; a test spawn's also hold the files under its
@@ -49,96 +54,128 @@ type dep struct {
 
 // NewLogs is an empty Logs.
 func NewLogs() *Logs {
-	return &Logs{byID: map[string]int32{}, tests: map[string][]int32{}, needs: map[string][]int32{}}
+	return &Logs{byID: map[string]int32{}, tests: map[Configured][]int32{}, needs: map[Configured][]int32{}}
 }
 
 var shardPath = regexp.MustCompile(`/shard_(\d+)_of_\d+/`)
 
-// Add reads one invocation's log. A spawn another log holds already (same target, mnemonic and
-// first output) is the same entry, kept once.
-func (l *Logs) Add(log *execlog.Log) {
-	local := make([]int32, len(log.Spawns))
-	producer := map[string]int32{}
+// inputKeyed says each spawn of log can have an input key: the conditions that
+// (*execlog.Log).InputKey checks of a log, read here once, so that Add expands each spawn's
+// inputs once, for its key and for its deps.
+func inputKeyed(log *execlog.Log) bool {
+	return len(log.Unknown) == 0 && log.Invocation != nil && log.Invocation.HashFunctionName == "SHA-256"
+}
+
+// Add reads one invocation's log, whose spawns ran in configuration on arch. A spawn's entry is
+// named by its input key (execlog.InputKey: its arguments, environment, platform and inputs):
+// spawns with one key are one entry, kept once, whichever log or configuration ran them, and
+// spawns with different keys are different entries. A spawn with no key is named by its
+// configuration and architecture, target, mnemonic and first output, so it shares an entry with
+// no spawn of another configuration.
+func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
+	keyed := inputKeyed(log)
+	// The spawn of this log that made each digest, by its place in the log (the last, where
+	// several did).
+	producer := map[string]int{}
 	for i := range log.Spawns {
-		s := &log.Spawns[i]
-		first := strconv.Itoa(s.Entry)
-		if len(s.Outputs) > 0 {
-			first = s.Outputs[0]
-		}
-		id := s.TargetLabel + "\x00" + s.Mnemonic + "\x00" + first
-		idx, ok := l.byID[id]
-		if !ok {
-			idx = int32(len(l.spawns))
-			rec := spawnRec{id: id, label: s.TargetLabel, test: s.Mnemonic == execlog.TestRunnerMnemonic, shard: 1}
-			for _, o := range s.Outputs {
-				if m := shardPath.FindStringSubmatch(o); m != nil {
-					// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
-					if n, err := strconv.ParseInt(m[1], 10, 32); err == nil {
-						rec.shard = int32(n)
-					}
-				}
-			}
-			seen := map[string]bool{}
-			for _, o := range s.OutputFiles {
-				if o.Digest != nil && !seen[o.Path] {
-					seen[o.Path] = true
-					rec.outs = append(rec.outs, blob{o.Path, o.Digest.Hash, o.Digest.SizeBytes})
-				}
-			}
-			if rec.test {
-				l.tests[rec.label] = append(l.tests[rec.label], idx)
-			}
-			l.byID[id] = idx
-			l.spawns = append(l.spawns, rec)
-		}
-		local[i] = idx
-		for _, o := range s.OutputFiles {
+		for _, o := range log.Spawns[i].OutputFiles {
 			if o.Digest != nil {
-				producer[o.Digest.Hash] = idx
+				producer[o.Digest.Hash] = i
 			}
 		}
 	}
-	// Each spawn this log adds, at its first place in the log: the files under its testlogs
-	// directory a test spawn reads (outputs too), and the inputs another spawn makes.
+	// Each spawn this log adds, at its first place in the log: its outputs, the files under its
+	// testlogs directory a test spawn reads (outputs too), and the inputs another spawn of the
+	// log makes, by that spawn's place until every place has its entry.
+	type input struct {
+		rec  int32
+		from int
+		blob blob
+	}
+	var made []input
+	local := make([]int32, len(log.Spawns))
 	for i := range log.Spawns {
-		idx := local[i]
-		rec := &l.spawns[idx]
-		if rec.deps != nil {
+		s := &log.Spawns[i]
+		parts := log.KeyParts(s)
+		key := ""
+		if keyed {
+			if k, err := execlog.InputKey(parts); err == nil {
+				key = k
+			}
+		}
+		id := "k" + key
+		if key == "" {
+			first := strconv.Itoa(s.Entry)
+			if len(s.Outputs) > 0 {
+				first = s.Outputs[0]
+			}
+			id = strings.Join([]string{"s", arch, configuration, s.TargetLabel, s.Mnemonic, first}, "\x00")
+		}
+		if idx, ok := l.byID[id]; ok {
+			local[i] = idx
 			continue
 		}
-		rec.deps = []dep{}
-		inputs := log.Inputs(&log.Spawns[i])
-		if rec.test {
-			seen := map[string]bool{}
-			for _, b := range rec.outs {
-				seen[b.path] = true
+		if key == "" {
+			l.Unkeyed++
+		}
+		idx := int32(len(l.spawns))
+		rec := spawnRec{key: key, label: s.TargetLabel, test: s.Mnemonic == execlog.TestRunnerMnemonic, shard: 1, deps: []dep{}}
+		for _, o := range s.Outputs {
+			if m := shardPath.FindStringSubmatch(o); m != nil {
+				// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
+				if n, err := strconv.ParseInt(m[1], 10, 32); err == nil {
+					rec.shard = int32(n)
+				}
 			}
-			for _, in := range inputs {
+		}
+		seen := map[string]bool{}
+		for _, o := range s.OutputFiles {
+			if o.Digest != nil && !seen[o.Path] {
+				seen[o.Path] = true
+				rec.outs = append(rec.outs, blob{o.Path, o.Digest.Hash, o.Digest.SizeBytes})
+			}
+		}
+		if rec.test {
+			for _, in := range parts.Inputs {
 				if in.Digest != nil && strings.Contains(in.Path, "/testlogs/") && !seen[in.Path] {
 					seen[in.Path] = true
 					rec.outs = append(rec.outs, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes})
 				}
 			}
 		}
-		seen := map[string]bool{}
-		for _, in := range inputs {
-			if in.Digest == nil || seen[in.Digest.Hash] {
+		taken := map[string]bool{}
+		for _, in := range parts.Inputs {
+			if in.Digest == nil || taken[in.Digest.Hash] {
 				continue
 			}
-			if p, ok := producer[in.Digest.Hash]; ok && p != idx && !l.spawns[p].test {
-				seen[in.Digest.Hash] = true
-				rec.deps = append(rec.deps, dep{p, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes}})
+			if p, ok := producer[in.Digest.Hash]; ok && p != i && log.Spawns[p].Mnemonic != execlog.TestRunnerMnemonic {
+				taken[in.Digest.Hash] = true
+				made = append(made, input{idx, p, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes}})
 			}
 		}
+		l.byID[id] = idx
+		l.spawns = append(l.spawns, rec)
+		local[i] = idx
 	}
-	// Each target's needs: from its own spawns, through the makers of their inputs.
-	roots := map[string][]int32{}
+	for _, in := range made {
+		if p := local[in.from]; p != in.rec {
+			l.spawns[in.rec].deps = append(l.spawns[in.rec].deps, dep{p, in.blob})
+		}
+	}
+	// Each configured target's test spawns, and its needs: from its own spawns, through the
+	// makers of their inputs. A test spawn another configuration ran with the same key is this
+	// configuration's too.
+	roots := map[Configured][]int32{}
 	for i := range log.Spawns {
-		roots[log.Spawns[i].TargetLabel] = append(roots[log.Spawns[i].TargetLabel], local[i])
+		c, idx := Configured{arch, configuration, log.Spawns[i].TargetLabel}, local[i]
+		roots[c] = append(roots[c], idx)
+		if l.spawns[idx].test && !slices.Contains(l.tests[c], idx) {
+			l.tests[c] = append(l.tests[c], idx)
+		}
 	}
-	for label, start := range roots {
+	for c, start := range roots {
 		need := map[int32]bool{}
-		for _, n := range l.needs[label] {
+		for _, n := range l.needs[c] {
 			need[n] = true
 		}
 		stack := slices.Clone(start)
@@ -157,20 +194,48 @@ func (l *Logs) Add(log *execlog.Log) {
 				stack = append(stack, d.producer)
 			}
 		}
-		l.needs[label] = slices.Sorted(maps.Keys(need))
+		l.needs[c] = slices.Sorted(maps.Keys(need))
 	}
 }
 
-// testSpawns returns label's test spawns of shard (from 1).
-func (l *Logs) testSpawns(label string, shard int32) []int32 {
+// testSpawns returns the configured target's test spawns of shard (from 1).
+func (l *Logs) testSpawns(c Configured, shard int32) []int32 {
 	if l == nil {
 		return nil
 	}
 	var out []int32
-	for _, s := range l.tests[label] {
+	for _, s := range l.tests[c] {
 		if l.spawns[s].shard == shard {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// builds returns the build spawns the configured targets need.
+func (l *Logs) builds(targets []Configured) []int32 {
+	var out []int32
+	for _, c := range targets {
+		out = append(out, l.needs[c]...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// entryName names the cache entry of a configured target's test shard whose test spawns are
+// spawns: their input keys, sorted, where each has one, so that configured targets whose test
+// actions have the same keys share one entry; otherwise the configured target and its shard,
+// so that it shares no entry with another configuration's.
+func (l *Logs) entryName(c Configured, shard int32, spawns []int32) string {
+	keys := make([]string, 0, len(spawns))
+	for _, s := range spawns {
+		if l.spawns[s].key != "" {
+			keys = append(keys, l.spawns[s].key)
+		}
+	}
+	if len(keys) > 0 && len(keys) == len(spawns) {
+		slices.Sort(keys)
+		return "k" + strings.Join(keys, ",")
+	}
+	return strings.Join([]string{"c", c.Arch, c.Configuration, c.Label, strconv.Itoa(int(shard))}, "\x00")
 }

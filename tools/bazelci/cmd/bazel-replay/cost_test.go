@@ -18,7 +18,7 @@ var executedArtifact = filepath.Join("..", "..", "testdata", "artifacts", "execu
 
 func readExecutedArtifact(t *testing.T) (Times, Sizes, *Logs) {
 	t.Helper()
-	times, sizes, logs, read, err := ReadResults(executedArtifact)
+	times, sizes, logs, read, err := ReadResults(executedArtifact, []Job{{Arch: archX86, Groups: []Group{{Configuration: "executed"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func readExecutedArtifact(t *testing.T) (Times, Sizes, *Logs) {
 		"//:pass_test":    {Blobs: 2, Bytes: 174 + 527},
 		"//:reports_test": {Blobs: 5, Bytes: 377 + 221 + 222 + 41 + 49},
 	} {
-		if got := sizes[label]; len(got) != 1 || got[0].Blobs != want.Blobs || got[0].Bytes != want.Bytes {
+		if got := sizes[Configured{archX86, "executed", label}]; len(got) != 1 || got[0].Blobs != want.Blobs || got[0].Bytes != want.Bytes {
 			t.Fatalf("%s: sizes %v, want %d blobs of %d bytes (the manifest's reports)", label, got, want.Blobs, want.Bytes)
 		}
 	}
@@ -45,10 +45,10 @@ func TestReplayPrintsTheBytesAndRequestsOfItsFixture(t *testing.T) {
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
-			{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:fail_test", "//:pass_test"}},
-			{Name: "shard-x64-1", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:reports_test"}},
+			{Name: "shard-x86-64-1", Arch: archX86, Cores: 1, Fixed: 120, Groups: []Group{{"executed", "test", []string{"//:fail_test", "//:pass_test"}}}},
+			{Name: "shard-x86-64-2", Arch: archX86, Cores: 1, Fixed: 120, Groups: []Group{{"executed", "test", []string{"//:reports_test"}}}},
 		},
-		Times:   Times{"//:fail_test": {100}, "//:pass_test": times["//:pass_test"], "//:reports_test": times["//:reports_test"]},
+		Times:   Times{{archX86, "executed", "//:fail_test"}: {100}, {archX86, "executed", "//:pass_test"}: times[Configured{archX86, "executed", "//:pass_test"}], {archX86, "executed", "//:reports_test"}: times[Configured{archX86, "executed", "//:reports_test"}]},
 		Sizes:   sizes,
 		Logs:    logs,
 		Changes: 60,
@@ -60,18 +60,18 @@ func TestReplayPrintsTheBytesAndRequestsOfItsFixture(t *testing.T) {
 	}
 	var out strings.Builder
 	res.Print(&out, rp.Graph)
-	// shard-x64-0: //:fail_test misses (one request, answered 404, no byte); //:pass_test is
+	// shard-x86-64-1: //:fail_test misses (one request, answered 404, no byte); //:pass_test is
 	// served: the ActionResults of its two spawns (the test and its test.xml) and its two blobs,
 	// 4 requests and 2 x 330 + 174 + 527 = 1,361 bytes.
-	// shard-x64-1: //:reports_test is served: 1 + 5 requests, 330 + 910 = 1,240 bytes.
+	// shard-x86-64-2: //:reports_test is served: 1 + 5 requests, 330 + 910 = 1,240 bytes.
 	// The upload job writes //:fail_test's executed result, which no log or manifest sizes: its
 	// ActionResult and its index row, and the bucket gains the ActionResult's 330 bytes.
 	for _, line := range []string{
-		"  job shard-x64-0: 1 test targets sized from execution logs (0 files from manifests), 0 from a manifest alone (no execution log), 1 with no size; 0 build spawns from the logs\n",
-		"  job shard-x64-1: 1 test targets sized from execution logs (1 files from manifests), 0 from a manifest alone (no execution log), 0 with no size; 0 build spawns from the logs\n",
+		"  job shard-x86-64-1: 1 test targets sized from execution logs (0 files from manifests), 0 from a manifest alone (no execution log), 1 with no size; 0 build spawns from the logs\n",
+		"  job shard-x86-64-2: 1 test targets sized from execution logs (1 files from manifests), 0 from a manifest alone (no execution log), 0 with no size; 0 build spawns from the logs\n",
 		"  warm, upload job: the jobs made 11 S3 GET requests (1 of them misses, answered 404) and downloaded 2601 bytes; the upload job made 2 S3 PUT requests that wrote and 0 more refused (answered 412); the bucket gained 330 bytes in 1 objects\n",
-		"    job shard-x64-0: 5 S3 GET requests (1 of them misses), 1361 downloaded bytes\n",
-		"    job shard-x64-1: 6 S3 GET requests (0 of them misses), 1240 downloaded bytes\n",
+		"    job shard-x86-64-1: 5 S3 GET requests (1 of them misses), 1361 downloaded bytes\n",
+		"    job shard-x86-64-2: 6 S3 GET requests (0 of them misses), 1240 downloaded bytes\n",
 	} {
 		if !strings.Contains(out.String(), line) {
 			t.Errorf("the output holds no line %q:\n%s", line, out.String())
@@ -96,8 +96,8 @@ func TestReplayStoresEachBlobOnce(t *testing.T) {
 	rp := &Replay{
 		Runs:    runs,
 		Graph:   capturedGraph(t),
-		Jobs:    []Job{{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:pass_test"}}},
-		Times:   Times{"//:pass_test": {300}},
+		Jobs:    []Job{{Name: "shard-x86-64-1", Arch: archX86, Cores: 1, Fixed: 120, Groups: []Group{{"executed", "test", []string{"//:pass_test"}}}}},
+		Times:   Times{{archX86, "executed", "//:pass_test"}: {300}},
 		Sizes:   sizes,
 		Logs:    logs,
 		Changes: 60,
@@ -129,14 +129,14 @@ func TestReplayDownloadsTheBuiltInputsOfAMissedTest(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := NewLogs()
-	logs.Add(l)
+	logs.Add(l, archX86, "ci")
 	replay := func(t *testing.T, file string, id int64, tree map[string]string) CacheCost {
 		t.Helper()
 		rp := &Replay{
 			Runs:    capturedRuns(t, file, []int64{id}, []map[string]string{tree}),
 			Graph:   capturedGraph(t),
-			Jobs:    []Job{{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:inputs_test"}}},
-			Times:   Times{"//:inputs_test": {60}},
+			Jobs:    []Job{ciJob("shard-x86-64-1", archX86, 1, 120, "//:inputs_test")},
+			Times:   Times{ci(archX86, "//:inputs_test"): {60}},
 			Logs:    logs,
 			Changes: 60,
 			Upload:  300,
@@ -186,11 +186,11 @@ func TestReplayCacheCostPerMergedChange(t *testing.T) {
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
-			{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:fail_test", "//:pass_test"}},
-			{Name: "shard-arm64-0", Arch: archArm, Cores: 1, Fixed: 120, Targets: []string{"//:timeout_test"}},
+			ciJob("shard-x86-64-1", archX86, 1, 120, "//:fail_test", "//:pass_test"),
+			ciJob("shard-arm64-1", archArm, 1, 120, "//:timeout_test"),
 		},
-		Times:   Times{"//:fail_test": {100}, "//:pass_test": {200}, "//:timeout_test": {400}},
-		Sizes:   Sizes{"//:fail_test": {{Blobs: 2, Bytes: 1000}}, "//:pass_test": {{Blobs: 3, Bytes: 2000}}, "//:timeout_test": {{Blobs: 1, Bytes: 500}}},
+		Times:   Times{ci(archX86, "//:fail_test"): {100}, ci(archX86, "//:pass_test"): {200}, ci(archArm, "//:timeout_test"): {400}},
+		Sizes:   Sizes{ci(archX86, "//:fail_test"): {{Blobs: 2, Bytes: 1000}}, ci(archX86, "//:pass_test"): {{Blobs: 3, Bytes: 2000}}, ci(archArm, "//:timeout_test"): {{Blobs: 1, Bytes: 500}}},
 		Changes: 60,
 		Upload:  600,
 		Since:   runs[0].Start,
@@ -267,9 +267,9 @@ func TestReplayForkRunsUseNoCache(t *testing.T) {
 	rp := &Replay{
 		Runs:    runs,
 		Graph:   capturedGraph(t),
-		Jobs:    []Job{{Name: "shard-x64-0", Arch: archX86, Cores: 1, Fixed: 120, Targets: []string{"//:pass_test"}}},
-		Times:   Times{"//:pass_test": {300}},
-		Sizes:   Sizes{"//:pass_test": {{Blobs: 2, Bytes: 701}}},
+		Jobs:    []Job{ciJob("shard-x86-64-1", archX86, 1, 120, "//:pass_test")},
+		Times:   Times{ci(archX86, "//:pass_test"): {300}},
+		Sizes:   Sizes{ci(archX86, "//:pass_test"): {{Blobs: 2, Bytes: 701}}},
 		Changes: 60,
 		Upload:  300,
 	}

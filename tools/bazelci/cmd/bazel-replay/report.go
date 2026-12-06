@@ -66,7 +66,8 @@ func (r *Result) recordedMinutes(event string) []float64 {
 	return out
 }
 
-// TopExecuted returns the n targets with the most executed seconds under p, most first.
+// TopExecuted returns the n configured targets with the most executed seconds under p, most
+// first.
 func (r *Result) TopExecuted(p writePath, n int) []int {
 	ex := r.Paths[p].Executed
 	idx := make([]int, 0, len(ex))
@@ -79,7 +80,8 @@ func (r *Result) TopExecuted(p writePath, n int) []int {
 		if c := cmp.Compare(ex[b], ex[a]); c != 0 {
 			return c
 		}
-		return cmp.Compare(r.Targets[a], r.Targets[b])
+		x, y := r.Targets[a].Configured, r.Targets[b].Configured
+		return cmp.Or(cmp.Compare(x.Label, y.Label), cmp.Compare(x.Configuration, y.Configuration), cmp.Compare(x.Arch, y.Arch))
 	})
 	return idx[:min(n, len(idx))]
 }
@@ -88,7 +90,15 @@ func (r *Result) TopExecuted(p writePath, n int) []int {
 func (r *Result) Print(w io.Writer, g *Graph) {
 	replayed := len(r.Paths[pathCold].Runs)
 	fmt.Fprintf(w, "replayed %d runs (%d with no tree skipped); %d merge-group builds merged\n", replayed, r.Skipped, r.Merged)
-	fmt.Fprintf(w, "requested targets %d, %d of them with no time in the build events (build-only targets and tests no stream ran)\n", len(r.Targets), r.Untimed)
+	labels := map[string]bool{}
+	for _, t := range r.Targets {
+		labels[t.Label] = true
+	}
+	fmt.Fprintf(w, "configured targets requested: %d, of %d labels; %d of them in build groups, which run no test and take 0 s; %d tests with no time in any build-event stream the replay read, each taken as 0 s, which is no measurement:\n",
+		len(r.Targets), len(labels), r.Builds, len(r.Untimed))
+	for _, i := range r.Untimed {
+		fmt.Fprintf(w, "  no time: %s in job %s\n", r.Targets[i].Configured, r.Targets[i].Job)
+	}
 	fmt.Fprintln(w)
 
 	fmt.Fprintf(w, "runner-minutes per merged change (over %d merged changes):\n", r.Merged)
@@ -114,7 +124,7 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	}
 	fmt.Fprintln(w)
 
-	fmt.Fprintln(w, "predicted wall time in minutes under the upload job (changes, then the longest shard or browser job), runs that ran to their end:")
+	fmt.Fprintln(w, "predicted wall time in minutes under the upload job (changes, then the longest shard, browser or lint job), runs that ran to their end:")
 	fmt.Fprintf(w, "  %-14s %6s %8s %8s %14s %14s\n", "", "runs", "p50", "p90", "recorded p50", "recorded p90")
 	for _, ev := range []string{eventMergeGroup, eventPullRequest} {
 		walls, rec := r.WallMinutes(pathUpload, ev), r.recordedMinutes(ev)
@@ -147,15 +157,15 @@ func (r *Result) Print(w io.Writer, g *Graph) {
 	fmt.Fprintf(w, "  the run's longest job, in how many runs: %s\n", strings.Join(parts, ", "))
 	fmt.Fprintln(w)
 
-	fmt.Fprintln(w, "the 20 targets with the most executed minutes, warm, upload job, and the aggregate each holds (the filegroup in its closure with the most files):")
+	fmt.Fprintln(w, "the 20 configured targets with the most executed minutes, warm, upload job, and the aggregate each holds (the filegroup in its closure with the most files):")
 	aggs := g.aggregates()
 	for i, t := range r.TopExecuted(pathUpload, 20) {
-		agg, n := aggs.of(r.Targets[t])
+		agg, n := aggs.of(r.Targets[t].Label)
 		holds := "none"
 		if agg != "" {
 			holds = fmt.Sprintf("%s (%d files)", agg, n)
 		}
-		fmt.Fprintf(w, "  %2d. %8.1f min  %s  aggregate %s\n", i+1, r.Paths[pathUpload].Executed[t]/60, r.Targets[t], holds)
+		fmt.Fprintf(w, "  %2d. %8.1f min  %s  aggregate %s\n", i+1, r.Paths[pathUpload].Executed[t]/60, r.Targets[t].Configured, holds)
 	}
 }
 

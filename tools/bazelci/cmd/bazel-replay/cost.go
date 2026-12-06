@@ -55,8 +55,8 @@ type File struct {
 	Bytes int64
 }
 
-// Sizes holds each test target's Size by shard (index 0 is shard 1).
-type Sizes map[string][]Size
+// Sizes holds each configured test target's Size by shard (index 0 is shard 1).
+type Sizes map[Configured][]Size
 
 // CacheCost is what the runs of one write path cost the bucket over the window.
 type CacheCost struct {
