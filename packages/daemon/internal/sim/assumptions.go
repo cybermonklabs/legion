@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 30 the ones the simulator adds of its own.
+	// order, and 19 to 31 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -44,8 +44,8 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the twelve the simulator adds of its own. A run names the
-// ones its own window and rules rest on (AssumptionsOf).
+// the spec's Design in its order, then the thirteen the simulator adds of its own. A run names
+// the ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
 		Number:   1,
@@ -362,6 +362,18 @@ var Assumptions = []Assumption{
 		Reading: "Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.",
 		drawn:   true,
 	},
+	{
+		Number:   31,
+		Text:     "Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.",
+		Evidence: "GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of. Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (window.Repository.MergeGroups).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once."},
+			{Measure: "queue", Moves: "This project's queue waits run long, to its merges and to its removals, by the time such a stay holds a slot GitHub did not hold."},
+			{Measure: "done", Moves: "An issue whose merge waits on such a slot is done later, so the issues done are understated."},
+		},
+		Reading: "Read GitHub's own group runs for each stay of another project's pull request that the window holds no group of, against the time that stay stood in the queue.",
+		applies: hasOtherProjectStay,
+	},
 }
 
 // hasRebuiltPriority says whether any issue of w takes a resolved priority the reader rebuilt
@@ -379,6 +391,19 @@ func hasRebuiltPriority(w window.Window) bool {
 // reader's classifier gave rather than GitHub's own reason.
 func hasClassifiedRemoval(w window.Window) bool {
 	return ClassifiedRemovals(w) > 0
+}
+
+// hasOtherProjectStay says whether a merge queue of w holds a stay of another project's pull
+// request, whose build slot assumption 31 reads.
+func hasOtherProjectStay(w window.Window) bool {
+	for _, repo := range w.Repositories {
+		for _, pull := range repo.PullRequests {
+			if pull.OtherProject && len(pull.QueueStays) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ClassifiedRemovals is how many stays in the merge queues of w ended at a cause the reader's
