@@ -425,6 +425,20 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 - **Known rank failures, not exclusions** (Verification v28, c-conformance and c-sequence; the owner's answer at dispatch://INFRA-6534/ask/e0906137-19fe-43c5-be7a-7a40d9f7226b). Every comparison runs. Only a raw difference where the code matches the model's `PER_PROJECT` counterfactual on the posted facts is a known rank failure: equal-priority cross-project ranks that the model orders apart but the code calls equal, or the board-rank-alone setting that the code does not implement. Agreements, known failures by gap, and unexpected differences have separate counts and a processed-comparison denominator. Known failures never count as agreements or satisfy agreement coverage minimums. The output states **full conformance: FAIL** while any remain; a Go PASS covers only the approved scoped behavior.
 - The shared comparator checks every member and the head conclusion. Order holders are keyed by issue **and reason**, apart from conflict-holder numbers; unread categories and sorted `Unenforced` predecessors are compared separately. It aggregates unexpected differences across the head and state, including those beside a known rank failure. The sequence replay also runs its dequeue, queue-content, Dispatch-record and no-evaluation-owed checks regardless of a known verdict failure, and continues each trace after that failure. `crossProjectRankGap` requires a later agreeing evaluation after the rank gap; the regression test proves that unrelated same-member, later-head, live queue and record errors still fail.
 - **Unsupported producer inputs still fail.** The shared decoder refuses a cap, a read age past the gap, a repository never read, and cap/give-way verdict fields until their producer integration is complete. It also refuses a base conflict or an approval whose eligibility depends on a conflict-resolving merge until the readiness producer is on the base. Each refusal fails its trace at the state, as the cap refusal does; none is a silent skip or a rank exception. The verdict sample keeps 64 traces of 30 steps, its event census and every coverage minimum. The sequence sample keeps sixteen traces of twenty steps and its existing action set: `windowActions.sampled` calls only its listed actions, not the model's full step, so the new action does not reach it. All readers share the strict pull decoder, including current, recorded, posted and rank-control facts. A baseline lacking a required producer remains red, with no production-conformance claim.
+- **Directed coverage of the agreement minimums.**
+  `modelReplayCount.require` needs an agreeing verdict of each kind, a named holder, a queued holder, and each unread category.
+  The categories are `checks`, `conflict`, `issue`, `reviews`, `stack` and `state`.
+  The scripted runs in `packages/envoy/internal/dispatch/mergewindow/testdata/model_scenarios.qnt` (`modelScenarios`) and the saved race meet these minimums without the sample.
+  Each scripted run's reach check names the state it must compare.
+  `reviewsReadRefused` takes the model's `failedRead(2, "reviews", 1)`, then `evaluate`, from the model's start.
+  `readiness` returns `reviews`, and `ownUnread` includes it in head 2's Not judged verdict, as R8 requires.
+  Its reach check requires that verdict to name only #2's own reviews.
+  Request #4, which conflicts with #2, is Not judged on #2's state.
+  The run computes `perProject` with `perProjectAt` and `perProjectOf`, and uses `replayModelVerdicts` and the existing counters.
+  It supplies no hand-written code verdict.
+  Known rank failures satisfy no agreement minimum.
+  A PASS of the scripted runs and saved race proves this directed coverage, not a pass of the sample.
+  The full sample still fails the producer refusals above at this revision.
 
 ## How the shared runner runs this model
 

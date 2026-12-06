@@ -120,6 +120,11 @@ var modelScenarios = []modelScenario{
 			return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"state"})
 		}},
 	}},
+	{"reviewsReadRefused", 2, []modelReach{{"head 2 Not judged on #2's own reviews alone while their read is refused (R8)", func(p modelPost) bool {
+		pr, ok := p.facts.prs[2]
+		return p.head == 2 && ok && slices.Contains(pr.unread, "reviews") && p.members[2].kind == "not-judged" &&
+			slices.Equal(p.members[2].unread, []string{"reviews"})
+	}}}},
 	{"conflictAnswerRefused", 2, []modelReach{{"#4 Not judged on its conflict with #2 alone", func(p modelPost) bool {
 		return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"conflict"})
 	}}}},
