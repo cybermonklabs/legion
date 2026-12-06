@@ -30,3 +30,23 @@ Action on an agent
 <KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
 EOF
 ```
+
+## An independent repair
+
+1. When the issue's repository adds automatic `Dispatch:` trailers, use a separate jj repository for the repair.
+   Another workspace shares that scope.
+   Keep `Omp-Session:` and `Legion-Role:` trailers.
+   Disable no attribution or safety system.
+
+2. Exclude the issue the repair was found in, `<KEY>`, from the repair's five attribution sources:
+   - `<KEY>`'s structured external link to the pull request.
+   - A GitHub issue `<KEY>` links and the PR body cites, including bare `#<number>` citations.
+   - `<KEY>` in the branch name.
+   - `<KEY>` in the PR title or body, including `Dispatch:` trailers.
+   - `<KEY>` in any commit message, including a `Dispatch:` trailer.
+
+3. The repair's implementer records its URL, exact head, proof and review in an ordinary issue or task comment.
+   Add no structured external link.
+   After Dispatch reads the repair, that implementer runs `dispatch results --issue <KEY>`.
+   It confirms the repair is absent from that issue's heads.
+   Record no check pass on repair code that lacks the work the check proves.
