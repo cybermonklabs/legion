@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -434,6 +435,16 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 // within 2 s and reads it by itself, and such a read completed before the Rewatch would take
 // planner's claim out of the copy before the read under test began. So the one read of the new
 // bucket is the one the Rewatch begins.
+//
+// The server may send the read's records before its answer to the watch's create, and a record
+// the connection read before the watch was installed is applied at once from nats.go's buffer,
+// past every hold. So the read's records outweigh twice the first flow-control window of the
+// watch's consumer (flowControlWindow): the server sends at most that window before nats.go
+// answers its flow-control request, and nats.go answers it only once its handler has taken the
+// records before it, which the KV watcher's handler does only after the create has returned
+// (jetstream.WatchFiltered holds the watcher's lock across the create, and the handler takes it
+// first). The rest of the read reaches the connection after the install, where the holds pace it.
+// The filler claims carry that weight in their grant ids, which the view does not read.
 func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T) {
 	t.Parallel()
 	const (
@@ -445,6 +456,11 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		// filler record the read takes carries its claim, so the read's bytes span at least this
 		// many holds.
 		holdPoints = 10
+		// flowControlWindow is the first window of a push consumer with flow control, as the
+		// watch's ordered consumer is (nats.OrderedConsumer): nats-server sets its pending bytes to
+		// JsFlowControlMaxPending/16 (consumer.go, setMaxPendingBytes), and stops delivering past
+		// them until the subscriber answers its flow-control request.
+		flowControlWindow = natsserver.JsFlowControlMaxPending / 16
 	)
 	client := setupPublishTestClient(t)
 	// The session rows and the interest rows are setupSessionsTest's. The routes read a registry
@@ -501,7 +517,11 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	fillerClaim := storedClaim(t, filler)
+	fillerClaim, err := json.Marshal(store.RoleClaim{HolderSessionID: filler, ClaimedAt: time.Now().UnixMilli(),
+		GrantID: strings.Repeat("g", 2*flowControlWindow/claims+1)})
+	if err != nil {
+		t.Fatalf("encode the filler claim: %v", err)
+	}
 	acks := make([]natsgo.PubAckFuture, 0, claims)
 	for i := range claims {
 		ack, err := burst.PublishAsync(fmt.Sprintf("$KV.%s.filler-%04d", bus.RoleClaimBucket, i), fillerClaim)
