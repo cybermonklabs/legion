@@ -1102,6 +1102,13 @@ export default function legionExtension(pi: PiApi): void {
     turnOutcomes.inputArrived(context.sessionManager.getSessionId(), event);
     return undefined;
   });
+  // A provider request of the session is about to go out: its run's end, with no reply of its own,
+  // is then no run that Oh My Pi ended before its first request, which reports as refused
+  // (`src/turn-outcome.ts`). The handler changes nothing of the request.
+  pi.on("before_provider_request", async (_event, context) => {
+    turnOutcomes.requestSent(context.sessionManager.getSessionId());
+    return undefined;
+  });
   pi.on("agent_end", async (event, context) => {
     // Whether the host held a message to go on with at this end: a steered run's non-terminal end
     // sets no `willContinue` and reads as this instead (`AgentEndEvent` in
@@ -1236,14 +1243,14 @@ export default function legionExtension(pi: PiApi): void {
         // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
         // the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: (phase, role) =>
+        handoffReport: (phase, role, pullRequest) =>
           paneHandoffReport(
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
             currentSessionID(),
             PI_LEGION_USER_AGENT
-          )(phase, role),
+          )(phase, role, pullRequest),
         branchHead: () => findPushedBranchHead({ env: process.env }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: async () => {

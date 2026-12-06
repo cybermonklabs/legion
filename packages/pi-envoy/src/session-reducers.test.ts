@@ -10,7 +10,7 @@ import {
   handledMessages,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { ENVOY_MESSAGE } from "@legion/pi-shared/envoy-notice";
-import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import type { HostEntry, HostModel, SessionReducer } from "@legion/pi-shared/pi-types";
 import {
   fullAnswer,
   generatedHistory,
@@ -18,7 +18,13 @@ import {
   storedState,
 } from "@legion/pi-shared/test/session-reducers";
 import { checkMode, EXPERIMENT_ARM, sessionMode } from "../extensions/askgate/askgate-core";
-import { CARD_DELIVERED_ENTRY, cardTimes, cardTimesReducer } from "./card-age";
+import {
+  CARD_DELIVERED_ENTRY,
+  CardAges,
+  type CardTimes,
+  cardTimes,
+  cardTimesReducer,
+} from "./card-age";
 import { cardReadsReducer, unreadCards } from "./card-wake";
 import {
   COMMAND_RECEIPT_ENTRY,
@@ -708,6 +714,87 @@ test("card reducers preserve prototype and numeric event ids, duplicate records 
     expect(resumedAcross(reads, entries, branch, { cards, owed }, cuts, RESUME)).toBe(
       unreadCards(branch, cards, owed)
     );
+  }
+});
+
+test("card ages keep late offsets and append-only prefixes across JSON compactions", () => {
+  const at = START + 80 * HOUR;
+  const offset = 4 * HOUR;
+  const entries = history([
+    custom(CARD_DELIVERED_ENTRY, { event_id: "late", at }),
+    custom(CARD_DELIVERED_ENTRY, { event_id: "known", at, clock_offset: offset }),
+    { type: "custom", customType: "cut", timestamp: new Date(START + 90 * HOUR).toISOString() },
+    custom(CARD_DELIVERED_ENTRY, { event_id: "late", at, clock_offset: offset }),
+    custom(CARD_DELIVERED_ENTRY, { event_id: "late", at, clock_offset: offset }),
+    { type: "custom", customType: "cut", timestamp: new Date(START + 95 * HOUR).toISOString() },
+  ]);
+  const message = {
+    role: "custom",
+    customType: ENVOY_MESSAGE,
+    content: `envoy:\n  at: "${new Date(START).toISOString()}"\n---\ncard`,
+    details: { event_id: "late" },
+    timestamp: at,
+  };
+  const responses: HostModel = {
+    id: "responses",
+    provider: "openai",
+    api: "openai-responses",
+    reasoning: true,
+    thinking: { prefixBinding: true },
+    compat: { supportsDeveloperRole: true },
+  };
+  const opus: HostModel = {
+    id: "claude-opus-5-5",
+    provider: "anthropic",
+    api: "anthropic-messages",
+  };
+  const annotate = (times: CardTimes, model: HostModel) =>
+    new CardAges({ now: () => RESUME }).annotate([message], times, "ses_card", model);
+  const before = JSON.stringify(annotate(cardTimes(entries.slice(0, 2), ["late"]), responses));
+  expect(before).toContain("waited:");
+  expect(before).not.toContain("clocks:");
+  const events = ["late", "known"];
+  const expected = cardTimes(entries, events);
+  expect(expected.recorded.get("late")?.lateOffset).toBe(true);
+  expect(expected.recorded.get("known")?.lateOffset).toBe(false);
+  const reducer = cardTimesReducer(fence);
+  expect(fullAnswer(reducer, entries, entries, RESUME, events)).toEqual(expected);
+  for (const cuts of [["m5"], ["m2", "m5"]]) {
+    const resumed = resumedAcross(reducer, entries, entries, events, cuts, RESUME);
+    expect(resumed).toEqual(expected);
+    expect(JSON.stringify(annotate(resumed, responses))).toBe(before);
+    expect(JSON.stringify(annotate(resumed, opus))).toContain("clocks:");
+  }
+  const legacy = {
+    deliveries: [["late", at, offset]],
+    recorded: [],
+    positions: [],
+    newest: null,
+    dropped: "",
+  };
+  expect(reducer.validate(legacy)).toBe(false);
+  expect(reducer.validate({ ...legacy, droppedThrough: null })).toBe(false);
+});
+
+test("card clock corrections fence when a dropped predecessor could make the offset late", () => {
+  for (const at of [START, START + 99 * HOUR]) {
+    const entries = history([
+      custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at: START }),
+      { type: "custom", customType: "cut", timestamp: new Date(RESUME).toISOString() },
+      custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at, clock_offset: HOUR }),
+      custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at, clock_offset: HOUR }),
+      { type: "custom", customType: "cut", timestamp: new Date(RESUME + HOUR).toISOString() },
+    ]);
+    const reducer = cardTimesReducer(fence);
+    const events = ["corrected"];
+    const expected = cardTimes(entries, events);
+    expect(expected.recorded.get("corrected")?.lateOffset).toBe(at === START);
+    expect(fullAnswer(reducer, entries, entries, RESUME, events)).toEqual(expected);
+    for (const cuts of [["m1"], ["m1", "m4"]]) {
+      const read = () => resumedAcross(reducer, entries, entries, events, cuts, RESUME);
+      if (at === START) expect(read).toThrow(Fence);
+      else expect(read()).toEqual(expected);
+    }
   }
 });
 

@@ -1,4 +1,5 @@
-/** Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
+/** @stack real
+ *  Its one row times a signed-in deployed Dispatch: the time from a keystroke to a selectable
  *  picker row, which the server's keyword search answers from that deployment's own data. The
  *  row depends on what the server decides and on a clock, and a recording cannot answer either. */
 import { expect, test } from "@playwright/test";

@@ -1,3 +1,4 @@
+import type { HostModel } from "@legion/pi-shared/pi-types";
 import { CardAges, type CardAgesDeps, cardTimes, NO_CARD_TIMES } from "../src/card-age";
 
 /** Full-history test adapter: card-age scenarios supply branches; production supplies the
@@ -17,12 +18,18 @@ export class FullHistoryCardAges {
     );
   }
 
-  annotate(messages: readonly unknown[], branch: () => readonly unknown[], session: string) {
+  annotate(
+    messages: readonly unknown[],
+    branch: () => readonly unknown[],
+    session: string,
+    model?: HostModel
+  ) {
     const events = this.#ages.requestEvents(messages, session);
     return this.#ages.annotate(
       messages,
       events.length === 0 ? NO_CARD_TIMES : cardTimes(branch(), events),
-      session
+      session,
+      model
     );
   }
 }

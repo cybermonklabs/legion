@@ -1,6 +1,11 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
 import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
-import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import type {
+  HistoryFence,
+  HostEntry,
+  HostModel,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
 import { customEntries, customEntryData } from "./custom-entries";
 import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
@@ -33,8 +38,8 @@ export const CARD_DELIVERED_ENTRY = "envoy-card-delivered";
 /**
  * The delivery a session first gave a card, as the session records it (`CARD_DELIVERED_ENTRY`'s
  * data): `event_id`, the event the card shows; `at`, the time it reached the session by this
- * machine's clock, in epoch milliseconds; and `clock_offset`, once one was measured, how many
- * milliseconds that clock ran ahead of the Envoy listener's (negative: behind).
+ * machine's clock, in epoch milliseconds; and `clock_offset`, when measured, how many milliseconds
+ * that clock ran ahead of the Envoy listener's (negative: behind).
  */
 export interface CardDelivered {
   readonly event_id: string;
@@ -54,10 +59,10 @@ export interface CardAgesDeps {
   /**
    * Writes `entry` into the file of session `sessionID` (`CARD_DELIVERED_ENTRY`), called while
    * `written` or `annotate` runs: when the session first fixes a card's delivery, and again with
-   * the same time when a delivery fixed with no clock difference first takes one. Never called for
-   * a delivery read from the session's own entries as it was recorded. Absent, nothing is recorded,
-   * and a process that resumes the session takes each card's time from its ledger record or its
-   * place in the session.
+   * the same time when a model that allows updates first takes a later clock difference. Never
+   * called for a delivery read from the session's own entries as it was recorded. Absent, nothing
+   * is recorded, and a process that resumes the session takes each card's time from its ledger
+   * record or its place in the session.
    */
   readonly record?: (sessionID: string, entry: CardDelivered) => void;
 }
@@ -66,10 +71,12 @@ export interface CardAgesDeps {
 export interface Delivery {
   readonly at: number;
   /**
-   * `CardAgesDeps.clockOffset` when the time was fixed, or as the session recorded it; undefined
-   * until one was measured.
+   * `CardAgesDeps.clockOffset` when the time was fixed, or the first measured afterward;
+   * undefined when neither is known.
    */
   readonly clockOffset: number | undefined;
+  /** The offset was measured after the time was fixed. Append-only requests ignore it. */
+  readonly lateOffset?: boolean;
 }
 
 /** A card in a request's messages: its event id, and the text that holds its `envoy:` block. */
@@ -104,10 +111,10 @@ interface CardText {
  * clocks are not measured). A smaller difference is not shown and stays in the stated wait.
  *
  * The delivery a session first gives a card is recorded in the session (`CARD_DELIVERED_ENTRY`,
- * through `CardAgesDeps.record`) and read back from it, so a card's text is the same in every
- * request of the session, in this process and in one that resumed it. The card's write
- * (`written`) and a request that shows a card this process holds no delivery for (`annotate`)
- * read it in one order (`#fromSession`): the delivery the session records for the card's event;
+ * through `CardAgesDeps.record`) and read back from it in this process and after a resume.
+ * The card's write (`written`) and a request that shows a card this process holds no delivery
+ * for (`annotate`) use the same order (`#fromSession`): the delivery the session records for
+ * the card's event;
  * else the time its replay ledger record was written (`REPLAY_DELIVERED_ENTRY`, its `at`), when
  * the session's entries hold one; else, when they hold an entry of the card's event (written, its
  * record lost to a process that ended in between), the newest time of a `message` or
@@ -132,13 +139,13 @@ interface CardText {
  * A request's bytes up to the newest message repeat on the next request, so the provider's prompt
  * cache can read them again: each card's delivery is fixed the first time the session uses it and
  * reused after, from memory for the `CARD_AGES_LIMIT` newest session-and-event pairs, and from the
- * session's record, which has no limit, for any other and after a resume. The clock difference is
- * fixed with the time, except that a card whose time was fixed before any listener reply carried
- * the listener's time takes the first one measured after, which changes its text once; the session
- * records it again then, with the same time, so a process that resumes the session reads the same
- * difference. A card the session holds no readable record for (written by an older release, or one
- * whose record `CardAgesDeps.record` did not write) takes, after a resume, its ledger record's time
- * or its branch position, also when the resumed process writes it again before its first request.
+ * session's record, which has no limit, for any other and after a resume. An append-only model
+ * uses only the clock difference fixed with the time, even after a switch to and from another
+ * model. Other models take the first later measurement if none was fixed with the time. The
+ * session records that update with the same time, so the next process can distinguish it from
+ * the original. A card with no readable record, such as one written by an older release, takes
+ * its ledger record's time or branch position after a resume. The process records it when first
+ * used, even if the process writes the card again before its first request.
  * That can differ from the time the process before showed by seconds: when the ledger stamped the
  * card late, and when the card has no ledger record and the host stamped its entry with the time
  * it was handed the card, seconds before the earlier release's `message_end` when the card arrived
@@ -202,13 +209,16 @@ export class CardAges {
    * delivery for takes one in the order every caller reads (`#fromSession`), whose last source
    * here is the time of this request when the host handed the card to this process after this
    * instance started. `times` is what that session's entries give the cards whose delivery is not
-   * known yet (`requestEvents`), read at most once per request and only for those.
+   * known yet (`requestEvents`), read at most once per request and only for those. `model` is the
+   * host context's current model.
    */
   annotate(
     messages: readonly unknown[],
     times: CardTimes,
-    sessionID: string
+    sessionID: string,
+    model?: HostModel
   ): unknown[] | undefined {
+    const appendOnly = isAppendOnlyModel(model);
     let changed = false;
     const annotated = messages.map((message) => {
       const card = cardText(message);
@@ -218,14 +228,16 @@ export class CardAges {
         this.#delivered.get(key) ??
         this.#fromSession(key, sessionID, card.eventID, times, () => this.#handedHere(message));
       if (delivered === undefined) return message;
-      if (delivered.clockOffset === undefined) {
+      if (!appendOnly && delivered.clockOffset === undefined) {
         const clockOffset = this.#deps.clockOffset?.();
         if (clockOffset !== undefined) {
-          delivered = this.#remember(key, { at: delivered.at, clockOffset });
+          delivered = this.#remember(key, { at: delivered.at, clockOffset, lateOffset: true });
           this.#record(sessionID, card.eventID, delivered);
         }
       }
-      const text = withDelivery(card.text, delivered.at, delivered.clockOffset);
+      const clockOffset =
+        appendOnly && delivered.lateOffset === true ? undefined : delivered.clockOffset;
+      const text = withDelivery(card.text, delivered.at, clockOffset);
       if (text === undefined) return message;
       changed = true;
       return card.withText(text);
@@ -293,6 +305,22 @@ export class CardAges {
 }
 
 /**
+ * Whether the model binds reasoning to append-only Responses input with a developer system role.
+ * Matches Oh My Pi's `isAppendOnlyModel` (`packages/ai/src/providers/openai-shared.ts:1020-1024`
+ * at v18.18.6-sami.20261204-164134).
+ */
+function isAppendOnlyModel(model: HostModel | undefined): boolean {
+  if (
+    model?.api !== "openai-responses" ||
+    model.thinking?.prefixBinding !== true ||
+    !model.reasoning
+  ) {
+    return false;
+  }
+  return model.compat?.supportsDeveloperRole === true;
+}
+
+/**
  * What a remembered delivery time is held under: the session that was shown the card and the event
  * it showed. A session id holds no newline, so no pair can read as another.
  */
@@ -332,13 +360,15 @@ export function cardTimes(branch: readonly unknown[], events: readonly string[])
 }
 
 /** What `cardTimesReducer`'s state holds, of the branch: each event's newest recorded delivery,
- *  its first ledger record's time and its first card's place in time, the newest `message` or
- *  `custom_message` time so far, and the events whose times a bound dropped (`./dropped-keys`). */
+ *  including `Delivery.lateOffset`, its first ledger record's time and first card's place in
+ *  time, the newest message time, the greatest expiry cutoff applied by `bound`, and the events
+ *  whose times a bound dropped (`./dropped-keys`). */
 interface CardTimesState {
-  deliveries: [event: string, at: number, clockOffset: number | null][];
+  deliveries: [event: string, at: number, clockOffset: number | null, lateOffset: boolean][];
   recorded: [event: string, at: number][];
   positions: [event: string, at: number][];
   newest: number | null;
+  droppedThrough: number | null;
   dropped: string;
 }
 
@@ -363,6 +393,10 @@ const eventOf = (row: readonly [string, ...unknown[]]) => row[0];
  * (`DELIVERY_LEDGER_TTL_MS`: a card the stream shows again is shown within them) and the events of
  * what it drops: an event that state holds no delivery for, and whose times it may have dropped,
  * throws the fence; a record or card of such an event met later is not taken as its first.
+ * Whether a recorded clock difference came late depends on the record before it
+ * (`recordedDeliveries`). When that predecessor may have been dropped, the state cannot decide
+ * and leaves the new delivery out so its read fences. A delivery time beyond every expiry cutoff
+ * cannot match a dropped predecessor's time and needs no such fallback.
  */
 export function cardTimesReducer(
   fence: HistoryFence
@@ -374,10 +408,17 @@ export function cardTimesReducer(
   };
   return {
     id: "pi-envoy.card-times",
-    version: 1,
+    version: 2,
     scope: "path",
-    retains: `each card event's newest recorded delivery, first ledger record time and first card time on the branch of the 72 hours before the record, and ${DROPPED_KEYS_FORMAT} of the older events`,
-    init: () => ({ deliveries: [], recorded: [], positions: [], newest: null, dropped: "" }),
+    retains: `each card event's newest recorded delivery including its late-offset flag, first ledger record time and first card time on the branch of the 72 hours before the record, the greatest expiry cutoff, and ${DROPPED_KEYS_FORMAT} of the older events`,
+    init: () => ({
+      deliveries: [],
+      recorded: [],
+      positions: [],
+      newest: null,
+      droppedThrough: null,
+      dropped: "",
+    }),
     step(state, entry: HostEntry) {
       if (entry.type === "message" || entry.type === "custom_message") {
         const stamp = entryTime(entry);
@@ -397,12 +438,29 @@ export function cardTimesReducer(
       }
       const data = customEntryData(entry, CARD_DELIVERED_ENTRY);
       if (!isCardDelivered(data)) return;
-      const delivery: [string, number, number | null] = [
+      const index = rowAt(state.deliveries, eventOf, data.event_id);
+      const previous = index === undefined ? undefined : state.deliveries[index];
+      // Only an equally dated predecessor makes this offset late. Older missing records and
+      // earlier ambiguous records all lie at or before droppedThrough.
+      if (
+        data.clock_offset !== undefined &&
+        previous === undefined &&
+        state.droppedThrough !== null &&
+        data.at <= state.droppedThrough &&
+        mayHaveDropped(state.dropped, data.event_id)
+      ) {
+        return;
+      }
+      const lateOffset =
+        data.clock_offset !== undefined &&
+        previous?.[1] === data.at &&
+        (previous[2] === null || previous[3]);
+      const delivery: CardTimesState["deliveries"][number] = [
         data.event_id,
         data.at,
         data.clock_offset ?? null,
+        lateOffset,
       ];
-      const index = rowAt(state.deliveries, eventOf, data.event_id);
       if (index === undefined) pushRow(state.deliveries, delivery);
       else state.deliveries[index] = delivery;
     },
@@ -420,6 +478,7 @@ export function cardTimesReducer(
         recorded: recent(state.recorded),
         positions: recent(state.positions),
         newest: state.newest,
+        droppedThrough: Math.max(state.droppedThrough ?? after, after),
         dropped: withDropped(state.dropped, dropped),
       };
     },
@@ -429,7 +488,11 @@ export function cardTimesReducer(
       for (const event of events) {
         const delivery = findRow(state.deliveries, eventOf, event);
         if (delivery !== undefined) {
-          recorded.set(event, { at: delivery[1], clockOffset: delivery[2] ?? undefined });
+          recorded.set(event, {
+            at: delivery[1],
+            clockOffset: delivery[2] ?? undefined,
+            lateOffset: delivery[3],
+          });
           continue;
         }
         if (mayHaveDropped(state.dropped, event)) {
@@ -454,7 +517,8 @@ export function cardTimesReducer(
           Array.isArray(delivery) &&
           typeof delivery[0] === "string" &&
           typeof delivery[1] === "number" &&
-          (delivery[2] === null || typeof delivery[2] === "number")
+          (delivery[2] === null || typeof delivery[2] === "number") &&
+          typeof delivery[3] === "boolean"
       ) &&
       "recorded" in state &&
       isTimes(state.recorded) &&
@@ -462,6 +526,9 @@ export function cardTimesReducer(
       isTimes(state.positions) &&
       "newest" in state &&
       (state.newest === null || typeof state.newest === "number") &&
+      "droppedThrough" in state &&
+      (state.droppedThrough === null ||
+        (typeof state.droppedThrough === "number" && Number.isFinite(state.droppedThrough))) &&
       "dropped" in state &&
       isDroppedKeys(state.dropped),
   };
@@ -469,14 +536,20 @@ export function cardTimesReducer(
 
 /**
  * The delivery each card's event has in the session's entries (`CARD_DELIVERED_ENTRY`), by event
- * id: the newest record of it, which carries the clock difference once one was measured. Data that
- * does not read as a recorded delivery (`isCardDelivered`) is passed over.
+ * id. A correction keeps the same time and adds an offset to an entry that had none. Keep
+ * that distinction for append-only requests even though the newest record holds the offset.
+ * Data that does not read as a recorded delivery (`isCardDelivered`) is passed over.
  */
 function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
   const recorded = new Map<string, Delivery>();
   for (const data of customEntries(entries, CARD_DELIVERED_ENTRY)) {
     if (!isCardDelivered(data)) continue;
-    recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset });
+    const previous = recorded.get(data.event_id);
+    const lateOffset =
+      data.clock_offset !== undefined &&
+      previous?.at === data.at &&
+      (previous.clockOffset === undefined || previous.lateOffset === true);
+    recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset, lateOffset });
   }
   return recorded;
 }
@@ -579,7 +652,7 @@ const DELIVERED_LINE = /^ {2}delivered: /;
  * A card's text with `delivered:`, and `waited:` and `clocks:` when material, after the line that
  * dates its send; undefined for a text with no such line, or one that already says when it was
  * delivered. `clockOffset` is how far this machine's clock ran ahead of the Envoy listener's
- * (negative: behind) when the card's time was first used, when known.
+ * (negative: behind), when known and allowed on the request's model.
  */
 export function withDelivery(
   text: string,

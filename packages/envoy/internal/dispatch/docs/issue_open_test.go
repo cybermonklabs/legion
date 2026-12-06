@@ -735,10 +735,10 @@ func roomResident(service *Service, artifactID string) bool {
 // comment, provider/websocket/inject.go:480-484 in the ygo go.mod pins), so a browser that dials
 // as soon as its socket ended can land in the room being closed and have its socket ended again
 // by the same close. The dashboard's editor dials again after such a close
-// (features/doc/connection.ts); a test's browser does not, so a test reconnects a browser only
-// after this wait. It waits for that room alone, not for the service to hold none: the room's
-// last browser leaving runs the settlement the document owes at once (settleLastPeer), on the
-// closed issue as on an open one, and its warm-up can load the document into a new room before
+// (packages/proof-editor/src/transport.ts, createDocumentConnection); a test's browser does not,
+// so a test reconnects a browser only after this wait. It waits for that room alone, not for the
+// service to hold none: the room's last browser leaving runs the settlement the document owes at
+// once (settleLastPeer), on the closed issue as on an open one, and its warm-up can load the document into a new room before
 // the poll reads the old one gone. That room stays resident until the departing browser's socket
 // ends and retires it, or until it idles out (roomIdleTimeout) when something took it up
 // (retireSettlementRoom), which says nothing about the close.
@@ -850,7 +850,7 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 //
 // The issue is then set closed further back than closeMargin, so the update's age decides it,
 // and the gate refuses alice's keystroke's append (ErrIssueClosed); the room's persistence hands
-// that refusal to refuseClosedIssueAppend (StoreUpdateContext). The gate returned on a record
+// that refusal to refuseClosedIssueAppend (StoreUpdateStored). The gate returned on a record
 // already reading closed, which left alice writing into a room nothing closed; its close now
 // runs whatever the record holds (refuseClosedIssueAppend, closeRefusedAppendRoom), so both
 // browsers' sockets end and they reconnect read-only. The room is closed for its issue rather

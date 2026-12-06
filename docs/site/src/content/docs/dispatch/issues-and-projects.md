@@ -213,6 +213,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
+Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
@@ -377,10 +378,12 @@ agents using it stop working at once.
 
 ### The tabs
 
-- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Under
-  the document the spec's requirements are listed, each flagged with what it lacks: a requirement
-  no check serves reads `has no check`, and one no plan task serves reads `has no plan task` once
-  the issue has a plan document.
+- **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
+  requirement block of the spec shows what it lacks: a requirement no check serves reads
+  `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
+  document. Under its words, each requirement block has a **Referenced by** toggle. It lists what
+  points at the requirement, such as the checks and plan tasks that serve it. A spec that marks no
+  requirements says so under the document. A past version of the spec shows none of these marks.
 - **Verification** is the issue's Verification document and, under it, each check the document
   marks, with every result recorded against that check, newest first. Each check says whether a
   pass stands and from which roles, and names what Dispatch compared the results with: each head
@@ -423,9 +426,11 @@ agents using it stop working at once.
   message as it was posted, and everything else that happened to the issue — status moves,
   claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
   older** at the bottom, a divider for each day, and a mark where your last read ends.
-- **Decisions** is a view of the issue's `decisions.md`, in order: the open questions its spec
-  asks, the agent decisions waiting for your review, each with **Keep** and **Change**, your own
-  decisions, and the ones since replaced. Each decision links the spec blocks it shaped.
+- **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
+  its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
+  your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
+  document of the issue, and yours is a question you answered. Each decision links the spec
+  blocks it shaped.
 - **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
   newest session first and a superseded session naming the one that replaced it; then every other
   agent session, the most recently active first; then the people, with why each is a collaborator
