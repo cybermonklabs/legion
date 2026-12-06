@@ -264,5 +264,5 @@ images:
   # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-5a189e86
-    digest: sha256:5a189e86369679a4b4e45ff5f8cfea878b2bd61fad638817c2d580e2d08948e2
+    tag: browser-c903a323
+    digest: sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1

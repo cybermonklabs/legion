@@ -936,7 +936,7 @@ The step checks `yq` with `--version` rather than `-v`, which is mikefarah's ver
 It reruns only when the toolchain or an earlier layer changes, so a commit that only rebuilds `legion` needs no package registry.
 A WebKit check runs in a build stage of its own, `webkit-check`, as `legion`, on the same base as the image.
 It downloads the WebKit build of the Playwright `packages/dispatch` locks, about 90 MB from Playwright's CDN, into a scratch directory it removes, and launches it once, headless, through Playwright's own host validation (`packages/daemon/docker/webkit-launch.mjs`).
-So a pull request that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job.
+So a change that moves `packages/dispatch` to a Playwright whose WebKit needs a library the image lacks fails the `worker-image` job of its merge group.
 Playwright checks that download against no hash, so nothing it writes may reach the image:
 only the launch's one line, `webkit: Playwright <version> launched WebKit <version>`, crosses, as a marker file the runtime stage binds, prints and checks right after the toolchain step and the Claude Code pin.
 That bind is what makes BuildKit build the stage at all.
@@ -988,24 +988,25 @@ A tag is mutable; the daemon must know exactly what it probed, so a tag referenc
 
 Where the digest is published:
 
-- the job summary of every run that builds the image:
-  `release.yaml`'s run on `main`, `ci.yaml`'s run on a pull request (its `worker-image` job), or a dispatched `Worker Image` run (Actions → the run → Summary);
+- the job summary of every run that pushes the image:
+  `release.yaml`'s run on `main` or a dispatched `Worker Image` run (Actions → the run → Summary);
+  the `worker-image` job of a merge group's `ci.yaml` run builds and probes the image, pushes nothing and records no digest;
 
 - the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
-Worker-image tags: `sha-<12 hex of the built commit>` on every run that builds (on a pull request that is the PR head, never the ephemeral merge commit);
+Worker-image tags: `sha-<12 hex of the built commit>` on every run that pushes (`release.yaml`'s runs and a dispatched `Worker Image` run; a merge group's build pushes no tag);
 `<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed.
-Runs from any other ref publish the `sha-` worker-image tag only and never touch a release.
+A run from any other ref that pushes publishes the `sha-` worker-image tag only and never touches a release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
 each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.
 
 A tag does not say which run published it:
-a pull request run publishes the `sha-` tag of its head too, when two runs build one commit the tag names whichever pushed last, and a pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
+a dispatched `Worker Image` run of a branch publishes the `sha-` tag of the branch's head too, when two runs build one commit the tag names whichever pushed last, and a pull request can edit the workflow, whose token can push, to point a `sha-` tag at any digest already in the package.
 The digest's GitHub artifact attestation does say.
-Every run except a pull request's ends with the workflow's `attest` job, which attests the pushed digest with `actions/attest-build-provenance` and stores the attestation with GitHub;
-in `release.yaml` that is a second call of the workflow after the `publish` job, which on `main` attests only when both plugins the image links are on npm.
+A dispatched `Worker Image` run attests its pushed digest with `actions/attest-build-provenance` and stores the attestation with GitHub.
+`release.yaml` uses a second call after `publish`, and on `main` attests only when both plugins the image links are on npm.
 Its Sigstore certificate carries what the run's OIDC token says, which no workflow edit can change:
 its identity is the workflow file at the ref it was read from, and its source ref and source digest are the ref and commit the run started on.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
@@ -1040,38 +1041,33 @@ The attestation is separate from the image's own BuildKit provenance, which the 
 `.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
 Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a pull request's build reads what main wrote and writes none, because a newer head can cancel that build in the middle of a cache export, and because GitHub never lets a `main` run restore a branch's entries, so no pull request can put a layer into the attested release build.
+a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
 a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-(2) from the `worker-image` job of `ci.yaml` on every head of a pull request, on any base, whose diff its `worker_image` filter matches
-— building the PR head and publishing `sha-` only (a stacked pull request publishes a `sha-` tag too, which a pin never accepts)
-— and (3) by `gh workflow run worker-image.yaml --ref <ref>`.
-Trigger (2) does not build every head.
-A draft's head builds no image and publishes no `sha-` tag (ci.yaml's `changes` skips a draft).
-Marking the pull request ready builds that head.
-A pull request's builds share one concurrency group, so a newer push to the pull request cancels the build of an older head, waiting or running, and that older head gets no image.
-Closing the pull request cancels its build too: `.github/workflows/tests-closed.yaml` joins ci.yaml's concurrency group and cancels its run.
-No `main`, `release.yaml` or `workflow_dispatch` run is ever cancelled this way.
-A reopen within about a minute of the close can race that closed run: `.github/workflows/tests-closed.yaml` says what happens and what to do.
+(2) from the `worker-image` job of `ci.yaml` on the first attempt of a merge group whose change its `worker_image` filter matches
+— building and probing the group's commit, and pushing and attesting nothing
+— and (3) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it.
+`e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
+No pull request run builds the image (`.github/ci-notes/ci-job-worker-image.md`, "Why the job runs on merge groups only").
+Builds of one commit share one concurrency group, and no run cancels a build that has started.
+`.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
-the OMP pin (`.omp-pin`); the whole Go module the image compiles `legion` from (`packages/daemon/**`) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a pull request).
+the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
+the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `ci.yaml`, which calls it on a merge group).
 What a pod executes is part of the image's behaviour
 — the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image's final step and in the Go daemon's probe Sandbox, and every package they import
-— so a change to any of it builds the image it is proven on, and a change that breaks the image fails on its own pull request rather than merging and publishing nothing.
+— so a change to any of it builds the image in its merge group, and a change that breaks the image fails that merge group rather than merging and publishing nothing.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds):
-the image compiles the Go `legion` at `go.work`'s Go version, so a change that moves it past the build stage's Go fails on its own pull request rather than in the next image build.
+the image compiles the Go `legion` at `go.work`'s Go version, so a change that moves it past the build stage's Go fails its merge group rather than the next image build.
 `.github/scripts/check-image-trigger-paths.sh` (the lint job of `ci.yaml`) parses the Dockerfile and fails when trigger (1) or (2) misses a file it reads, so these lists cannot drift from it.
-It also fails when trigger (2)'s `worker_image` filter matches a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names), since a pull request touching only that file would build an image for nothing;
+It also fails when trigger (2)'s `worker_image` filter matches a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names), since a merge group touching only that file would build an image for nothing;
 the filter's `!` patterns drop those, under its step's `some-with-excludes`.
-Trigger (2) selects by the pull request's whole diff:
-on `pull_request`, the `changes` job of `ci.yaml` reads the pull request's file list, so a later commit that touches none of those paths (a docs fix, say) still gets the build and the PR head never loses it.
-A filter on the pushed commits alone would leave such a head unguarded.
-The `worker-image` job of `ci.yaml` grants the called workflow its `packages`/`contents` permissions, which apply to same-repo pull requests (this repository takes no fork PRs, whose token would be read-only).
-The `attest` job's `id-token` and `attestations` scopes reach a pull request run only if it drops that job's `if:`, and its attestation then names `refs/pull/<n>/merge`, which the verify command above refuses.
+Trigger (2) selects by the change from main's commit under the merge group (the merge base that `ci.yaml`'s base step finds with `.github/scripts/edited-migrations-base.sh`) to the group's head, which holds the queued pull request's whole change and those of any entries ahead of it, so a pull request whose last push touched none of those paths still gets the build.
+The `worker-image` job of `ci.yaml` grants the called workflow every scope it declares, `packages: write` among them, since GitHub refuses a caller that grants less, and a merge group's build pushes nothing with it.
+The `attest` job's `id-token` and `attestations` scopes reach a merge group's run only if a change drops that job's `if:`, and its attestation then names the queue's branch (`refs/heads/gh-readonly-queue/main/…`), which the verify command above refuses (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
@@ -1079,11 +1075,15 @@ If a required download still fails after its retries, the build fails.
 **The image is built only by this workflow, on the GitHub-hosted runner.**
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
-Iterate by pushing the PR branch (trigger 2;
-a draft builds only once it is marked ready, and a push cancels the previous head's build) or, once merged, dispatching (trigger 3);
+Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
+A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
+pin a deployment only to a digest a run on `main` built.
 Pulling and running the published image locally is fine.
-A failed build is retried with `gh run rerun <run-id> --failed` or by pushing the branch again.
+Read a failed build's log before you run it again.
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
+a failure the change caused needs a fix and a new build.
+A merge group's build is never re-run: a re-run attempt of a merge-group run skips this job (`github.run_attempt == '1'`), and the queue tests the change again only in a new group, which builds the image again (`.github/ci-notes/ci.md`, "Why a re-run attempt of a merge-group run is refused in a step").
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, the push to `main` pushes nothing once `main` holds that version, and the release step reuses a published release.
 A whole-run rerun of `release.yaml`, or a `workflow_dispatch` of it while main's tip still carries a `legion-v` tag, re-executes `legion_build`, which reads that tag and decides the same version (`release-push.sh version` releases again a tag that names the run's commit;
