@@ -558,7 +558,11 @@ func (s *seeding) claimAt(at time.Time, c supervise.Claim) supervise.Claim {
 }
 
 // enqueue queues payload for issue due at nextAt (record.Store.Enqueue), as the writer of that
-// row does, and answers the row's id.
+// row does, dates the row queued at nextAt, and answers the row's id. The outbox stamps a row's
+// created_at with Postgres's now(), and the slots reading dates a working holder by the queued
+// time of each start of its roles (record.Store.HolderClaims), so a seed's start row dated so
+// would put the wall clock into the state; the row's created_at is written at nextAt instead, as
+// claimAt dates a claim.
 func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt time.Time) int64 {
 	s.t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, nextAt)
@@ -569,6 +573,9 @@ func (s *seeding) enqueue(issue string, payload record.OutboxPayload, nextAt tim
 		id, err = s.records.EnqueueID(ctx, tx, row)
 		return err
 	})
+	if _, err := s.st.Pool().Exec(s.ctx, `update outbox set created_at = $2 where id = $1`, id, nextAt); err != nil {
+		s.t.Fatalf("date the outbox row %d of %s queued at %s: %v", id, issue, nextAt, err)
+	}
 	return id
 }
 

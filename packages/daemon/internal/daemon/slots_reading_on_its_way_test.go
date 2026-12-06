@@ -122,7 +122,7 @@ func (r *onItsWayRig) moved(role claim.Role, from supervise.ClaimState, shapeFro
 
 // start queues a start of role on the holder, shaped by shape where it is not nil, due now
 // (record.Store.EnqueueID, as the workflow's writers queue one), and answers its id and the moment
-// the outbox stamped it queued (outbox.created_at, Postgres's now()).
+// the outbox holds it queued (outbox.created_at): now, the due time seeding.enqueue dates it at.
 func (r *onItsWayRig) start(role claim.Role, shape func(*record.SuperviseRequest)) (int64, time.Time) {
 	r.t.Helper()
 	request := record.SuperviseRequest{Op: "start", Tree: onItsWayHolder, Role: role, Generation: 1}

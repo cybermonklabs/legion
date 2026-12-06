@@ -10,6 +10,13 @@ body: |-
     stored `working` while its session is compacted is in no turn, so it reads by the task it owes
     and the starts of its role, and `idle` with neither.
 
+    The daemon API entry 20261206033633 (`working-holder-times`) adds that time to the state's
+    contract: at the entry and above, `admission.slots` of `legion state --json` carries
+    `working.oldest` wherever a `working` holder has a time. A plugin below the entry is served the
+    state without `admission.slots.working.oldest`, the shape its own contract describes, and the
+    slots line, `admission.slots.line`, which every plugin prints, gives that oldest time at every
+    contract.
+
     The migration `20261205230720_claim_starting_since` adds the column `claims.starting_since`.
     A start under way at the upgrade reads with no time until it ends. Before a rollback below
     this release, stop every daemon of the database and run the way back that

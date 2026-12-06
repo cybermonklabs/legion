@@ -555,8 +555,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
 			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
 		// Two of its turns ended in a provider error in a row; it holds the task of its entry and is
-		// in a call with a start and no end, the shape a stalled turn leaves behind: the turn it
-		// began at 09:16:30, which has not ended, so it is in a turn (supervise.Claim.OpenTurn).
+		// in a call with a start and no end, the shape a stalled turn leaves behind.
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
 			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator, PluginContract: api.ServingFloor,
 			ServingGeneration: 3, GivenEntry: 4, UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
@@ -565,8 +564,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Step: supervise.StepRecord{
 				At: at(22, 9, 17, 12), TurnStartedAt: at(22, 9, 16, 30), Tool: "bash", CallID: "toolu_impl_11",
 				ArgsBytes: 128, ArgsHash: "9b2e45c0d1f8a673", StartedAt: at(22, 9, 17, 12),
-			},
-			LastTurnStart: at(22, 9, 16, 30)},
+			}},
 		// Its implementer failed and nothing has launched it since: the cause, the sentence, the
 		// moment and the counts it failed with, the death whose refused relaunches spent the budget,
 		// and the sentence a launch try was refused with for the shared leak check. It is a worker
@@ -586,16 +584,14 @@ func populatedClaims(s *seeding, rows populatedRows) {
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
 		// again at the child's next phase start, so the rule names it nowhere (workflow.Stranded's
-		// default case). Its implementer works on in the child's own pod, in the turn it began at
-		// 09:12:00, which has not ended (supervise.Claim.OpenTurn).
+		// default case). Its implementer works on in the child's own pod.
 		{Token: token("LEGION-220", claim.RoleArchitect), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_architect_220",
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 41, 17),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
-			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor,
-			LastTurnStart: at(22, 9, 12, 0)},
+			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
 		// A tester of its tree retired while the issue stood in its phase; its root waits on a
 		// person, whose answer resumes the tree, so the rule names it nowhere.
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
