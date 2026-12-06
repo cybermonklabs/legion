@@ -4,7 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
+import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -32,14 +32,14 @@ import { ReplyButton } from "./ReplyButton";
  *  re-resolved to whoever holds it now, since a role's holder can change between a recorded
  *  attempt and a retry rendered from it. `undefined` means unknown (no live registration),
  *  which every caller treats as permissive rather than as a reason to disable a control. So does
- *  an `agents` roster of `undefined`, which a caller passes while its read of the agent list is
- *  not current (`useAgents`): a refilling or unreachable list says nothing about what a session
- *  takes. Every retry control must resolve through this from the delivery's own stored target -
- *  never from the attempt's recorded session, and never from an enclosing agent/session
+ *  an `agents` roster of `undefined`, which a caller passes while its read of the registry is
+ *  not current (`useAgentStates`): a refilling or unreachable read says nothing about what a
+ *  session takes. Every retry control must resolve through this from the delivery's own stored
+ *  target - never from the attempt's recorded session, and never from an enclosing agent/session
  *  context, both of which can go stale after a role hands off. */
 export function capabilitiesForTarget(
   target: string | null | undefined,
-  agents: readonly Agent[] | undefined
+  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
 ): readonly string[] | undefined {
   if (target === null || target === undefined || agents === undefined) return undefined;
   // A session the roster names that advertises no capability takes none, so its empty list is

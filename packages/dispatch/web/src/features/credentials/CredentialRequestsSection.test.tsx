@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -463,7 +464,7 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
 // line carries the full id: a request's id is an unsigned claim, and a short form is shared by
 // any id with the same first eight characters.
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-1", request: null } })],
@@ -488,9 +489,9 @@ test("a row's session reads as a running session's title, linked to its live con
 // percent-encoded before it reaches the live link, or an id crafted with `/` and `..` segments
 // would navigate somewhere other than `/agents/:sessionId/live`.
 test("encodes a running session's id before building its live link", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "../../settings" }),
-  ]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent({ session_id: "../../settings" })])
+  );
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "../../settings", request: null } })],
@@ -507,7 +508,7 @@ test("encodes a running session's id before building its live link", async () =>
 // not running, still linked, then its full id and "isn't running" in words, with no directory or
 // machine.
 test("a row's session naming an id the agents list doesn't carry reads as not running", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -528,7 +529,7 @@ test("a row's session naming an id the agents list doesn't carry reads as not ru
 // unknown state, never not running, and the line says in words, with the full id, that it
 // couldn't check.
 test("a row's session reads as unknown while the agents list cannot be read", async () => {
-  const agents = spyOn(api, "listAgents").mockRejectedValue(new Error("envoy unavailable"));
+  const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("envoy unavailable"));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: "sess-gone", request: null } })],
@@ -550,7 +551,7 @@ test("a row's session reads as unknown while the agents list cannot be read", as
 // A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
 // session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
     renderSection({
       requests: [pendingSecretRow({ session: { enrollment: null, request: "sess-1" } })],
@@ -569,13 +570,16 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// LEGION-587's review (round 3): the whole pending-requests list reads the Agents list once,
-// never once per row. Each row mounts more than the query's 10s `staleTime` after the last, so a
-// per-row reader that refetched on mount (with already-stale cached data) would fire its own
-// request - three rows would then cost three fetches instead of the one the initial mount
-// already made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`).
+// LEGION-587's review (round 3): the whole pending-requests list reads the states of its sessions
+// once, never once per row. Each row mounts more than the query's 10s `staleTime` after the last,
+// so a per-row reader that refetched on mount (with already-stale cached data) would fire its own
+// request - three rows would then cost three fetches instead of the one the initial mount already
+// made. Refreshing it is the shell's one poller's job (`AgentRegistryPoller`). A row naming a
+// session the list did not name yet adds that session to the one read, which is read once more.
 test("reads the agents list once for the whole list, not once per pending row", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([runningAgent()]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([runningAgent()])
+  );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (requests: CredentialPendingRow[]) => (
     <MemoryRouter>
@@ -589,35 +593,45 @@ test("reads the agents list once for the whole list, not once per pending row", 
     const row1 = pendingSecretRow({ session: { enrollment: "sess-1", request: null } });
     const { rerender } = render(tree([row1]));
     await act(async () => {});
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
 
-    // A second row mounts 11s later - past the 10s staleTime.
+    // A second row of the same session mounts 11s later - past the 10s staleTime.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row2 = pendingSecretRow({
       record_id: "req-2",
-      session: { enrollment: "sess-2", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2]));
     await act(async () => {});
 
-    // A third row mounts another 11s later.
+    // A third row of it mounts another 11s later.
     await act(async () => {
       jest.advanceTimersByTime(11_000);
     });
     const row3 = pendingSecretRow({
       record_id: "req-3",
-      session: { enrollment: "sess-3", request: null },
+      session: { enrollment: "sess-1", request: null },
     });
     rerender(tree([row1, row2, row3]));
     await act(async () => {});
 
     // Still the one fetch from the first mount: adding rows past the staleTime window never
-    // starts a second read of the shared Agents list.
-    expect(listAgents).toHaveBeenCalledTimes(1);
+    // starts a second read of the list's sessions.
+    expect(listAgentStates).toHaveBeenCalledTimes(1);
+
+    // A row naming another session: one more read, naming both, for the whole list.
+    const row4 = pendingSecretRow({
+      record_id: "req-4",
+      session: { enrollment: "sess-4", request: null },
+    });
+    rerender(tree([row1, row2, row3, row4]));
+    await act(async () => {});
+    expect(listAgentStates).toHaveBeenCalledTimes(2);
+    expect(listAgentStates.mock.calls[1]?.[0]).toEqual(["sess-1", "sess-4"]);
   } finally {
     jest.useRealTimers();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
   }
 });

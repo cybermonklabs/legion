@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -673,10 +674,10 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // R4: a seeded mention's pill reads as `@` and the party's current name, as the stored record
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
-  // The registry the pill reads names the session as it is called now.
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    { ...planner, title: "Planner renamed" },
-  ]);
+  // The registry's states read the pill reads names the session as it is called now.
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([{ ...planner, title: "Planner renamed" }])
+  );
   const { view } = renderComposer({
     agents: [planner],
     seedMentions: [{ target: "session:A", title: "Planner" }],
@@ -698,9 +699,9 @@ test("a mention's pill reads as @ and the party's current name", async () => {
 /** The registry names the planner as it is called now, while `text` is read as a draft and as
  *  the stored comment (`expectPillsAsStored`). */
 async function expectPlannerPillAsStored(text: string, name: string): Promise<void> {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    { ...planner, title: "Planner renamed" },
-  ]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([{ ...planner, title: "Planner renamed" }])
+  );
   try {
     await expectPillsAsStored(text, [{ href: "/agents/A/live", name }]);
   } finally {
@@ -729,7 +730,7 @@ test("a mention's link whose words are code reads as the words written in its pi
 // the issue the draft is written on (`RecordIssue`), so it reads the same way: as `@` and the
 // role's token, linked to the role's page, rather than as the words the draft wrote.
 test("a stopped role the issue records reads as its token in its pill, as on the stored comment", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   collaboratorsRead.mockResolvedValue(
     issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
   );
@@ -1625,6 +1626,61 @@ test("every mention in the draft survives the edits around it", async () => {
     );
   } finally {
     view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+// With no picker open the composer reads only the state rows of the parties its draft names: a
+// session by its id and a role by its token, whose holder's row the states read lists. Neither
+// row advertises Send and both advertise Aside, so a plain message goes as an Aside, the mode
+// those rows advertise (a composer that read no row would send it in Send), and no full list is
+// read.
+test("a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list", async () => {
+  const user = userEvent.setup();
+  const session: Agent = { ...planner, capabilities: ["aside", "btw"] };
+  const reviewer: Agent = {
+    ...worker,
+    capabilities: ["btw", "aside"],
+    roles: ["legion-reviewer"],
+    session_id: "C",
+    title: "Reviewer",
+  };
+  const states = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([session, worker, reviewer])
+  );
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([session, worker, reviewer]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    seedMentions: [
+      { target: "session:A", title: "Planner" },
+      { target: "role:legion-reviewer", title: "legion-reviewer" },
+    ],
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await waitFor(() =>
+      expect(
+        states.mock.calls.some(
+          ([sessions, roles]) => sessions.includes("A") && roles.includes("legion-reviewer")
+        )
+      ).toBe(true)
+    );
+    await act(async () => {});
+    await user.click(field);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        expect.objectContaining({ delivery: "aside" }),
+        keyedAttempt
+      )
+    );
+    expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    listAgents.mockRestore();
     createComment.mockRestore();
   }
 });

@@ -69,6 +69,14 @@ const shellHandlers: RequestHandler[] = [
     } satisfies WhoamiUser)
   ),
   http.get("/api/v1/agents", () => Response.json([])),
+  // Every page that draws an agent's name reads the states of the sessions and roles it draws
+  // (`features/refs/agent-registry.ts`), so every test that renders a name makes this read
+  // without being about the registry. The answer is the server's own for sessions the listener
+  // does not list: no row, which a name draws as not running, as an empty `/api/v1/agents` did. A
+  // test that asserts on a state spies `api.listAgentStates` above MSW.
+  http.get("/api/v1/agents/states", () =>
+    Response.json({ items: [], limit: 100, offset: 0, total: 0 })
+  ),
   // The sidebar reads the project list wherever it is drawn - on a wide viewport with the sidebar
   // shown, or in the compact navigation drawer while it is open - with no `enabled` guard
   // (`features/sidebar/Sidebar.tsx:91`, drawn by `app.tsx:375`). The issue header reads the same

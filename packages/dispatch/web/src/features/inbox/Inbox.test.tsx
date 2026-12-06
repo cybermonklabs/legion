@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { statesOf } from "../../__tests__/agent-states";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -879,21 +880,23 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
     route_status_reason: null,
     replies: [],
   }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "m",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m",
-      open_asks: 2,
-      roles: [],
-      session_id: "session-1",
-      state: "live",
-      title: "Planner",
-    },
-  ]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "m",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m",
+        open_asks: 2,
+        roles: [],
+        session_id: "session-1",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1&group=waiting-on"]}>
@@ -951,7 +954,7 @@ test("an address with an agent and section=needs-you lists every ask of the agen
   const rows = [fromPlanner, plannerWaits];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const { unmount } = renderInbox([
     "/agents",
     "/?agent=session-1&section=needs-you&group=waiting-on",
@@ -996,7 +999,7 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     route_status_reason: null,
     replies: [],
   });
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = render(
     <MemoryRouter initialEntries={["/?agent=idle-session"]}>
       <QueryClientProvider
@@ -1025,23 +1028,25 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
   }
 });
 
-/** The agent `?agent=session-1` names, as the registry lists it, by `title`. */
+/** The agent `?agent=session-1` names, as the registry's states read lists it, by `title`. */
 function plannerAgents(title = "Planner") {
-  return spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "m",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m",
-      open_asks: 1,
-      roles: [],
-      session_id: "session-1",
-      state: "live",
-      title,
-    },
-  ]);
+  return spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "m",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m",
+        open_asks: 1,
+        roles: [],
+        session_id: "session-1",
+        state: "live",
+        title,
+      },
+    ])
+  );
 }
 
 /** Tailwind's own definitions of the utilities the chips line and the agent chip's box are laid

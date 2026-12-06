@@ -4,6 +4,7 @@ export type {
   ActorOrigin,
   Agent,
   AgentLiveView,
+  AgentStateRow,
   AgentToken,
   Anchor,
   AnchorInput,

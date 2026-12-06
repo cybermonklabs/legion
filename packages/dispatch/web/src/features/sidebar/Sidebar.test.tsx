@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -101,6 +102,8 @@ function renderRail({
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue(listed),
+    // The rail names each pinned agent through `AgentName`, which reads its state row.
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );
   // Dispatch answers a state write with the session's whole state, `pinned_at` gone once the

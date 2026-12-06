@@ -7,7 +7,6 @@ import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Agent,
   Artifact,
   CommentWithTrees,
   MessageDelivery,
@@ -56,6 +55,7 @@ import {
   type AgentText,
   useAgentText,
 } from "../refs/AgentName";
+import { type AgentRow, addressNames, useAgentStates } from "../refs/agent-registry";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostBody } from "../refs/PostBody";
@@ -113,7 +113,6 @@ import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
 import { useFollowLatest } from "./use-follow-latest";
-import { useAgents } from "./useAgents";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
 interface ConversationTabProps {
@@ -231,7 +230,7 @@ function ConversationReply({
   replyDisabled,
   root,
 }: {
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
   /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
@@ -319,7 +318,7 @@ function Thread({
   replyDisabled,
   root,
 }: {
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   currentReplyId: string | undefined;
   issueKey: string;
   onReply: (target: ReplyTarget) => void;
@@ -376,7 +375,7 @@ function MessageTurn({
   register,
   replyDisabled,
 }: {
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   current: boolean;
   currentReplyId: string | undefined;
 
@@ -620,7 +619,7 @@ function CommentDeliveryList({
   onRetry,
   retrying,
 }: {
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
    *  mention is sent again in no mode (`resendable`). */
   deleted: PostDeletion | null;
@@ -735,7 +734,7 @@ function CommentTurn({
   actionFailure: CommentActionFailure | undefined;
   /** The roster delivery capabilities are judged against; `undefined` while the agent list's
    *  read is not current, when every capability is unknown (`capabilitiesForTarget`). */
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   issueArtifacts: ConversationTabProps["issueArtifacts"];
   composerClassName?: string;
   current: boolean;
@@ -938,7 +937,7 @@ function TargetedMessageTurn({
   register,
   replyDisabled,
 }: {
-  agents: readonly Agent[] | undefined;
+  agents: readonly AgentRow[] | undefined;
   current: boolean;
   currentReplyId: string | undefined;
   issueKey: string;
@@ -1281,7 +1280,20 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  const { agents: listedAgents, current: agentsCurrent } = useAgents(visible);
+  // The sessions and roles the tab's sends went to - each message thread's target and each
+  // comment's delivery target - whose capabilities decide what a retry offers: their state rows,
+  // as the page's registry read gives them.
+  const deliveryTargets = useMemo(
+    () =>
+      addressNames([
+        ...(messages.data ?? []).map((read) => read.message.target),
+        ...(comments.data ?? []).flatMap((comment) =>
+          (comment.deliveries ?? []).map((delivery) => delivery.target)
+        ),
+      ]),
+    [comments.data, messages.data]
+  );
+  const { agents: listedAgents, current: agentsCurrent } = useAgentStates(deliveryTargets, visible);
   // Delivery capabilities come only from a current list: one that is refilling or unreachable
   // leaves every mode unknown, never "not supported".
   const agents = agentsCurrent ? listedAgents : undefined;

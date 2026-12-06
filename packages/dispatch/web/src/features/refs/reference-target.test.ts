@@ -10,6 +10,7 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { stateRow } from "../../__tests__/agent-states";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
@@ -22,7 +23,7 @@ import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
-import { agentsQuery } from "./agent-registry";
+import { agentStatesQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   blockQuery,
@@ -953,10 +954,11 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
 });
 
 // The registry is the shell's poller's to refresh: a session reference reads the answer the page
-// holds, older than the registry's `staleTime` here, and asks for it on no mount of its own.
+// holds for the page's states read that names it, older than the read's `staleTime` here, and
+// asks for it on no mount of its own.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  restore = () => listAgents.mockRestore();
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  restore = () => listAgentStates.mockRestore();
   const listed = (session_id: string, title: string): Agent => ({
     capabilities: ["aside"],
     dir: "/workspaces/legion",
@@ -970,15 +972,18 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     state: "running",
     title,
   });
+  const planner = stateRow(listed("11111111-1111-4111-8111-111111111111", "  Planner  "));
+  const untitled = stateRow(listed("22222222-2222-4222-8222-222222222222", "   "));
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(
-    agentsQuery().queryKey,
-    [
-      listed("11111111-1111-4111-8111-111111111111", "  Planner  "),
-      listed("22222222-2222-4222-8222-222222222222", "   "),
-    ],
-    { updatedAt: Date.now() - 60_000 }
-  );
+  // The page's states read as it stands after each reference names its session: the first, then
+  // both, the first chunk growing by the second's name.
+  const updatedAt = Date.now() - 60_000;
+  const first = `session:${planner.session_id}`;
+  const second = `session:${untitled.session_id}`;
+  queryClient.setQueryData(agentStatesQuery([first]).queryKey, [planner], { updatedAt });
+  queryClient.setQueryData(agentStatesQuery([first, second]).queryKey, [planner, untitled], {
+    updatedAt,
+  });
   const read = (session: string) => {
     const hook = renderTarget(queryClient, { kind: "agent-session", session });
     const { known, missing, title } = hook.result.current;
@@ -995,5 +1000,5 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     missing: false,
     title: undefined,
   });
-  expect(listAgents).not.toHaveBeenCalled();
+  expect(listAgentStates).not.toHaveBeenCalled();
 });

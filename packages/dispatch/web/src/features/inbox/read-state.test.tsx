@@ -9,6 +9,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -368,7 +369,11 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
   const viewport = installIntersectionObserver();
   const state = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
   const threadMark = answerThreadReads().mockResolvedValue(undefined);
-  spy("listAgents", [session]);
+  // The listener lists the session, as both registry reads answer it.
+  restores.push(
+    spyOn(api, "listAgents").mockResolvedValue([session]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
+  );
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),

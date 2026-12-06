@@ -38,8 +38,8 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -187,7 +187,7 @@ function BroadcastRecipientRow({
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
-  const { agents, current } = useAgents(true, true);
+  const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;

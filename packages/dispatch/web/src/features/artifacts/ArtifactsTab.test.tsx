@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -1248,21 +1249,23 @@ test("a references read cut at its bound says References unavailable with a Retr
 // names that agent through `AgentName`, a link to its live conversation. The answer has no
 // `links`, as a Dispatch from before INFRA-4704 gives, so the row is a member's, with its depth.
 test("From an answer without links, References names the agent that owns a conversation's artifact", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/w",
-      host: "host",
-      last_activity: null,
-      last_seen: 1,
-      machine_id: "host",
-      open_asks: 0,
-      roles: [],
-      session_id: "planner-session",
-      state: "live",
-      title: "Planner",
-    },
-  ]);
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/w",
+        host: "host",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "host",
+        open_asks: 0,
+        roles: [],
+        session_id: "planner-session",
+        state: "live",
+        title: "Planner",
+      },
+    ])
+  );
   const picture: Artifact = {
     ...artifact,
     id: "artifact-shot",

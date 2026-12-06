@@ -12,6 +12,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { statesOf } from "../../__tests__/agent-states";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -274,6 +275,13 @@ function renderAgents({
   });
   const getInbox = spyOn(api, "getInbox").mockReturnValue(Promise.resolve(inboxRows));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listedAgents);
+  // The states of the sessions a page draws, as the same listener answers them: the rows of what
+  // the full list answers now (`page.listAgents`), so a case that changes or fails that answer
+  // changes or fails these too. The Agents page reads the full list alone; a live view, which
+  // reads its session's state, is what asks for these.
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    async (sessions, roles) => statesOf(await listAgents())(sessions, roles)
+  );
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
@@ -421,6 +429,7 @@ function renderAgents({
       listIssues.mockRestore();
       listAgentMessages.mockRestore();
       listAgents.mockRestore();
+      listAgentStates.mockRestore();
       getInbox.mockRestore();
       whoAmI.mockRestore();
     },
@@ -429,11 +438,13 @@ function renderAgents({
   };
 }
 
-/** Reads the agent list again, as the poller's next tick would, inside `act`: the read's answer
+/** Reads the registry again, as the poller's next tick would, inside `act`: the full list while
+ *  the Agents page is open, else the states of the names the page draws. The read's answer
  *  re-renders the page, and the update lands where the test can see it. */
 async function refetchAgents(queryClient: QueryClient): Promise<void> {
   await act(async () => {
     await queryClient.refetchQueries({ queryKey: ["agents"] });
+    await queryClient.refetchQueries({ queryKey: ["agent-states"] });
   });
 }
 

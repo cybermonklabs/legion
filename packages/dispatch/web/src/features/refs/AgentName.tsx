@@ -6,7 +6,7 @@ import type { Actor, AskResolution } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { type AgentState, useAgentTitles } from "./agent-registry";
 import {
   AGENT_SPAN_CLASS,
   type AgentRef,
@@ -215,7 +215,7 @@ export function actorLabelText(actor: Actor): string {
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
  *  person as `personAuthor` does, and no actor by the page's words for an author nobody
  *  recorded. */
-function authorName(actor: Actor | undefined, registry: AgentRegistry, words: PageWords): string {
+function authorName(actor: Actor | undefined, registry: RegistryTitles, words: PageWords): string {
   if (actor === undefined) return words.CONTROL_LABELS.unknown_author;
   if (!isSessionActor(actor)) {
     const { login, through } = personAuthor(actor, words);
@@ -274,30 +274,46 @@ function markedPersonName(
  * byline, chip, heading or sentence: that is `AgentName`. `label`, `part` and `sessionText` spell
  * a name by the rule `AgentName` draws by outside `NoTooltips`, on every surface, so text that is
  * stored or sent names the same session wherever it was written; `sessionShown` and `author` say
- * what `AgentName` draws on the surface they are read on. Reads the registry titles the cache
- * already holds and fetches nothing itself.
+ * what `AgentName` draws on the surface they are read on. Reads the registry titles the client
+ * already holds and fetches nothing itself; each session a name resolves goes into the page's set
+ * after the commit (`useAgentTitles`), so the page's states read names it and its title stays
+ * current.
  */
 export function useAgentText(): AgentText {
-  const registry = useAgentRegistry(false);
+  const { name, registry } = useAgentTitles();
   const page = usePageWords();
   return useMemo(() => {
-    const label = (ref: AgentRef) => labelText(ref, registry);
+    // Every session a name resolves goes into the page's set (`useAgentTitles`).
+    const nameRef = (ref: AgentRef) => {
+      if (!("actor" in ref)) name(ref.sessionId);
+      else if (isSessionActor(ref.actor)) name(ref.actor.id);
+    };
+    const label = (ref: AgentRef) => {
+      nameRef(ref);
+      return labelText(ref, registry);
+    };
     return {
-      author: (actor: Actor | undefined) =>
-        page !== null
-          ? authorName(actor, registry, page)
-          : actor === undefined
-            ? ""
-            : label({ actor }),
-      initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
+      author: (actor: Actor | undefined) => {
+        if (page === null) return actor === undefined ? "" : label({ actor });
+        if (actor !== undefined) nameRef({ actor });
+        return authorName(actor, registry, page);
+      },
+      initials: (actor: Actor) => {
+        nameRef({ actor });
+        return agentInitials(resolveAgent({ actor }, registry).name);
+      },
       label: (actor: Actor) => label({ actor }),
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
-      sessionShown: (sessionId: string, storedTitle: string | undefined) =>
-        drawnSessionName({ sessionId, storedTitle }, registry, page).name,
-      sessionText: (sessionId: string, storedTitle: string | undefined) =>
-        resolveAgent({ sessionId, storedTitle }, registry).name,
+      sessionShown: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return drawnSessionName({ sessionId, storedTitle }, registry, page).name;
+      },
+      sessionText: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return resolveAgent({ sessionId, storedTitle }, registry).name;
+      },
     };
-  }, [page, registry]);
+  }, [name, page, registry]);
 }
 
 /** The text before and after a resolution's actor. A withdrawal is the close of the ask's issue,

@@ -60,6 +60,7 @@ import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -278,6 +279,8 @@ async function openColumn(
       rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
     ]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    // The box reads the state row of the party it delivers to.
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])

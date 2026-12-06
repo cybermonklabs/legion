@@ -22,8 +22,8 @@ import {
 } from "../../theme/shell-classes";
 import { agentsAddress } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";
-import { useAgents } from "../conversation/useAgents";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
+import { useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -83,7 +83,7 @@ export function MachinePage(): ReactNode {
 
 function MachineView({ host }: { host: string }): ReactNode {
   useDocumentTitle(`${host} · Machines · Dispatch`);
-  const { agents, error, isError, isPending } = useAgents(true, true);
+  const { agents, error, isError, isPending } = useAgentRows();
   // The picked window rides the address (`?window=<socket>:<pid>:<window id>`), so the picker
   // is a link, the back button means something across a window change, and one window is
   // deep-linkable. The server is in the value because tmux numbers windows per server, so a

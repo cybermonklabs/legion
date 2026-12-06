@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -20,7 +20,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
+import { AgentRegistryPoller } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
@@ -86,11 +86,11 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agents list as the shell's poll leaves it in the cache, read a while ago, and the shell's
-  // poller (`app.tsx`), which reads it again as soon as anything drawn asks for live agents: the
-  // names a thread draws come from the cache, and nothing on the item reads it again until the
-  // reader reaches the reply control (R8).
-  client.setQueryData(agentsQuery().queryKey, [], { updatedAt: 1 });
+  // The shell's poller (`app.tsx`), which reads the states of the names the page draws as soon as
+  // a reader of them is mounted, and the full list only while a reader of every session is open:
+  // the names a thread draws through `useAgentText` read what the client holds, and nothing on
+  // the item reads either agents read until its reply's draft names a party or its picker opens
+  // (R8).
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
@@ -206,8 +206,8 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
 });
 
 // A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the cache holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the cache's stale list again.
+// from what the client holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
+// `AgentName`'s live form would read the author's state.
 test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
   const author = {
     id: "dashboard-planner-titled",
@@ -221,7 +221,8 @@ test("a reply kept for a deleted root names its author from the cache and reads 
   } as CommentWithTrees;
   spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  spies.push(listAgents, listAgentStates);
   const typed = "Raise it to five.";
   const view = draw(row("comment", "c-kept"), { body: typed, replacement: "" });
   try {
@@ -231,25 +232,31 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     );
     expect(screen.getByRole("button", { name: "Discard my draft" })).toBeTruthy();
     expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
 });
 
-test("the reply control sends no agents read until the reader reaches it", async () => {
+// The reply control reads the states of the parties its draft names, and the full list only while
+// its picker is open: drawn, and reached by focus, with a draft that names nobody, it sends no
+// agents read (R8).
+test("the reply control sends no agents read when drawn or reached while its draft names nobody", async () => {
   const read: CommentRead = {
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  spies.push(listAgents, listAgentStates);
   const view = draw(row("comment", "c-reach"));
   try {
     const box = await screen.findByRole("textbox", { name: "Reply" });
-    expect(listAgents).not.toHaveBeenCalled();
     act(() => box.focus());
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

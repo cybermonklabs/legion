@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -180,6 +181,7 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     spyOn(api, "listAgents").mockImplementation(async () => registry),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(() => registry)),
     spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
@@ -425,8 +427,9 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
   registry = registry.map((agent) =>
     agent.session_id === PLANNER ? { ...agent, title: "Planner on INFRA-9" } : agent
   );
+  // The page's next states read gives the new title.
   await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["agents"] });
+    await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
   });
 
   await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());

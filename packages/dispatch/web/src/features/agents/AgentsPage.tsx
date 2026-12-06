@@ -71,12 +71,12 @@ import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
 import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { buildInboxPath } from "../inbox/inbox-route";
 import { AgentName, type AgentPart, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -1058,7 +1058,7 @@ function SelectionHeader({
   onToggle,
   selected,
 }: {
-  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgents`). */
+  /** Whether the latest read of `listed` succeeded, so that it says who is absent (`useAgentRows`). */
   current: boolean;
   listed: readonly Agent[];
   matching: readonly Agent[];
@@ -1321,7 +1321,7 @@ function WindowedList({
  */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
-  const { agents, current, error, isError, isPending, refilling } = useAgents(true, true);
+  const { agents, current, error, isError, isPending, refilling } = useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
@@ -1623,7 +1623,7 @@ export function AgentsPage(): ReactNode {
       agentRow(item.agent, item.group, false)
     );
 
-  // The skeleton holds only until a first read of the list settles (`useAgents`): a poll that is
+  // The skeleton holds only until a first read of the list settles (`useAgentRows`): a poll that is
   // out keeps the page the last read settled, its header, its rows and its note of a failure.
   if (isPending) return <LoadingSkeleton label="Loading agents" />;
   // A refresh that fails keeps the list it has: unmounting every row would throw away what each

@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
@@ -32,7 +32,6 @@ import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { useAgentText } from "../refs/AgentName";
-import { agentsQuery, EMPTY_AGENTS } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -164,17 +163,6 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
- *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
- *  so drawing it sends none (R8). */
-function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
-  const [reached, setReached] = useState(false);
-  const agents = useQuery({ ...agentsQuery(), enabled: reached }).data ?? EMPTY_AGENTS;
-  return { agents, reach: () => setReached(true) };
-}
-
-export { useReachedAgents };
-
 /** Where a reply's send is held, by the thread it answers. */
 export function replySendKey(threadId: string): readonly unknown[] {
   return ["dashboard-thread-reply", threadId];
@@ -210,7 +198,6 @@ function ReplyThread({
   thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { agents, reach } = useReachedAgents();
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
@@ -235,37 +222,32 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        <fieldset
-          className="m-0 min-w-0 border-0 p-0"
-          onFocus={reach}
-          onPointerEnter={reach}
-          onTouchStart={reach}
-        >
-          <MentionComposer
-            agentNames="cache"
-            agents={agents}
-            box="inbox-thread-reply"
-            closed={closed}
-            inline
-            mutationKey={replySendKey(root.id)}
-            onClose={noReturn}
-            onSent={() => {
-              void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-            }}
-            owner={{ issueKey, kind: "issue" }}
-            palette={palette}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind,
-              ...(thread === undefined ? {} : { thread }),
-            }}
-            standing
-          />
-        </fieldset>
+        // The composer reads the registry rows of the parties its draft names or its thread
+        // delivers to, and the full list only while its picker is open: drawing it sends no
+        // full list read (R8).
+        <MentionComposer
+          agentNames="cache"
+          box="inbox-thread-reply"
+          closed={closed}
+          inline
+          mutationKey={replySendKey(root.id)}
+          onClose={noReturn}
+          onSent={() => {
+            void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
+            void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+          }}
+          owner={{ issueKey, kind: "issue" }}
+          palette={palette}
+          replyParent={root}
+          replyTo={{
+            actor: root.author,
+            excerpt: "",
+            id: root.id,
+            parentKind,
+            ...(thread === undefined ? {} : { thread }),
+          }}
+          standing
+        />
       )}
       <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
     </div>

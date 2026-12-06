@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
+import { statesOf } from "./agent-states";
 import { jump, onFakeClock } from "./fake-clock";
 import { answerAgentStates } from "./send-answers";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
@@ -96,6 +97,7 @@ const originalApi = {
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
+  listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listComments: api.listComments,
   listIssueAsks: api.listIssueAsks,
@@ -192,6 +194,7 @@ function renderShellAt(
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
+  api.listAgentStates = statesOf(() => listedAgents);
   // The issue page under the shell reads these of its own; no test here asserts them.
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];

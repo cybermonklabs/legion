@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../__tests__/agent-states";
 import { disarm } from "../__tests__/armed-press";
 import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
@@ -557,6 +558,7 @@ async function drawAgents(): Promise<HTMLElement> {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue(AGENTS),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf(AGENTS)),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -856,6 +858,7 @@ function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSumma
     }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
   );
   // The unit DOM lays nothing out: the box the rows scroll in gets a window's height.

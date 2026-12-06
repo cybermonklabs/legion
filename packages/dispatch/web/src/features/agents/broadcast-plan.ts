@@ -45,7 +45,7 @@ export interface BroadcastRequest {
   readonly session_ids: string[];
 }
 
-/** The agent list a plan is judged against, as `useAgents` answers it: the rows of its last
+/** The agent list a plan is judged against, as `useAgentRows` answers it: the rows of its last
  *  successful read, whether its latest read succeeded (`current`), and whether that read failed
  *  because Envoy is refilling the list (`refilling`). */
 export interface BroadcastRoster {

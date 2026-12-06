@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { stateRow } from "../../__tests__/agent-states";
 import type { Agent, DeliveryPR } from "../../api/types";
+import { agentStatesQuery } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
@@ -50,8 +52,14 @@ const helper: Agent = {
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agent registry, as the shell's poller last read it: only the helper is running.
-  queryClient.setQueryData(["agents"], [helper]);
+  // The page's states read of the sessions it draws, as the shell's poller last read it: only the
+  // helper is running.
+  if (sessions.length > 0) {
+    queryClient.setQueryData(
+      agentStatesQuery(sessions.map((session) => `session:${session}`)).queryKey,
+      [stateRow(helper)]
+    );
+  }
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

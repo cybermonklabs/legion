@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/agent-states";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -274,22 +275,24 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       currentSubscribers = [];
     }
   );
-  // The subscriber's running state is the agent registry's, which lists it.
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/workspaces/legion",
-      host: "example-host-devbox",
-      last_activity: null,
-      last_seen: 1,
-      machine_id: "example-host-devbox",
-      open_asks: 0,
-      roles: [],
-      session_id: "0123456789abcdef",
-      state: "live",
-      title: "Planner (live)",
-    },
-  ]);
+  // The subscriber's running state is the agent registry's, whose states read lists it.
+  const listAgents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/workspaces/legion",
+        host: "example-host-devbox",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "example-host-devbox",
+        open_asks: 0,
+        roles: [],
+        session_id: "0123456789abcdef",
+        state: "live",
+        title: "Planner (live)",
+      },
+    ])
+  );
   const { runtime, view } = renderDocumentPage();
 
   try {
