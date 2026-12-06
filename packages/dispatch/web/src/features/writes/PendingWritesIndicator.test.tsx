@@ -98,6 +98,7 @@ for (const left of ["stopped", "pressed long ago"] as const) {
         draft: { ask: request.ask, draft: request.draft },
         mutationKey: ["comment-edit", "comment-1"],
         request,
+        rowKey: key,
       });
       if (detail === undefined) throw new Error("expected a kept composer record");
       const name = `dispatch.write:${key}`;
