@@ -109,3 +109,28 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 			tokens, path, golden.TokensSHA256, RendererVersion, RendererVersion)
 	}
 }
+
+// A build of this release reads a stored rendering stamped above 4 with its formulas as math nodes
+// (ParseStoredRendering), since only a renderer that creates math stands past 4, and it writes every
+// text dollar that would read as a formula escaped. A build whose block schema version is below
+// either math node's creatable_since does not create math, so its RendererVersion stays at 4: past
+// it, the build would stamp the bare dollars of text as a version that a build of this release reads
+// as formulas. Both numbers are the ones the manifest this build embeds holds.
+func TestRendererVersionPassesFourOnlyOnABuildThatCreatesMath(t *testing.T) {
+	t.Parallel()
+	// lastWithoutMath is the renderer version of this release, the last one a build that does not
+	// create math may stand at.
+	const lastWithoutMath = 4
+	built := BuiltSchemaVersion()
+	for _, name := range []string{"math_inline", "math_block"} {
+		versions, declared := embedded.versions[Element{Kind: NodeElement, Name: name}]
+		if !declared {
+			t.Fatalf("the embedded manifest declares no %s", name)
+		}
+		if RendererVersion > lastWithoutMath && built < versions.CreatableSince {
+			t.Errorf("RendererVersion is %d, past %d, on a build whose block schema version %d is below %s's creatable_since %d: "+
+				"a build of this release reads this build's text dollars as formulas; leave RendererVersion at %d until the build creates math",
+				RendererVersion, lastWithoutMath, built, name, versions.CreatableSince, lastWithoutMath)
+		}
+	}
+}

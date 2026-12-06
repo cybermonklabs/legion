@@ -230,7 +230,7 @@ func inlineReading(nodes []*Node) [][2]string {
 			case "text":
 				reading = append(reading, [2]string{"text", node.Text})
 			case "math_inline":
-				reading = append(reading, [2]string{"formula", mathSource(node)})
+				reading = append(reading, [2]string{"formula", MathSource(node)})
 				return false
 			}
 			return true
@@ -301,7 +301,7 @@ func withFormulaSource(t *testing.T, template *Node, nodeType, source string) *N
 	tree := cloneNode(template)
 	found := 0
 	Walk(tree, func(node *Node) bool {
-		if node.Type == nodeType && mathSource(node) == "X" {
+		if node.Type == nodeType && MathSource(node) == "X" {
 			node.Children = mathText(source)
 			found++
 		}
@@ -318,7 +318,7 @@ func formulaSources(tree *Node, nodeType string) []string {
 	var sources []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type == nodeType {
-			sources = append(sources, mathSource(node))
+			sources = append(sources, MathSource(node))
 		}
 		return true
 	})
@@ -555,7 +555,7 @@ func typeInto(doc *crdt.Doc, source *crdt.YXmlText, typed string) {
 // roomSource is what the room holds as the formula's source.
 func roomSource(doc *crdt.Doc, formula *crdt.YXmlElement) string {
 	var held string
-	doc.Transact(func(*crdt.Transaction) { held = formulaSourceInTransaction(formula) })
+	doc.Transact(func(*crdt.Transaction) { held, _, _, _ = yFormulaSource(formula) })
 	return held
 }
 
@@ -618,21 +618,25 @@ func TestMathRoomKeepsATypedSourceAWriteOfItsCanonicalFormLeaves(t *testing.T) {
 // Go finds a quote in the tree it reads, which holds each inline source in its canonical form and
 // no formula whose canonical source is empty, and writes a mark over it into the room, which holds
 // the source as a person typed it. The mark lands on the words quoted after such a formula, in its
-// paragraph and in the next one, and a quote holding the formula whole marks the formula.
+// paragraph and in the next one, and a quote holding the formula whole marks the formula. A formula
+// whose source is spaces that carry a mark is one Read drops too, and the room's walk gives it no
+// position either.
 func TestMathMarkAfterAFormulaTheRoomHoldsAsTypedLandsOnItsWords(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
 	for _, row := range []struct {
 		name, typed string
-		// erased takes the formula's text out of it, as the editor erases a source.
-		erased bool
+		// erased takes the formula's text out of it, as the editor erases a source, and marked
+		// writes typed carrying a strong mark.
+		erased, marked bool
 	}{
-		{"a source ending in spaces", "a + ", false},
-		{"a source opening with a space", " z", false},
-		{"a source of a backslash", "\\", false},
-		{"a source holding a dollar", "p$q", false},
-		{"an emptied source", "", false},
-		{"an erased source", "", true},
+		{"a source ending in spaces", "a + ", false, false},
+		{"a source opening with a space", " z", false, false},
+		{"a source of a backslash", "\\", false, false},
+		{"a source holding a dollar", "p$q", false, false},
+		{"an emptied source", "", false, false},
+		{"an erased source", "", true, false},
+		{"a source of spaces a mark carries", "  ", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tree, err := Parse("Before $f$ after words.\n\nNext words here.\n")
@@ -641,9 +645,15 @@ func TestMathMarkAfterAFormulaTheRoomHoldsAsTypedLandsOnItsWords(t *testing.T) {
 			}
 			doc, fragment := writeTree(t, tree)
 			formula, source := formulaElement(t, fragment)
-			if row.erased {
+			switch {
+			case row.erased:
 				doc.Transact(func(txn *crdt.Transaction) { formula.Delete(txn, 0, 1) })
-			} else {
+			case row.marked:
+				doc.Transact(func(txn *crdt.Transaction) {
+					source.Delete(txn, 0, source.Len())
+					source.Insert(txn, 0, row.typed, crdt.Attributes{"strong": map[string]any{}})
+				})
+			default:
 				typeInto(doc, source, row.typed)
 			}
 			canonical := CanonicalInlineSource(row.typed, false)

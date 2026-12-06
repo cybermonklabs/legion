@@ -476,30 +476,16 @@ func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
 			return true
 		}
 	}
-	var held strings.Builder
-	for _, child := range ychildren {
-		text, ok := child.(*crdt.YXmlText)
-		if !ok {
-			return false
-		}
-		delta, err := yTextDeltaInTransaction(text)
-		if err != nil {
-			return false
-		}
-		for _, operation := range delta {
-			value, ok := operation.Insert.(string)
-			if !ok || len(operation.Attributes) != 0 {
-				return false
-			}
-			held.WriteString(value)
-		}
+	held, _, plain, err := yFormulaSource(element)
+	if err != nil || !plain {
+		return false
 	}
 	for _, child := range node.Children {
 		if child.Type != "text" || len(child.Marks) != 0 {
 			return false
 		}
 	}
-	return CanonicalInlineSource(held.String(), cell) == CanonicalInlineSource(mathSource(node), cell)
+	return CanonicalInlineSource(held, cell) == CanonicalInlineSource(MathSource(node), cell)
 }
 
 // equalYTextPText reports whether the delta text would hand back is nodes: it is

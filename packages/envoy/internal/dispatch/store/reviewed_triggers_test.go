@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,40 +11,53 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// reviewedTriggerDefinitions are the triggers of each table as pgmigrate's reviewedTriggers entries
-// reviewed them, by table and then by trigger: each trigger's definition as pg_get_triggerdef
-// prints it, the function it runs (reviewedTriggerFunctions), that function as pg_proc holds it
-// (reviewedFunctions), and each function it calls whose reads and writes the entry's bound counts
-// (reviewedCallees), as pg_proc holds that one too. The census admits a bounded write of
-// graph_nodes or graph_tuples above its table limit beside these triggers by name alone, and reads
-// no trigger's body (pgmigrate's unreviewedTriggers), so a migration that changes a trigger, its
-// function or a function it calls changes what was reviewed, and this test fails until a person
-// reads the new text and writes it here and on that list.
-var reviewedTriggerDefinitions = map[string]map[string]string{
-	"graph_nodes": {
-		"graph_nodes_block_schema_written":        "CREATE TRIGGER graph_nodes_block_schema_written AFTER INSERT OR UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((new.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
-		"graph_nodes_block_schema_removed":        "CREATE TRIGGER graph_nodes_block_schema_removed AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN ((old.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
-		"graph_nodes_question_revisions_inserted": "CREATE TRIGGER graph_nodes_question_revisions_inserted AFTER INSERT ON public.graph_nodes FOR EACH ROW WHEN (((new.visibility = 'author'::text) AND (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
-		"graph_nodes_question_revisions_changed":  "CREATE TRIGGER graph_nodes_question_revisions_changed AFTER UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((((old.visibility IS DISTINCT FROM new.visibility) OR ((old.made_by IS DISTINCT FROM new.made_by) AND ((old.visibility = 'author'::text) OR (new.visibility = 'author'::text)))) AND ((old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])) OR (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text]))))) EXECUTE FUNCTION graph_nodes_question_revisions()",
-		"graph_nodes_question_revisions_deleted":  "CREATE TRIGGER graph_nodes_question_revisions_deleted AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN (((old.visibility = 'author'::text) AND (old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
-	},
-	"graph_tuples": {
-		"graph_tuples_question_revisions_inserted": "CREATE TRIGGER graph_tuples_question_revisions_inserted AFTER INSERT ON public.graph_tuples FOR EACH ROW WHEN (((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-		"graph_tuples_question_revisions_changed":  "CREATE TRIGGER graph_tuples_question_revisions_changed AFTER UPDATE ON public.graph_tuples FOR EACH ROW WHEN ((((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text)) OR ((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text)))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-		"graph_tuples_question_revisions_deleted":  "CREATE TRIGGER graph_tuples_question_revisions_deleted AFTER DELETE ON public.graph_tuples FOR EACH ROW WHEN (((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
-	},
+// reviewedGraphNodesTriggers are graph_nodes' triggers as pgmigrate's reviewedTriggers entries
+// reviewed them: each trigger's definition as pg_get_triggerdef prints it, the function it runs
+// (reviewedGraphNodesFunctions), that function as pg_proc holds it (reviewedFunctions), and each
+// function it calls whose reads and writes the entry's bound counts (reviewedCallees), as pg_proc
+// holds that one too. The census admits a bounded write of graph_nodes above its table limit
+// beside these triggers by name alone, and reads no trigger's body (pgmigrate's
+// unreviewedTriggers), so a migration that changes a trigger, its function or a function it calls
+// changes what was reviewed, and this test fails until a person reads the new text and writes it
+// here and on that list.
+var reviewedGraphNodesTriggers = map[string]string{
+	"graph_nodes_block_schema_written":        "CREATE TRIGGER graph_nodes_block_schema_written AFTER INSERT OR UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((new.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
+	"graph_nodes_block_schema_removed":        "CREATE TRIGGER graph_nodes_block_schema_removed AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN ((old.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
+	"graph_nodes_question_revisions_inserted": "CREATE TRIGGER graph_nodes_question_revisions_inserted AFTER INSERT ON public.graph_nodes FOR EACH ROW WHEN (((new.visibility = 'author'::text) AND (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
+	"graph_nodes_question_revisions_changed":  "CREATE TRIGGER graph_nodes_question_revisions_changed AFTER UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((((old.visibility IS DISTINCT FROM new.visibility) OR ((old.made_by IS DISTINCT FROM new.made_by) AND ((old.visibility = 'author'::text) OR (new.visibility = 'author'::text)))) AND ((old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])) OR (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text]))))) EXECUTE FUNCTION graph_nodes_question_revisions()",
+	"graph_nodes_question_revisions_deleted":  "CREATE TRIGGER graph_nodes_question_revisions_deleted AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN (((old.visibility = 'author'::text) AND (old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
 }
 
-// reviewedTriggerFunctions is the function each reviewed trigger runs.
-var reviewedTriggerFunctions = map[string]string{
-	"graph_nodes_block_schema_written":         "block_schema_changed",
-	"graph_nodes_block_schema_removed":         "block_schema_changed",
-	"graph_nodes_question_revisions_inserted":  "graph_nodes_question_revisions",
-	"graph_nodes_question_revisions_changed":   "graph_nodes_question_revisions",
-	"graph_nodes_question_revisions_deleted":   "graph_nodes_question_revisions",
+// reviewedGraphNodesFunctions is the function each reviewed trigger runs.
+var reviewedGraphNodesFunctions = map[string]string{
+	"graph_nodes_block_schema_written":        "block_schema_changed",
+	"graph_nodes_block_schema_removed":        "block_schema_changed",
+	"graph_nodes_question_revisions_inserted": "graph_nodes_question_revisions",
+	"graph_nodes_question_revisions_changed":  "graph_nodes_question_revisions",
+	"graph_nodes_question_revisions_deleted":  "graph_nodes_question_revisions",
+}
+
+// reviewedGraphTuplesTriggers are graph_tuples' triggers as pgmigrate's reviewedTriggers entries
+// reviewed them, held as reviewedGraphNodesTriggers holds graph_nodes': the census admits a
+// bounded write of graph_tuples above its table limit beside them by name alone.
+var reviewedGraphTuplesTriggers = map[string]string{
+	"graph_tuples_question_revisions_inserted": "CREATE TRIGGER graph_tuples_question_revisions_inserted AFTER INSERT ON public.graph_tuples FOR EACH ROW WHEN (((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+	"graph_tuples_question_revisions_changed":  "CREATE TRIGGER graph_tuples_question_revisions_changed AFTER UPDATE ON public.graph_tuples FOR EACH ROW WHEN ((((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text)) OR ((new.kind = 'copied_from'::text) AND (new.to_kind = 'ask'::text)))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+	"graph_tuples_question_revisions_deleted":  "CREATE TRIGGER graph_tuples_question_revisions_deleted AFTER DELETE ON public.graph_tuples FOR EACH ROW WHEN (((old.kind = 'copied_from'::text) AND (old.to_kind = 'ask'::text))) EXECUTE FUNCTION graph_tuples_question_revisions()",
+}
+
+// reviewedGraphTuplesFunctions is the function each reviewed graph_tuples trigger runs.
+var reviewedGraphTuplesFunctions = map[string]string{
 	"graph_tuples_question_revisions_inserted": "graph_tuples_question_revisions",
 	"graph_tuples_question_revisions_changed":  "graph_tuples_question_revisions",
 	"graph_tuples_question_revisions_deleted":  "graph_tuples_question_revisions",
+}
+
+// reviewedTables is each table whose reviewed triggers the test compares, with those triggers'
+// definitions and the function each runs.
+var reviewedTables = map[string]struct{ triggers, functions map[string]string }{
+	"graph_nodes":  {reviewedGraphNodesTriggers, reviewedGraphNodesFunctions},
+	"graph_tuples": {reviewedGraphTuplesTriggers, reviewedGraphTuplesFunctions},
 }
 
 // reviewedFunction is a function a reviewed trigger runs or calls, as pg_proc holds it: its
@@ -259,7 +273,7 @@ func TestTheReviewedTriggersAreTheOnesTheStoreHolds(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+	for _, table := range slices.Sorted(maps.Keys(reviewedTables)) {
 		reviewed := pgmigrate.ReviewedTriggerNames(table)
 		if len(reviewed) == 0 {
 			t.Fatalf("pgmigrate reviews no trigger of %s, so this test compares nothing", table)
@@ -401,7 +415,7 @@ func reviewedTriggerDifferences(t *testing.T, ctx context.Context, store *Store,
 	var differences []string
 	compared := map[string]bool{}
 	for _, name := range names {
-		want, ok := reviewedTriggerDefinitions[table][name]
+		want, ok := reviewedTables[table].triggers[name]
 		if !ok {
 			differences = append(differences, fmt.Sprintf("%s: pgmigrate reviews it and this test holds no reviewed text for it", name))
 			continue
@@ -417,7 +431,7 @@ func reviewedTriggerDifferences(t *testing.T, ctx context.Context, store *Store,
 		if definition != want {
 			differences = append(differences, fmt.Sprintf("%s: defined as %q, reviewed as %q", name, definition, want))
 		}
-		if runs := reviewedTriggerFunctions[name]; function != runs {
+		if runs := reviewedTables[table].functions[name]; function != runs {
 			differences = append(differences, fmt.Sprintf("%s: runs %s, reviewed as running %s", name, function, runs))
 			continue
 		}

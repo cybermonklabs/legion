@@ -1057,7 +1057,7 @@ func markRuns(doc *Node, visit func(node *Node, text string, pos, end int) bool)
 		switch {
 		case node.Type == "math_inline":
 			formulaEnd = end
-			return visit(node, mathSource(node), pos, end)
+			return visit(node, MathSource(node), pos, end)
 		case node.Type != "text" || pos < formulaEnd:
 			return true
 		}
@@ -1387,7 +1387,8 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	last := first
 	for ; last < len(spans) && spans[last].From < r.To; last++ {
 		if formula := spans[last].formula; formula != nil && !formula.markedWhole(r) {
-			return &MarkNotAllowedError{Mark: mark.Type, Textblock: formula.element.NodeName, At: formula.From, Formula: formulaSourceInTransaction(formula.element)}
+			source, _, _, _ := yFormulaSource(formula.element)
+			return &MarkNotAllowedError{Mark: mark.Type, Textblock: formula.element.NodeName, At: formula.From, Formula: source}
 		}
 		if !markAllowedInTextblock(mark.Type, spans[last].textblock) {
 			return &MarkNotAllowedError{Mark: mark.Type, Textblock: spans[last].textblock, At: spans[last].From}
@@ -1485,18 +1486,6 @@ func unmarkFormula(txn *crdt.Transaction, element *crdt.YXmlElement, markType, i
 		element.SetAttributeValue(txn, mathMarksAttr, kept)
 	}
 	return true, nil
-}
-
-// formulaSourceInTransaction is a formula element's source, read inside the caller's transaction
-// (TextInTransaction).
-func formulaSourceInTransaction(element *crdt.YXmlElement) string {
-	var source strings.Builder
-	for _, child := range element.Children() {
-		if text, ok := child.(*crdt.YXmlText); ok {
-			source.WriteString(TextInTransaction(text))
-		}
-	}
-	return source.String()
 }
 
 func markAllowedInTextblock(markType, textblock string) bool {
@@ -1602,14 +1591,13 @@ func yTextRanges(frag *crdt.YXmlFragment) ([]yTextRange, error) {
 // boundaryTokens): an element named text is a text run of no width, and no Yjs text inside it or
 // a leaf-named element is located. An inline formula is sized by the source Read gives it, its
 // canonical form (canonicalFormula), so the positions a caller finds in Read's tree name the same
-// places here: a formula whose canonical source is empty, which Read drops, takes no position,
-// and one whose room text is another form of its source is one run of the canonical source's
-// width, named by its first text (yInlineFormulaSource). No caller writes at a position inside a
-// source: a mark there is refused, and one holding the whole source goes on the formula. It
-// refuses a node past MaxTreeDepth as Read does: an element, or a text holding anything, which
-// Read makes a text node of. Its refusals, met in document order during the one traversal,
-// precede any refusal from aligning texts with locations. cell is whether frag stands in a table
-// cell, where an inline formula's canonical source is a cell's.
+// places here: a formula Read drops (readDropsFormula) takes no position, and one whose room text
+// is another form of its source is one run of the canonical source's width, named by its first
+// text (yInlineFormulaSource). No caller writes at a position inside a source: a mark there is
+// refused, and one holding the whole source goes on the formula. It checks element depth while
+// reading, as Read does, and text depth only for text that Read keeps for validateNode to check.
+// Its refusals precede any refusal from aligning texts with locations. cell is whether frag
+// stands in a table cell, where an inline formula's canonical source is a cell's.
 func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFormula, cell bool, depth, pos int, texts *[]yTextNode, locations *[]textLocation) (int, error) {
 	start := pos
 	for _, child := range frag.Children() {
@@ -1649,14 +1637,22 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 			}
 			opaque := isOpaqueNodeType(name)
 			if name == "math_inline" && locations != nil {
-				held, source, first, plain, err := yInlineFormulaSource(current, cell, depth+1)
+				held, source, first, plain, err := yInlineFormulaSource(current, cell)
 				if err != nil {
 					return 0, err
 				}
-				if plain && source == "" && active.Load().nodes["math_inline"] {
+				if readDropsFormula(held) {
+					if !plain {
+						if err := yElementDepthError(&current.YXmlFragment, depth+1); err != nil {
+							return 0, err
+						}
+					}
 					continue
 				}
 				if plain && source != held {
+					if err := treeDepthError(depth + 1); err != nil {
+						return 0, err
+					}
 					width := len16(source)
 					sourced := &yFormula{element: current, Range: Range{From: pos, To: pos + width + boundaryTokens(name)}}
 					*texts = append(*texts, yTextNode{text: first, textblock: innerBlock, formula: sourced, width: width})
@@ -1697,46 +1693,78 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 	return pos - start, nil
 }
 
-// yInlineFormulaSource is the source the inline formula element holds in the room (held), the
-// canonical form Read gives it (source, CanonicalInlineSource; cell is whether it stands in a
-// table cell), and the first of its texts holding anything. plain is whether it holds unmarked
-// texts alone, the only source Read puts in canonical form (canonicalFormula); where it holds
-// anything else, yFragmentLocations walks it as any element. It refuses what that walk refuses
-// inside the formula: a text holding anything past MaxTreeDepth (depth is the formula's
-// children's) and an embed.
-func yInlineFormulaSource(element *crdt.YXmlElement, cell bool, depth int) (held, source string, first *crdt.YXmlText, plain bool, err error) {
-	var text strings.Builder
-	for _, child := range element.Children() {
-		current, ok := child.(*crdt.YXmlText)
-		if !ok {
-			return "", "", nil, false, nil
+// yInlineFormulaSource is the source the inline formula element holds in the room (held,
+// yFormulaSource), the canonical form Read gives it (source, CanonicalInlineSource; cell is whether
+// it stands in a table cell), and the first of its texts holding anything. plain is whether it
+// holds unmarked texts alone, the only source Read puts in canonical form (canonicalFormula); where
+// it holds anything else, source is empty and yFragmentLocations walks it as any element. It
+// refuses an embed, as Read does before deciding whether to drop the formula. The caller checks
+// depth: Read checks every element it reads, but validateNode checks only text the tree keeps.
+func yInlineFormulaSource(element *crdt.YXmlElement, cell bool) (held, source string, first *crdt.YXmlText, plain bool, err error) {
+	held, first, plain, err = yFormulaSource(element)
+	if err != nil {
+		return "", "", nil, false, err
+	}
+	if !plain {
+		return held, "", first, false, nil
+	}
+	return held, CanonicalInlineSource(held, cell), first, true, nil
+}
+
+// yElementDepthError checks the elements among frag's children and below, whose depths start at
+// depth, as readElement does before any formula is dropped. Text depth is checked only later by
+// validateNode, so a dropped formula's text is not checked. No Node tree is built for this walk.
+func yElementDepthError(frag *crdt.YXmlFragment, depth int) error {
+	for _, child := range frag.Children() {
+		if element, ok := child.(*crdt.YXmlElement); ok {
+			if err := treeDepthError(depth); err != nil {
+				return err
+			}
+			if err := yElementDepthError(&element.YXmlFragment, depth+1); err != nil {
+				return err
+			}
 		}
-		if current.Len() == 0 {
+	}
+	return nil
+}
+
+// yFormulaSource reads the source a formula element holds in the room, inside the caller's
+// transaction: the inserts of its texts' deltas, joined in order, as Read's tree of the element
+// gives it (MathSource), and the first of those texts that holds anything. A child that is no text
+// adds nothing to the source, as it adds no text to Read's tree. plain is whether every child is a
+// text and no insert carries a mark, the only source Read puts in canonical form
+// (canonicalFormula). An embed in a text is refused.
+func yFormulaSource(element *crdt.YXmlElement) (source string, first *crdt.YXmlText, plain bool, err error) {
+	var joined strings.Builder
+	plain = true
+	for _, child := range element.Children() {
+		text, ok := child.(*crdt.YXmlText)
+		if !ok {
+			plain = false
 			continue
 		}
-		if err := treeDepthError(depth); err != nil {
-			return "", "", nil, false, err
+		if text.Len() == 0 {
+			continue
 		}
-		delta, err := yTextDeltaInTransaction(current)
+		if first == nil {
+			first = text
+		}
+		delta, err := yTextDeltaInTransaction(text)
 		if err != nil {
-			return "", "", nil, false, err
+			return "", first, false, err
 		}
 		for _, operation := range delta {
 			value, ok := operation.Insert.(string)
 			if !ok {
-				return "", "", nil, false, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
+				return "", first, false, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
 			}
 			if len(operation.Attributes) != 0 {
-				return "", "", nil, false, nil
+				plain = false
 			}
-			text.WriteString(value)
-		}
-		if first == nil {
-			first = current
+			joined.WriteString(value)
 		}
 	}
-	held = text.String()
-	return held, CanonicalInlineSource(held, cell), first, true, nil
+	return joined.String(), first, plain, nil
 }
 
 func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string) error {

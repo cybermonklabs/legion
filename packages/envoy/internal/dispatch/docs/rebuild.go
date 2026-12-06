@@ -47,7 +47,7 @@ type RebuildReport struct {
 // and so does one holding an element this build reads but may not create yet, which the seed puts
 // back rather than creates (encodeDocumentTreeHolding). A version a renderer past this build's
 // wrote (renderer_version above pmdoc.RendererVersion) is read with its formulas as math nodes
-// whether or not this build creates them (pmdoc.ParseRenderingReadingMath), which the seed puts
+// whether or not this build creates them (pmdoc.ParseStoredRendering), which the seed puts
 // back in the same way. Supplied markdown that differs from the latest version is a document
 // change, so the same transaction writes its version, which moves the open approval request to it
 // (writeVersionTx, MoveApprovalAsk); the VersionResult is what
@@ -135,16 +135,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if markdown == nil {
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
-		// invalid markdown. A version stamped above pmdoc.RendererVersion, which only a renderer
-		// past this build's writes, spells as formulas only the formulas its tree held, so it is
-		// read with the math nodes, which the seed then holds; any other version may spell a text
-		// dollar bare, so it is read with this build's grammar and no formula is made of its text
-		// (pmdoc.ParseRenderingReadingMath).
-		parse := pmdoc.ParseRendering
-		if latest.rendererVersion != nil && *latest.rendererVersion > pmdoc.RendererVersion {
-			parse = pmdoc.ParseRenderingReadingMath
-		}
-		parsed, parseErr := parse(latest.markdown)
+		// invalid markdown.
+		parsed, parseErr := pmdoc.ParseStoredRendering(latest.markdown, latest.rendererVersion)
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}

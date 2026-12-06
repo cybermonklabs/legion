@@ -294,8 +294,9 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 // room holds the inline and the display formula as math nodes. A change of a word beside each
 // formula in that room, saved through the edit route on the same Dispatch, is taken, and the text
 // `dispatch doc-read` reads holds the changed words and each formula byte for byte; a creating
-// build that then saves the room writes each formula byte for byte. A rebuild from a latest
-// version this Dispatch's renderer wrote holding `$x$` holds `$x$` as text, as this build reads it.
+// build that then saves the room writes each formula byte for byte. A latest version this
+// Dispatch's renderer wrote, one an older renderer wrote and one no renderer stamped may spell a
+// text dollar bare, so a rebuild from one holding `$x$` holds `$x$` as text, as this build reads it.
 func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfThisBuildsVersionAsText(t *testing.T) {
 	// Not parallel: the creating build's read and save run under pmdoc.CreateStagedForTest, which
 	// the whole process shares.
@@ -327,8 +328,9 @@ func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfT
 	issue := createArtifactIssue(t, handler)
 	ctx := context.Background()
 	// storeVersion creates a document named name and makes markdown its latest version, stamped
-	// as the renderer whose version is renderer wrote it.
-	storeVersion := func(t *testing.T, name, markdown string, renderer int) string {
+	// as the renderer whose version is renderer wrote it, or as no renderer stamped where renderer
+	// is nil.
+	storeVersion := func(t *testing.T, name, markdown string, renderer *int) string {
 		t.Helper()
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 			"name": name, "content": "Placeholder.\n",
@@ -395,7 +397,7 @@ func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfT
 		}](t, version).Markdown
 	}
 
-	newerDocument := storeVersion(t, "newer-math.md", newer, pmdoc.RendererVersion+1)
+	newerDocument := storeVersion(t, "newer-math.md", newer, new(pmdoc.RendererVersion+1))
 	if rebuilt := rebuild(t, newerDocument); !slices.Equal(formulasOf(rebuilt), formulas) || !rebuilt.Equal(held) {
 		rendered, _ := pmdoc.Render(rebuilt)
 		t.Fatalf("the rebuilt room holds the formulas %q and renders %q, want the newer version's tree with the formulas %q", formulasOf(rebuilt), rendered, formulas)
@@ -430,13 +432,24 @@ func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfT
 	if written, err := pmdoc.Render(base); err != nil || written != dollars || formulasOf(base) != nil {
 		t.Fatalf("this build writes the version's tree, holding the formulas %q, as %q (%v), want %q and no formula", formulasOf(base), written, err, dollars)
 	}
-	headDocument := storeVersion(t, "head-dollars.md", dollars, pmdoc.RendererVersion)
-	if rebuilt := rebuild(t, headDocument); formulasOf(rebuilt) != nil || !rebuilt.Equal(base) {
-		rendered, _ := pmdoc.Render(rebuilt)
-		t.Fatalf("the room rebuilt from this build's version holds the formulas %q and renders %q, want the text %q", formulasOf(rebuilt), rendered, dollars)
-	}
-	if read := docRead(t, headDocument); read != dollars {
-		t.Fatalf("dispatch doc-read of the document rebuilt from this build's version reads %q, want %q", read, dollars)
+	for _, row := range []struct {
+		name, file string
+		renderer   *int
+	}{
+		{"this renderer", "this-renderer-dollars.md", new(pmdoc.RendererVersion)},
+		{"an older renderer", "older-renderer-dollars.md", new(pmdoc.RendererVersion - 1)},
+		{"no renderer", "unstamped-dollars.md", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			document := storeVersion(t, row.file, dollars, row.renderer)
+			if rebuilt := rebuild(t, document); formulasOf(rebuilt) != nil || !rebuilt.Equal(base) {
+				rendered, _ := pmdoc.Render(rebuilt)
+				t.Fatalf("the room rebuilt from the version %s wrote holds the formulas %q and renders %q, want the text %q", row.name, formulasOf(rebuilt), rendered, dollars)
+			}
+			if read := docRead(t, document); read != dollars {
+				t.Fatalf("dispatch doc-read of the document rebuilt from the version %s wrote reads %q, want %q", row.name, read, dollars)
+			}
+		})
 	}
 }
 

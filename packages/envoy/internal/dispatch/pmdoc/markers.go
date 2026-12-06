@@ -139,8 +139,7 @@ func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 // OneLine reports whether the textblock is written on one markdown line - a heading, or a table
 // cell's paragraph - where a hard break would end the block.
 func (at TextblockAt) OneLine() bool {
-	parent := at.Ancestors[0]
-	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
+	return at.Node.Type == "heading" || at.InTableCell()
 }
 
 // SetHeadingLevel returns a copy of doc with the level of the heading whose own text begins at

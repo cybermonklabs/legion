@@ -393,7 +393,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if n.Type == "math_inline" {
 				// In a table cell each `|` of the source is written `\|`, as GFM writes one in a code
 				// span, and the cell's reader takes that backslash out again (unescapeTablePipes).
-				r.writeSyntax("$" + escapeTablePipes(mathSource(n), escapePipes) + "$")
+				r.writeSyntax("$" + escapeTablePipes(MathSource(n), escapePipes) + "$")
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}

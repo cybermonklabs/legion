@@ -86,39 +86,36 @@ func holdsMath(node *Node) bool {
 	return false
 }
 
-func parseMathRendering(markdown string, held *Node) (*Node, error) {
-	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, holdsMath(held), true)
-	if err == nil {
-		EnsureBlockIDs(doc)
-	}
-	return doc, err
-}
-
-// ParseRenderingReadingMath is ParseRendering of a stored rendering that reads both math nodes
-// whether or not this build may create them: a formula between dollars is a math_inline and a
-// dollar fence a math_block, as the read-back of a tree holding math reads them
-// (parseMathRendering), and a fence whose language is math stays code. It reads and makes no
-// creation legal: a write of the tree it answers is held to what this build creates as any write
-// is, and keeps a formula only where the document already holds it (refuseUncreatable,
-// UpdateHolding).
-//
-// A rebuild that seeds a document from its latest saved version takes it, and only for a version
-// a renderer past RendererVersion wrote (docs' RebuildDocument). Every such renderer creates math,
-// so it wrote each text dollar that would read as a formula escaped, and each formula the version
-// spells is one its tree held. The seed holds the nodes this parse reads (UpdateHolding), so the
-// rebuilt document keeps that version's formulas rather than creating them; read as ParseRendering
-// reads it on a build that does not create math, each formula would become text, which a creating
-// build then writes escaped. A version this renderer or an older one wrote, or one no renderer
-// stamped, may spell text dollars bare, which this parse would turn into formulas its tree never
-// held, so the rebuild reads it with ParseRendering. Every other caller of ParseRendering keeps
-// it: none of them seeds a document from the tree it reads.
-func ParseRenderingReadingMath(markdown string) (*Node, error) {
-	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, true, true)
+// parseMathRendering is ParseRendering of markdown the renderer wrote, reading a formula between
+// dollars as a math_inline and a dollar fence as a math_block where readMath says so or this build
+// creates both nodes (readsMath), and a fence whose language is math as code.
+func parseMathRendering(markdown string, readMath bool) (*Node, error) {
+	doc, err := parseMarkdownReadingMath(markdown, fromStart, true, readBackBudget(), nil, readMath, true)
 	if err != nil {
 		return nil, err
 	}
 	EnsureBlockIDs(doc)
 	return doc, nil
+}
+
+// ParseStoredRendering is ParseRendering of a stored rendering whose version's renderer_version is
+// rendererVersion, nil where no renderer stamped it. A rendering stamped above RendererVersion is
+// read with both math nodes whether or not this build may create them, as the read-back of a tree
+// holding math reads them (parseMathRendering): only a renderer that creates math stands past
+// RendererVersion (RendererVersion's rule), so it wrote each text dollar that would read as a
+// formula escaped, and each formula the rendering spells is one its tree held. Read as
+// ParseRendering reads it on a build that does not create math, each formula would become text,
+// which a creating build then writes escaped. A rendering this renderer or an older one wrote, or
+// one no renderer stamped, may spell text dollars bare, which the math read would turn into
+// formulas its tree never held, so it is read as ParseRendering reads it. It reads and makes no
+// creation legal: a write of the tree it answers is held to what this build creates as any write
+// is, and keeps a formula only where the document already holds it (refuseUncreatable,
+// UpdateHolding).
+func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
+	if rendererVersion == nil || *rendererVersion <= RendererVersion {
+		return ParseRendering(markdown)
+	}
+	return parseMathRendering(markdown, true)
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }
@@ -223,7 +220,9 @@ func mathText(value string) []*Node {
 	return []*Node{{Type: "text", Text: value}}
 }
 
-func mathSource(node *Node) string {
+// MathSource is a formula's source: the text of its children, which a formula holds with no
+// marks.
+func MathSource(node *Node) string {
 	if len(node.Children) == 1 {
 		return node.Children[0].Text
 	}
@@ -238,7 +237,22 @@ func mathSource(node *Node) string {
 // (CanonicalInlineSource) is empty: every reader and writer here leaves such a formula out, as it
 // does one with no source at all.
 func emptyMathInline(node *Node) bool {
-	return node.Type == "math_inline" && trimInlineSource(withoutComments(mathSource(node))) == ""
+	return node.Type == "math_inline" && emptyInlineSource(MathSource(node))
+}
+
+// emptyInlineSource reports whether an inline formula's source has an empty canonical form
+// (CanonicalInlineSource), in a table cell as out of one.
+func emptyInlineSource(source string) bool {
+	return trimInlineSource(withoutComments(source)) == ""
+}
+
+// readDropsFormula reports whether Read leaves out an inline formula whose children's text is
+// source: one whose canonical source is empty (emptyInlineSource), while the installed manifest
+// declares math_inline. Read asks it of each inline formula it reads (readChildren), and the walk
+// that places a room's texts asks it of each inline formula element (yFragmentLocations), so each
+// position the walk counts names the place Read's tree names.
+func readDropsFormula(source string) bool {
+	return emptyInlineSource(source) && active.Load().nodes["math_inline"]
 }
 
 // CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
@@ -441,7 +455,7 @@ func canonicalFormula(node *Node, cell bool) ([]*Node, bool) {
 			return node.Children, false
 		}
 	}
-	source := mathSource(node)
+	source := MathSource(node)
 	canonical := CanonicalInlineSource(source, cell)
 	if canonical == source && len(node.Children) <= 1 {
 		return node.Children, false
@@ -455,8 +469,9 @@ func tableCellNode(nodeType string) bool {
 	return nodeType == "table_cell" || nodeType == "table_header"
 }
 
-// InTableCell reports whether the textblock stands in a table cell, where an inline formula's
-// canonical source is a cell's (CanonicalInlineSource).
+// InTableCell reports whether the textblock stands in a table cell, as the one paragraph a cell
+// holds: where an inline formula's canonical source is a cell's (CanonicalInlineSource), and where
+// a write may put no block of its own.
 func (at TextblockAt) InTableCell() bool {
 	return slices.ContainsFunc(at.Ancestors, func(node *Node) bool { return tableCellNode(node.Type) })
 }

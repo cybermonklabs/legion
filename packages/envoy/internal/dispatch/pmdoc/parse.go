@@ -771,7 +771,7 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
-	back, err := parseMathRendering(markdown, doc)
+	back, err := parseMathRendering(markdown, holdsMath(doc))
 	if err != nil {
 		refusal := renderedNesting(block, err)
 		return BlockReadBack{Read: refusal, Shape: refusal}
@@ -1291,7 +1291,7 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		case "text":
 			text.WriteString(child.Text)
 		case "math_inline":
-			text.WriteString(mathSource(child))
+			text.WriteString(MathSource(child))
 		case "image":
 			nested, _ := child.Attrs["alt"].(string)
 			text.WriteString(nested)

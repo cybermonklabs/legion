@@ -526,6 +526,122 @@ func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
 	})
 }
 
+// Read checks element depth before dropping an empty inline formula, but checks text depth only
+// in the tree it keeps. MarkRange and Unmark make the same decision, and a mark after a dropped
+// formula covers the quote found in Read's tree.
+func TestMathLiveTreeWalksMatchReadAtTheDepthBound(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		formulaLevel  int
+		source        string
+		elementLevels int
+		markedSource  bool
+		refused       bool
+	}{
+		{name: "kept text at the bound", formulaLevel: expectedMaxTreeDepth - 1, source: "x"},
+		{name: "kept text past the bound", formulaLevel: expectedMaxTreeDepth, source: "x", refused: true},
+		{name: "canonical text past the bound", formulaLevel: expectedMaxTreeDepth, source: "x ", refused: true},
+		{name: "empty text past the bound", formulaLevel: expectedMaxTreeDepth},
+		{name: "spaces past the bound", formulaLevel: expectedMaxTreeDepth, source: "  "},
+		{name: "marked spaces past the bound", formulaLevel: expectedMaxTreeDepth, source: "  ", markedSource: true},
+		{name: "comment past the bound", formulaLevel: expectedMaxTreeDepth, source: "% comment\n"},
+		{name: "element at the bound", formulaLevel: expectedMaxTreeDepth - 1, elementLevels: 1},
+		{name: "element past the bound", formulaLevel: expectedMaxTreeDepth, elementLevels: 1, refused: true},
+		{name: "nested element past the bound", formulaLevel: expectedMaxTreeDepth - 1, elementLevels: 2, refused: true},
+		{name: "formula past the bound", formulaLevel: expectedMaxTreeDepth + 1, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			const quote = "after words"
+			doc.Transact(func(txn *crdt.Transaction) {
+				crafted.WriteDeepChain(txn, fragment, test.formulaLevel, "")
+				paragraph := fragment.Children()[0].(*crdt.YXmlElement)
+				for paragraph.NodeName != "paragraph" {
+					paragraph = paragraph.Children()[0].(*crdt.YXmlElement)
+				}
+				formula := crdt.NewYXmlElement("math_inline")
+				paragraph.InsertElement(txn, 1, formula)
+				if test.elementLevels == 0 || test.source != "" {
+					source := crdt.NewYXmlText()
+					formula.InsertText(txn, 0, source)
+					var attrs crdt.Attributes
+					if test.markedSource {
+						attrs = crdt.Attributes{"strong": map[string]any{}}
+					}
+					source.Insert(txn, 0, test.source, attrs)
+				}
+				parent := formula
+				for range test.elementLevels {
+					child := crdt.NewYXmlElement("hardbreak")
+					parent.InsertElement(txn, 0, child)
+					parent = child
+				}
+				after := crdt.NewYXmlElement("paragraph")
+				fragment.InsertElement(txn, 1, after)
+				text := crdt.NewYXmlText()
+				after.InsertText(txn, 0, text)
+				text.Insert(txn, 0, quote, nil)
+			})
+			before, readErr := Read(fragment)
+			if test.refused {
+				past := fmt.Sprintf("a node %d levels deep", expectedMaxTreeDepth+1)
+				if !errors.Is(readErr, ErrSchema) || !strings.Contains(readErr.Error(), past) {
+					t.Fatalf("Read: %v, want ErrSchema saying %q", readErr, past)
+				}
+			} else if readErr != nil {
+				t.Fatalf("Read: %v, want the formula read or dropped", readErr)
+			}
+			target := Range{From: 1, To: 2}
+			if readErr == nil {
+				var err error
+				target, err = FindQuote(before, quote, nil, nil)
+				if err != nil {
+					t.Fatalf("find the quote after the formula: %v", err)
+				}
+			}
+			comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1"}}
+			var marked, unmarked error
+			doc.Transact(func(txn *crdt.Transaction) {
+				marked = MarkRange(txn, fragment, target, comment)
+			})
+			if readErr == nil {
+				if marked != nil {
+					t.Fatalf("MarkRange: %v, want the quote marked", marked)
+				}
+				tree, err := Read(fragment)
+				if err != nil {
+					t.Fatalf("read the marked tree: %v", err)
+				}
+				if found, text, ok := FindMark(tree, comment.Type, "c1"); !ok || text != quote || found != target {
+					t.Fatalf("the mark covers %q at %+v (found %t), want %q at %+v", text, found, ok, quote, target)
+				}
+			}
+			doc.Transact(func(txn *crdt.Transaction) {
+				unmarked = Unmark(txn, fragment, comment.Type, "c1")
+			})
+			for _, walk := range []struct {
+				name string
+				err  error
+			}{{"MarkRange", marked}, {"Unmark", unmarked}} {
+				if readErr != nil {
+					if !errors.Is(walk.err, ErrSchema) || walk.err.Error() != readErr.Error() {
+						t.Errorf("%s: %v, want Read's refusal %v", walk.name, walk.err, readErr)
+					}
+				} else if walk.err != nil {
+					t.Errorf("%s: %v, want the quote marked or unmarked", walk.name, walk.err)
+				}
+			}
+			if readErr == nil {
+				if after, err := Read(fragment); err != nil || !after.Equal(before) {
+					t.Fatalf("Read after Unmark: %v, want the unmarked tree unchanged", err)
+				}
+			}
+		})
+	}
+}
+
 // An attribute's value nests at most 100 arrays and objects on a node and 99 on a mark, whose
 // attributes ygo stores as one more map. A crafted client writes a mark's attributes as JSON, which
 // ygo decodes as deep as encoding/json reads, so Read meets the bound on the live document as

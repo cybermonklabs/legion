@@ -28,6 +28,13 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
+//
+// A build of this release reads the math nodes and does not create them, and it reads a stored
+// rendering stamped above 4 with its formulas as math nodes (ParseStoredRendering), trusting that
+// such a renderer wrote every text dollar that would read as a formula escaped. Only a renderer
+// that creates math does that, so this number is raised past 4 only by a build that creates both
+// math nodes: one whose block schema version is at least their creatable_since in the manifest.
+// TestRendererVersionPassesFourOnlyOnABuildThatCreatesMath holds this build to that rule.
 const RendererVersion = 4
 
 type renderer struct {
@@ -386,7 +393,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.list(n, prefix)
 	case "math_block":
 		// Native display fences stay distinct from legacy code_block(language=math).
-		source := mathSource(n)
+		source := MathSource(n)
 		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
 		r.writeSyntax(fence + "\n" + prefix)
 		if source != "" {

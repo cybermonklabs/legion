@@ -107,7 +107,7 @@ func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
 			}
 			if row.name == "math_inline" {
 				inline, err := ParseInlineHolding("$\\alpha+\\{x_1*y\\}$", NewWriteBudget(), stored)
-				if err != nil || len(inline) != 1 || inline[0].Type != row.name || mathSource(inline[0]) != "\\alpha+\\{x_1*y\\}" {
+				if err != nil || len(inline) != 1 || inline[0].Type != row.name || MathSource(inline[0]) != "\\alpha+\\{x_1*y\\}" {
 					t.Fatalf("held inline source = %+v, %v", inline, err)
 				}
 			}
@@ -122,6 +122,63 @@ func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
 			defer restoreOld()
 			if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 				t.Fatalf("N-1 reads math: %v", err)
+			}
+		})
+	}
+}
+
+// A build that may only read math reads a stored rendering stamped above RendererVersion, which
+// only a renderer that creates math writes, with its formulas as math nodes, and writes them back
+// as that renderer wrote them. A rendering this renderer wrote, one an older renderer wrote and one
+// no renderer stamped may spell a text dollar bare, so each reads `$x$` as text, as ParseRendering
+// reads it.
+func TestMathStoredRenderingReadsFormulasOnlyPastThisRenderer(t *testing.T) {
+	const markdown = "Costs $x$ here.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n"
+	formulasOf := func(tree *Node) []string {
+		var formulas []string
+		Walk(tree, func(node *Node) bool {
+			if node.Type == "math_inline" || node.Type == "math_block" {
+				formulas = append(formulas, node.Type+" "+MathSource(node))
+			}
+			return true
+		})
+		return formulas
+	}
+	if createsMath() {
+		t.Fatal("this build creates math, so a stored rendering's stamp decides nothing it reads")
+	}
+	newer := RendererVersion + 1
+	tree, err := ParseStoredRendering(markdown, &newer)
+	if err != nil {
+		t.Fatalf("read the rendering a newer renderer stamped: %v", err)
+	}
+	if want := []string{"math_inline x", `math_block \sum_{i=1}^{n} a_i`}; !slices.Equal(formulasOf(tree), want) {
+		t.Fatalf("the rendering a newer renderer stamped reads the formulas %q, want %q", formulasOf(tree), want)
+	}
+	if written, err := Render(tree); err != nil || written != markdown {
+		t.Fatalf("the rendering a newer renderer stamped writes back as %q (%v), want %q", written, err, markdown)
+	}
+	base, err := ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("ParseRendering: %v", err)
+	}
+	this, older := RendererVersion, RendererVersion-1
+	for _, row := range []struct {
+		name  string
+		stamp *int
+	}{
+		{"this renderer", &this},
+		{"an older renderer", &older},
+		{"no renderer", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree, err := ParseStoredRendering(markdown, row.stamp)
+			if err != nil {
+				t.Fatalf("read the rendering %s stamped: %v", row.name, err)
+			}
+			if formulas := formulasOf(tree); formulas != nil || !tree.Equal(base) {
+				written, _ := Render(tree)
+				t.Fatalf("the rendering %s stamped reads the formulas %q and writes back as %q, want ParseRendering's tree, which holds `$x$` as text", row.name, formulas, written)
 			}
 		})
 	}
@@ -240,7 +297,7 @@ func TestMathMixedStoredNodesSurviveReadBackAndEdits(t *testing.T) {
 			if err != nil || !back.Equal(stored) {
 				t.Fatalf("mixed source edit changed storage: %v", err)
 			}
-			if back.Children[0].Type != "code_block" || mathSource(back.Children[0]) != "legacy \\$5 + $$$" {
+			if back.Children[0].Type != "code_block" || MathSource(back.Children[0]) != "legacy \\$5 + $$$" {
 				t.Fatal("legacy code was converted or changed")
 			}
 			back, err = ReadBack(back)
@@ -303,7 +360,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 					t.Fatalf("N rendering %q changed the source or tree: %v\n got: %s\nwant: %s", markdown, err, gotJSON, wantJSON)
 				}
 				back, err := ReadBack(stored)
-				if err != nil || !back.Equal(want) || mathSource(back.Children[0].Children[len(row.text)]) != source {
+				if err != nil || !back.Equal(want) || MathSource(back.Children[0].Children[len(row.text)]) != source {
 					t.Fatalf("N read-back changed the source or tree after %q: %v", markdown, err)
 				}
 			}
@@ -328,7 +385,7 @@ func TestMathFailedInlineLookaheadGrowsLinearly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(doc.Children) != 2 || TextContent(doc.Children[0]) != strings.TrimSpace(strings.Repeat("$a ", full/3)) ||
-		mathSource(doc.Children[1].Children[1]) != "x_1" {
+		MathSource(doc.Children[1].Children[1]) != "x_1" {
 		t.Fatal("failed inline lookahead changed text or hid the next formula")
 	}
 	timeGrowsLinearly(t, linearRow{

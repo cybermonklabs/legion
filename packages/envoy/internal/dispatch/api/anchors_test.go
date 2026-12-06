@@ -772,11 +772,9 @@ func TestAnchorQuoteNotFoundIs404(t *testing.T) {
 }
 
 // A quote whose text stands where no mark of the anchor's kind may stand is the caller's anchor to
-// move: 400 INVALID_ANCHOR in the refusal's own words, which name the quote and the place. Before,
-// the route answered it as a tree the write had left outside the Proof schema, a 500 that blamed
-// the server. An ask quoted in a code block, a comment quoted inside an inline formula's source
-// and a suggestion quoted in a display formula's source are each refused so, and the document is
-// left as it was.
+// move: 400 INVALID_ANCHOR in the refusal's own words, which name the quote and the place. An ask
+// quoted in a code block, a comment quoted inside an inline formula's source and a suggestion
+// quoted in a display formula's source are each refused so, and the document is left as it was.
 func TestAnchorQuoteWhereItsMarkMayNotStandIs400(t *testing.T) {
 	// Not parallel: the spec holds formulas, which only the process-wide staged setting writes.
 	t.Cleanup(pmdoc.CreateStagedForTest())

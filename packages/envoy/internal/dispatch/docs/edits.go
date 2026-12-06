@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -2052,10 +2051,7 @@ func cellQuoteParts(quote string) []string {
 // when position is in no table cell's paragraph.
 func tableCellAt(doc *pmdoc.Node, position int) (*pmdoc.Node, bool) {
 	at, ok := pmdoc.ContainingTextblock(doc, position)
-	if !ok || len(at.Ancestors) == 0 {
-		return nil, false
-	}
-	if parent := at.Ancestors[0].Type; parent != "table_cell" && parent != "table_header" {
+	if !ok || !at.InTableCell() {
 		return nil, false
 	}
 	return at.Node, true
@@ -2437,13 +2433,11 @@ func blockReplacement(valid pmdoc.ValidDocument, at pmdoc.TextblockAt, r pmdoc.R
 	// Where the fit does not refuse a cell itself, it lifts the blocks out of the table and
 	// leaves it a cell short or splits it in two, so every cell is refused and not the refusing
 	// cells alone.
-	for _, ancestor := range at.Ancestors {
-		if ancestor.Type == "table_cell" || ancestor.Type == "table_header" {
-			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-				"with %q writes %s, and the match is in a table cell, which holds one paragraph of text; write the cell's new text alone, or insert the blocks after the table",
-				with, written,
-			)}
-		}
+	if at.InTableCell() {
+		return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
+			"with %q writes %s, and the match is in a table cell, which holds one paragraph of text; write the cell's new text alone, or insert the blocks after the table",
+			with, written,
+		)}
 	}
 	next, err := valid.Splice(r, fragment)
 	if err != nil {
@@ -2833,7 +2827,7 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 	if formula == nil {
 		return nil, match, false, nil
 	}
-	source := formulaSource(formula)
+	source := pmdoc.MathSource(formula)
 	if !inside {
 		return nil, match, false, &ErrInvalidOp{Field: "find", Reason: fmt.Sprintf(
 			"find %q takes in part of the source of the inline formula %q and text outside it; find text wholly inside that formula's source, or wholly outside the formula",
@@ -2841,7 +2835,13 @@ func formulaSourceSplice(tree *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range, 
 		)}
 	}
 	start := position + 1
-	written := pmdoc.CanonicalInlineSource(source[:byteOffset16(source, r.From-start)]+text+source[byteOffset16(source, r.To-start):], at.InTableCell())
+	// A position inside a surrogate pair is refused as the arm's splice of text refuses one: a
+	// plain error, which invalidSchemaOp hands on as it is.
+	spliced, err := pmdoc.Splice16(source, r.From-start, r.To-start, text)
+	if err != nil {
+		return nil, match, false, invalidSchemaOp(field, err)
+	}
+	written := pmdoc.CanonicalInlineSource(spliced, at.InTableCell())
 	var children []*pmdoc.Node
 	if written != "" {
 		children = []*pmdoc.Node{{Type: "text", Text: written}}
@@ -2890,30 +2890,6 @@ func formulaReach(at pmdoc.TextblockAt, r pmdoc.Range) (match pmdoc.Range, formu
 		start = end
 	}
 	return match, nil, 0, false
-}
-
-// formulaSource is an inline formula's source: the text of its children, which carry no marks.
-func formulaSource(formula *pmdoc.Node) string {
-	if len(formula.Children) == 1 {
-		return formula.Children[0].Text
-	}
-	var source strings.Builder
-	for _, child := range formula.Children {
-		source.WriteString(child.Text)
-	}
-	return source.String()
-}
-
-// byteOffset16 is the byte offset in text of the point units UTF-16 units into it, the unit a
-// ProseMirror position counts.
-func byteOffset16(text string, units int) int {
-	for offset, char := range text {
-		if units <= 0 {
-			return offset
-		}
-		units -= utf16.RuneLen(char)
-	}
-	return len(text)
 }
 
 // withTextblockChild is a copy of the document at.Ancestors ends with, holding replacement in place

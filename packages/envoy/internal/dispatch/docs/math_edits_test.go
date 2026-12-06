@@ -236,6 +236,45 @@ func TestApplyOperationDeletesInlineMathAsLiteralSource(t *testing.T) {
 	})
 }
 
+// A position inside a surrogate pair names no place between two characters, where every match
+// ends, so a splice there is a bug of pmdoc's and no fault of the caller's operation. An edit's
+// splice of a paragraph's text refuses it with pmdoc's plain error, which is no ErrInvalidOp and
+// no ErrSchema, and a splice of an inline formula's source refuses it the same way, writing nothing.
+func TestEditSpliceInsideASurrogatePairOfAFormulaSourceIsRefusedAsOneOfTextIs(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	restore := pmdoc.CreateStagedForTest()
+	tree, err := parseInput("Before 𝑥 $𝑥+1$ after.\n")
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The paragraph's text opens at 1: "Before " is 7 units and the 𝑥 after it the pair 8-10; the
+	// formula, after a space, opens at 11, and its source's 𝑥 is the pair 12-14.
+	valid, err := pmdoc.ValidateDocument(tree, "TestEditSplice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := parseInput("q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, textErr := valid.Splice(pmdoc.Range{From: 9, To: 9}, with)
+	at, _ := pmdoc.ContainingTextblock(tree, 13)
+	next, _, edited, sourceErr := formulaSourceSplice(tree, at, pmdoc.Range{From: 13, To: 13}, "𝑥", "q", "with", "with", "q")
+	if next != nil || edited {
+		t.Fatalf("the splice inside the source's pair wrote %v (edited %t), want nothing", next, edited)
+	}
+	for name, err := range map[string]error{
+		"a paragraph's text":         invalidSchemaOp("with", textErr),
+		"an inline formula's source": sourceErr,
+	} {
+		var invalid *ErrInvalidOp
+		if err == nil || errors.As(err, &invalid) || errors.Is(err, pmdoc.ErrSchema) || !strings.Contains(err.Error(), "cuts a surrogate pair") {
+			t.Errorf("a splice inside a surrogate pair of %s: %v, want pmdoc's plain error that the range cuts a surrogate pair", name, err)
+		}
+	}
+}
+
 // A `with` of one paragraph that holds an inline formula continues the textblock the match sits
 // in, as one of text and marks does: a formula inside a link or a strong mark included, its edge
 // whitespace kept, and in a heading or a table cell, which hold no block of their own, too. A build

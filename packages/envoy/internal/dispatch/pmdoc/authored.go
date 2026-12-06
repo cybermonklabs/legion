@@ -223,7 +223,7 @@ func ownInlineText(node *Node) string {
 		case "text":
 			text = child.Text
 		case "math_inline":
-			text = mathSource(child)
+			text = MathSource(child)
 		default:
 			continue
 		}
