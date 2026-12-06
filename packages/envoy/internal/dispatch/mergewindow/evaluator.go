@@ -52,7 +52,7 @@ const (
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
 	// to tell it apart.
-	verdictRules = 3
+	verdictRules = 4
 )
 
 // GitHubCaller is the caller kind of every call to GitHub the merge window makes
