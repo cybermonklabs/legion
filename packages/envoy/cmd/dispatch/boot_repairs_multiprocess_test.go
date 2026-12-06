@@ -240,7 +240,7 @@ var bootRepairTakeovers = []struct {
 				}
 				opened := model.NewAskEventPayload(model.Ask{
 					ID: ask, IssueKey: &issue, Author: author, Question: "Still open?", State: "open",
-				}, model.ReferenceChanges{})
+				}, model.ReferenceChanges{}, "")
 				for _, event := range []model.Event{
 					{IssueKey: &issue, Type: "ask.opened", Actor: author, Payload: opened},
 					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issue, "status": "done"}},
