@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -534,11 +536,12 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 // no later than the merge (runStart) and records no merge a leave places before the run
 // (earlierRunChange, earlierRunCause). An issue that runs at the release keeps its work and its
 // phase (dispatch://INFRA-5910 D10; decisions
-// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4 and
-// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so there main's rule
+// dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4,
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), so there main's rule
 // decides: the merge in hand moves the issue as on main (closeMerged), and a leave that finds no
-// merge of the run takes the merge the issue's snapshot names, where the record still holds its row
-// merged (heldSnapshotMerge). Three rows:
+// merge of the run, and the door of an architect's done on a child, take the merge the issue's
+// snapshot names, where the record still holds its row merged (heldSnapshotMerge). Four rows:
 //
 //   - the entry into merging (releaseBeforeMergeInVerifying): LEGION-209 moves into verifying on
 //     #43's merge, made at 08:00 before its run's start at 09:00, and the read of its checks opens
@@ -548,14 +551,20 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 //   - a done after a rerun whose clear deleted the merged row: LEGION-209's run starts with its own
 //     #43 open, a person sets it done, GitHub then merges #43, and a person sets it back to todo,
 //     whose clear deletes #43's merged row and keeps its merge as the snapshot; a person sets it
-//     done with no merge in the new run: no check opens, though the snapshot names #43's merge.
+//     done with no merge in the new run: no check opens, though the snapshot names #43's merge;
+//   - an architect's done on a child running at the release: LEGION-209 stands in reviewing, its
+//     run started at 09:00, and its record holds its own #43 merged at 08:00 and the snapshot of
+//     that merge, as main leaves them; the root's architect writes done on it: the done is set back
+//     and the architect told so, and LEGION-209 stays in reviewing, as on main.
 //
 // The faults it catches: an entry into merging that takes that merge in hand with no merge of the
 // run (closeMerged with checkMergeAtLeave finding none) and reads no merge, under which the fact
 // fails, or moves the issue nowhere, under which it waits in merging with no way out; a leave that
-// finds no merge of the run and takes none, under which the done opens no check; and a leave that
+// finds no merge of the run and takes none, under which the done opens no check; a leave that
 // takes the snapshot's merge whatever the record holds, under which the done after the rerun opens
-// the check of the run before's merge.
+// the check of the run before's merge; and a door that counts the issue's own merge by madeInRun
+// alone (mergedThisGeneration), under which the architect's done stands on a child whose merge the
+// leave takes, and the child leaves with the check of a merge its door said it never made.
 func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -608,6 +617,41 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 			if check := productionCheck(t, r.pool, child); check != nil {
 				t.Fatalf("after a person's done on %s's next run, which merged nothing, its check = %+v, want none: the snapshot names #43, whose row the clear deleted",
 					child, check)
+			}
+		}},
+		{name: "an architect's done on a child running at the release", run: func(t *testing.T, r *retroRig) {
+			r.seedOwner(t)
+			r.root(t, phase.Implementing)
+			r.member(t, child, "LEGION-208", phase.Admitted, 43)
+			firstStep(t, r.pool, r.engine, child)
+			r.walkTo(t, child, phase.Reviewing)
+			merge := retroOpened.Add(-time.Hour)
+			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
+				Branch: "legion/" + child, HeadSHA: "head-" + child, MergeSHA: "merge-43", Base: "main", MergedAt: merge, Failing: []string{}})
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 43, Head: "head-" + child, SHA: "merge-43",
+					Base: "main", Repo: "sjawhar/legion", MergedAt: merge})
+				return err
+			})
+			issue := issueRecord(t, r.pool, child)
+			if issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
+				t.Fatalf("premise: the snapshot of %s = %+v, want #43 at merge-43", child, issue.Merge)
+			}
+			if row, found := runRetroOf(t, r.pool, child, issue.Generation); !found || !row.startedAt.Equal(retroOpened) {
+				t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
+			}
+			r.at(3 * time.Hour)
+			r.owner(t, child, record.DoneStatus)
+			if got := issueAt(t, r.pool, child); got != phase.Reviewing {
+				t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge, which main recorded, sets the done back as on main",
+					child, got)
+			}
+			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
+			setBack := func(n record.Notice) bool {
+				return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
+			}
+			if !slices.ContainsFunc(told, setBack) {
+				t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
 			}
 		}},
 	} {

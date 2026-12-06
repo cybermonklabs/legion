@@ -1208,9 +1208,14 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // start is recorded, and the start its first phase writes is no later than that merge (runStart).
 // The row's merge counts by the rule of the issue's own merge at a leave (madeInRun, own): where
 // GitHub made it at or after the run's start (record.RunRetro, a carried start included), or
-// whenever it did in a run the record holds no start of (dispatch://INFRA-5910 D6). A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
+// whenever it did in a run the record holds no start of (dispatch://INFRA-5910 D6). Where it does
+// not, the row counts where the leave would take it: the merged row the issue's snapshot names,
+// while the record holds it (heldSnapshotMerge, the one rule of the leave and of this door; decision
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which only a merged row a
+// release before this one wrote reaches, where main's rule decides (D10), so an architect's done
+// on such a child is set back as on main. A row whose merge was recorded as one into another
+// issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no
+// phase, and its architect ends the issue with done
 // (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
 // (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
 // CloseRootRefusal both call).
@@ -1230,7 +1235,10 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return false, err
 	}
-	return madeInRun(&row, true, issue, run), nil
+	if madeInRun(&row, true, issue, run) {
+		return true, nil
+	}
+	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
 }
 
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that

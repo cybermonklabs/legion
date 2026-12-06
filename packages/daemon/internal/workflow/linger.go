@@ -563,27 +563,33 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	if newest == nil {
-		newest = e.heldSnapshotMerge(ctx, issue, snapshot)
+		newest = e.heldSnapshotMerge(ctx, issue, snapshot, "the leave")
 	}
 	return newest, nil
 }
 
-// heldSnapshotMerge is the merge of a leave that finds no merge of issue's run (checkMergeAtLeave):
-// the merge issue's snapshot names (record.Issue.Merge), only where the record still holds that
-// pull request's row merged, snapshot being that row (snapshotRow: the same repository, without
-// case or under a configured rename, and the same number), nil for none (decision
-// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee). Only a merged row a release
-// before this one wrote reaches it, where main's rule decides (D10): main took that merge as the
-// issue's, and the leave opens its check, as on main. The limit is the rule of an earlier run's
-// merge: a clear keeps the merge of the rows it deletes as the snapshot (clearPullRequests), so after
-// a rerun the snapshot can name the run before's merge, whose row is gone, and the leave of a run
-// that merged nothing opens no check of it.
-func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snapshot *record.PullRequest) *record.PullRequest {
+// heldSnapshotMerge is the merge of issue's run where no merge of the run counts (madeInRun): the
+// merge issue's snapshot names (record.Issue.Merge), only where the record still holds that pull
+// request's row merged, snapshot being that row (snapshotRow: the same repository, without case or
+// under a configured rename, and the same number), nil for none (decisions
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and
+// dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c). It is the one rule of each
+// reader of whether the run merged, reader naming the one that asks: the leave, which opens the
+// check of that merge where it finds no merge of the run (checkMergeAtLeave), and the door of an
+// architect's done on a child and of close_root, which counts the issue's own merge where the
+// snapshot names it (mergedThisGeneration). Only a merged row a release before this one wrote
+// reaches it, where main's rule decides (D10): main took that merge as the issue's, so the leave
+// opens its check and the door sets back an architect's done, as on main. The limit is the rule of
+// an earlier run's merge: a clear keeps the merge of the rows it deletes as the snapshot
+// (clearPullRequests), so after a rerun the snapshot can name the run before's merge, whose row is
+// gone, and a run that merged nothing neither opens a check of it nor closes by its checks.
+func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snapshot *record.PullRequest, reader string) *record.PullRequest {
 	if snapshot == nil || snapshot.State != record.PullRequestMerged {
 		return nil
 	}
-	e.logOnCommit(ctx, "workflow: the leave found no merge of the issue's run, so the merge its snapshot names, which the record holds merged, is its merge as on main (D10)",
-		"issue", issue.Key, "tree", issue.Tree, "pullRequest", prName(snapshot.Repo, snapshot.Number), "mergeCommit", snapshot.MergeSHA, "mergedAt", snapshot.MergedAt)
+	e.logOnCommit(ctx, "workflow: no merge of the issue's run counts, so the merge its snapshot names, which the record holds merged, is its merge as on main (D10)",
+		"issue", issue.Key, "tree", issue.Tree, "reader", reader, "pullRequest", prName(snapshot.Repo, snapshot.Number), "mergeCommit", snapshot.MergeSHA,
+		"mergedAt", snapshot.MergedAt)
 	return snapshot
 }
 
