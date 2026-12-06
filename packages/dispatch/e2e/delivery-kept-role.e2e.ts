@@ -1,14 +1,12 @@
 /** @stack real a kept attempt is what Dispatch stores from the fake Envoy's answer to its publish
- *  on the topic of a role with no registry entry, read back on a message and a mention; the
- *  registry read that decides it and the no-holder failure of a role whose project does not answer
- *  are the server's */
+ *  on the topic of a role whose role read says its project answers, read back on a message and a
+ *  mention; the role read that decides it and the no-holder failure of a role whose project does
+ *  not answer are the server's */
 import { roleToken } from "@legion/contracts";
 
 import {
   getPublishedMessages,
   getSentMessages,
-  legionAgentEntry,
-  setLegionAgents,
   setLegionAnswering,
   setLiveSessions,
 } from "./agents";
@@ -17,14 +15,14 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * A role the Legion agent registry holds no entry for, while the role read says its project
- * answers, has a first holder coming: no session of the role has run yet. A person's message to
- * it is kept for that first holder: Dispatch publishes it on the role's topic through the
+ * A role no live session holds, whose role read says on its 404 that its project's daemon answers
+ * (`answering`), has a first holder coming: no session of the role has run yet. A person's message
+ * to it is kept for that first holder: Dispatch publishes it on the role's topic through the
  * listener's publish route, naming the comment or message it delivers (`dispatch_post`), and the
  * listener keeps it on the role's kept lane for an hour and wakes the role; Dispatch records the
  * attempt taken. The card says so, and offers no Retry. A publish that names no session is kept
- * only for the post it names, so one naming none is the listener's no-holder 404. A role of a
- * project that does not answer keeps the listener's no-holder failure.
+ * only for the post it names, so one naming none is the listener's no-holder 404. A role whose
+ * role read does not say so keeps the listener's no-holder failure, and nothing is published.
  *
  * The sentence is spelt out here rather than imported from the SPA, so a change to the SPA's
  * wording fails a row here rather than passing with it.
@@ -32,7 +30,7 @@ import { asUser } from "./users";
 const KEPT = (role: string) =>
   `Kept for ${role}: the role's next session gets it if one takes the role within one hour`;
 
-/** The Legion project token every registry entry here is written under. */
+/** The Legion project token every role token here is written under. */
 const LEGION_PROJECT = "e2elegion";
 
 /** A top-level Conversation turn containing `text` exactly. */
@@ -43,30 +41,17 @@ function turn(page: Page, text: string): Locator {
     .filter({ has: page.getByText(text, { exact: true }) });
 }
 
-/** An issue of its own and its planner role's token, which no live session holds. The registry
- *  holds an entry for the planner when `entry` is set, a stopped session, and none otherwise, and
- *  the role read says the project answers when `answering` is set. */
+/** An issue of its own and its planner role's token, which no live session holds. The role
+ *  read's 404 says the project answers when `answering` is set, and leaves `answering` out
+ *  otherwise. */
 async function plannerRoleOf(
   title: string,
-  { answering, entry }: { answering: boolean; entry: boolean }
+  { answering }: { answering: boolean }
 ): Promise<[string, string]> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = (await createIssue({ project: "CORE", title })).key;
   await setLiveSessions([]);
   await setLegionAnswering(answering);
-  await setLegionAgents(
-    entry
-      ? [
-          legionAgentEntry({
-            issue,
-            legionProject: LEGION_PROJECT,
-            role: "planner",
-            sessionId: "e2e-stopped-planner",
-            startedAt: "2026-11-16T00:00:00Z",
-          }),
-        ]
-      : []
-  );
   return [issue, roleToken(LEGION_PROJECT, issue, "planner")];
 }
 
@@ -75,7 +60,6 @@ test("a person's message to a role with no entry, of a project that answers, is 
 }) => {
   const [issue, token] = await plannerRoleOf("Message to a role with no entry", {
     answering: true,
-    entry: false,
   });
   const role = `role:${token}`;
   const body = "Pick this up when you start.";
@@ -111,7 +95,6 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
 }) => {
   const [issue, token] = await plannerRoleOf("Mention of a role with no entry", {
     answering: true,
-    entry: false,
   });
   const role = `role:${token}`;
   const comment = await createComment(issue, {
@@ -140,15 +123,14 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
   }
 });
 
-// The other half of the rule: a role of a project that does not answer has no daemon to answer
-// for its stopped entry and no first holder Dispatch keeps for, so its message keeps the
+// The other half of the rule: a role whose role read does not say its project answers has no
+// daemon to answer for it and no first holder Dispatch keeps for, so its message keeps the
 // listener's own no-holder answer, with nothing published and nothing sent.
 test("a message to a role of a project that does not answer fails with no holder", async ({
   browser,
 }) => {
   const [issue, token] = await plannerRoleOf("Message to an unheld role", {
     answering: false,
-    entry: true,
   });
   const body = "Is anyone planning this?";
   await createMessage(issue, { body, delivery: "steer", target: `role:${token}` });

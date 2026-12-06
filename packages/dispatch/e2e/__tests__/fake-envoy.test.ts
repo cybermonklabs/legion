@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { roleToken } from "@legion/contracts";
 
 import type { FakeInterest, FakeSession } from "../agents";
 import { withoutHarnessPort } from "../harness-ports";
@@ -266,13 +266,12 @@ function publish(origin: string, role: string, fields: Record<string, unknown> =
   });
 }
 
-// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role the
-// registry holds no entry for while its project answers (packages/envoy/cmd/listener/confirmed.go
-// roleSend): a role no live session holds keeps Dispatch's publish of a post, answered 202 `kept`
-// with the end of its hour, unless the publish asked `keep: false`, which keeps nothing and is the
-// role lookup's 404; a role a live session holds takes it, answered 200 naming that holder. Every
-// publish is recorded. The registry reads answer the answering flag the fixture last set, false
-// until it is set, on the role read and on each entry.
+// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role no
+// live session holds while the role's read says its project answers
+// (packages/envoy/cmd/listener/confirmed.go roleSend): a role no live session holds keeps
+// Dispatch's publish of a post, answered 202 `kept` with the end of its hour, unless the publish
+// asked `keep: false`, which keeps nothing and is the role lookup's 404; a role a live session
+// holds takes it, answered 200 naming that holder. Every publish is recorded.
 test("a role publish is kept while no live session holds the role, and every publish is recorded", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -330,26 +329,158 @@ test("a role publish is kept while no live session holds the role, and every pub
       { topic: `notifications.role.${reviewer}` },
       { topic: "notifications.team.ops" },
     ]);
+  } finally {
+    await stop();
+  }
+});
 
-    const read = () => Bun.fetch(`${origin}/v1/legion/agents/roles/${planner}`);
-    expect(await (await read()).json()).toEqual({ answering: false, entries: [] });
+/** The fake's answer to a read of `path`, its status and its body. */
+async function readAt(origin: string, path: string) {
+  const answer = await Bun.fetch(`${origin}${path}`);
+  return { body: (await answer.json()) as Record<string, unknown>, status: answer.status };
+}
+
+// The role lookup's 404 of a role no live session holds says whether a Legion daemon takes a send
+// for it (listenerwire.RoleRefusal.Answering): `answering: true` for a Legion role token while the
+// Legion projects answer, whether nobody claims the role or its holder is not live, and no
+// `answering` key at all otherwise, as the real 404 leaves a false out. A role that is no Legion
+// role token has no Legion project to answer for it, and the publish route's 404 never carries
+// the key. The flag outlives a session reseed, and a value that is not a boolean is refused.
+test("the role lookup's no-holder 404 says answering while the Legion projects answer, and leaves it out otherwise", async () => {
+  const { origin, stop } = await startFakeEnvoy();
+  try {
+    const planner = roleToken("e2elegion", "E2E-4", "planner");
+    const reviewer = roleToken("e2elegion", "E2E-4", "reviewer");
+    const sessions: FakeSession[] = [{ roles: [reviewer], session_id: "silent", title: "Silent" }];
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    const lapse = { state: "unresponsive" };
+    expect((await putFixture(origin, "/__fixture/sessions/silent", lapse, "PATCH")).status).toBe(
+      200
+    );
+    const lookup = (role: string) => readAt(origin, `/v1/roles/${role}`);
+
+    // Control: while the projects do not answer, neither 404 carries the key.
+    for (const role of [planner, reviewer]) {
+      const { body, status } = await lookup(role);
+      expect(status).toBe(404);
+      expect(body).not.toHaveProperty("answering");
+    }
+
     const answering = await putFixture(origin, "/__fixture/legion-answering", { answering: true });
     expect(await answering.json()).toEqual({ answering: true });
-    const stopped = legionAgentEntry({
-      issue: "E2E-2",
-      legionProject: "e2elegion",
-      role: "planner",
-      sessionId: "stopped-planner",
-      startedAt: "2026-10-26T00:00:00Z",
+    expect(await lookup(planner)).toEqual({
+      body: {
+        answering: true,
+        claim_revision: 0,
+        error: `no holder for role ${planner}`,
+        reason: "unclaimed",
+      },
+      status: 404,
     });
-    expect((await putFixture(origin, "/__fixture/legion-agents", [stopped])).status).toBe(200);
-    expect(await (await read()).json()).toMatchObject({
-      answering: true,
-      entries: [{ answering: true, role_token: planner, session_id: "stopped-planner" }],
+    expect(await lookup(reviewer)).toMatchObject({
+      body: { answering: true, code: "holder_lapsed", holder: "silent" },
+      status: 404,
     });
+    const notLegion = await lookup("nobody-holds");
+    expect(notLegion.status).toBe(404);
+    expect(notLegion.body).not.toHaveProperty("answering");
+    const refused = await publish(origin, planner, { dispatch_post: DELIVERED_POST, keep: false });
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).not.toHaveProperty("answering");
+
+    expect((await putFixture(origin, "/__fixture/sessions", [])).status).toBe(200);
+    expect((await lookup(planner)).body).toMatchObject({ answering: true });
+    expect(
+      (await putFixture(origin, "/__fixture/legion-answering", { answering: false })).status
+    ).toBe(200);
+    expect((await lookup(planner)).body).not.toHaveProperty("answering");
     expect(
       (await putFixture(origin, "/__fixture/legion-answering", { answering: "yes" })).status
     ).toBe(400);
+  } finally {
+    await stop();
+  }
+});
+
+// The per-session read's 404 of a Legion agent that has gone says that a send to it would now go
+// to its daemon (listenerwire.NoLiveSessionRefusal.Handoff), by the test the send applies: the
+// session is a Legion agent's (`legion_agent`), the Legion projects answer, and it has gone, its
+// record absent or known only by its known-session record. Such a send is handed off, answered 200
+// with the session as recipient, `recipient_state: "gone"` and no `state`, unless it asked for a
+// running session. Short of any of the three, the 404 has no `handoff` key and the send is
+// answered as before: a session that is not a Legion agent's, an agent past the live window that
+// has not gone, and every session while the projects do not answer. A reseed clears the mark.
+test("a gone Legion agent's 404 says handoff while the Legion projects answer, and a send to it is handed off", async () => {
+  const { origin, stop } = await startFakeEnvoy();
+  try {
+    const sessions: FakeSession[] = [
+      { session_id: "agent", title: "Agent" },
+      { session_id: "stopped-agent", title: "Stopped agent" },
+      { session_id: "quiet-agent", title: "Quiet agent" },
+      { session_id: "person", title: "Person" },
+    ];
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    const patch = (id: string, body: Record<string, unknown>) =>
+      putFixture(origin, `/__fixture/sessions/${id}`, body, "PATCH");
+    const marked = await patch("agent", { legion_agent: true, record: "absent" });
+    expect(await marked.json()).toMatchObject({ legion_agent: true, record: "absent" });
+    expect((await patch("stopped-agent", { legion_agent: true, stopped: true })).status).toBe(200);
+    expect((await patch("quiet-agent", { legion_agent: true, state: "unresponsive" })).status).toBe(
+      200
+    );
+    expect((await patch("person", { record: "absent" })).status).toBe(200);
+    const read = (id: string, query = "") => readAt(origin, `/v1/registry/${id}${query}`);
+    const withoutHandoff = async (ids: string[]) => {
+      for (const id of ids) {
+        const { body, status } = await read(id);
+        expect(status).toBe(404);
+        expect(body).not.toHaveProperty("handoff");
+      }
+    };
+
+    // Control: while the projects do not answer, no 404 carries the key and the gone agent's send
+    // is refused.
+    await withoutHandoff(["agent", "stopped-agent", "quiet-agent", "person"]);
+    expect((await send(origin, "agent", "key-1")).status).toBe(404);
+
+    expect(
+      (await putFixture(origin, "/__fixture/legion-answering", { answering: true })).status
+    ).toBe(200);
+    for (const id of ["agent", "stopped-agent"]) {
+      expect(await read(id)).toEqual({
+        body: { error: `no live session ${id}`, handoff: true },
+        status: 404,
+      });
+    }
+    expect((await read("stopped-agent", "?include=unresponsive,stopped")).body).toMatchObject({
+      state: "stopped",
+    });
+    await withoutHandoff(["quiet-agent", "person"]);
+
+    const handed = await send(origin, "agent", "key-2");
+    expect(handed.status).toBe(200);
+    expect(await handed.json()).toEqual({
+      event_id: "envelope-2",
+      recipient: "agent",
+      recipient_state: "gone",
+    });
+    expect(await (await send(origin, "agent", "key-2")).json()).toMatchObject({
+      duplicate: true,
+      recipient_state: "gone",
+    });
+    expect(await (await send(origin, "stopped-agent", "key-3")).json()).toEqual({
+      event_id: "envelope-4",
+      recipient: "stopped-agent",
+      recipient_state: "gone",
+    });
+    // A send that asked for a running session is not handed off.
+    expect((await send(origin, "stopped-agent", "key-4", true)).status).toBe(409);
+    expect((await send(origin, "agent", "key-5", true)).status).toBe(404);
+    expect((await send(origin, "person", "key-6")).status).toBe(404);
+
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    expect((await patch("agent", { record: "absent" })).status).toBe(200);
+    await withoutHandoff(["agent"]);
   } finally {
     await stop();
   }

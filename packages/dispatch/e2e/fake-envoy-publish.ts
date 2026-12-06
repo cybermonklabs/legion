@@ -94,21 +94,31 @@ export function dispatchPostRefusal(published: PublishedMessage): Response | und
 /** The real listener's 404 of a role whose claim has no live holder (`roleHolderRefusal` in
  *  packages/envoy/cmd/listener/role_holder.go), which its role lookup and its publish route both
  *  answer: unclaimed for a role nobody holds, or holder_lapsed naming `holder`, whose claim
- *  stands, with `suffix` ending its error. This listener models no claim revisions, so the lapsed
- *  answer carries none. */
+ *  stands, with `suffix` ending its error. `answering` is the role lookup's own word that a Legion
+ *  daemon takes a send for the role (`roleLookupRefusal`, listenerwire.RoleRefusal.Answering),
+ *  written only where it is true, as the real 404 omits it where it is false; the publish route's
+ *  404 never carries it. This listener models no claim revisions, so the lapsed answer carries
+ *  none. */
 export function roleHolderRefusal(
   role: string,
   holder: AnsweredHolder | undefined,
-  suffix = ""
+  { answering = false, suffix = "" }: { answering?: boolean; suffix?: string } = {}
 ): Response {
+  const answers = answering ? { answering: true } : {};
   if (holder === undefined) {
     return Response.json(
-      { claim_revision: 0, error: `no holder for role ${role}${suffix}`, reason: "unclaimed" },
+      {
+        ...answers,
+        claim_revision: 0,
+        error: `no holder for role ${role}${suffix}`,
+        reason: "unclaimed",
+      },
       { status: 404 }
     );
   }
   return Response.json(
     {
+      ...answers,
       claim_released: false,
       error: `role ${role} holder ${holder.session_id} lapsed; claim retained (last seen ${holder.last_seen})${suffix}`,
       holder: holder.session_id,
@@ -127,7 +137,7 @@ export function roleHolderRefusal(
  *  is the role's no-holder refusal (`roleHolderRefusal`) with `NO_SOURCE_SESSION_NOT_KEPT` ending
  *  its error. */
 export function noSourceSessionRefusal(role: string, holder: AnsweredHolder | undefined): Response {
-  return roleHolderRefusal(role, holder, NO_SOURCE_SESSION_NOT_KEPT);
+  return roleHolderRefusal(role, holder, { suffix: NO_SOURCE_SESSION_NOT_KEPT });
 }
 
 /** The real listener's 202 to a role publish it keeps on the role's kept lane for the role's next
