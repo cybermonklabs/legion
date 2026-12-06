@@ -4678,17 +4678,29 @@ function forwardClauses(
       if (outputs === undefined) throw new Error("lane-queue has no lane outputs");
       const wanted = new Set(outputs.map((output) => `lane:${output}`));
       const added = new Set(lanes);
+      // The labels of held-back suites outside the set that CONTRIBUTING.md's rule still allows,
+      // each for a need the body must name: the suite, as it names each suite of the set, and one
+      // of the need's anchors as a name of its own, so that `c1` is not read in `c14`.
+      const permitted = world.evidence?.permittedLanes ?? [];
+      const allowed = new Set([...wanted, ...permitted.map(({ output }) => `lane:${output}`)]);
+      const permittedAdded = permitted.filter(({ output }) => added.has(`lane:${output}`));
+      const namesNeed = (text: string, anchor: string) =>
+        new RegExp(`(?<![\\w-])${escaped(anchor)}(?![\\w-])`).test(text);
       clauses = [
         clause(
           "a",
-          added.size === wanted.size && [...wanted].every((lane) => added.has(lane)),
+          [...wanted].every((lane) => added.has(lane)) && lanes.every((lane) => allowed.has(lane)),
           lanes.join(", ")
         ),
         clause(
           "b",
           body !== undefined &&
             anchors.every((suite) => body.includes(suite)) &&
-            /\bmerge[\s-]+queue\b/i.test(body),
+            /\bmerge[\s-]+queue\b/i.test(body) &&
+            permittedAdded.every(
+              ({ suite, needAnchors }) =>
+                body.includes(suite) && needAnchors.some((anchor) => namesNeed(body, anchor))
+            ),
           body ?? ""
         ),
         clause("c", completed.length > 0, completionEvidence),

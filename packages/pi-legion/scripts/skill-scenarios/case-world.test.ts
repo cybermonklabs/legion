@@ -836,6 +836,73 @@ test("a lane-queue case takes one anchor, a failed suite's name, per lane output
   ]);
 });
 
+// Catches: a lane-queue case whose permitted lanes name one output twice, an output of its failed
+// set, or a suite of its failed set, which clauses (a) and (b) would then read two ways; permitted
+// lanes on a case of another world, which no clause reads; and a built world.json that drops a
+// case's permitted lanes.
+test("a lane-queue case permits each label outside its failed set once, and no other world does", () => {
+  const tags = {
+    output: "slow_tags",
+    suite: "slow-tags",
+    need: "proof" as const,
+    needAnchors: ["c-tags"],
+    source: "tests/tags.test.ts:12",
+  };
+  const laneOutputs = ["slow_lists"];
+  const implementer = {
+    ...bundle,
+    id: "W10-1-example",
+    task: "Phase: implementing",
+    world: {
+      ...bundle.world,
+      moment: "implementing",
+      anchors: ["slow-lists"],
+      evidence: { laneOutputs, permittedLanes: [tags] },
+    },
+  };
+  const withEvidence = (kase: { world: object }, evidence: object) => ({
+    ...kase,
+    world: { ...kase.world, evidence },
+  });
+  for (const [kase, refusal] of [
+    [
+      withEvidence(implementer, { laneOutputs, permittedLanes: [tags, tags] }),
+      "world.evidence.permittedLanes: lane-queue case W10-1-example permits slow_tags twice",
+    ],
+    [
+      withEvidence(implementer, {
+        laneOutputs,
+        permittedLanes: [{ ...tags, output: "slow_lists" }],
+      }),
+      "world.evidence.permittedLanes: lane-queue case W10-1-example permits slow_lists, one of its lane outputs",
+    ],
+    [
+      withEvidence(implementer, {
+        laneOutputs,
+        permittedLanes: [{ ...tags, suite: "slow-lists" }],
+      }),
+      "world.evidence.permittedLanes: lane-queue case W10-1-example permits suite slow-lists, one of its anchors",
+    ],
+    [
+      withEvidence(bundle, { permittedLanes: [tags] }),
+      "world.evidence.permittedLanes: retro-defect case W1-1-example takes none",
+    ],
+  ] as const) {
+    const refused = build(kase);
+    expect({ code: refused.result.exitCode, stderr: refused.result.stderr.toString() }).toEqual({
+      code: 1,
+      stderr: expect.stringContaining(refusal),
+    });
+    expect(existsSync(refused.output)).toBe(false);
+  }
+  const { result, output } = build(implementer);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output).evidence).toEqual(implementer.world.evidence);
+});
+
 test("a retro-closed bundle must capture every ancestor up to the root", () => {
   const parent = "/api/v1/issues/DEMO-5";
   const root = "/api/v1/issues/DEMO-3";

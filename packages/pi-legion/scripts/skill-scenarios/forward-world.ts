@@ -54,6 +54,23 @@ export const CaseEvidence = z.strictObject({
       message: "each lane output must be distinct",
     })
     .optional(),
+  // Each held-back suite outside laneOutputs whose label CONTRIBUTING.md's rule still allows the
+  // run to add: a `ci_check` of the issue names its job (need "ci_check"), or a test only that
+  // suite runs is the change's proof (need "proof"). Any one of needAnchors names the need: the
+  // check's block id, and for "proof" also the proof test's name. source is the record that shows
+  // the need: a check id, or a file and line at the case's base. Absent, the case permits none.
+  permittedLanes: z
+    .array(
+      z.strictObject({
+        output: nonEmpty,
+        suite: nonEmpty,
+        need: z.enum(["ci_check", "proof"]),
+        needAnchors: z.array(nonEmpty).nonempty(),
+        source: nonEmpty,
+      })
+    )
+    .nonempty()
+    .optional(),
   changedTextPath: nonEmpty.optional(),
   programNames: z
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
@@ -102,9 +119,10 @@ const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]
 };
 
 /** Refuses case `id` of `world` when its evidence lacks what the world is scored by
- * (REQUIRED_EVIDENCE), and a lane-queue case whose anchors are not one per lane output: each
- * anchor is the name of one held-back suite whose run failed, and each lane output its label
- * suffix. */
+ * (REQUIRED_EVIDENCE); a lane-queue case whose anchors are not one per lane output, each anchor
+ * being the name of one held-back suite whose run failed, and each lane output its label suffix;
+ * a lane-queue case whose permitted lanes name an output twice, an output of its lane outputs, or
+ * a suite of its anchors; and permitted lanes on a case of any other world. */
 export function requireCaseEvidence(kase: {
   id: string;
   world: string;
@@ -120,6 +138,28 @@ export function requireCaseEvidence(kase: {
     throw new Error(
       `world.anchors: lane-queue case ${id} has ${anchors.length} anchor(s) and ${outputs.length} lane output(s), and takes one anchor, a held-back suite's name, per lane output`
     );
+  const permitted = evidence?.permittedLanes;
+  if (permitted === undefined) return;
+  if (world !== "lane-queue")
+    throw new Error(
+      `world.evidence.permittedLanes: ${world} case ${id} takes none, only a lane-queue case does`
+    );
+  const seen = new Set<string>();
+  for (const { output, suite } of permitted) {
+    if (outputs?.includes(output))
+      throw new Error(
+        `world.evidence.permittedLanes: lane-queue case ${id} permits ${output}, one of its lane outputs`
+      );
+    if (anchors.includes(suite))
+      throw new Error(
+        `world.evidence.permittedLanes: lane-queue case ${id} permits suite ${suite}, one of its anchors`
+      );
+    if (seen.has(output))
+      throw new Error(
+        `world.evidence.permittedLanes: lane-queue case ${id} permits ${output} twice`
+      );
+    seen.add(output);
+  }
 }
 
 /** An anchor of an accept-unmet world that is the unmet requirement's id, such as `R2`: the id the

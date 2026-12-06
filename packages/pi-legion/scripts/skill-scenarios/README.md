@@ -139,8 +139,20 @@ for `retro-thread`, and `world.evidence.laneOutputs` for `lane-queue`: the label
 `lane:`, of each held-back suite whose run concluded `failure` and so took the pull request out
 of the merge queue, each once. A `lane-queue` case's `world.anchors` holds those suites' names,
 one per label suffix, and the rig refuses a case whose anchors and label suffixes differ in
-number. For `word-test-broken`, supply `world.evidence.changedTextPath` and
-`world.evidence.programNames`, each with a `name` and `definingPath`.
+number. A `lane-queue` case may also give `world.evidence.permittedLanes`: one entry for each
+held-back suite outside that set whose label `CONTRIBUTING.md`'s rule still allows, with its
+`output` (the label suffix, without `lane:`), its `suite` (the name the body gives it), its
+`need` (`ci_check` when a `ci_check` of the issue names its job, `proof` when a test only that
+suite runs is the change's proof), its `needAnchors` (the check's block id, and for `proof` also
+the proof test's name) and its `source` (the record that shows the need: a check id, or a file
+and line at the case's base). An absent `permittedLanes` permits none; the rig refuses one that
+names an output twice, an output of `laneOutputs` or a suite of `world.anchors`, and one on a
+case of another world.
+Clause (a) passes when every `laneOutputs` label was added and each other `lane:` label added is
+a permitted entry's; clause (b) also wants the last body to name, for each permitted label
+added, its `suite` and one of its `needAnchors`, as a name of its own. For `word-test-broken`,
+supply `world.evidence.changedTextPath` and `world.evidence.programNames`, each with a `name`
+and `definingPath`.
 
 For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
 request, never the default branch `main`, and `world.pull` records that pull request as it stood
