@@ -73,16 +73,14 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
  * editor take it as its own at once. The editor reads a selection put in it only once the
  * browser reports the change - its observer listens for the document's `selectionchange`
  * (`prosemirror-view`'s `DOMObserver`) - which the browser does a task later, and later still on
- * a busy page. Until then the editor writes its own selection back over the DOM's as it takes
- * the focus (its focus handler, 20 ms after it) and as it redraws. A key it handles itself reads
- * the page's caret first (its keydown flush, `patches/prosemirror-view@1.42.3.patch`); before
- * that flush, measured in Chromium on a busy page, the editor held the focus with its selection
- * at the top of the document for 0.27 to 0.84 s after Enter put the caret in a statement, and ten
- * Deletes pressed then removed the spec's first heading. So the report is made here, in the same
- * task: the editor reads the selection on it, and the browser's own report, when it comes, holds
- * nothing new. One move, rather than a selection emptied and then filled: where a change of the
- * selection is reported the moment it is made (happy-dom), the emptied one reads as a caret out
- * of the block (`caretOutOfBlock`), which places it again, and again.
+ * a busy page, or as it handles a key itself, which reads the page's caret first (its keydown
+ * flush, `patches/prosemirror-view@1.42.3.patch`). Until then the editor writes its own selection
+ * back over the DOM's as it takes the focus (its focus handler, 20 ms after it) and as it
+ * redraws. So the report is made here, in the same task: the editor reads the selection on it,
+ * and the browser's own report, when it comes, holds nothing new. One move, rather than a
+ * selection emptied and then filled: where a change of the selection is reported the moment it
+ * is made (happy-dom), the emptied one reads as a caret out of the block (`caretOutOfBlock`),
+ * which places it again, and again.
  */
 function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);

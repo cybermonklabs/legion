@@ -32,12 +32,9 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * that changes nothing but its plugin's state (its cursor plugin's `awarenessListener`:
  * `setMeta(view, yCursorPluginKey, { awarenessUpdated: true })`), and the redraw of the
  * decorations that transaction changes has ProseMirror write the selection it holds over the
- * page's. Another reader's caret move arriving between a caret move of the reader's and
- * ProseMirror's read of it (`readThePage` in `./progressive-build.ts` says when the page holds
- * one) put the reader's caret back where it was, and their next character went in there. So for
- * an awareness change of another reader's, this plugin has ProseMirror read the page first
- * (`readThePage`), and the redraw then writes the caret the page already shows. Its listener is
- * added before y-prosemirror's own, which `peerCursorsView` adds, because lib0's
+ * page's. So for an awareness change of another reader's, this plugin has ProseMirror read the
+ * page first (`readThePage`), and the redraw then writes the caret the page already shows. Its
+ * listener is added before y-prosemirror's own, which `peerCursorsView` adds, because lib0's
  * `Observable.emit` calls the listeners in the order they were added.
  *
  * The read is made only where `canReadTheCaret` says the page's caret may be read, for the

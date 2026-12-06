@@ -4,8 +4,7 @@
  * resolves is a patch that applies to nothing, silently. And each patch of the editor or of its
  * markdown parsers changes behaviour this package relies on, so `docs/upstream.md` lists it with
  * the test file whose rows fail without it: a patch no row holds can be lost at the next upgrade
- * and nothing reports it. The last four rows are those of three patches: `@milkdown/preset-gfm`'s
- * two hunks, `prosemirror-tables`' one, and `prosemirror-view`'s keydown hunks.
+ * and nothing reports it.
  */
 
 import { expect, test } from "bun:test";

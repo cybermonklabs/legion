@@ -1,5 +1,6 @@
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor } from "./editor";
+import { settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -110,7 +111,7 @@ export async function expectStored(
   artifactId: string,
   expected: readonly string[]
 ): Promise<void> {
-  const shown = await shownParagraphs(page);
+  const shown = await settledValue("the editor's paragraphs", () => shownParagraphs(page));
   await expect.poll(() => storedParagraphs(artifactId)).toEqual(shown);
   expect(shown, "the stored text").toEqual(expected);
 }

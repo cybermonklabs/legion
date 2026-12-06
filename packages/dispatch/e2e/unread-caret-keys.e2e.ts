@@ -19,11 +19,6 @@ import {
 // (`unread-caret.ts` says how the rows hold the read back). ProseMirror handles Backspace and
 // Enter at a paragraph's start itself; in the middle of a paragraph it leaves Backspace to the
 // browser, whose own deletion acts at the browser's caret, and case C keeps that path as it is.
-//
-// prosemirror-view 1.42.3 read only the page's pending DOM changes before a key, not a caret move
-// it had not read (`editHandlers.keydown`, `DOMObserver.forceFlush`), so at `main` 8added0b
-// Backspace at the start of paragraph 2 joined it to paragraph 1 and Enter there added an empty
-// paragraph. `patches/prosemirror-view@1.42.3.patch` carries upstream's fix, 1e889aaf9c.
 
 const cases = [
   {

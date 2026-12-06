@@ -22,10 +22,6 @@ import {
 // rows hold the read back). The person's caret stays where the browser shows it, and the next
 // character goes there.
 //
-// At `main` both put the person's caret back: y-prosemirror's binding restores, after a remote
-// edit, the selection ProseMirror held before it (`beforeAllTransactions`, `_typeChanged`), and
-// the redraw for another reader's caret writes ProseMirror's selection into the page
-// (`EditorView.updateStateInner`, `selectionToDOM`), so `X` went where ProseMirror's caret was.
 // `packages/proof-editor/src/caret-through-their-changes.ts` reads the browser's selection before
 // a remote edit, and `collab-cursor-plugin.ts` before a caret redraw.
 //
