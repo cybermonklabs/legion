@@ -1,0 +1,29 @@
+{
+  "about": "c-replay's storage fixture, written by hand. The window is 168 hours. Sizes: 1 GiB is 1073741824 bytes. Each object counts from its write (or the window's start) to its overwrite, its deletion or the window's end. Rows, in GiB-hours: cas/aaa 1 GiB from 2026-11-29T00 to the end, 144 h: 144. cas/bbb generation 1, 2 GiB from 2026-11-28T12 to its overwrite half-way through the window, 2026-12-01T12, 72 h: 144; generation 2, 0.5 GiB from then to the end, 84 h: 42. ac/ccc 1 GiB from 2026-11-30T00, 120 h: 120. index/ddd 4 GiB from 2026-12-04T00, 24 h: 96. cas/eee 1 GiB written 2026-11-20, before the window, from the window's start to its end, 168 h: 168. ac/fff 2 GiB written before the window with customTime 2026-11-01T00: the ac/ rule (daysSinceCustomTime 30) made it eligible at 2026-12-01T00, 72 h into the window, and the end listing no longer holds it, so it counts as a range: low 2 GiB x 72 h = 144, high 2 GiB x 168 h = 336. Low: 144 + 144 + 42 + 120 + 96 + 168 + 144 = 858 GiB-hours; high: 858 - 144 + 336 = 1050 GiB-hours. At $0.000027397 per GiB-hour: low 858 x 0.000027397 = $0.023506626, high 1050 x 0.000027397 = $0.02876685. One object counted as a range.",
+  "window": {"start": "2026-11-28T00:00:00Z", "end": "2026-12-05T00:00:00Z"},
+  "rules": [
+    {"prefix": "ac/", "days_since_custom_time": 30},
+    {"prefix": "cas/", "days_since_custom_time": 31},
+    {"prefix": "index/", "days_since_custom_time": 45}
+  ],
+  "price_per_gib_hour": 0.000027397,
+  "start_listing": [
+    {"name": "cas/eee", "generation": 100, "size": 1073741824, "time_created": "2026-11-20T00:00:00Z", "custom_time": "2026-11-20T00:00:00Z"},
+    {"name": "ac/fff", "generation": 101, "size": 2147483648, "time_created": "2026-11-01T00:00:00Z", "custom_time": "2026-11-01T00:00:00Z"}
+  ],
+  "writes": [
+    {"name": "cas/bbb", "generation": 1, "size": 2147483648, "time_created": "2026-11-28T12:00:00Z", "custom_time": "2026-11-28T12:00:00Z"},
+    {"name": "cas/aaa", "generation": 2, "size": 1073741824, "time_created": "2026-11-29T00:00:00Z", "custom_time": "2026-11-29T00:00:00Z"},
+    {"name": "ac/ccc", "generation": 3, "size": 1073741824, "time_created": "2026-11-30T00:00:00Z", "custom_time": "2026-11-30T00:00:00Z"},
+    {"name": "cas/bbb", "generation": 4, "size": 536870912, "time_created": "2026-12-01T12:00:00Z", "custom_time": "2026-12-01T12:00:00Z"},
+    {"name": "index/ddd", "generation": 5, "size": 4294967296, "time_created": "2026-12-04T00:00:00Z", "custom_time": "2026-12-04T00:00:00Z"}
+  ],
+  "end_listing": [
+    {"name": "cas/aaa", "generation": 2, "size": 1073741824, "time_created": "2026-11-29T00:00:00Z", "custom_time": "2026-11-29T00:00:00Z"},
+    {"name": "cas/bbb", "generation": 4, "size": 536870912, "time_created": "2026-12-01T12:00:00Z", "custom_time": "2026-12-01T12:00:00Z"},
+    {"name": "ac/ccc", "generation": 3, "size": 1073741824, "time_created": "2026-11-30T00:00:00Z", "custom_time": "2026-11-30T00:00:00Z"},
+    {"name": "index/ddd", "generation": 5, "size": 4294967296, "time_created": "2026-12-04T00:00:00Z", "custom_time": "2026-12-04T00:00:00Z"},
+    {"name": "cas/eee", "generation": 100, "size": 1073741824, "time_created": "2026-11-20T00:00:00Z", "custom_time": "2026-11-20T00:00:00Z"}
+  ],
+  "want": {"low_gib_hours": 858, "high_gib_hours": 1050, "low_dollars": 0.023506626, "high_dollars": 0.02876685, "ranged": 1}
+}
