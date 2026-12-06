@@ -1030,7 +1030,7 @@ A completed repository read stores its start time as `read_at`, not its completi
 Partial reads do not renew it.
 
 Before any complete read, the window instead uses persistent `merge_window_passes.watched_at` (`mergewindow.GiveWayUnreadSince`).
-The first evaluator pass stores that time, and no later pass changes it.
+The first evaluator write that inserts the repository's pass row stores that pass's watched time, and no later write changes it.
 Migration `20261205120502` gives pre-existing rows the migration's time.
 Heads that need repository facts remain `Not judged: GitHub not read yet` until `watched_at` is more than 15 minutes old.
 Within that bound, startup posts no success that its first complete read would withdraw.
@@ -3648,7 +3648,8 @@ The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
 
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
-The first pass of any replica stores its time in the insert of the repository's pending upsert, whose update leaves the column as it is, so the first time stored stays and no later write moves it; every replica counts a never-read repository's 15 minutes from it and names it in the give-way's title.
+The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
+No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.
 It is additive: the release before names its columns of the table and never reads this one, so the two roll side by side, and rolling back past it is an image rollback alone.
 An existing row gets the migration's time, which only delays a give-way.
 `now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.

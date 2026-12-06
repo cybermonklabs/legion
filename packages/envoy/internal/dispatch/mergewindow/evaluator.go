@@ -503,9 +503,13 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return
 	}
+	// Before readPass supplies watched_at, only a complete read's deadline is known.
+	if s.readAt != nil {
+		m.wake = giveWayAt(s, time.Time{})
+	}
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
-		m.wake = m.now.Add(time.Minute)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
 	for _, entry := range s.Queue {
@@ -521,7 +525,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	state, err := e.readPass(ctx, lease, m.repo, heads, m.now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the completed input", "error", err)
-		m.wake = m.now.Add(time.Minute)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
@@ -565,8 +569,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass
-	// can never leave the old completed input authorizing a later skip. watched_at is set by
-	// the insert alone, so the first time stored stays.
+	// can never leave the old completed input authorizing a later skip. Whichever pass write
+	// first inserts the row stores watched_at; no later write moves it.
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
@@ -1139,7 +1143,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		return
 	}
 	if reservation == 0 {
-		p.cost.deferred = p.left
+		p.cost.deferred += p.left
 		p.stop(due)
 		return
 	}
