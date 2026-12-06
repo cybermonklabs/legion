@@ -1261,11 +1261,11 @@ func TestCensusAdmitsTheMeaningArmIndexesAtAnyTableSize(t *testing.T) {
 // every table-size exemption, a concurrent index build's among them, from each pending migration
 // after it (pgmigrate's takesLaterExemptions), so a carry gated on a read of pg_attribute would
 // have a later concurrent index build on a table above the limit refused, and the deploy stopped
-// on it; its gate reads messages instead. Over a database at 20261206023337, the version before
-// the carry, the census at a limit of one byte reads the embedded set through the carry and, after
-// it, a marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS on embeddings written here at
-// 20261206082612: the carry is pending before it, and the index build is admitted with no refusal.
-// Only those two entries are read, never the verdict of the whole set, for the reason
+// on it; its gate reads messages instead. Over a database at the version before the carry
+// (migrationBefore), the census at a limit of one byte reads the embedded set through the carry
+// and, after it, a marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS on embeddings written
+// here at 20261206082612: the carry is pending before it, and the index build is admitted with no
+// refusal. Only those two entries are read, never the verdict of the whole set, for the reason
 // TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives: at that limit the
 // carry's own insert is refused for the size of message_send_request_keys.
 func TestTheSendRequestKeysCarryLeavesALaterConcurrentIndexItsExemption(t *testing.T) {
@@ -1275,7 +1275,7 @@ func TestTheSendRequestKeysCarryLeavesALaterConcurrentIndexItsExemption(t *testi
 	set["migrations/20261206082612_embeddings_kind_after_carry.up.sql"] = &fstest.MapFile{Data: []byte(
 		"-- pgmigrate:non-transactional\ncreate index concurrently if not exists embeddings_kind_after_carry on embeddings (kind);\n")}
 	set["migrations/20261206082612_embeddings_kind_after_carry.census.sql"] = &fstest.MapFile{Data: []byte("select 0;\n")}
-	store := openMigratedTestStore(t, 20261206023337)
+	store := openMigratedTestStore(t, migrationBefore(t, carry))
 	report, err := census(context.Background(), store.Pool.Config().ConnString(), set, pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatalf("census: %v", err)
