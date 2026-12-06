@@ -11,6 +11,7 @@ import {
   getAsk,
   listComments,
 } from "./api";
+import { documentTransport } from "./document-transport";
 import {
   actionBar,
   barAction,
@@ -18,7 +19,6 @@ import {
   conversationFilter,
   deleteEditorText,
   documentEditor,
-  documentTransport,
   expectMark,
   marginCard,
   markSpan,

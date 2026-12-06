@@ -16,7 +16,8 @@ import {
   editArtifact,
   getArtifactText,
 } from "./api";
-import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { documentTransport } from "./document-transport";
+import { countDocumentSockets, documentEditor, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
 import { navigateInApp } from "./navigate";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";

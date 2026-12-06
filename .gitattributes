@@ -118,5 +118,4 @@ packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data
 **/__fixtures__/**               quality-class=test-data
-**/__recordings__/**             quality-class=test-data
 **/__snapshots__/**              quality-class=test-data

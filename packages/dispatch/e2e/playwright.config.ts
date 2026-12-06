@@ -327,8 +327,8 @@ const visualProjects = [
   },
 ] satisfies Project[];
 
-/** Unconditional recorded-API projects with `testIgnore: []` and `retries: 0` so duplicate checks
- * see them and recording bugs fail red (e2e/README.md, "The Playwright configuration"). */
+/** Unconditional builder-answered projects with `testIgnore: []` and `retries: 0` so duplicate
+ * checks see them and answer defects fail red (e2e/README.md, "The Playwright configuration"). */
 const stubProjects = [
   {
     name: "stub",
@@ -338,7 +338,7 @@ const stubProjects = [
     grepInvert: phoneOnlyTagged,
     use: {
       ...devices["Desktop Chrome"],
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
+      baseURL: stubOrigin(),
     },
   },
   // Phone counterpart to `stub` that greps `@phone` and `@phone-only` while `stub` inverts only
@@ -352,7 +352,7 @@ const stubProjects = [
     use: {
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
-      baseURL: stub.recording ? baseUrl : stubOrigin(),
+      baseURL: stubOrigin(),
     },
   },
 ] satisfies Project[];
@@ -398,21 +398,20 @@ export default defineConfig({
   // or skip stacks (e2e/README.md, "The Playwright configuration").
   globalSetup: fileURLToPath(new URL("./global-setup.ts", import.meta.url)),
   globalTeardown: fileURLToPath(new URL("./global-teardown.ts", import.meta.url)),
-  // Starts the stubbed SPA static server only for stub replay runs with `reuseExistingServer: false`
-  // to refuse another checkout's server (e2e/README.md, "The Playwright configuration").
-  webServer:
-    !stub.holdsStubRow || stub.recording
-      ? undefined
-      : {
-          command: "bun e2e/stub/static-server.ts",
-          // Sets `webServer` cwd to the package root because Playwright runs it in the config dir
-          // while package commands use the root (e2e/README.md, "The Playwright configuration").
-          cwd: fileURLToPath(new URL("..", import.meta.url)),
-          reuseExistingServer: false,
-          stdout: "pipe",
-          timeout: 60_000,
-          url: `${stubOrigin()}/index.html`,
-        },
+  // Starts the stubbed SPA static server only for runs that hold a stubbed row, refusing another
+  // checkout's server (e2e/README.md, "The Playwright configuration").
+  webServer: stub.holdsStubRow
+    ? {
+        command: "bun e2e/stub/static-server.ts",
+        // Sets `webServer` cwd to the package root because Playwright runs it in the config dir
+        // while package commands use the root (e2e/README.md, "The Playwright configuration").
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        reuseExistingServer: false,
+        stdout: "pipe",
+        timeout: 60_000,
+        url: `${stubOrigin()}/index.html`,
+      }
+    : undefined,
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").
   projects:

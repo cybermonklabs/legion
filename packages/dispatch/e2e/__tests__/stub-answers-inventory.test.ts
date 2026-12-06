@@ -2,7 +2,7 @@
  *  section 5, rows 1-9).
  *
  *  A check whose class counts zero members fails plainly with `UNKNOWN` (Verification rule). */
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -437,7 +437,7 @@ function requestNeedsStateId(entry: InventoryEntry, state: RegisteredState): boo
   return accessed;
 }
 
-// --- Tree validation helpers (plan section 5, row 6; shared rule with stub-recordings.test.ts) ---
+// --- Tree validation helpers (plan section 5, row 6) ---
 
 interface TreePair {
   schema: string;
@@ -534,7 +534,7 @@ interface RecordedEvent {
 
 function isClaimReason(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
-  if (event.type !== "issue.claimed" && event.type !== "issue.claim_released") return false;
+  if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
   const payload = event.payload as Record<string, unknown> | null;
   return typeof payload?.reason === "string" && claimReasons.has(payload.reason);
 }
@@ -1266,6 +1266,100 @@ describe("stubbed answers inventory and class invariants", () => {
     const failures = checkRow9RowsValid(rows, inventoryById, e2eDir);
     if (failures.length > 0) {
       failLines("row list validity failures", failures);
+    }
+  });
+});
+
+function treeFailuresForBody(route: string, change: (body: unknown) => unknown): string[] {
+  for (const entry of inventory) {
+    if (entry.kind !== "http") continue;
+    const state = statesById.get(entry.state);
+    if (state === undefined) continue;
+    const answer = entry.answer(state.fixed);
+    if (
+      answer.kind !== "http" ||
+      answer.format !== "json" ||
+      answer.status !== 200 ||
+      answer.route !== route
+    ) {
+      continue;
+    }
+    if (Array.isArray(answer.body) && answer.body.length === 0) continue;
+    return checkRow6TextTrees(
+      [{ ...entry, answer: () => ({ ...answer, body: change(answer.body) }) }],
+      statesById
+    );
+  }
+  throw new Error(`UNKNOWN: no non-empty 200 JSON inventory answer for ${route}`);
+}
+
+function eventTreeFailures(event: RecordedEvent): string[] {
+  return treeFailuresForBody("/api/v1/issues/{key}/events", (body) => {
+    if (!Array.isArray(body)) throw new Error("The event answer must be an array");
+    const first: unknown = body[0];
+    if (first === null || typeof first !== "object" || Array.isArray(first)) {
+      throw new Error("The event answer must hold an event");
+    }
+    return [{ ...first, ...event }];
+  });
+}
+
+describe("the inventory's display-tree checks cover answer values", () => {
+  const tree = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Stored text." }] }],
+  };
+
+  test("a non-empty artifact text requires a non-empty display tree", () => {
+    const failures = (markdownTree: unknown) =>
+      treeFailuresForBody("/api/v1/artifacts/{id}/text", (body) => ({
+        ...(body as Record<string, unknown>),
+        markdown: "Stored text.",
+        markdown_tree: markdownTree,
+      }));
+    expect(failures(tree)).toEqual([]);
+    expect(failures(undefined).length).toBeGreaterThan(0);
+    expect(failures({ type: "doc", content: [] }).length).toBeGreaterThan(0);
+  });
+
+  test("an empty artifact text carries no display tree", () => {
+    const failures = (withTree: boolean) =>
+      treeFailuresForBody("/api/v1/artifacts/{id}/text", (body) => {
+        const changed: Record<string, unknown> = {
+          ...(body as Record<string, unknown>),
+          markdown: "",
+        };
+        delete changed.markdown_tree;
+        return withTree ? { ...changed, markdown_tree: tree } : changed;
+      });
+    expect(failures(false)).toEqual([]);
+    expect(failures(true).length).toBeGreaterThan(0);
+  });
+
+  // These failures require the derived event schema and payload walk to reach real entries.
+  test("event bodies and nested option labels require their display trees", () => {
+    for (const { path, ...event } of [
+      { id: 1, type: "comment.created", payload: { body: "Stored text." }, path: "payload.body" },
+      {
+        id: 2,
+        type: "ask.opened",
+        payload: { options: [{ label: "Stored text." }] },
+        path: "payload.options.0.label",
+      },
+    ]) {
+      expect(eventTreeFailures({ ...event, trees: { [path]: tree } })).toEqual([]);
+      expect(eventTreeFailures({ ...event, trees: {} }).length).toBeGreaterThan(0);
+    }
+  });
+
+  test("claim and release reason words need no tree, but written reasons do", () => {
+    for (const type of ["issue.claimed", "issue.released"]) {
+      const event = { id: 1, type, payload: { reason: "takeover" }, trees: {} };
+      expect(eventTreeFailures(event)).toEqual([]);
+      const written = { ...event, payload: { reason: "the lane stalled overnight" } };
+      expect(eventTreeFailures(written).length).toBeGreaterThan(0);
+      expect(eventTreeFailures({ ...written, trees: { "payload.reason": tree } })).toEqual([]);
+      expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
     }
   });
 });

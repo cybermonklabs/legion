@@ -30,8 +30,8 @@ const document = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
 
-// The schema is reached by a JSON pointer into the document, as `stub-recordings.test.ts` of
-// `packages/dispatch` reaches it, so every `$ref` resolves into the document's components.
+// The schema is reached by a JSON pointer into the document, as `stub-answers-inventory.test.ts`
+// of `packages/dispatch` reaches it, so every `$ref` resolves into the document's components.
 const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
 ajv.addSchema({ $id: "dispatch", ...document });
 

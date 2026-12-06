@@ -5,13 +5,12 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 ## The stubbed layer
 
 `bun run e2e:stub` runs the stubbed layer: the rows of the `*.stub.e2e.ts` files, in a real
-browser with no Go server, Postgres or fake in the run. A file that declares its `test` with
-`stubbed<Scene>()` (`e2e/stub/stub-test.ts`) answers its rows from the typed builders of
+browser with no Go server, Postgres or fake in the run. Each file declares its `test` with
+`stubbed<Scene>()` (`e2e/stub/stub-test.ts`), which answers its rows from the typed builders of
 `e2e/stub/answers/`: each row's list in `answers/rows/` names the inventory entries it is
 served, `bun run e2e:stub:inventory` prints every entry with its route, status and builder, and
-`bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server. A
-file that still declares its `test` with `stubbed(seed)` replays the answers
-`bun run e2e:stub:record` recorded under `e2e/__recordings__/`.
+`bun run e2e:stub:values` (CI's `stub-values` job) checks each entry against the real server.
+Nothing records: no row replays a recording, and no command writes one.
 
 The value test's row check and table proof compare reads before and after a write.
 An HTTP inventory entry can declare `varies`, the JSON pointers of fields answered anew for
@@ -21,14 +20,13 @@ Other fields still count, including `minted` fields such as a stored `updated_at
 Row-check failures list the fields that changed.
 
 Document entries supply markdown and the ordered ids from the matching `/blocks` answer.
-The fixture builds their Yjs state instead of replaying socket recordings. The value test
+The fixture builds their Yjs state from those. The value test
 applies every server `Update` and `SyncStep2` to one document before comparing it: a server can
 send the full document in an `Update` followed by an empty `SyncStep2`.
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
-a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition
-reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
+a clock.
 
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
@@ -39,7 +37,7 @@ tool. CI generates the map in each run of `dispatch-ui-harness`, the job of
 Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
 JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.
 `@stack real` is followed by the server behaviour its rows need, and `@stack stub` by why a
-recording or a builder can answer them. The text runs to the end of the comment, so doc text may
+builder can answer them. The text runs to the end of the comment, so doc text may
 stand before the tag:
 
 ```ts
@@ -77,18 +75,10 @@ The four
 tables of `page-structure.ts`, and code in `page-words.ts`, stay shared. A key that two files give
 fails `page-words.test.ts`, which names the key and both files.
 
-The stubbed layer reads three variables of its own, and a run that is not recording needs none
-of them. `DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows meet the real harness and write
-what they fetched (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_PORT` moves the static file
-server off 4319, which is what a second checkout on one machine needs, since the server refuses
-to reuse one already listening rather than serve another checkout's build. And
-`DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
-one, which the nightly's re-record job uses so that it can see a committed recording no row
-writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
-the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
+The stubbed layer reads two variables of its own, and a run needs neither of them.
+`DISPATCH_E2E_STUB_PORT` moves the static file server off 4319, which is what a second checkout
+on one machine needs, since the server refuses to reuse one already listening rather than serve
+another checkout's build. `DISPATCH_E2E_STUB_ONLY=1` is how the config carries "this run is the
+stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
-
-Apply the nightly job's re-recorded set by replacing `e2e/__recordings__` with its artifact
-(`dispatch-browser-recordings-<attempt>`), never by copying it over the directory: a copy keeps
-every recording no row writes any more.

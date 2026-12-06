@@ -9,7 +9,6 @@
  *  The test fails on each refusal of the tool. Among the refusals are:
  *
  *  - A note for a row that does not exist.
- *  - A recording that no row owns.
  *  - A missing, empty, repeated or disagreeing `@stack` declaration.
  *  - Real-stack rows in a file that does not declare `@stack real`.
  *  - An `@stack real` declaration for a file that the listed projects should run but do not.

@@ -22,7 +22,7 @@ export interface DisplayTreeNode {
 }
 
 /** A server display tree for a non-empty text: a ProseMirror `doc` holding at least one child node
- *  (plan D10; the same rule `stub-recordings.test.ts:134-141` holds). */
+ *  (plan D10; row 6 of `e2e/__tests__/stub-answers-inventory.test.ts` holds the same rule). */
 export interface NonEmptyDisplayTree extends DisplayTreeNode {
   readonly type: "doc";
   readonly content: readonly [DisplayTreeNode, ...DisplayTreeNode[]];

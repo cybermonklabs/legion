@@ -1,10 +1,7 @@
 /** What a run of `e2e/playwright.config.ts` wants of the stubbed layer, read once.
  *
- *  Four questions, and the config asks each of them exactly once:
+ *  Three questions, and the config asks each of them exactly once:
  *
- *  - **Is this run recording?** (`DISPATCH_E2E_STUB_RECORD=1`, `bun run e2e:stub:record`.) Then
- *    the stubbed rows meet the real harness, so the config takes the harness's base URL for
- *    them, starts no static server, and keeps every refusal that a harness run meets.
  *  - **Does this run hold a stubbed row?** A run that names a stub project does; so does a run
  *    that names no project at all, which runs every DEFAULT project of its mode, the two stub
  *    projects among them. That is what decides whether the static file server is declared, and
@@ -18,28 +15,17 @@
  *    (`e2e/global-setup.ts`). Every other run gets its stacks, so a person who wanted the
  *    harness and named a real-stack project still gets one.
  *  - **Are the stub projects declared at all?** The config leaves them out of a deployed run
- *    and out of two-process mode. It is not the second question's answer - a run naming
+ *    and out of two-process mode. It is not the first question's answer - a run naming
  *    `--project chromium` declares them and holds no stubbed row - but both are read here, so
  *    that neither a project declared with no server to answer it nor a server started for a
  *    project the config left out can arise from two readings disagreeing.
  *
  *  A deployed run (`PLAYWRIGHT_BASE_URL`, `bun run e2e:deployed`) holds no stubbed row whatever
- *  it names. The stubbed layer replays a recording against a build this checkout made, so
+ *  it names. The stubbed layer answers from builders against a build this checkout made, so
  *  running it against a deployed server would prove something about neither: the config leaves
  *  the stub projects out of such a run and declares no server for it.
  */
 import { projectsOnCommandLine } from "../configurations";
-
-/** Set to `1` by `bun run e2e:stub:record`: the rows run against the real harness and write
- *  what they fetched. Unset, which is every other run, they replay. */
-export const stubRecordVariable = "DISPATCH_E2E_STUB_RECORD";
-
-/** Whether this run records. The fixture (`e2e/stub/stub-test.ts`) asks it of a worker's own
- *  environment and the config asks it of the command line's, and both read it here, so the
- *  fixture and the config can never answer it differently. */
-export function stubRecording(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env[stubRecordVariable] ?? "") === "1";
-}
 
 /** Tells `globalSetup` to start nothing. The hook reads this same selection
  *  (`e2e/global-setup.ts`) and returns before it makes a directory or starts a server where the
@@ -54,8 +40,6 @@ export const stubOnlyVariable = "DISPATCH_E2E_STUB_ONLY";
 
 /** What one run wants of the stubbed layer. */
 export interface StubSelection {
-  /** The rows meet the real harness and write what they fetched. */
-  readonly recording: boolean;
   /** The config declares the stub projects for this run at all. */
   readonly declared: boolean;
   /** The run holds at least one stubbed row, so it is given the static file server. */
@@ -64,8 +48,8 @@ export interface StubSelection {
   readonly onlyStub: boolean;
 }
 
-/** Reads the four questions above once, and writes `stubOnlyVariable` where the answer to the
- *  third is yes, so every worker of the run reads the same answer.
+/** Reads the three questions above once, and writes `stubOnlyVariable` where the answer to the
+ *  second is yes, so every worker of the run reads the same answer.
  *
  *  `projects` is the names of the stubbed layer's projects, and `processes` the run's Dispatch
  *  server count: two-process mode runs its own project list, which holds no stub project.
@@ -81,7 +65,6 @@ export function stubSelection(options: {
   projects: readonly string[];
 }): StubSelection {
   const { argv, env, processes, projects } = options;
-  const recording = stubRecording(env);
   const deployed = (env.PLAYWRIGHT_BASE_URL ?? "") !== "";
   const named = projectsOnCommandLine(argv);
   const stubbed = projects.map((project) => project.toLowerCase());
@@ -95,10 +78,9 @@ export function stubSelection(options: {
   const onlyStub =
     env[stubOnlyVariable] === "1" ||
     (declared &&
-      !recording &&
       named.length > 0 &&
       unresolved.length === 0 &&
       named.every((project) => stubbed.includes(project)));
   if (onlyStub) env[stubOnlyVariable] = "1";
-  return { declared, holdsStubRow, onlyStub, recording };
+  return { declared, holdsStubRow, onlyStub };
 }

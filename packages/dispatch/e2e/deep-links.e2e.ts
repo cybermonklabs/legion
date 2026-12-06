@@ -16,10 +16,10 @@ import {
   resolveComment,
   search,
 } from "./api";
+import { documentTransport } from "./document-transport";
 import {
   barAction,
   documentEditor,
-  documentTransport,
   holdFirstRequest,
   markSpan,
   pickVersion,

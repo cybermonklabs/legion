@@ -52,8 +52,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/internal/dispatch/api/testdata/visual-shot-reads.json", f"read at module load by packages/dispatch/e2e/visual-guard.ts, the new URL of SHOT_READS_FILE, which e2e/__tests__/visual-guard.test.ts, a test {DISPATCH_UI_HARNESS} runs, imports: the routes a visual row's page may read"),
     (f"{ENVOY}/scripts/fixtures/shell-quote.json", "`packages/dispatch/e2e/__tests__/local-instance-support.test.ts#quoteCases` reads it at a new URL"),
     ("packages/contracts/schemas/dispatch-openapi.json",
-     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#documentPath` reads it at a new URL: the generated API "
-     f"document every committed recording's body is held to, which {DISPATCH_UI_HARNESS} runs"),
+     "`packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts#openApiPath` reads it at a new URL: the generated API "
+     f"document whose routes, methods, statuses and display trees every stubbed answer of the inventory is held to, which {DISPATCH_UI_HARNESS} runs"),
     (f"{ENVOY}/internal/dispatch/api/testdata/status-change/*.json", "`packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#recorded` reads each of them under `packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#FIXTURES`: the answers of POST /api/v1/issues/{key}/status-change that packages/envoy/internal/dispatch/api's TestStatusChangeAnswersMatchTheirFixtures writes, which the parent-status question's unit tests and the board's answer with"),
     (f"{ENVOY}/going/testdata/**", "`packages/proof-editor/tests/going-answer-no-link.test.ts#fixturePath`"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt); "
@@ -63,10 +63,9 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     ("scripts/e2e/lib/process-tree.sh", "`packages/dispatch/e2e/acceptance/replace-blocks.sh#$repo_root/scripts/e2e/lib/process-tree.sh` sources it, and "
                                         f"e2e/__tests__/replace-blocks-guard.test.ts, which {DISPATCH_UI_HARNESS} runs, runs that script"),
     (f"{ENVOY}/internal/dispatch/githubapi/testdata/proxy-contract.json",
-     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#proxyContract` reads it at a new URL: the GitHub "
-     "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
-     "githubapi/contract_test.go holds to proxy.go) that every committed GitHub entry is held to, which "
-     f"{DISPATCH_UI_HARNESS} runs"),
+     "`packages/dispatch/e2e/__tests__/stub-answers-inventory.test.ts#proxyContractPath` reads it at a new URL: the GitHub "
+     "proxy's contract (its prefix, forwarded paths and query rules, which githubapi/contract_test.go holds to proxy.go) "
+     f"that every stubbed GitHub entry's path and query are held to, which {DISPATCH_UI_HARNESS} runs"),
     (".github/workflows/dispatch-unit-repeat.yaml",
      "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
      "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
@@ -85,7 +84,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # holds a place or a citation now; the daily run of every job finds a new one.
     ("docs/testing.md", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#SHARED_GUIDE` reads it as a guide of both packages, and the commands it names are places that {CENSUS} prints"),
     (".github/workflows/ci-job-dispatch-two-builds.yaml", f"{SCRIPTS_GROUP}, which run build:web and e2e:multiprocess:run in packages/dispatch, places that {CENSUS} prints"),
-    (BROWSER_NIGHTLY, f"{SCRIPTS_GROUP}, which run build:web and e2e/tools/compare-recordings.ts in packages/dispatch, places that {CENSUS} prints"),
     (DOCS_SITE, f"{SCRIPTS_GROUP}, one of which runs build:web in packages/dispatch, a place that {CENSUS} prints"),
     (".github/scripts/dispatch-browser-reading-rows.sh", f"`packages/dispatch/web/scripts/census/groups/scripts.ts#CI_SCRIPTS` holds it: dispatch-browser.yaml's step runs it, and it runs e2e/tools/leg-rows.ts, a place that {CENSUS} prints"),
     ("docs/site/src/content/docs/dispatch/running-dispatch.md", f"{CITING} cites a section of the package README, which {CENSUS} holds to that README's headings"),

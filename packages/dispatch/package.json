@@ -36,7 +36,6 @@
     "e2e:stub": "bun run build:contracts && bun run build:web && playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone",
     "e2e:stub:inventory": "bun e2e/stub/answers/list.ts",
     "e2e:stub:values": "bun e2e/stub/answers/values.ts",
-    "e2e:stub:record": "bun run build:contracts && bun run build:web && DISPATCH_E2E_STUB_RECORD=1 playwright test --config e2e/playwright.config.ts --project=stub --project=stub-phone",
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc -b --clean && bunx tsc -b",
     "lint": "s=0; bunx biome check --max-diagnostics=none web/src e2e || s=1; bun web/scripts/check-editor-imports.ts || s=1; exit $s"

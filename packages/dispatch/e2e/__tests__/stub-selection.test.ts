@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { stubOnlyVariable, stubRecordVariable, stubSelection } from "../stub/selection";
+import { stubOnlyVariable, stubSelection } from "../stub/selection";
 
 const projects = ["stub", "stub-phone"];
 
@@ -45,13 +45,6 @@ describe("which runs are the stubbed layer alone", () => {
     expect(selectionOf(["--project=stub", "--project=stub-phone"]).onlyStub).toBe(true);
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
-  });
-
-  test("a recording run is not, because its rows meet the real harness", () => {
-    const recording = selectionOf(["--project=stub"], { [stubRecordVariable]: "1" });
-    expect(recording.recording).toBe(true);
-    expect(recording.onlyStub).toBe(false);
-    expect(recording.holdsStubRow).toBe(true);
   });
 
   test("the answer is written to the environment, so every worker reads the one reading", () => {

@@ -76,30 +76,31 @@ function takesTheDocument(path: string): boolean {
   return !basename(path).includes(".");
 }
 
-/** The routes a recording answers, which this server must never answer. A stub row installs
- *  `routeFromHAR` with `notFound: "abort"`, so a request its recording has none of is aborted
- *  in the browser and never reaches here - but a row whose fixture is not installed, or a
- *  request made before it is, would otherwise be given `index.html` with a 200 and parse an
- *  HTML document as JSON somewhere far from this cause.
+/** The routes the builders answer, which this server must never answer. A stub row's fixture
+ *  (`e2e/stub/stub-test.ts`) routes every `/api/v1/**`, `/api/github/**` and `/auth/whoami`
+ *  request of the row's browser context, answering it from the row's entries or aborting it, so
+ *  such a request never reaches here - but a row whose fixture is not installed, or a request
+ *  made before it is, would otherwise be given `index.html` with a 200 and parse an HTML
+ *  document as JSON somewhere far from this cause.
  *
  *  Every path under `/api` and `/auth` and the two bare names themselves, not `/api/v1` alone:
  *  the SPA also asks `/api/github/rest/...` (`web/src/api/client.ts`), and a server that
  *  answered one of those with the document would hide the same fault in a new place. */
-const recordedRoutes = /^\/(api|auth)(\/|$)/;
+const answeredRoutes = /^\/(api|auth)(\/|$)/;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: stubPort(),
   fetch(request) {
     const path = new URL(request.url).pathname;
-    if (recordedRoutes.test(path)) {
+    if (answeredRoutes.test(path)) {
       return new Response(
-        `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` through " +
-          "`routeFromHAR`, so a request for one of those that reaches here is one no fixture " +
-          "caught: the row's fixture was not installed, or it was installed after the request " +
-          "was made. Every other path under `/api` or `/auth` no recording answers at all, and " +
-          "a document in its place would be parsed as JSON somewhere far from this cause.\n",
+        `${path} is the server's to answer and this one answers no API route. A row's fixture ` +
+          "answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` from its builders " +
+          "(e2e/stub/stub-test.ts), so a request for one of those that reaches here is one no " +
+          "fixture caught: the row's fixture was not installed, or it was installed after the " +
+          "request was made. Every other path under `/api` or `/auth` no builder answers at all, " +
+          "and a document in its place would be parsed as JSON somewhere far from this cause.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" }, status: 404 }
       );
     }

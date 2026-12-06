@@ -210,19 +210,20 @@ export function duplicateRows<Row extends ListedRow>(
   return [...seen.values()].filter((duplicate) => duplicate.projects.length > 1);
 }
 
-/** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
+/** The projects of the stubbed layer, which run a real browser against API answers from typed
+ *  builders (`e2e/stub/`). They are named here rather than in the config so that the config, a
+ *  bun test and a tool all read one list: a project added to the layer and missed in the budget
+ *  test would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
-// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
-// the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
-// the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
-// holds the pattern, and so does every other project that sets its own `testIgnore`, since
-// that overrides the top-level setting. A moved row lives in such a file rather than carrying an
-// annotation, because a real-stack spec takes its `test` from e2e/test.ts, which resets the
-// database before every row and signs the default context in: a stubbed row left among them would
+// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against API answers
+// from typed builders, with no Go server, no Postgres, no fakes, no sign-in and no reset
+// (e2e/stub/). Only the stub projects in e2e/playwright.config.ts run them: the config's
+// top-level `testIgnore` holds the pattern, and so does every other project that sets its own
+// `testIgnore`, since that overrides the top-level setting. A moved row lives in such a file
+// rather than carrying an annotation, because a real-stack spec takes its `test` from
+// e2e/test.ts, which resets the database before every row and signs the default context in: a
+// stubbed row left among them would
 // pay that fixture for nothing (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 

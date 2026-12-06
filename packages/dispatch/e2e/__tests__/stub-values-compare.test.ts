@@ -112,8 +112,9 @@ function serverSaying(status: number, body: unknown): ServerAnswer {
   };
 }
 
-// The builders' defaults below are the bodies the real server answered for these routes, which
-// stub-recordings.test.ts holds to dispatch-openapi.json, so each is its route's contract body.
+// The builders' defaults below are the bodies the real server answered for these routes (each
+// captured fixture's provenance header names where it was captured), so each is a body its route
+// sends.
 const issueBody = capturedJson("issue") as AnswerBody<"/api/v1/issues/{key}", "GET", 200>;
 const issue = defineBuilder(
   { name: "issue", route: "/api/v1/issues/{key}", method: "GET", status: 200 },

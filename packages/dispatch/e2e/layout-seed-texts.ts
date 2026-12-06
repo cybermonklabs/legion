@@ -139,8 +139,8 @@ export const stressSessions: FakeSession[] = Array.from({ length: 12 }, (_, inde
  *  the title and the reason it is left out, which must wrap or shrink inside the composer at
  *  every width rather than scroll it sideways. It runs on a machine of its own, in no pane:
  *  `/machines` lists that machine (`machines/MachinesPage.tsx` lists every host of the agent
- *  list), so a re-recorded `machines` row draws one machine more, and no machine page draws it
- *  in a pane. */
+ *  list), so the `machines` row draws one machine more over this seed, and no machine page
+ *  draws it in a pane. */
 export const excludedLongSession: FakeSession = {
   capabilities: ["steer"],
   dir: "/workspaces/legion/INFRA-5200-layout-rule-excluded",
