@@ -459,7 +459,7 @@ type ExcerptDrift struct {
 // before's records leave behind at or below the freshness they wrote, so once the reconciliation
 // has caught up, the index is empty, the owed table holds only those rows, and the query reads
 // nothing else. A document owed whole that holds no mention has nothing to record, and one the
-// release before removed, whose ForgetDocument knows no owed row, holds no mention either, so
+// release before removed, whose removal knows no owed row, holds no mention either, so
 // neither is listed. A document whose backoff row names its latest version and is not yet due by
 // the moment the caller passes ($2, the database's now() where null) is left out, so the limit is
 // spent on documents a batch can still record; a row naming an older version is a failure of a

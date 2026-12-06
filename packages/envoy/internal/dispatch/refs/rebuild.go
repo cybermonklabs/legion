@@ -184,9 +184,9 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 // owed it (migration 20261117025906): a gone source owes no text, and one transaction leaves no
 // such row behind for a drain to list between the two. In the same transaction it deletes the
 // excerpt freshness (reference_excerpt_freshness) and the owed row (reference_excerpt_owed) of
-// every document that is gone, which a removal by a build whose ForgetDocument knows no such table
-// leaves behind with its edges; each table holds one row per document a writer of a build that
-// knows it wrote, so the delete reads each whole and each document through artifacts' primary key.
+// every document that is gone, which the removal of a build that knows no such table leaves behind
+// with its edges; each table holds one row per document a writer of a build that knows it wrote,
+// so the delete reads each whole and each document through artifacts' primary key.
 // It reports how many edges it deleted.
 func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	tx, err := pool.Begin(ctx)

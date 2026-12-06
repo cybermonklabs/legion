@@ -340,8 +340,8 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 // before's read, which knows no owed row, serves their stamped excerpts. The drift lists it, in id
 // order among the documents that hold a null row, once where it holds a null row as well, within
 // the limit; it lists no document owed whole that holds no mention - one whose mentions are gone,
-// one the release before removed (its ForgetDocument deletes the mention rows and the freshness,
-// and knows no owed row), and none whose owed row is at or below its freshness. A backoff row of
+// one the release before removed (its removal deletes the mention rows and the freshness, and
+// knows no owed row), and none whose owed row is at or below its freshness. A backoff row of
 // an owed document holds it out of the drift until it is due and counts for the next retry
 // (NextExcerptRetryAt), and the retry read's settling keeps it, where it deletes the rows of the
 // documents that hold no mention.
