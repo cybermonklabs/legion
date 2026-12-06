@@ -17,12 +17,14 @@ trap 'rm -rf "$WORK"' EXIT
 failures=0
 
 # stub_go writes a `go` on PATH that prints the recorded stream in $1 and exits $2, so the check
-# reads what a real run of those tests would have written.
+# reads what a real run of those tests would have written. It keeps its own arguments in
+# $WORK/go-args, so a row can read the go test command line the check ran.
 stub_go() {
   local events="$1" exit_code="$2"
   mkdir -p "$WORK/bin"
   cat >"$WORK/bin/go" <<EOF
 #!/usr/bin/env bash
+printf '%s\n' "\$*" >"$WORK/go-args"
 cat <<'EVENTS'
 $events
 EVENTS
@@ -193,6 +195,12 @@ run_onepassword_check
 check_row "a 1Password run whose live tests all passed" 0 "passed=7 skipped=0 failed=0"
 check_row "a 1Password run names its read contract's cases" 0 "live contract TestOnePasswordLiveRunsTheStoreContract: 2 cases passed"
 check_row "a 1Password run names its writer contract's cases" 0 "live contract TestOnePasswordLiveRunsTheWriterContract: 1 cases passed"
+if grep -qF -- "-timeout 30m -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/" "$WORK/go-args"; then
+  printf 'PASS: %s\n' "a 1Password run gives go test 30 minutes"
+else
+  echo "FAIL: a 1Password run's go test command line is not given 30 minutes: $(cat "$WORK/go-args")" >&2
+  failures=$((failures + 1))
+fi
 
 stub_go "$op_store_events"'
 {"Action":"pass","Package":"p","Elapsed":3.0}' 0

@@ -873,7 +873,10 @@ arms its lost answers and refusals between the writer and the wire. `onepassword
 `TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
 the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
 beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
-vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`.
+vault named `Agent`, by name or by id, and the `op` case needs `op` on `PATH`. Each store's run
+gets a `go test -timeout` of its own: `gcp` 10 minutes, `go test`'s default, and `onepassword`
+30 minutes. Its store contract waits out the store's read lag, and the run took 907 s on
+2026-12-06, so the default would cut it off as a failure.
 
 It prints `passed=N skipped=M failed=K`, each skipped or failed test's name, how many cases
 of each of the store's two live contracts passed, and where the event stream is kept
@@ -893,8 +896,9 @@ passed, with each contract's cases counted and its events kept, also with no eve
 one of another live test alone; one of the read contract alone; one of the contract with no
 case; one with a skip; one with a failed case; one that wrote no event; one with the store's
 variables unset; one naming no store; one naming a store with no live tests; and the
-`onepassword` row's own: a run of both its contracts, one of its read contract alone, one whose
-live tests skipped, and one with its three variables unset.
+`onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
+given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
+its three variables unset.
 
 ## store-forms-check.sh
 

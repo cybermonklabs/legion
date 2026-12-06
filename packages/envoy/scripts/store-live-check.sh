@@ -14,11 +14,13 @@
 # so does a run whose passing tests leave out either live contract: a passing legacy test is no
 # contract run, and the read contract alone says nothing of the store's writes.
 #
-# Each store's tests and the variables they need:
+# Each store's tests, the variables they need, and the go test timeout its run gets:
 #
-#   gcp          -tags gcplive ./internal/cipher/secretstore/gcp/
+#   gcp          -tags gcplive ./internal/cipher/secretstore/gcp/, 10m (go test's own default)
 #                BROKER_GCP_LIVE_PROJECT, BROKER_GCP_LIVE_KMS_KEY
-#   onepassword  -tags onepasswordlive ./internal/cipher/secretstore/onepassword/
+#   onepassword  -tags onepasswordlive ./internal/cipher/secretstore/onepassword/, 30m: the store
+#                contract waits out the store's six-minute read lag, and the run took 907 s on
+#                2026-12-06, past the 10m default
 #                BROKER_ONEPASSWORD_LIVE_VAULT (a test vault's id; the tests refuse the vault named
 #                Agent), OP_SERVICE_ACCOUNT_TOKEN (a token that may write that vault),
 #                OP_SERVICE_ACCOUNT_TOKEN_READONLY (one that may only read it), and op on PATH
@@ -42,12 +44,14 @@ case "$store" in
   gcp)
     tag=gcplive
     packages=(./internal/cipher/secretstore/gcp/)
+    timeout=10m
     variables=(BROKER_GCP_LIVE_PROJECT BROKER_GCP_LIVE_KMS_KEY)
     contracts=(TestGCPLiveRunsTheStoreContract TestGCPLiveRunsTheWriterContract)
     ;;
   onepassword)
     tag=onepasswordlive
     packages=(./internal/cipher/secretstore/onepassword/)
+    timeout=30m
     variables=(BROKER_ONEPASSWORD_LIVE_VAULT OP_SERVICE_ACCOUNT_TOKEN OP_SERVICE_ACCOUNT_TOKEN_READONLY)
     contracts=(TestOnePasswordLiveRunsTheStoreContract TestOnePasswordLiveRunsTheWriterContract)
     ;;
@@ -74,9 +78,10 @@ events="${STORE_LIVE_CHECK_EVENTS:-$(mktemp -t store-live-check-events.XXXXXX)}"
 
 # -run Live selects the live tests of the package; every other test of it is left out, so a
 # failure here is a failure against the real service. go test's own exit code is kept and read
-# below with the counts, since a build failure writes no action events either.
+# below with the counts, since a build failure writes no action events either. -timeout is the
+# store's own (above), so a run that is only slow is not cut off as a failure.
 set +e
-go test -json -count=1 -tags "$tag" -run Live "${packages[@]}" >"$events" 2>&1
+go test -json -count=1 -timeout "$timeout" -tags "$tag" -run Live "${packages[@]}" >"$events" 2>&1
 go_exit=$?
 set -e
 
