@@ -262,14 +262,6 @@ type Service struct {
 	// and once objectPassInterval has passed since (readEventsAfterCursor). A pass a tick runs
 	// before any horizon is proven (objectPassDebt with no recorded time) does not set it.
 	objectPassFinished atomic.Int64
-	// blockIndexCursor is the cursor this process's last committed block-index tick moved its
-	// build's row of block_index_event_cursors to, with the created_at of the event at that id as
-	// the tick's read phase read it, and nil before such a tick or after a tick found the event log
-	// reset under the row (readEventsAfterCursor, startAgainIfTheEventLogWasReset). Its created_at
-	// is what the reset check compares the log's event at the row's id with
-	// (events.EventLogWasReset), and it is this process's alone: the row records no created_at,
-	// and once another process of the build moves the row, this one names another id.
-	blockIndexCursor atomic.Pointer[blockIndexCursorMark]
 	// maxPendingItems is the pending queue the service's rooms decode their stored state under
 	// (Server.MaxPendingItems, which New sets from it and ygo reads as each room loads) and the
 	// queue the check a room's load is compared with takes (validateUpdate). New sets it to

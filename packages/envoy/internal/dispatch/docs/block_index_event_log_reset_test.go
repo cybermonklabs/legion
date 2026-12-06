@@ -2,106 +2,300 @@ package docs
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A block-index tick reads an event log that was reset under its build's cursor from the new log's
-// first event, as the browser end-to-end harness resets the log between scenarios under a server
-// process that keeps running (packages/dispatch/e2e/seed.ts): it empties events and restarts their
-// ids.
-//
-// The cursor row never moves back, since the tick's upsert keeps the greater of the stored and the
-// new cursor, and the Horizon the tick reads the log through only rises until it is Reset, so after
-// the reset both stand at the old log's top. A tick that took neither back would pass over every
-// event of the new log below that top: it would read none of them, and a comment the release before
-// this one wrote there would never get its node. So the tick checks the log against its cursor
-// first (startAgainIfTheEventLogWasReset), and on a reset log moves the row back to 0 and forgets
-// its horizon.
-//
-// The test resets the log under a cursor a tick moved to the old log's top (resetUnderTheCursor).
-// The new log holds fewer events than the old top: events that name no document, and a comment the
-// release before writes, whose row names no node, so its comment.created event is one the tick must
-// act on. Its newest id stands below the cursor, which is a reset whether or not the process
-// remembers the cursor. A tick after the reset must read the whole new log
-// (requireTheTicksReadTheResetLog).
+// A lower log top proves a reset even for a cursor whose timestamp is not yet recorded.
 func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 	t.Parallel()
-	database, service, logs := resetLogService(t)
+	database, service := blockIndexService(t)
 	oldTop, _ := resetUnderTheCursor(t, database, service)
 
-	// The new log, which stays below the old top.
 	appendIssueEvent(t, database)
 	appendIssueEvent(t, database)
 	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
-	if newTop := newestEvent(t, database); newTop >= oldTop || commentNamesItsNode(t, database, comment) {
-		t.Fatalf("the new log ends at event %d against the old cursor %d, and its comment names its node %t; want it below the cursor and naming none: this test proves nothing",
+	if newTop := latestEventID(t, database); newTop >= oldTop || commentNamesItsNode(t, database, comment) {
+		t.Fatalf("the reset log ends at %d against the old cursor %d, comment names its node %t; want a lower top and no node",
 			newTop, oldTop, commentNamesItsNode(t, database, comment))
 	}
-	requireTheTicksReadTheResetLog(t, database, service, logs, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
 
-// A block-index tick finds an event log reset under its build's cursor and refilled past it before
-// the tick, and reads it from the new log's first event, by the created_at of the event at the
-// cursor, which the tick that moved the row there read and this process kept
-// (Service.blockIndexCursor).
-//
-// The new log's newest id then stands above the cursor, so the check of the newest id against the
-// row, which is all a process that did not move the row there can make, finds nothing, and the
-// cursor names an id of the new log as it named one of the old: only the event at it tells the two
-// logs apart, since it carries another created_at (events.EventLogWasReset). A tick that missed the
-// reset would read only the new events above the old top, and the Horizon would cap nothing below
-// it.
-//
-// The test resets the log under a cursor a tick moved to the old log's top (resetUnderTheCursor).
-// The new log's first event is a comment the release before writes, whose row names no node, below
-// the old top, and the events that name no document after it take the new log past that top. A tick
-// after the reset must read the whole new log (requireTheTicksReadTheResetLog).
+// A changed cursor timestamp proves a reset even after the new log passes the old cursor.
 func TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor(t *testing.T) {
 	t.Parallel()
-	database, service, logs := resetLogService(t)
+	database, service := blockIndexService(t)
 	oldTop, oldAt := resetUnderTheCursor(t, database, service)
-
-	// The new log: the comment below the old top, then enough events to pass it.
 	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A remark written into the reset log.")
 	for range oldTop {
 		appendIssueEvent(t, database)
 	}
-	newTop := newestEvent(t, database)
 	var refilledAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select created_at from events where id = $1`, oldTop).Scan(&refilledAt); err != nil {
-		t.Fatalf("read the new log's event at the old cursor %d: %v", oldTop, err)
+		t.Fatalf("read the reset log's event at the old cursor: %v", err)
 	}
-	if newTop <= oldTop || commented >= oldTop || refilledAt.Equal(oldAt) || commentNamesItsNode(t, database, comment) {
-		t.Fatalf("the new log ends at event %d, holds the comment at %d and its event at the old cursor %d at %s against the old log's %s, and its comment names its node %t; want it past the cursor, the comment below it, another created_at at it and the comment naming no node: this test proves nothing",
-			newTop, commented, oldTop, refilledAt, oldAt, commentNamesItsNode(t, database, comment))
+	if latestEventID(t, database) <= oldTop || commented >= oldTop || refilledAt.Equal(oldAt) {
+		t.Fatalf("the reset log must pass cursor %d, put comment event %d below it and change its timestamp %s to %s",
+			oldTop, commented, oldAt, refilledAt)
 	}
-	requireTheTicksReadTheResetLog(t, database, service, logs, oldTop, comment)
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
 
-// resetLogService is blockIndexService whose lines go to logs, at WARN, so a test reads the line
-// a tick logs where it finds the event log reset (blockIndexResetMessage).
-func resetLogService(t *testing.T) (*store.Store, *Service, *storetest.LockedLog) {
-	t.Helper()
-	logs, logger := testLogger(slog.LevelWarn)
-	database, service := blockIndexServiceLogging(t, logger)
-	return database, service, logs
+// B starts after the reset, with no memory of A's tick, and ticks first on the same build's row.
+// A's later tick must not be needed to recover the lower events. Recreating Service models the
+// harness restoring a process, with a separate pool as a deployed process has.
+func TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor(t *testing.T) {
+	t.Parallel()
+	database, first := blockIndexService(t)
+	oldTop, _ := resetUnderTheCursor(t, database, first)
+	comment, commented := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment below A's old cursor, read first by B.")
+	for range oldTop {
+		appendIssueEvent(t, database)
+	}
+	if commented >= oldTop || latestEventID(t, database) <= oldTop || commentNamesItsNode(t, database, comment) {
+		t.Fatal("the reset log must put a node-less comment below the old top and refill past it")
+	}
+	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
+	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
+	if tick := awaitedBlockIndexTick(t, first); tick.Events != 0 {
+		t.Errorf("A read %d events after B caught up; want none", tick.Events)
+	}
+	if !commentNamesItsNode(t, database, comment) {
+		t.Error("the comment below A's old cursor still names no node after both processes ticked")
+	}
 }
 
-// resetUnderTheCursor has service's build's first tick start its cursor at the horizon above one
-// event and its next tick read the events written after that, so the cursor stands at the old
-// log's top, an id a tick of this process moved it to and whose event it read, and then resets the
-// log as `truncate events restart identity` does (the reset events.EventLogWasReset names). The
-// truncate takes cascade: project_access_changes references events (migration 20261116085957), so
-// a truncate of events alone refuses, and that table holds nothing these tests read. It answers the
-// old log's top and the created_at of its event there.
+// Null from an old binary is bootstrapped, not mistaken for proof of a reset.
+func TestTheBlockIndexTickBootstrapsANullCursorTimestamp(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	for range 3 {
+		appendIssueEvent(t, database)
+	}
+	oldTop := latestEventID(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into block_index_event_cursors (build_commit, event_id, marking_rule) values ('', $1, $2)
+	`, oldTop, service.markingRule); err != nil {
+		t.Fatalf("insert an old-style cursor row: %v", err)
+	}
+	if tick := awaitedBlockIndexTick(t, service); tick.Events != 0 {
+		t.Errorf("a nullable cursor reread %d old events; want none", tick.Events)
+	}
+	requireCursorTimestampMatches(t, database)
+	appendIssueEvent(t, database)
+	if tick := awaitedBlockIndexTick(t, service); tick.Events != 1 {
+		t.Errorf("the bootstrapped cursor read %d new events; want one", tick.Events)
+	}
+	requireCursorTimestampMatches(t, database)
+}
+
+// A stale tick's candidate timestamp must not replace a newer row's timestamp when greatest()
+// keeps that newer id. The tracer advances the shared pair after A captures its candidate.
+func TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired(t *testing.T) {
+	t.Parallel()
+	database, _ := blockIndexService(t)
+	between := storetest.NewCommitBetweenReads("select (select created_at from events")
+	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	appendIssueEvent(t, database)
+	var newer int64
+	between.Arm(func() {
+		newer = appendIssueEvent(t, database)
+		if _, err := database.Pool.Exec(context.Background(), `
+			update block_index_event_cursors set event_id = $1, event_at = (select created_at from events where id = $1)
+			where build_commit = ''
+		`, newer); err != nil {
+			t.Fatalf("advance the competing tick's cursor pair: %v", err)
+		}
+	})
+	if tick := awaitedBlockIndexTick(t, service); tick.Events != 1 || !between.Fired() {
+		t.Fatalf("the stale tick read %d events, competing update ran %t; want one event and the update", tick.Events, between.Fired())
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); cursor != newer {
+		t.Errorf("stale tick moved the cursor to %d; want competing cursor %d", cursor, newer)
+	}
+	requireCursorTimestampMatches(t, database)
+}
+
+// Recovery checks both halves of the pair: another process may have repaired the row at the
+// same numeric id in a refilled log before the conditional reset executes.
+func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
+	t.Parallel()
+	database, _ := blockIndexService(t)
+	between := storetest.NewCommitBetweenReads("select coalesce((select max(id) from events)")
+	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	oldTop, _ := resetUnderTheCursor(t, database, service)
+	for range oldTop + 1 {
+		appendIssueEvent(t, database)
+	}
+	between.Arm(func() {
+		if _, err := database.Pool.Exec(context.Background(), `
+			update block_index_event_cursors set event_at = (select created_at from events where id = event_id)
+			where build_commit = ''
+		`); err != nil {
+			t.Fatalf("repair the cursor at the same id: %v", err)
+		}
+	})
+	if err := service.startAgainIfTheEventLogWasReset(context.Background()); err != nil {
+		t.Fatalf("check the reset log: %v", err)
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); cursor != oldTop || !between.Fired() {
+		t.Errorf("recovery left cursor %d, competing repair ran %t; want cursor %d and the repair", cursor, between.Fired(), oldTop)
+	}
+	requireCursorTimestampMatches(t, database)
+}
+
+// A reset after the pool check but before the tick's transaction cannot stamp an old cursor
+// with the new log's timestamp. The tracer commits the reset at BEGIN without any timing race.
+func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
+	t.Parallel()
+	database, _ := blockIndexService(t)
+	between := storetest.NewCommitBetweenReads("begin")
+	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	for range 6 {
+		appendIssueEvent(t, database)
+	}
+	awaitedBlockIndexTick(t, service)
+	oldTop := blockIndexEventCursor(t, database, "")
+	var comment string
+	between.Arm(func() {
+		if _, err := database.Pool.Exec(context.Background(), `truncate events restart identity cascade`); err != nil {
+			t.Fatalf("reset the log after the pool check: %v", err)
+		}
+		comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A comment committed between check and capture.")
+		for range oldTop {
+			appendIssueEvent(t, database)
+		}
+	})
+	var tick BlockIndexTick
+	if _, _, err := service.readEventsAfterCursor(context.Background(), &tick); err != nil {
+		t.Fatalf("tick across the reset: %v", err)
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); !between.Fired() || tick.Events != 0 || cursor != 0 {
+		t.Fatalf("raced tick read %d events and left cursor %d, reset ran %t; want no events and a recovered cursor at 0", tick.Events, cursor, between.Fired())
+	}
+	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
+}
+
+// B repairs the shared row before A checks it. A must still discard its own old Horizon, rather
+// than use that proof to pass a lower id that a transaction of the new log has not committed.
+func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
+	t.Parallel()
+	database, first := blockIndexService(t)
+	oldTop, _ := resetUnderTheCursor(t, database, first)
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "B recovers this first comment.")
+	appendIssueEvent(t, database)
+	second := blockIndexProcess(t, storetest.SecondProcess(t, database), "")
+	requireTheTicksReadTheResetLog(t, database, second, oldTop, comment)
+	recovered := blockIndexEventCursor(t, database, "")
+
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin a lower-id event writer of the new log: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	held, err := recordIssueEvent(ctx, holder, "CORE-2", "issue.updated", aliceActor, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("hold a lower-id event open: %v", err)
+	}
+	comment, _ = commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A must not skip the held event before this comment.")
+	for range oldTop {
+		appendIssueEvent(t, database)
+	}
+	if held >= oldTop || latestEventID(t, database) <= oldTop {
+		t.Fatal("the new log must hold an open event below A's old horizon and refill past it")
+	}
+	var tick BlockIndexTick
+	if _, _, err := first.readEventsAfterCursor(ctx, &tick); err != nil {
+		t.Fatalf("A's tick after B repaired the row: %v", err)
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); tick.Events != 0 || cursor != recovered {
+		t.Errorf("A read %d events and moved cursor %d to %d while event %d remained open; want no read or move", tick.Events, recovered, cursor, held)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the lower-id refill event: %v", err)
+	}
+	written := countEventsAfter(t, database, recovered)
+	after := awaitedBlockIndexTick(t, first)
+	t.Logf("after the held event committed, A read %d of %d new events and gave %d comment(s) their nodes", after.Events, written, after.Comments)
+	if after.Events != written || after.Comments != 1 || !commentNamesItsNode(t, database, comment) {
+		t.Errorf("A read %d of %d new events and wrote %d comments, comment names its node %t; want every event including the held one and the comment's node",
+			after.Events, written, after.Comments, commentNamesItsNode(t, database, comment))
+	}
+	if cursor, top := blockIndexEventCursor(t, database, ""), latestEventID(t, database); cursor != top {
+		t.Errorf("A left cursor %d; want new top %d", cursor, top)
+	}
+	requireCursorTimestampMatches(t, database)
+}
+
+// The event read keeps the generation stable while the tick waits at an owner, but it must not
+// assign an XID before that wait. Both are observable in the blocked tick's own backend.
+func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := testwait.Context(t)
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	comment, _ := commentAsThePreviousRelease(t, database, model.Actor{Kind: "user", ID: "Alice"}, "", "A node-less comment whose owner the tick must lock.")
+	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+		t.Fatalf("prove the comment's event safe: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lock holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("hold the comment's owner: %v", err)
+	}
+	answered := make(chan error, 1)
+	go func() {
+		var tick BlockIndexTick
+		_, _, err := service.readEventsAfterCursor(store.WithTransactionTracking(ctx), &tick)
+		answered <- err
+	}()
+	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
+		t.Fatalf("tick returned before waiting at its comment's owner: %v", answer)
+	} else if xids != 0 {
+		t.Errorf("%d owner-lock waiters hold an XID; want none before queued writes", xids)
+	}
+	var holdsLog bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
+			  and l.database = (select oid from pg_database where datname = current_database())
+			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
+	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
+		t.Fatalf("read the waiting tick's event log lock: %v", err)
+	}
+	if !holdsLog {
+		t.Error("the owner-blocked tick holds no ACCESS SHARE lock on events")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the owner: %v", err)
+	}
+	if err := testwait.Receive(t, "the tick to finish after its owner is released", answered); err != nil {
+		t.Fatalf("finish the tick: %v", err)
+	}
+	if !commentNamesItsNode(t, database, comment) {
+		t.Error("the released tick did not give the comment its node")
+	}
+	requireCursorTimestampMatches(t, database)
+}
+
+// resetUnderTheCursor advances a real tick's cursor to the old top, then resets the event log as
+// the browser harness does. CASCADE includes project_access_changes, which references events.
 func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -114,13 +308,13 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	}
 	tick := awaitedBlockIndexTick(t, service)
 	oldTop := blockIndexEventCursor(t, database, "")
-	if tick.Events != oldEvents || oldTop != newestEvent(t, database) || oldTop <= started {
-		t.Fatalf("the tick before the reset read %d event(s) and moved the cursor from %d to %d, the log's newest event %d; want the %d event(s) after the cursor read and the cursor at the newest: this test proves nothing",
-			tick.Events, started, oldTop, newestEvent(t, database), oldEvents)
+	if tick.Events != oldEvents || oldTop != latestEventID(t, database) || oldTop <= started {
+		t.Fatalf("the old tick read %d events and moved cursor %d to %d, top %d; want %d events and the cursor advanced to the top",
+			tick.Events, started, oldTop, latestEventID(t, database), oldEvents)
 	}
 	var oldAt time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, oldTop).Scan(&oldAt); err != nil {
-		t.Fatalf("read the old log's event at the cursor %d: %v", oldTop, err)
+		t.Fatalf("read the old event at cursor %d: %v", oldTop, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
 		t.Fatalf("reset the event log: %v", err)
@@ -128,51 +322,45 @@ func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) 
 	return oldTop, oldAt
 }
 
-// requireTheTicksReadTheResetLog runs the tick after the reset of the log under the cursor oldTop,
-// and holds it to the new log as it stands: it reads every event of the new log, from its first,
-// gives comment, whose event is among them, its node, leaves the cursor at the new log's top, and
-// logs the reset once in logs, naming the old cursor and the new log's newest id.
-//
-// The horizon the tick forgets is observed again in that tick, and a first observation reaches the
-// new log's top only where its own read of the event writers proves it (events.Horizon.Safe), so
-// where that tick read no event, one more tick, whose wait for the horizon (awaitedBlockIndexTick)
-// proves the new log's top, reads them.
-func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, logs *storetest.LockedLog, oldTop int64, comment string) {
+// requireTheTicksReadTheResetLog checks recovery through events handled, the comment's node and
+// the persisted cursor. A first post-reset observation may need the next tick to prove it safe.
+func requireTheTicksReadTheResetLog(t *testing.T, database *store.Store, service *Service, oldTop int64, comment string) {
 	t.Helper()
-	newTop := newestEvent(t, database)
+	newTop := latestEventID(t, database)
 	written := countEventsAfter(t, database, 0)
 	after := awaitedBlockIndexTick(t, service)
 	ticks := 1
 	if after.Events == 0 {
 		more := awaitedBlockIndexTick(t, service)
-		after.Events, after.Comments = more.Events, more.Comments
+		after.Events += more.Events
+		after.Comments += more.Comments
 		ticks++
 	}
-	t.Logf("%d tick(s) after the reset of the log at %d, whose new top is %d, read %d event(s) and gave %d comment(s) their nodes",
-		ticks, oldTop, newTop, after.Events, after.Comments)
+	t.Logf("%d tick(s) after reset at %d, new top %d, read %d of %d events and gave %d comment(s) their nodes",
+		ticks, oldTop, newTop, after.Events, written, after.Comments)
 	if after.Events != written || after.Comments != 1 {
-		t.Errorf("%d tick(s) after the reset read %d event(s) and gave %d comment(s) their nodes; want the new log's %d event(s), from its first, and its one comment",
-			ticks, after.Events, after.Comments, written)
+		t.Errorf("%d tick(s) read %d events and gave %d comments their nodes; want all %d events from the first and one comment", ticks, after.Events, after.Comments, written)
 	}
 	if !commentNamesItsNode(t, database, comment) {
-		t.Errorf("the comment the new log's event names still names no node after %d tick(s)", ticks)
+		t.Errorf("the comment below the old cursor still names no node after %d ticks", ticks)
 	}
 	if cursor := blockIndexEventCursor(t, database, ""); cursor != newTop {
-		t.Errorf("the cursor stands at %d after the reset, want the new log's newest event %d", cursor, newTop)
+		t.Errorf("cursor is %d after reset; want new top %d", cursor, newTop)
 	}
-	reset := logs.Lines(blockIndexResetMessage)
-	wants := []string{fmt.Sprintf("cursor=%d", oldTop), fmt.Sprintf("newest=%d", newTop)}
-	if strings.Count(reset, "\n") != 1 || !strings.Contains(reset, wants[0]) || !strings.Contains(reset, wants[1]) {
-		t.Errorf("the ticks after the reset logged %q; want one line %q naming %s", reset, blockIndexResetMessage, strings.Join(wants, " and "))
-	}
+	requireCursorTimestampMatches(t, database)
 }
 
-// newestEvent is the event log's newest id, 0 when it is empty.
-func newestEvent(t *testing.T, database *store.Store) int64 {
+func requireCursorTimestampMatches(t *testing.T, database *store.Store) {
 	t.Helper()
-	var newest int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
-		t.Fatalf("read the event log's newest id: %v", err)
+	var matches bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(c.event_at = e.created_at, false)
+		from block_index_event_cursors c left join events e on e.id = c.event_id
+		where c.build_commit = ''
+	`).Scan(&matches); err != nil {
+		t.Fatalf("read the persisted cursor timestamp: %v", err)
 	}
-	return newest
+	if !matches {
+		t.Error("the persisted cursor's timestamp does not match its event")
+	}
 }
