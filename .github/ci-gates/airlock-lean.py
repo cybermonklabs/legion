@@ -12,8 +12,7 @@ GATE = gate("airlock_lean", AIRLOCK_JOB, exact=[
                               "of elan-aarch64 on an arm64 runner"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-elan/install.sh#source` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
-    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                     "helper takes its retry ladder"),
+    URL_FETCH_LADDER_READ,
     (f"{AIRLOCK_LEAN}/**", f"{at(AIRLOCK_JOB, AIRLOCK_BUILD_STEP)}: lake build reads the model's whole project, and "
                            f"{at(AIRLOCK_JOB, AIRLOCK_AXIOMS_STEP)} runs Axioms.lean over the library it builds"),
     (f"{AIRLOCK_LEAN}/lean-toolchain", f"{at(AIRLOCK_JOB, 'elan-cache')}: the elan cache's key is hashFiles of it"),

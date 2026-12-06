@@ -377,10 +377,25 @@ jobs:
           nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
           [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
 
-      # The image the ShellCheck step below runs, pulled through the action that pulls again after a
-      # fault of the network; that step's `docker run --pull=never` then asks no registry.
-      - name: Pull the actionlint image the ShellCheck gate runs
+      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
+      - id: shell-files
+        name: List the shell files the change adds or edits
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        timeout-minutes: 5 # a new step with no run in the reading: the 5-minute fallback
+        env:
+          STEP_TIMEOUT_MINUTES: 5
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          source .github/scripts/gh-read.sh && gh_read git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+          [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
+          scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
+          git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"
+          count=$(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c); echo "ShellCheck reads $count shell-class files"; echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      # The image the ShellCheck step below runs, pulled only when the list above holds a file, by the
+      # action that pulls again after a network fault; then `docker run --pull=never` asks no registry.
+      - name: Pull the actionlint image the ShellCheck gate runs
+        if: ${{ !cancelled() && steps.shell-files.outputs.count != '' && steps.shell-files.outputs.count != '0' }}
         uses: ./.github/actions/pull-test-images
         timeout-minutes: 2 # 120 s
         with:
@@ -391,18 +406,12 @@ jobs:
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        if: ${{ !cancelled() && steps.shell-files.outcome == 'success' }}
         timeout-minutes: 9 # 1.5 × 355 s
         env:
-          STEP_TIMEOUT_MINUTES: 9
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           IMAGE: *shellcheck-image
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
-          source .github/scripts/gh-read.sh && gh_read git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
-          [ -n "$(git ls-files ':(attr:quality-class=shell)')" ] || { echo "::error file=.gitattributes::UNKNOWN: the shell class lists no tracked file, so ShellCheck would read nothing"; exit 1; }
-          scope=(diff -z --name-only --no-renames --diff-filter=d "$BASE" HEAD); [ -z "$(git diff --name-only "$BASE" HEAD -- .gitattributes .github/workflows/ci-job-lint.yaml)" ] || scope=(ls-files -z)
-          git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
           : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
           read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
           sc=(docker run --rm --pull=never --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)

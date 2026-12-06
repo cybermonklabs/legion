@@ -605,11 +605,14 @@ ci_tools__redirect_target() {
   printf '%s://%s\n' "${url%%://*}" "${authority##*@}"
 }
 
-# ci_tools__store_proto: the protocols the request after a registry's redirect may use, for curl's
-# `--proto`. That request names the store's address as a command-line URL, where curl's redirect
-# protocol filter does not apply, so without it a `Location` of file://, gopher://, dict://, scp://
-# or sftp:// would be read. It is https alone, and https and http under CI_TOOLS_REDIRECT_HTTP=1,
-# which .github/scripts/ci-tools.test.sh and .github/scripts/mirror-ci-tools.test.sh set for their
+# ci_tools__store_proto: the protocols a request may use, for curl's `--proto`. Two kinds of
+# request take it. The request after a registry's redirect names the store's address as a
+# command-line URL, where curl's redirect protocol filter does not apply, so without it a
+# `Location` of file://, gopher://, dict://, scp:// or sftp:// would be read. And
+# .github/scripts/install-noble-packages.sh hands it to each package request, as `--proto` and as
+# `--proto-redir` for every redirect that request follows. It is https alone, and https and http
+# under CI_TOOLS_REDIRECT_HTTP=1, which .github/scripts/ci-tools.test.sh,
+# .github/scripts/mirror-ci-tools.test.sh and .github/scripts/setup-fetch.test.sh set for their
 # http stand-ins and which no workflow and no action sets.
 ci_tools__store_proto() {
   if [ "${CI_TOOLS_REDIRECT_HTTP:-}" = 1 ]; then

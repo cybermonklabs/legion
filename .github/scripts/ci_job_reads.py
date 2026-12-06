@@ -328,6 +328,11 @@ def root_workspaces():
 # needs no edit here.
 WORKSPACES = root_workspaces()
 
+# The read of url-fetch.sh that a job fetching through ci-tools.sh declares in these words, written once: a gate
+# passes it to reads() as one of its pairs.
+URL_FETCH_LADDER_READ = (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and "
+                                                         "every fetch of that helper takes its retry ladder")
+
 
 def setup_bun(job, workflow=""):
     """.github/actions/setup-bun alone: the Bun a job runs its own file with, where no step of it
@@ -407,8 +412,7 @@ def install_jj(job, workflow=""):
         (".github/scripts/ci-tools.sh", "`.github/actions/install-jj/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "source it: ci_tools_fetch installs mise, ci_tools_fetch_fallback reads the jj row's "
                                         "second source and ci_tools_verify checks the binary"),
-        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                         "helper takes its retry ladder"),
+        URL_FETCH_LADDER_READ,
     )
 
 
@@ -459,8 +463,7 @@ def install_gotestsum(job, workflow=""):
                                   "of the gotestsum row, or gotestsum-aarch64 on an arm64 runner"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-gotestsum/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` "
                                         "sources it, and ci_tools_fetch reads that row's two sources"),
-        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                         "helper takes its retry ladder"),
+        URL_FETCH_LADDER_READ,
     )
 
 
@@ -469,8 +472,7 @@ def install_model_tools(job, workflow=""):
         (".github/actions/install-model-tools/**", at(job, "Install pinned Quint for model replay", workflow)),
         (".github/ci-tools.yaml", "`.github/actions/install-model-tools/install.sh#ci_tools_field` reads the Quint and evaluator pins"),
         (".github/scripts/ci-tools.sh", "`.github/actions/install-model-tools/install.sh#source` loads ci_tools_fetch to fetch and verify the assets"),
-        (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                         "helper takes its retry ladder"),
+        URL_FETCH_LADDER_READ,
     )
 
 

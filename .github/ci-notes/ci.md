@@ -2719,22 +2719,25 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
 severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
 with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
-checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git and that image alone, so it adds no script, no harness and no gate file. When the
-change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
-file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
+adds or changes, which the step "List the shell files the change adds or edits" lists before it:
+`git diff --no-renames --diff-filter=d` from the event's base commit to the checked-out commit,
+through the pathspec `:(attr:quality-class=shell)`, into a file both steps read, and the number of
+those files as the list step's output `count`. The steps are written inline, with Git and that
+image alone, so they add no script, no harness and no gate file. When the change edits
+.gitattributes or .github/workflows/ci-job-lint.yaml, the list holds every `shell`-class file
+instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
 list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
 holds no error, the changed files are the whole set that can hold a new one. On a pull request the
 base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. `!cancelled()` lets the step report beside a failed
-census step or any earlier failed step. When the `shell` class lists no tracked file, the step
-prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
-step, since every path still has a value, and would leave this step nothing to read and a pass. A
-typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
-class value. A dispatched run of main skips the step, as it skips the daemon API contract step of
-the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has
-merged, and no base is there to compare with.
+adds files to the set, never removes one. `!cancelled()` lets the list step report beside a failed
+census step or any earlier failed step, and the check runs whenever the list succeeded. When the
+`shell` class lists no tracked file, the list step prints UNKNOWN and fails: an edit of
+.gitattributes that leaves the class empty passes the census step, since every path still has a
+value, and would leave the check nothing to read and a pass. A typo in one pattern that leaves the
+class non-empty is the quality report's to show, as an unknown class value. A dispatched run of
+main skips both steps, as it skips the daemon API contract step of the same job
+(`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has merged, and no
+base is there to compare with.
 
 Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
 One ShellCheck process holds the memory of every file it read, so a process over many files grows
@@ -2751,14 +2754,16 @@ non-zero makes xargs exit 123, as does a `docker run` that cannot start its cont
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
-The step before it, "Pull the actionlint image the ShellCheck gate runs", pulls that image
-through .github/actions/pull-test-images under the same condition, and this step's `IMAGE` is a
-YAML alias of that step's `images:` value, so the job writes the reference once. The action pulls
-again after a fault of the network for up to 120 s and stops at once on a permanent answer; its
-2-minute limit is that bound alone (.github/ci-notes/step-limits.md#the-reading). Each
-`docker run` here passes `--pull=never`, so a fault of ghcr.io fails the pull step, and a
-container then refuses to start (status 125) rather than pull the image a second time with no
-retry.
+Between the list step and the check, "Pull the actionlint image the ShellCheck gate runs" pulls
+that image through .github/actions/pull-test-images only where the list step's `count` is neither
+empty nor 0. A change with no `shell` file pulls nothing, and the check's xargs starts no
+container; a list that failed wrote no count, so nothing is pulled, the check does not run, and
+the list step fails the job. The check's `IMAGE` is a YAML alias of the pull step's `images:`
+value, so the job writes the reference once. The action pulls again after a fault of the network
+for up to 120 s and stops at once on a permanent answer; its 2-minute limit is that bound alone
+(.github/ci-notes/step-limits.md#the-reading). Each `docker run` here passes `--pull=never`, so a
+fault of ghcr.io fails the pull step, and a container then refuses to start (status 125) rather
+than pull the image a second time with no retry.
 
 ## The quality report in the lint job
 

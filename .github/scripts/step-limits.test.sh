@@ -2477,9 +2477,8 @@ check "neither fits its 25-minute job, so each takes one read's 120 s and its ru
   "$(is "$(sed -n 3p <<<"$ci_reads")" "9 4 2 2")"
 
 echo "case: a docker run of an image no earlier step of its job pulled fails fetches as unmapped, and list makes its step in"
-# Two images pinned by digest, as .github/scripts/check-ci-images.sh holds every image CI fetches.
+# An image pinned by digest, as .github/scripts/check-ci-images.sh holds every image CI fetches.
 tool_image="ghcr.io/example/tool@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
-other_image="ghcr.io/example/other@sha256:$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
 # pull_then_run <fixture> <the pull step's images: value, or none> <the run step's lines>: a job whose first step
 # pulls that value through .github/actions/pull-test-images, where one is given, and whose next step, "Run the
 # tool", is those lines. Echoes the fixture's root.
@@ -2504,32 +2503,52 @@ check "names the docker run as unmapped" \
 run_tool "$root" list
 check "list makes its step in through that line" "$(contains "$out" '^in:fetch:unmapped	.*	Run the tool	')"
 
-echo "case: the same docker run after a pull-test-images step that pulled its image passes fetches as pulled-image"
-root=$(pull_then_run docker-run-pulled "$tool_image" "        run: docker run --rm $tool_image --version")
+echo "case: after a pull-test-images step, a docker run and a docker create with no --pull=never fail fetches as unmapped"
+# Only a row of FETCH_EXPLICIT_TABLE maps a run or a create: the pull before them maps neither, though the run
+# echoes the pulled image before it runs one no env sets, and the create names the pulled image itself.
+root=$(pull_then_run docker-run-after-pull "$tool_image" "        env:
+          PULLED: $tool_image
+        run: |
+          echo \"\$PULLED\"; docker run --rm \"\$UNRESOLVED\" --version
+          docker create \"\$PULLED\"")
+run_tool "$root" fetches
+check "fetches exits 1" "$(is "$status" 1)"
+check "names the docker run of the image no env sets as unmapped" \
+  "$(contains "$out" '^FAIL:unmapped	\.github/workflows/ci\.yaml'"${colon}"'16	.*	echo "\$PULLED"; docker run --rm "\$UNRESOLVED" --version$')"
+check "names the docker create of the pulled image as unmapped" \
+  "$(contains "$out" '^FAIL:unmapped	\.github/workflows/ci\.yaml'"${colon}"'17	.*	docker create "\$PULLED"$')"
+run_tool "$root" list
+check "list makes its step in through those lines" "$(contains "$out" '^in:fetch:unmapped	.*	Run the tool	')"
+
+echo "case: a docker run --pull=never that a row of FETCH_EXPLICIT_TABLE names for its file passes fetches as pull-never, and list leaves its step work"
+# workflow-files.yaml, a file the table's --pull=never rows name, with the shape of its actionlint step.
+root=$(fixture docker-run-pull-never)
+cat > "$root/.github/workflows/workflow-files.yaml" <<YAML
+name: Workflow files
+on: push
+jobs:
+  workflow-files:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check every workflow file with actionlint
+        run: >-
+          docker run --rm --pull=never -w /repo
+          $tool_image -verbose
+YAML
 run_tool "$root" fetches
 check "fetches exits 0" "$(is "$status" 0)"
-check "maps the docker run as pulled-image" \
-  "$(contains "$out" "^no-network:pulled-image	\.github/workflows/ci\.yaml${colon}13	.*	run: docker run --rm ghcr\.io/example/tool@sha256:[0-9a-f]* --version$")"
+check "maps the docker run as pull-never" \
+  "$(contains "$out" "^no-network:pull-never	\.github/workflows/workflow-files\.yaml${colon}9	.*	docker run --rm --pull=never -w /repo$")"
 run_tool "$root" list
-check "list leaves its step work" "$(contains "$out" '^work	.*	Run the tool$')"
+check "list leaves its step work" "$(contains "$out" '^work	.*	Check every workflow file with actionlint$')"
 
-echo "case: the same docker run after a pull-test-images step that pulled another image fails fetches"
-root=$(pull_then_run docker-run-other-pulled "$other_image" "        run: docker run --rm $tool_image --version")
+echo "case: the same docker run with no --pull=never fails fetches as unmapped, and list makes its step in"
+sed -i 's/ --pull=never / /' "$root/.github/workflows/workflow-files.yaml"
 run_tool "$root" fetches
 check "fetches exits 1" "$(is "$status" 1)"
 check "names the docker run as unmapped" \
-  "$(contains "$out" "^FAIL:unmapped	\.github/workflows/ci\.yaml${colon}13	.*	run: docker run --rm ghcr\.io/example/tool@sha256:[0-9a-f]* --version$")"
+  "$(contains "$out" "^FAIL:unmapped	\.github/workflows/workflow-files\.yaml${colon}9	.*	docker run --rm -w /repo$")"
 run_tool "$root" list
-check "list makes its step in through that line" "$(contains "$out" '^in:fetch:unmapped	.*	Run the tool	')"
-
-echo "case: a docker run of a \$VAR its env sets to an alias of the pulled image passes fetches as pulled-image"
-# The shape of ci-job-lint.yaml's ShellCheck step, whose IMAGE is a YAML alias of its pull step's images: value.
-root=$(pull_then_run docker-run-pulled-alias "&tool $tool_image" '        env:
-          IMAGE: *tool
-        run: docker run --rm "$IMAGE" --version')
-run_tool "$root" fetches
-check "fetches exits 0" "$(is "$status" 0)"
-check "maps the docker run of \$IMAGE as pulled-image" \
-  "$(contains "$out" '^no-network:pulled-image	\.github/workflows/ci\.yaml'"${colon}"'15	.*	run: docker run --rm "\$IMAGE" --version$')"
+check "list makes its step in through that line" "$(contains "$out" '^in:fetch:unmapped	.*	Check every workflow file with actionlint	')"
 
 summary "step-limits.py"

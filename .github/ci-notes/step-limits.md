@@ -59,8 +59,8 @@ python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-merge
 
 The selection's listings are those of a `read --files ci-job-envoy-go.yaml dispatch-browser.yaml` of the same window into the same cache, which the pod's memory stopped after it had listed every run.
 
-The three steps that pull the actionlint image are new in this change, so no run of the window holds them.
-Their rows come from a reading of three runs inside the window, two of `ci.yaml` (47382129074 and 47381049614) and one of `workflow-files.yaml` (47380793817), which reads the definitions of the workflows the steps are in; `limits` then finds the steps in no revision of those runs and sizes each from its bounds alone (`new-step`, `.github/scripts/step-limits.py#cmd_limits`).
+The three steps that pull the actionlint image, and the step of the lint job that lists the shell files before its pull, are new in this change, so no run of the window holds them.
+Their rows come from a reading of three runs inside the window, two of `ci.yaml` (47382129074 and 47381049614) and one of `workflow-files.yaml` (47380793817), which reads the definitions of the workflows the steps are in; `limits` then finds the steps in no revision of those runs, and sizes each pull from its bounds alone and the list, which no row of `.github/scripts/step-limits.py#BOUNDS` bounds, from the 5-minute fallback (`new-step`, `.github/scripts/step-limits.py#cmd_limits`).
 `rebound --add` takes from that TSV only the rows of keys the earlier TSV lacks, so the three runs change no other row.
 The TSV this made is `step-limits-round-4.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-round-4-tsv-gz):
 
@@ -86,12 +86,12 @@ The stage and mirror-fill limits remain 5 minutes under D15.
 
 ### The count of steps by rule
 
-Of the 746 steps, 473 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 bound their own attempts beside other work.
+Of the 746 steps, 472 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 bound their own attempts beside other work.
 Fourteen of them came with the merge of `main` and take the rows of their own runs: 13 the 1.5 times rule, and `Build the previous build` its bound beside other work.
 Two take the 30-day reading of `.github/workflows/ci-caches.yaml`, whose 7 days held no successful run of them.
 Two are second paths that run only after a cut, and take the step-kind rule.
 Twenty-eight are installs whose log showed a failure in each run the API called a success, and take their bounds alone.
-Four are new in this change, and take their bounds alone.
+Five are new in this change: four take their bounds alone, and one, which bounds nothing, takes the 5-minute fallback.
 These rule counts are unchanged by the mirror-chain correction: 75 limits change, but no reading input or job limit changes.
 
 ### The named steps
@@ -102,7 +102,8 @@ Steps of `.github/workflows/ci-caches.yaml` with no successful run in 7 days, fr
 
 The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14, dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 1,260 s under its 110-s window, 21 minutes (2); primary plus ghcr-mirror installs 760 s, 13 minutes (14); other two-source installs 380 s, 7 minutes (9).
 The install of `tmux` in the `proof` job of `.github/workflows/e2e.yaml` is new in this change: its bounds, 420 s, 7 minutes.
-The three steps that pull the actionlint image through `.github/actions/pull-test-images` before a `docker run` runs it with `--pull=never` are new in this change: step 7 of `.github/workflows/ci-job-ci-filters.yaml#ci-filters`, step 4 of `.github/workflows/workflow-files.yaml#workflow-files` and step 38 of `.github/workflows/ci-job-lint.yaml#lint`; their bounds, the action's 120 s, 2 minutes each.
+The three steps that pull the actionlint image through `.github/actions/pull-test-images` before a `docker run` runs it with `--pull=never` are new in this change: step 7 of `.github/workflows/ci-job-ci-filters.yaml#ci-filters`, step 4 of `.github/workflows/workflow-files.yaml#workflow-files` and step 39 of `.github/workflows/ci-job-lint.yaml#lint`; their bounds, the action's 120 s, 2 minutes each.
+Step 38 of `.github/workflows/ci-job-lint.yaml#lint`, which lists the shell files the change adds or edits so that the pull after it runs only when the list holds one, is new in this change too: no row of `.github/scripts/step-limits.py#BOUNDS` bounds it, so it takes the 5-minute fallback, 5 minutes.
 
 Steps whose command bounds their run by a time of its own, longer than the 1.5 rule gave them, which take that bound:
 

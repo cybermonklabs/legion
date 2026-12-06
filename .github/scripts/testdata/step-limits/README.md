@@ -82,7 +82,10 @@ Each step name in them is the tree's own.
   `Read the tags through gh_read` runs `reads/.github/scripts/read-tags.sh`, named from `$GITHUB_WORKSPACE`, which reads the remote's tags through `gh_read`.
   `Check the image package` runs `reads/.github/scripts/check-ci-images.sh`, whose program for python3 reads a manifest through `urllib.request.urlopen`.
 
-- `reads/.github/workflows/image-candidate.yaml`, `reads/.github/workflows/release-envoy-listener.yaml` and `reads/.github/scripts/check-ci-images.sh` carry the paths that rows of `step-limits.py`'s `FETCH_EXPLICIT_TABLE` name, and each holds a line its row maps as a read: the `skopeo inspect --raw` of each workflow, the `docker buildx imagetools inspect` of the second, and the `urlopen` of the script's program.
+- Rows of `.github/scripts/step-limits.py#FETCH_EXPLICIT_TABLE` name three paths that files here carry, and each of those files holds a line its row maps as a read.
+  `reads/.github/workflows/image-candidate.yaml` holds a `skopeo inspect --raw`.
+  `reads/.github/workflows/release-envoy-listener.yaml` holds a `skopeo inspect --raw` and a `docker buildx imagetools inspect`.
+  `reads/.github/scripts/check-ci-images.sh` holds a `urlopen` in the program it hands python3.
   A change to one of those rows changes its line here.
 
 - `e2e-legs/.github/workflows/e2e.yaml`: a `proof` job whose matrix is `fromJSON` of the rows its `select` job writes, as the real e2e.yaml's is, with a step with no `if:`, a step on `contains(matrix.apt, 'tmux')`, and a step on `matrix.apt != '' && matrix.apt != 'tmux'`.

@@ -1372,10 +1372,11 @@ not rise for them, so the job's limit no longer holds the sum of its steps' own.
 ## Why the two-process job fetches main's history and the release tags
 
 The step runs .github/scripts/fetch-main-history.sh, as the dispatch-two-builds job's step of the
-same name (.github/workflows/ci-job-dispatch-two-builds.yaml) does, for the reason the comment
-above that job's checkout gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main,
-the legion-envoy-v* tags and the history that joins them to HEAD, and the checkout takes this
-commit alone. The script fetches main and the release tags with their history but no file
+same name (.github/workflows/ci-job-dispatch-two-builds.yaml) does, for the reason
+.github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
+gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main, the legion-envoy-v* tags
+and the history that joins them to HEAD, and the checkout takes this commit alone. The script
+fetches main and the release tags with their history but no file
 contents (--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches
 a release's files only when a build reads them, which a restored build does not. The repository
 is public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s, and

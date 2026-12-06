@@ -112,8 +112,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     (".github/ci-tools.yaml", "`.github/actions/install-uv/action.yml#ci_tools_fetch uv` installs the uv row's binary"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-uv/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads the uv row's two sources"),
-    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                     "helper takes its retry ladder"),
+    URL_FETCH_LADDER_READ,
     (".github/scripts/install-pgdg-key.sh", f"{at(DAEMON_RACE_LEGS_JOB, 'Install PostgreSQL 18 and pgvector (the launcher\'s TestPGDisk tests)', DAEMON_FILE)} runs it"),
     (f"{DAEMON}/internal/testnats/nats.go", f"{at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)} "
                                             f"const Image, "

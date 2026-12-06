@@ -384,16 +384,14 @@ PROBE_BOUND=15
 # holds a case to, so a hung install would otherwise pass as a refusal. A step held to its
 # limit runs for that whole limit, and the runner ends it about 12 s late, so a bound this many
 # seconds under the limit is under the fastest a held step can be.
-# Over 7 days of runs, the slowest install of a case that refused as
-# arranged was `jj-second-source`, 197 s (job 142023077773), one whole ladder of the faulted mise
-# release asset, against the 1,200 s its 21-minute limit gives it; the setup-bun cases' slowest,
-# whose 4-minute limit gives them 180 s, were `bun-second-source`'s 45 s and `base-bun`'s 42 s;
-# every other case took 7 s or less. Each case's bound follows its own limit, so a limit that
-# step-limits.py changes moves its case's bound with it, and `step-limits.py pairs` holds each
-# reader's --limit-minutes, and the control step's <NAME>_LIMIT_MINUTES, equal to the limit of
-# the install it reads. Two other bounds are not this one: the `timeout-minutes` itself, which the
-# runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which bounds
-# the probe's two requests.
+# A case that refuses as arranged ends far under its bound: the slowest such installs, over a
+# dated 7-day window, are at
+# .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries.
+# Each case's bound follows its own limit, so a limit that step-limits.py changes moves its case's
+# bound with it, and `step-limits.py pairs` holds each reader's --limit-minutes, and the control
+# step's <NAME>_LIMIT_MINUTES, equal to the limit of the install it reads. Two other bounds are not
+# this one: the `timeout-minutes` itself, which the runner enforces on the step rather than reading
+# after it, and `PROBE_BOUND` above, which bounds the probe's two requests.
 HELD_MARGIN=60
 
 # shellcheck source=.github/scripts/ci-tools.sh

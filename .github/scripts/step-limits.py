@@ -15,9 +15,7 @@ The inventories:
                            value.
   fetches                  Every line matching NETWORK_CLIENTS in workflow steps, actions, and reached
                            scripts, mapped to one disposition (`read:*`, `write:*`, `no-network:*`,
-                           `no-fetch:*`). Fails on any unmapped line. A workflow step's `docker run` or
-                           `docker create` of an image an earlier pull-test-images step of its job
-                           pulled is `no-network:pulled-image` (pulled_image_steps).
+                           `no-fetch:*`). Fails on any unmapped line.
   bun-installs             Every `bun install` in .github and in scripts (`scripts/`,
                            `packages/*/scripts/`), classed as `wrapped-frozen`, `lockfile-only`,
                            `not-hosted`, or `unwrapped-frozen` (fails).
@@ -961,8 +959,6 @@ NETWORK_CLIENTS: tuple[tuple[str, str], ...] = (
 
 # The clients of NETWORK_CLIENTS as one regex (JS `fetch(` counts in a .ts/.mts/.js/.mjs/.cjs file alone).
 NETWORK_CLIENTS_RE = re.compile("|".join(pattern for _, pattern in NETWORK_CLIENTS))
-# A `docker run` or `docker create`, which pulled_image_steps may find needs no registry.
-_DOCKER_RUN_RE = re.compile(dict(NETWORK_CLIENTS)["docker-run"])
 
 JS_EXTENSIONS = {".ts", ".mts", ".js", ".mjs", ".cjs"}
 
@@ -1052,6 +1048,15 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "no-network:service-image",
      "ci-job-envoy-go.yaml's envoy-go-race-impossible runs its postgres service's image, which the runner pulled "
      "before the job's first step"),
+    (".github/workflows/ci-job-ci-filters.yaml", r"^\s*docker\s+run\s+--rm\s+--pull=never\s", "no-network:pull-never",
+     "ci-job-ci-filters.yaml's actionlint run passes --pull=never, so docker pulls nothing; the step before pulls the "
+     "image through pull-test-images"),
+    (".github/workflows/workflow-files.yaml", r"^\s*docker\s+run\s+--rm\s+--pull=never\s", "no-network:pull-never",
+     "workflow-files.yaml's actionlint run passes --pull=never, so docker pulls nothing; the step before pulls the "
+     "image through pull-test-images"),
+    (".github/workflows/ci-job-lint.yaml", r"^\s*sc=\(docker\s+run\s+--rm\s+--pull=never\s", "no-network:pull-never",
+     "ci-job-lint.yaml's ShellCheck runs pass --pull=never, so docker pulls nothing; a preceding pull-test-images step "
+     "fetches the image only when shell files need checking"),
     # --- No-fetch: messages, error strings, docstrings, function defs, variable names, tool checks ---
     (".github/actions/install-crane/action.yml", r"^\s*(?:x86_64|aarch64|echo\s+\"::error::|mkdir\s+-p|tar\s+-xzf|echo\s+\"\$RUNNER_TEMP/crane\")",
      "no-fetch:action-install-path",
@@ -1177,45 +1182,7 @@ def _clone_source(line: str) -> str | None:
     return None
 
 
-# A step's `uses:` of .github/actions/pull-test-images, from this checkout or a second one.
-_PULL_IMAGES_ACTION_RE = re.compile(r"^\./(?:[^/]+/)*\.github/actions/pull-test-images$")
-# What splits a step's run into the words pulled_image_steps compares: white space, quotes, `=` and shell operators.
-_RUN_WORD_SPLIT_RE = re.compile(r"[\s'\"=();|&<>`]+")
-# The name of each `$VAR` and `${VAR…}` a step's run expands.
-_RUN_VARIABLE_RE = re.compile(r"\$\{?([A-Za-z_]\w*)")
-# An image reference pinned by digest, the form .github/scripts/check-ci-images.sh holds every image CI fetches to.
-_DIGEST_REFERENCE_RE = re.compile(r"\S+@sha256:[0-9a-f]{64}")
-
-
-def _env_strings(env: Any) -> dict[str, str]:
-    """An `env:` map as the runner hands it to a step: each value a string."""
-    return {str(k): str(v).strip() for k, v in env.items()} if isinstance(env, dict) else {}
-
-
-def pulled_image_steps(steps: Any, job_env: Any) -> list[bool]:
-    """For each step of a job's `steps`, whether its `run:` runs only images an earlier step of the job pulled through
-    .github/actions/pull-test-images: it names, as a word or as the value of a `$VAR` its own `env:` or its job's sets
-    (an alias read as the anchor's value), a line of such a step's `images:`, and no other image pinned by digest.
-    Such a step's `docker run` and `docker create` find their image in the daemon's store and ask no registry."""
-    pulled: set[str] = set()
-    runs_pulled: list[bool] = []
-    for step in steps if isinstance(steps, list) else []:
-        step = step if isinstance(step, dict) else {}
-        run = step.get("run")
-        named: set[str] = set()
-        if isinstance(run, str):
-            env = {**_env_strings(job_env), **_env_strings(step.get("env"))}
-            named = set(_RUN_WORD_SPLIT_RE.split(run)) | {env[v] for v in _RUN_VARIABLE_RE.findall(run) if v in env}
-        images = {word for word in named if word in pulled or _DIGEST_REFERENCE_RE.fullmatch(word)}
-        runs_pulled.append(bool(images) and images <= pulled)
-        inputs = step.get("with")
-        if _PULL_IMAGES_ACTION_RE.match(str(step.get("uses", "")).strip()) and isinstance(inputs, dict):
-            pulled.update(line.strip() for line in str(inputs.get("images") or "").splitlines()
-                          if line.strip() and "${{" not in line)
-    return runs_pulled
-
-
-def classify_fetch_line(rel_path: str, line: str, pulled: bool = False) -> tuple[str, str]:
+def classify_fetch_line(rel_path: str, line: str) -> tuple[str, str]:
     """Classify one line matching NETWORK_CLIENTS into (disposition, reason).
 
     Dispositions:
@@ -1224,7 +1191,6 @@ def classify_fetch_line(rel_path: str, line: str, pulled: bool = False) -> tuple
       no-network:* -> local/offline command (not a read; passes `fetches`)
       no-fetch:*   -> comment, import, or explicitly tabled non-fetch (passes `fetches`)
       unmapped     -> fails `fetches`; counts as a read for `list`
-    `pulled` says the line is of a workflow step whose images an earlier step of its job pulled (pulled_image_steps).
     """
     stripped = line.lstrip()
     if stripped.startswith("#") or stripped.startswith("//"):
@@ -1236,11 +1202,6 @@ def classify_fetch_line(rel_path: str, line: str, pulled: bool = False) -> tuple
     for path_suffix, pattern, disp, reason in FETCH_EXPLICIT_TABLE:
         if rel_path.endswith(path_suffix) and re.search(pattern, line):
             return disp, reason
-
-    # A run or a create of a step whose images an earlier pull-test-images step of its job pulled, where the line
-    # names no other client.
-    if pulled and _DOCKER_RUN_RE.search(line) and not NETWORK_CLIENTS_RE.search(_DOCKER_RUN_RE.sub("", line)):
-        return "no-network:pulled-image", "an earlier pull-test-images step of its job pulled the image it runs"
 
     # Local action uses whose name contains a client name (e.g. install-crane):
     # the action's own action.yml is scanned directly.
@@ -1296,13 +1257,11 @@ def _load_yaml_file(path: Path) -> Any:
 
 @dataclass
 class _YamlText:
-    """A workflow or action file read once: its lines, its document as yaml.load gives it, the 1-based numbers of the
-    lines of every step's `uses:` and `run:`, and those of each workflow step's `run:` whose images an earlier step of
-    its job pulled (pulled_image_steps)."""
+    """A workflow or action file read once: its lines, its document as yaml.load gives it, and the 1-based numbers
+    of the lines of every step's `uses:` and `run:`."""
     lines: list[str]
     data: Any
     step_lines: frozenset[int]
-    pulled_lines: frozenset[int] = frozenset()
 
 
 def _read_yaml(path: Path) -> _YamlText:
@@ -1315,7 +1274,7 @@ def _read_yaml(path: Path) -> _YamlText:
         data = YAML_LOADER("").construct_document(node) if node is not None else None
     except yaml.YAMLError:
         node = data = None
-    return _YamlText(text.splitlines(), data, _step_lines(node), _pulled_lines(node, data))
+    return _YamlText(text.splitlines(), data, _step_lines(node))
 
 
 def _workflow_files(root: Path) -> list[Path]:
@@ -1607,38 +1566,38 @@ def _matches_network_client_for_file(rel_path: str, line: str) -> bool:
     return _names_network_client(line, Path(rel_path).suffix in JS_EXTENSIONS)
 
 
-def _acquisition_in(rel_path: str, lines: list[str], shell: bool, js: bool, pulled: bool = False) -> str | None:
+def _acquisition_in(rel_path: str, lines: list[str], shell: bool, js: bool) -> str | None:
     """The first acquisition rule a line of `lines` holds: an install command in shell, or a read of a network client
-    (a mapped read or an unmapped line); None where none does. `pulled` is classify_fetch_line's."""
+    (a mapped read or an unmapped line); None where none does."""
     for line in lines:
         if shell:
             for rule_name, rx in ACQUISITION_COMMANDS:
                 if rx.search(line):
                     return f"run:{rule_name}"
         if _names_network_client(line, js):
-            disp, _ = classify_fetch_line(rel_path, line, pulled)
+            disp, _ = classify_fetch_line(rel_path, line)
             if disp.startswith("read:") or disp == "unmapped":
                 return f"fetch:{disp}"
     return None
 
 
-def _scan_text_for_acquisition(rel_path: str, text: str, is_shell: bool = True, pulled: bool = False) -> str | None:
+def _scan_text_for_acquisition(rel_path: str, text: str, is_shell: bool = True) -> str | None:
     """The first acquisition rule in `text`, or None. Shell text is read outside comments and data heredocs
     (`cat <<EOF`), and the program of each heredoc an interpreter runs (`python3 - <<'PY'`) after it, in that
-    interpreter's language. `pulled` is classify_fetch_line's, for every line of the text."""
+    interpreter's language."""
     js = Path(rel_path).suffix in JS_EXTENSIONS
     if not is_shell:
-        return _acquisition_in(rel_path, [line for line in text.splitlines() if line.strip()], False, js, pulled)
+        return _acquisition_in(rel_path, [line for line in text.splitlines() if line.strip()], False, js)
     lines, programs = shell_parts(text)
-    found = _acquisition_in(rel_path, lines, True, js, pulled)
+    found = _acquisition_in(rel_path, lines, True, js)
     for interpreter, body in programs:
         if found is not None:
             break
         if interpreter in ("bash", "sh"):
-            found = _scan_text_for_acquisition(rel_path, "\n".join(body), pulled=pulled)
+            found = _scan_text_for_acquisition(rel_path, "\n".join(body))
         else:
             found = _acquisition_in(rel_path, [line for line in body if line.strip()], False,
-                                    interpreter in ("bun", "node"), pulled)
+                                    interpreter in ("bun", "node"))
     return found
 
 
@@ -1751,7 +1710,6 @@ def inventory_steps(root: Path) -> list[StepRecord]:
             defaults = job.get("defaults")
             if isinstance(defaults, dict) and isinstance(defaults.get("run"), dict):
                 job_wd = defaults["run"].get("working-directory")
-            runs_pulled = pulled_image_steps(steps, job.get("env"))
 
             identity_counts: dict[str, int] = {}
             for idx, step in enumerate(steps, start=1):
@@ -1781,8 +1739,8 @@ def inventory_steps(root: Path) -> list[StepRecord]:
                         elif out_reason:
                             disposition = f"out:{out_reason}"
                 elif run:
-                    acq = _scan_text_for_acquisition(rel_wf, run, pulled=runs_pulled[idx - 1]) or (
-                        reach.script_acquisition(reach.reached(run, None, wd)))
+                    acq = _scan_text_for_acquisition(rel_wf, run) or reach.script_acquisition(
+                        reach.reached(run, None, wd))
                     if acq:
                         disposition = f"in:{acq}"
                     elif BUN_LOCKFILE_ONLY_RE.search(run):
@@ -2016,28 +1974,6 @@ def _value_lines(k_node: Any, v_node: Any) -> range:
     return range(start, max(start, end) + 1)
 
 
-def _pulled_lines(node: Any, data: Any) -> frozenset[int]:
-    """The 1-based numbers of the lines of each workflow step's `run:` whose images an earlier step of its job pulled
-    (pulled_image_steps over the job as `data` holds it)."""
-    jobs_node = mapping_get(node, "jobs")
-    jobs = data.get("jobs") if isinstance(data, dict) else None
-    if not isinstance(jobs_node, yaml.MappingNode) or not isinstance(jobs, dict):
-        return frozenset()
-    covered: set[int] = set()
-    for job_key, job_node in jobs_node.value:
-        job = jobs.get(job_key.value) if isinstance(job_key, yaml.ScalarNode) else None
-        steps_node = mapping_get(job_node, "steps")
-        if not isinstance(job, dict) or not isinstance(steps_node, yaml.SequenceNode):
-            continue
-        for step_node, pulled in zip(steps_node.value, pulled_image_steps(job.get("steps"), job.get("env"))):
-            if not pulled or not isinstance(step_node, yaml.MappingNode):
-                continue
-            for k_node, v_node in step_node.value:
-                if isinstance(k_node, yaml.ScalarNode) and k_node.value == "run":
-                    covered.update(_value_lines(k_node, v_node))
-    return frozenset(covered)
-
-
 @dataclass
 class _Reached:
     """What the workflows of a tree reach: each workflow and each local action file they use, each read once, and
@@ -2114,21 +2050,20 @@ def cmd_fetches(args: argparse.Namespace) -> int:
     mapped: list[tuple[str, int, str, str, str]] = []
     failing: list[tuple[str, int, str, str]] = []
 
-    def scan(rel: str, lines: list[str], covered: frozenset[int] | None, pulled: frozenset[int] = frozenset()) -> None:
+    def scan(rel: str, lines: list[str], covered: frozenset[int] | None) -> None:
         for line_no, line in enumerate(lines, start=1):
             if covered is not None and line_no not in covered:
                 continue
             if not _matches_network_client_for_file(rel, line):
                 continue
-            disp, reason = classify_fetch_line(rel, line, line_no in pulled)
+            disp, reason = classify_fetch_line(rel, line)
             if disp == "unmapped":
                 failing.append((rel, line_no, line.strip(), reason))
             else:
                 mapped.append((rel, line_no, disp, reason, line.strip()))
 
     for path in reached.workflows + reached.action_files:
-        y = reached.yamls[path]
-        scan(path.relative_to(root).as_posix(), y.lines, y.step_lines, y.pulled_lines)
+        scan(path.relative_to(root).as_posix(), reached.yamls[path].lines, reached.yamls[path].step_lines)
     for script in sorted(reached.scripts):
         scan(script, (root / script).read_text(errors="replace").splitlines(), None)
 

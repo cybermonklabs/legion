@@ -27,8 +27,7 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     (".github/scripts/ci-tools.sh", "`.github/actions/install-pulumi/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` and "
                                     "`.github/actions/install-docker-plugin/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` source it, and "
                                     "ci_tools_fetch reads each row's two sources"),
-    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                     "helper takes its retry ladder"),
+    URL_FETCH_LADDER_READ,
     (".github/scripts/repo-paths.sh",
      f"{at('envoy-smoke', SCHEMA_STEP)}: it derives the download URL the build stamps in"),
     (".github/scripts/disk_watch.py",

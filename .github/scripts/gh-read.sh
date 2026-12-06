@@ -178,7 +178,7 @@
 #     latest" runs; fetch-depth-if-shallow.sh's fetch; fetch-main-history.sh's fetch, which the
 #     history steps of ci-job-dispatch-two-builds.yaml and dispatch-browser.yaml's multiprocess job
 #     run; and the history fetches of the workflow steps that stamp the contract order
-#     (ci-job-daemon-go.yaml, worker-image.yaml) and of lint's ShellCheck step (its base);
+#     (ci-job-daemon-go.yaml, worker-image.yaml) and of lint's shell-file list step (its base);
 #   writes: the check-run post of post-check-run.sh, each PATCH of ci-ok-reconcile.sh, and the
 #     label post and delete of large-pr-lanes.sh.
 #

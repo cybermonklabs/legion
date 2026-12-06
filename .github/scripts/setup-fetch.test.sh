@@ -92,9 +92,22 @@ start_server() {
   mkdir -p "$sdir"
   : > "$sdir/log"
   python3 "$stand_in_py" "$sdir" "$sdir/port" >/dev/null 2>&1 &
-  servers+=("$!")
+  server_pid=$!
+  servers+=("$server_pid")
   for _ in $(seq 100); do [ -s "$sdir/port" ] && break; sleep 0.05; done
   server_port=$(cat "$sdir/port")
+}
+
+# stop_server <pid>: stops the one server start_server started as <pid>, waits for it, and takes it
+# out of servers, so that the EXIT trap never signals a pid the system has since given another
+# process. The server's log stays: it records each request before it answers it.
+stop_server() {
+  local pid=$1 i
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  for i in "${!servers[@]}"; do
+    [ "${servers[i]}" != "$pid" ] || unset 'servers[i]'
+  done
 }
 
 write_routes() {
@@ -735,6 +748,8 @@ SH
     "$script" "$tool" 2>&1)
   rc=$?
   set -e
+  # The script has ended, and the server logged each request before it answered it.
+  [ "$script" = true ] || stop_server "$server_pid"
 }
 noble_requests() { awk '{ print $3 }' "$1/srv/log" | tr '\n' ' '; }
 noble_installs() { sed -n 's/^-G -i //p' "$1/state/dpkg.log" | tr ' ' '\n' | sed 's|.*/||' | tr '\n' ' '; }
@@ -765,13 +780,14 @@ noble_installs_case() {
 # keeps trying through it. zsh's other package is asked for once zsh-common has come, after the
 # outage, so the pool serves it as it is. noble_run, given `true` as its script and the case's
 # pool as noble_routes for that one call, builds the case's stand-ins, starts its server in this
-# shell, whose EXIT trap stops it, and runs nothing; the script then runs in the background as
-# noble_run would run it.
+# shell and keeps it, and runs nothing; the script then runs in the background as noble_run would
+# run it, and the server is stopped once the wait below has collected it.
 zsh60_dir="$work/noble-zsh-60s"
 zsh60_routes=$(jq -c --arg path /ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb \
   '.[$path] |= {mode: "500-for", seconds: 60, path: .path}' <<<"$noble_routes")
 noble_routes=$zsh60_routes noble_run "$zsh60_dir" zsh amd64 true
 zsh60_port=$server_port
+zsh60_server=$server_pid
 (
   set +e
   PATH="$zsh60_dir/bin:$PATH" CI_TOOLS_URL_BASE="http://127.0.0.1:$zsh60_port" RUNNER_TEMP="$zsh60_dir/rt" \
@@ -1091,6 +1107,7 @@ check "and the second read asks the stand-in API for the run's artifacts of the 
 
 # Collect the three parallel 60-s real-curl cases; zsh's is checked after the last case below.
 wait "$omp60_pid" "$pgdg60_pid" "$zsh60_pid" || true
+stop_server "$zsh60_server"
 
 echo "case: install-omp outlasts 500 for 60 s"
 rc=$(cat "$omp60_dir/rc")

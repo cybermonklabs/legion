@@ -22,8 +22,7 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/ci-tools.yaml", "`.github/actions/install-helm/action.yml#ci_tools_fetch` installs the tarball of the helm row"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-helm/action.yml#$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
-    (".github/scripts/url-fetch.sh", "`.github/scripts/ci-tools.sh#url-fetch.sh` sources it, and every fetch of that "
-                                     "helper takes its retry ladder"),
+    URL_FETCH_LADDER_READ,
     # The scan tests of approve-check's session spawn `bun scripts/approve/scan.ts`, which loads
     # node's builtins, scripts/approve/dispatch-env.ts beside it (read by the {ENVOY}/** row above)
     # and cipher-client's DPoP key, and nothing else from outside packages/envoy.

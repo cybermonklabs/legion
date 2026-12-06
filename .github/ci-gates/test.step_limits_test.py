@@ -12,6 +12,10 @@ GATE = harness("step_limits_test", "Test the step limits inventory and reading",
                                  "hosted rows"),
     (".github/ci-tools.yaml", "the fetch bounds use each row's second_source and max_time, including every ghcr-mirror "
                               "row mirror-ci-tools.sh may fill"),
+    (".github/ci-images.yaml", "step-limits.py reads its rows to count the registry reads of the ci-images steps, and "
+                               "the case of those steps reads the same rows to check that count"),
+    ("packages/envoy/docker/Dockerfile", "step-limits.py reads its FROM lines to count the pull windows of the "
+                                         "envoy-smoke pull step, which the 'real list exits 0' check reaches"),
     (f"{SCRIPTS}/ci-tools-proof.sh", "the ladder cases read STAGED_ROWS to size the stage bound. The 'real list exits 0' "
                                     "check follows this script from workflow steps"),
     (f"{SCRIPTS}/check-ci-images.sh", "the 'real list exits 0' check reads the Python program this script runs. "

@@ -7,9 +7,9 @@
 # legion-envoy-v* tags and the history that joins them to HEAD, and builds the commit it resolves
 # from git archive, which fetches that commit's files only when it reads them: a restored build
 # reads none. The jobs that build it check out their own commit alone, since a checkout of every
-# branch and tag of the repository ran out its budget (the comment above the first checkout of
-# .github/workflows/ci-job-dispatch-two-builds.yaml has the numbers), and fetch the rest here. The
-# repository is public, so the fetch needs no token, and the checkout keeps none.
+# branch and tag of the repository ran out its budget, and fetch the rest here; the numbers are at
+# .github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut.
+# The repository is public, so the fetch needs no token, and the checkout keeps none.
 #
 # The fetch goes through gh-read.sh's gh_read, beside this script: a fault of the network is
 # fetched again until gh_read's 2-minute window is spent, and an answer a retry cannot change (a
