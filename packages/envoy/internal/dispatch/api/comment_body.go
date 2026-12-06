@@ -1,13 +1,13 @@
 package api
 
 // comment_body.go is a comment's body as a singleton under the comment, the one place the
-// dashboard's editor reads and saves it: GET /api/v2/comments/{id}/body answers the body and its
-// blocks from one snapshot under the comment's revision as a strong ETag, and PUT
-// /api/v2/comments/{id}/body replaces the body only where If-Match names that ETag. The guard is
-// a route of its own, never a member of PATCH /api/v1/comments/{id} or PATCH
-// /api/v2/comments/{id}: a build that does not know a member or a header ignores it and makes the
-// edit without it (cmd/dispatch/README.md, "Request bodies"), and those two keep the answer the
-// clients already deployed rely on.
+// dashboard's editor reads and saves it: GET /api/v2/comments/{id}/body answers the body and the
+// place of each of its blocks from one snapshot under the comment's revision as a strong ETag, and
+// is its own validator, and PUT /api/v2/comments/{id}/body replaces the body only where If-Match
+// names that ETag. The guard is a route of its own, never a member of PATCH /api/v1/comments/{id}
+// or PATCH /api/v2/comments/{id}: a build that does not know a member or a header ignores it and
+// makes the edit without it (cmd/dispatch/README.md, "Request bodies"), and those two keep the
+// answer the clients already deployed rely on.
 
 import (
 	"context"
@@ -32,23 +32,39 @@ var (
 	commentBodyMovedRefusal = apicode.Refusal{Condition: apicode.CommentBodyMoved, Code: apicode.PreconditionFailed}
 )
 
-// commentBodyV2 is what GET and PUT /api/v2/comments/{id}/body answer: the body the comment
-// stores, and its blocks as GET /api/v2/comments/{id}?include=blocks carries them (itemBlocks),
-// both read in one snapshot, so each block's from and to are offsets into this body and
-// Blocks.Revision is the revision the answer's ETag names (commentBodyETag).
+// commentBodyV2 is what GET and PUT /api/v2/comments/{id}/body answer: the comment's id, the body
+// it stores, whether its blocks are indexed from that body, and each block's id, text and place in
+// it (commentBodyBlockV2), all read in one statement (readCommentBody). It holds only what the
+// comment's revision decides, so the revision, the answer's ETag (commentBodyETag), is a strong
+// validator of its bytes: an edit or a delete that changes the body moves the revision
+// (refs.IndexItem), and so does an index that moves the blocks. A block's embedding state, its
+// graph node and its reference, which can move while the revision stands, are GET
+// /api/v2/comments/{id}?include=blocks's to answer. ID is the comment's own id, by which the keyed
+// layer finds that a kept answer of a PUT holds the text of a comment deleted since
+// (answerEndedByDelete), and answers its repeat ANSWER_NOT_KEPT rather than that text.
 type commentBodyV2 struct {
-	Body   string           `json:"body"`
-	Blocks model.ItemBlocks `json:"blocks"`
+	ID      string               `json:"id"`
+	Body    string               `json:"body"`
+	Indexed bool                 `json:"indexed"`
+	Blocks  []commentBodyBlockV2 `json:"blocks"`
+	// revision is the comment's revision the body and the blocks were read at, which the answer
+	// carries as its ETag and not as a member.
+	revision int
 }
 
-// etag is the answer's ETag: the revision its blocks were read at, which every comment's read
-// gives (itemBlocksOf), 0 while no block-aware build indexed it.
+// commentBodyBlockV2 is one current block of a comment's body as its editor follows it: its id,
+// where it starts and ends in the body, from and to in UTF-16 code units (a JavaScript string
+// index), and its whole text, the body's from to to.
+type commentBodyBlockV2 struct {
+	ID   string `json:"id"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+	Text string `json:"text"`
+}
+
+// etag is the answer's ETag: the revision it was read at.
 func (answer commentBodyV2) etag() string {
-	revision := 0
-	if answer.Blocks.Revision != nil {
-		revision = *answer.Blocks.Revision
-	}
-	return commentBodyETag(revision)
+	return commentBodyETag(answer.revision)
 }
 
 // commentBodyInput is PUT /api/v2/comments/{id}/body's body: the body that replaces the
@@ -97,35 +113,41 @@ func (match ifMatch) names(etag string) bool {
 	return slices.Contains(match, etag)
 }
 
-// readCommentBody is comment id's body and blocks read through q (commentBodyV2): one statement
-// reads the body with the block state and rows its index wrote (readItemBlockRows), so the
-// revision is the body's own; the blocks are shaped from those rows (itemBlocksOf).
-func (s *server) readCommentBody(ctx context.Context, q queryer, who model.Actor, id string) (commentBodyV2, error) {
+// readCommentBody is comment id's body read through q (commentBodyV2): one statement reads the
+// body with the block state and the block rows its index wrote (readItemBlockRows), so the
+// revision and the blocks are the body's own, and the blocks are placed in it from those rows
+// (indexedBlocks). It reads no graph node and no embedding state, which the answer does not hold.
+func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, error) {
 	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
-	blocks, err := s.itemBlocksOf(ctx, q, who, refs.ItemComment, id, stored)
+	indexed, ok, err := indexedBlocks(refs.ItemComment, id, stored)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
-	return commentBodyV2{Body: stored.body, Blocks: blocks}, nil
+	answer := commentBodyV2{ID: id, Body: stored.body, Indexed: ok, Blocks: make([]commentBodyBlockV2, len(indexed)), revision: stored.commentRevision()}
+	for index, block := range indexed {
+		answer.Blocks[index] = commentBodyBlockV2{ID: block.row.blockID, From: block.from, To: block.to, Text: block.text}
+	}
+	return answer, nil
 }
 
-// writeCommentBody answers answer under its ETag. The tag names the body and its block layout at
-// the revision, the state If-Match holds a PUT to; the route answers no 304 for it, so a reader
-// that holds the tag is always sent the answer whole, the embedding states and the graph node its
-// blocks carry included, which can move while the revision stands.
+// writeCommentBody answers answer under its ETag, as a PUT of the body answers what it wrote or
+// found unchanged.
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// getCommentBodyV2 answers GET /api/v2/comments/{id}/body: the comment's body and blocks
-// (readCommentBody), read in one read-only transaction at repeatable read, as the comment's read
-// with include=blocks is (readCommentThreadWithBlocks), so the graph node and the embedding
-// states its blocks carry are of the snapshot the body and the revision are. It reads no reply and
-// shapes no display tree.
+// getCommentBodyV2 answers GET /api/v2/comments/{id}/body: the comment's body (readCommentBody),
+// read in a read-only transaction at repeatable read, whose snapshot is taken when its statement
+// begins, before the statement waits on any lock a save holds, as the comment's read with
+// include=blocks is read (readCommentThreadWithBlocks). It is its own validator: the read is made
+// whatever the request names, since the revision is what it reads, and a request whose
+// If-None-Match names the answer's ETag is answered 304 with no body (answerNotModified), which
+// the conditional-read layer passes through with that tag (tagAnswers). The tag is one for every
+// content coding.
 func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -134,18 +156,20 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	who := s.requestReader(r)
 	var answer commentBodyV2
 	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		answer, err = s.readCommentBody(r.Context(), tx, who, id)
+		answer, err = readCommentBody(r.Context(), tx, id)
 		return err
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	writeCommentBody(w, answer)
+	if answerNotModified(w, r, answer.etag()) {
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // putCommentBodyV2 answers PUT /api/v2/comments/{id}/body: the edit PATCH /api/v2/comments/{id}
@@ -198,21 +222,21 @@ func commentBodyPrecondition(ctx context.Context, tx pgx.Tx, comment model.Comme
 // offsets they start at. A PUT that sends none takes ids by the text, which an unchanged body
 // leaves where they are. The author is the setter the body records, the one caller
 // lockedCommentForCorrection let through.
-func (s *server) commentBodyUnchanged(
-	ctx context.Context, tx pgx.Tx, who, actor model.Actor, comment model.Comment, input editCommentInput,
+func commentBodyUnchanged(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.Comment, input editCommentInput,
 ) (commentBodyV2, bool, error) {
 	if input.Body != comment.Body {
 		return commentBodyV2{}, false, nil
 	}
-	present, err := s.readCommentBody(ctx, tx, who, comment.ID)
+	present, err := readCommentBody(ctx, tx, comment.ID)
 	if err != nil {
 		return commentBodyV2{}, false, err
 	}
 	sent := commentBodyInput{Body: input.Body, Actor: input.Actor, Blocks: input.Blocks}
 	current := commentBodyInput{Body: present.Body, Actor: input.Actor}
 	if input.Blocks != nil {
-		current.Blocks = make([]itemblocks.Carried, len(present.Blocks.Blocks))
-		for index, block := range present.Blocks.Blocks {
+		current.Blocks = make([]itemblocks.Carried, len(present.Blocks))
+		for index, block := range present.Blocks {
 			current.Blocks[index] = itemblocks.Carried{ID: block.ID, From: block.From}
 		}
 	}

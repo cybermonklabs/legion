@@ -6602,7 +6602,7 @@
     },
     "/api/v2/comments/{id}/body": {
       "get": {
-        "description": "Read a comment's body as its editor edits it: body, the text the comment stores, and blocks, its current blocks in body order as GET /api/v2/comments/{id}?include=blocks gives them, from and to UTF-16 code units into body (indexed false and no blocks while the comment is owed a block index), both read in one snapshot. The answer carries the comment's revision, which blocks.revision holds too, as a strong ETag, \"\u003crevision\u003e\": PUT /api/v2/comments/{id}/body takes it in If-Match. A deleted comment's body is empty. The read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+        "description": "Read a comment's body as its editor edits it: id, the comment's id; body, the text it stores; indexed, whether its blocks are indexed from that body (false, with no blocks, while the comment is owed a block index); and blocks, its current blocks in body order, each its id, from and to, UTF-16 code units into body, and text, the body's from to to. All are read in one statement, and the answer holds only what the comment's revision decides: no embedding state, graph node, ref or changed time, which GET /api/v2/comments/{id}?include=blocks answers. It carries that revision as a strong ETag, \"\u003crevision\u003e\", one for every content coding, which PUT /api/v2/comments/{id}/body takes in If-Match, and an If-None-Match naming it answers 304 with no body. An edit and a delete each move the revision. A deleted comment's body is empty. The read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
         "operationId": "getApiV2CommentsByIdBody",
         "parameters": [
           {
@@ -6642,6 +6642,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -28712,6 +28715,30 @@
         ],
         "type": "object"
       },
+      "CommentBodyBlockV2": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to",
+          "text"
+        ],
+        "type": "object"
+      },
       "CommentBodyInput": {
         "properties": {
           "actor": {
@@ -28746,14 +28773,28 @@
         "additionalProperties": false,
         "properties": {
           "blocks": {
-            "$ref": "#/components/schemas/ItemBlocks"
+            "items": {
+              "$ref": "#/components/schemas/CommentBodyBlockV2"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "body": {
             "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "indexed": {
+            "type": "boolean"
           }
         },
         "required": [
+          "id",
           "body",
+          "indexed",
           "blocks"
         ],
         "type": "object"

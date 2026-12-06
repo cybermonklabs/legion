@@ -305,17 +305,14 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return
 	}
-	// The reader the body's answer is read for, as GET /api/v2/comments/{id}/body reads it.
-	var who model.Actor
 	if match != nil {
-		who = s.requestReader(r)
 		revision, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		input.BaseRevision = &revision
-		present, unchanged, err := s.commentBodyUnchanged(r.Context(), tx, who, actor, comment, input)
+		present, unchanged, err := commentBodyUnchanged(r.Context(), tx, actor, comment, input)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -397,7 +394,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			written, err = s.readCommentBody(ctx, tx, who, comment.ID)
+			written, err = readCommentBody(ctx, tx, comment.ID)
 			return err
 		}); err != nil {
 			s.writeHandlerError(w, r, err)

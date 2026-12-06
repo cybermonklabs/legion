@@ -1,9 +1,11 @@
 kind: Added
 body: |-
   Dispatch serves a comment's body as a singleton under the comment, which the dashboard's editor
-  reads and saves. `GET /api/v2/comments/{id}/body` answers `{body, blocks}`, `blocks` as
-  `GET /api/v2/comments/{id}?include=blocks` gives them, both read in one snapshot, under the
-  comment's revision as a strong `ETag` (`"7"`). `PUT /api/v2/comments/{id}/body` replaces the body
+  reads and saves. `GET /api/v2/comments/{id}/body` answers `{id, body, indexed, blocks}`, each
+  block `{id, from, to, text}` with `from` and `to` in UTF-16 code units into `body`, read in one
+  statement, under the comment's revision as a strong `ETag` (`"7"`), and answers `304` to an
+  `If-None-Match` naming it: the answer holds only what that revision decides, and an edit or a
+  delete moves it. `PUT /api/v2/comments/{id}/body` replaces the body
   only over the body its editor read: it requires that `ETag` in `If-Match` and compares it with
   the comment's revision once it holds the comment's owner lock, so of two saves made at one
   revision only the first is written. An `If-Match` naming no `ETag` of the body the comment holds

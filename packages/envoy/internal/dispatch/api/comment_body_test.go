@@ -2,13 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,26 +24,75 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// commentBodyAnswer is a 200 of GET or PUT /api/v2/comments/{id}/body and its ETag, which it holds
-// to the strong tag of the revision the answer's blocks name, the one tag the body's write takes.
-func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string) {
+// commentBodyAnswer is a 200 of GET or PUT /api/v2/comments/{id}/body, its ETag and the revision
+// that tag names. It holds the answer to what the revision alone decides: the members id, body,
+// indexed and blocks and no other, each block's id, from, to and text and no other - no
+// embedding, graph node, ref or changed time - and each block's text the body's from to to, in
+// UTF-16 code units; and the ETag to a strong tag of a revision.
+func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 	}
-	answer := decodeBody[commentBodyV2](t, response)
-	etag := response.Header().Get("ETag")
-	if answer.Blocks.Revision == nil || etag != fmt.Sprintf(`"%d"`, *answer.Blocks.Revision) {
-		t.Fatalf("%s: ETag %q beside blocks.revision %s, want that revision as a strong tag", step, etag, describeRevision(answer.Blocks.Revision))
+	all := decodeBody[map[string]json.RawMessage](t, response)
+	if keys := slices.Sorted(maps.Keys(all)); !slices.Equal(keys, []string{"blocks", "body", "id", "indexed"}) {
+		t.Fatalf("%s: the answer holds the members %v, want blocks, body, id and indexed: %s", step, keys, response.Body.String())
 	}
-	return answer, etag
+	members := decodeBody[struct {
+		Blocks []map[string]json.RawMessage `json:"blocks"`
+	}](t, response)
+	for index, block := range members.Blocks {
+		if keys := slices.Sorted(maps.Keys(block)); !slices.Equal(keys, []string{"from", "id", "text", "to"}) {
+			t.Fatalf("%s: block %d holds the members %v, want from, id, text and to: %s", step, index, keys, response.Body.String())
+		}
+	}
+	answer := decodeBody[commentBodyV2](t, response)
+	units := utf16.Encode([]rune(answer.Body))
+	for _, block := range answer.Blocks {
+		if block.From < 0 || block.From > block.To || block.To > len(units) || string(utf16.Decode(units[block.From:block.To])) != block.Text {
+			t.Fatalf("%s: block %s at %d-%d holds %q, which is not the body's text there: %s", step, block.ID, block.From, block.To, block.Text, response.Body.String())
+		}
+	}
+	etag := response.Header().Get("ETag")
+	revision, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(etag, `"`), `"`))
+	if err != nil || revision < 0 || etag != commentBodyETag(revision) {
+		t.Fatalf("%s: ETag %q, want a revision as a strong tag, \"<revision>\"", step, etag)
+	}
+	return answer, etag, revision
+}
+
+// describeBodyBlocks reads a comment body answer's blocks as one line: each block as
+// <id>:<from>-<to>:<text>.
+func describeBodyBlocks(blocks []commentBodyBlockV2) string {
+	parts := make([]string, len(blocks))
+	for index, block := range blocks {
+		parts[index] = fmt.Sprintf("%s:%d-%d:%s", block.ID, block.From, block.To, block.Text)
+	}
+	return strings.Join(parts, " | ")
 }
 
 // commentBodyRead is GET /api/v2/comments/{id}/body as alice, and the ETag it carries.
 func commentBodyRead(t *testing.T, handler http.Handler, id string) (commentBodyV2, string) {
 	t.Helper()
 	target := "/api/v2/comments/" + id + "/body"
-	return commentBodyAnswer(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+	answer, etag, _ := commentBodyAnswer(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+	return answer, etag
+}
+
+// commentBodyGet is GET /api/v2/comments/{id}/body as alice, naming ifNoneMatch in If-None-Match
+// where it is not empty, and under gzip where gzip is true.
+func commentBodyGet(t *testing.T, handler http.Handler, id, ifNoneMatch string, gzip bool) *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, "/api/v2/comments/"+id+"/body", nil, "alice")
+	if ifNoneMatch != "" {
+		request.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	if gzip {
+		request.Header.Set("Accept-Encoding", "gzip")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 // commentBodyPutRequest is PUT /api/v2/comments/{id}/body as login with input, one If-Match line
@@ -106,45 +160,91 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": first}, "alice")
 
 	read, etag := commentBodyRead(t, handler, comment.ID)
-	if read.Body != first || etag != `"1"` || !read.Blocks.Indexed || len(read.Blocks.Blocks) != 3 {
-		t.Fatalf("the read answers body %q under ETag %s, indexed %v, blocks %s; want %q under \"1\" with its three blocks",
-			read.Body, etag, read.Blocks.Indexed, describeItemBlocks(read.Blocks.Blocks), first)
+	if read.ID != comment.ID || read.Body != first || etag != `"1"` || !read.Indexed || len(read.Blocks) != 3 {
+		t.Fatalf("the read answers comment %s's body %q under ETag %s, indexed %v, blocks %s; want comment %s's %q under \"1\" with its three blocks",
+			read.ID, read.Body, etag, read.Indexed, describeBodyBlocks(read.Blocks), comment.ID, first)
 	}
-	beta := read.Blocks.Blocks[1]
-	if beta.ID != "b2" || beta.From != 8 || beta.To != 13 || beta.Text != "Beta." || beta.Ref == "" {
-		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta. with its ref", describeItemBlocks([]model.ItemBlock{beta}))
+	if beta := read.Blocks[1]; beta != (commentBodyBlockV2{ID: "b2", From: 8, To: 13, Text: "Beta."}) {
+		t.Fatalf("the read's second block is %s, want b2 at 8-13 holding Beta.", describeBodyBlocks([]commentBodyBlockV2{beta}))
 	}
+	// The link to b2, as the comment's read with its blocks names it.
+	withBlocks := decodeBody[struct {
+		Blocks *model.ItemBlocks `json:"blocks"`
+	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice"))
+	if withBlocks.Blocks == nil || len(withBlocks.Blocks.Blocks) != 3 || withBlocks.Blocks.Blocks[1].ID != "b2" || withBlocks.Blocks.Blocks[1].Ref == "" {
+		t.Fatalf("the comment's read with its blocks names no ref of b2: %+v", withBlocks.Blocks)
+	}
+	betaRef := withBlocks.Blocks.Blocks[1].Ref
 
 	const saved = "Alpha.\n\nGamma.\n\nBeta, said otherwise."
 	response := putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
 		"body": saved, "blocks": carriedBlocks("b1", 0, "b3", 8, "b2", 16),
 	})
-	written, writtenETag := commentBodyAnswer(t, "PUT at "+etag, response)
-	if written.Body != saved || writtenETag != `"2"` {
-		t.Fatalf("the save answers body %q under ETag %s, want %q under \"2\"", written.Body, writtenETag, saved)
+	written, writtenETag, _ := commentBodyAnswer(t, "PUT at "+etag, response)
+	if written.ID != comment.ID || written.Body != saved || writtenETag != `"2"` {
+		t.Fatalf("the save answers comment %s's body %q under ETag %s, want comment %s's %q under \"2\"", written.ID, written.Body, writtenETag, comment.ID, saved)
 	}
 	requireCommentBlocks(t, database, comment.ID, "the save at "+etag, "b1@1 b3@1 b2@2", 2)
 	requireCommentBlockText(t, database, comment.ID, "b2", 2, new("Beta, said otherwise."))
-	ids := make([]string, len(written.Blocks.Blocks))
-	for index, block := range written.Blocks.Blocks {
-		ids[index] = block.ID
-	}
-	if got := strings.Join(ids, " "); got != "b1 b3 b2" || written.Blocks.Blocks[2].Text != "Beta, said otherwise." || written.Blocks.Blocks[2].From != 16 {
-		t.Errorf("the save answers the blocks %s, want b1, b3, then b2 holding its new words from 16", describeItemBlocks(written.Blocks.Blocks))
+	if got, want := describeBodyBlocks(written.Blocks), "b1:0-6:Alpha. | b3:8-14:Gamma. | b2:16-37:Beta, said otherwise."; got != want {
+		t.Errorf("the save answers the blocks %s, want %s", got, want)
 	}
 	if again, againETag := commentBodyRead(t, handler, comment.ID); againETag != writtenETag ||
-		describeItemBlocks(again.Blocks.Blocks) != describeItemBlocks(written.Blocks.Blocks) || again.Body != saved {
+		describeBodyBlocks(again.Blocks) != describeBodyBlocks(written.Blocks) || again.Body != saved {
 		t.Errorf("the read after the save answers %q under %s with %s, want what the save answered: %q under %s with %s",
-			again.Body, againETag, describeItemBlocks(again.Blocks.Blocks), saved, writtenETag, describeItemBlocks(written.Blocks.Blocks))
+			again.Body, againETag, describeBodyBlocks(again.Blocks), saved, writtenETag, describeBodyBlocks(written.Blocks))
 	}
 
-	targets := dispatchRequest(t, handler, http.MethodGet, "/api/v2/reference-targets?ref="+url.QueryEscape(beta.Ref), nil, "alice")
+	targets := dispatchRequest(t, handler, http.MethodGet, "/api/v2/reference-targets?ref="+url.QueryEscape(betaRef), nil, "alice")
 	if targets.Code != http.StatusOK {
 		t.Fatalf("read the link to b2: status=%d body=%s", targets.Code, targets.Body.String())
 	}
 	link := decodeBody[page[model.ReferenceTarget]](t, targets)
 	if len(link.Items) != 1 || link.Items[0].Gone || link.Items[0].Name != "Beta, said otherwise." {
-		t.Fatalf("the link to b2 (%s) reads %+v after the save, want the block's new words, not gone", beta.Ref, link.Items)
+		t.Fatalf("the link to b2 (%s) reads %+v after the save, want the block's new words, not gone", betaRef, link.Items)
+	}
+}
+
+// The body's read is its own validator, under the revision as its strong tag, one for every
+// content coding: two reads at one revision send the same bytes under the same tag, plain and
+// under gzip, and a read whose If-None-Match names the tag, strong or weak (RFC 9110 13.1.2), is
+// answered 304 with no body under that tag. Once a save moves the revision, a read naming the old
+// tag is answered 200 with the new body under the new one.
+func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A body read again", "before")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
+
+	first := commentBodyGet(t, handler, comment.ID, "", false)
+	_, etag, _ := commentBodyAnswer(t, "the first read", first)
+	second := commentBodyGet(t, handler, comment.ID, "", false)
+	if _, again, _ := commentBodyAnswer(t, "the second read", second); again != etag || second.Body.String() != first.Body.String() {
+		t.Fatalf("two reads at one revision answer %s under %s and %s under %s, want the same bytes under one tag",
+			first.Body.String(), etag, second.Body.String(), again)
+	}
+	if gzipped := commentBodyGet(t, handler, comment.ID, "", true); gzipped.Code != http.StatusOK || gzipped.Header().Get("ETag") != etag {
+		t.Fatalf("the read under gzip answers %d under ETag %q, want 200 under %s, the tag of every coding", gzipped.Code, gzipped.Header().Get("ETag"), etag)
+	}
+	for _, named := range []string{etag, "W/" + etag, `"0", ` + etag} {
+		for _, gzip := range []bool{false, true} {
+			step := fmt.Sprintf("the read naming %s (gzip %v)", named, gzip)
+			response := commentBodyGet(t, handler, comment.ID, named, gzip)
+			if response.Code != http.StatusNotModified || response.Body.Len() != 0 || response.Header().Get("ETag") != etag {
+				t.Fatalf("%s: status=%d ETag=%q with %d bytes of body, want 304 under %s with none", step, response.Code,
+					response.Header().Get("ETag"), response.Body.Len(), etag)
+			}
+			if got := response.Header().Get("Cache-Control"); got != taggedAnswerCacheControl {
+				t.Fatalf("%s: Cache-Control %q, want %q", step, got, taggedAnswerCacheControl)
+			}
+		}
+	}
+
+	const saved = "Alpha.\n\nBeta, saved."
+	commentBodyAnswer(t, "the save", putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{"body": saved}))
+	again, moved, _ := commentBodyAnswer(t, "the read naming the tag from before the save", commentBodyGet(t, handler, comment.ID, etag, false))
+	if moved == etag || again.Body != saved {
+		t.Fatalf("the read naming %s after the save answers %q under %s, want the saved %q under a new tag", etag, again.Body, moved, saved)
 	}
 }
 
@@ -161,7 +261,7 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	_, read := commentBodyRead(t, handler, comment.ID)
 
-	_, current := commentBodyAnswer(t, "the other tab's save", putCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
+	_, current, _ := commentBodyAnswer(t, "the other tab's save", putCommentBody(t, handler, comment.ID, []string{read}, map[string]any{
 		"body": "Alpha.\n\nBeta, reworded.", "blocks": carriedBlocks("b1", 0, "b2", 8),
 	}))
 	if current == read {
@@ -273,7 +373,7 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		response := awaitResponse(t, responses)
 		switch response.Code {
 		case http.StatusOK:
-			answer, _ := commentBodyAnswer(t, "the save written", response)
+			answer, _, _ := commentBodyAnswer(t, "the save written", response)
 			if written != "" {
 				t.Fatalf("both saves at ETag %s were written: %q, then %q", read, written, answer.Body)
 			}
@@ -319,9 +419,9 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 			target: func(id string) string { return "/api/v2/comments/" + id + "/body" },
 			describe: func(t *testing.T, step string, response *httptest.ResponseRecorder) (string, int) {
 				t.Helper()
-				answer, etag := commentBodyAnswer(t, step, response)
-				return fmt.Sprintf("body %q; ETag %s, indexed %v, item edited at %v; blocks %s",
-					answer.Body, etag, answer.Blocks.Indexed, answer.Blocks.Item.EditedAt, describeItemBlocks(answer.Blocks.Blocks)), *answer.Blocks.Revision
+				answer, etag, revision := commentBodyAnswer(t, step, response)
+				return fmt.Sprintf("comment %s's body %q; ETag %s, indexed %v; blocks %s",
+					answer.ID, answer.Body, etag, answer.Indexed, describeBodyBlocks(answer.Blocks)), revision
 			},
 		},
 		{
@@ -485,10 +585,10 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 		{"with its current blocks", map[string]any{"body": read.Body, "blocks": carriedBlocks("b1", 0, "b2", 8)}},
 	} {
 		step := "PUT of the stored body " + unchanged.name
-		answer, answerETag := commentBodyAnswer(t, step, putCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
-		if answerETag != etag || answer.Body != read.Body || describeItemBlocks(answer.Blocks.Blocks) != describeItemBlocks(read.Blocks.Blocks) {
+		answer, answerETag, _ := commentBodyAnswer(t, step, putCommentBody(t, handler, comment.ID, []string{etag}, unchanged.input))
+		if answerETag != etag || answer.Body != read.Body || describeBodyBlocks(answer.Blocks) != describeBodyBlocks(read.Blocks) {
 			t.Fatalf("%s answers %q under %s with %s, want the read's %q under %s with %s", step, answer.Body, answerETag,
-				describeItemBlocks(answer.Blocks.Blocks), read.Body, etag, describeItemBlocks(read.Blocks.Blocks))
+				describeBodyBlocks(answer.Blocks), read.Body, etag, describeBodyBlocks(read.Blocks))
 		}
 		if after := commentBodyState(t, handler, database, issue.Key, comment.ID); after != before {
 			t.Fatalf("%s left the comment at\n\t%s\nwant it as it was:\n\t%s", step, after, before)
@@ -519,8 +619,12 @@ func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 		t.Fatalf("delete the comment: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	read, deletedETag := commentBodyRead(t, handler, comment.ID)
-	if read.Body != "" || strings.Contains(fmt.Sprint(read.Blocks), words) {
-		t.Fatalf("the read of the deleted comment's body answers %q with blocks %s, want no part of %q", read.Body, describeItemBlocks(read.Blocks.Blocks), words)
+	if read.ID != comment.ID || read.Body != "" || strings.Contains(describeBodyBlocks(read.Blocks), words) {
+		t.Fatalf("the read of the deleted comment %s's body answers comment %s's %q with blocks %s, want no part of %q",
+			comment.ID, read.ID, read.Body, describeBodyBlocks(read.Blocks), words)
+	}
+	if deletedETag == etag {
+		t.Fatalf("the delete left the body at ETag %s, the one it had before, want the delete's index to move the revision", etag)
 	}
 	requireBodyRefusal(t, "alice's PUT of the deleted comment at "+deletedETag,
 		putCommentBody(t, handler, comment.ID, []string{deletedETag}, map[string]any{"body": "Words after the delete."}), apicode.PostDeleted)
