@@ -1485,24 +1485,27 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 }
 
 // MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
-// that walks line stands (the workflow's Walk.Line: one phase for each step, then retro and merging;
-// phase.Order for an issue with no plan rows): the implementer's place, where the work already is,
-// or any place after it on that line (dispatch://INFRA-4374 R1). On the default steps that is
-// testing, reviewing, accepting, retro and merging. Where the task places a planner step after the
-// implementer, its planning is one too, since it works on a branch whose pull request is open. The
-// issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
+// that walks line stands (the workflow's Walk.Line: one phase for each step, then retro and
+// merging, or merging alone on the line of the retro beside the merge; phase.Order for an issue
+// with no plan rows): the implementer's place, where the work already is, or any place after it on
+// that line (dispatch://INFRA-4374 R1). On the default steps that is testing, reviewing,
+// accepting, retro and merging. The retro's place and the merge's come after every step, whether
+// or not line holds the retro (record.TaskPlace.Rank). Where the task places a planner step after
+// the implementer, its planning is one too, since it works on a branch whose pull request is open.
+// The issue keeps that phase while the role asked (record.MergeForwardAsker) merges.
 //
 // It reads the place and never the phase, because every step of a role the deployment defines
 // runs as step: `checker implementer linter` reads step at place 1 and at place 3, and only the
 // place says that the checker's comes before the implementer's and the linter's after it. The
 // caller hands it the place the task stands at while its issue stands where it does (the
-// workflow's Walk.placeIn of record.StandsAt, so a hold counts as standing at the place it is held
-// from), which is no place for an issue that stands anywhere else - admitted, awaiting_person, or
-// out of the workflow - and such an issue, and one at a planner's step before the implementer, has
-// no pull request work to merge forward and is asked for none. Where the merge comes next before
-// merging - retro, or accepting where no step of the task follows the acceptance (MergeComesNext) -
-// nothing is asked (ConflictNeedsMerge): the merger merges the base forward once the issue reaches
-// merging (cybermonklabs/legion#4979), and an ask made before stands there until it lands.
+// workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the place it is
+// held from), which is no place for an issue that stands anywhere else - admitted,
+// awaiting_person, or out of the workflow - and such an issue, and one at a planner's step before
+// the implementer, has no pull request work to merge forward and is asked for none. Where the
+// merge comes next before merging - retro, or accepting where no step of the task follows the
+// acceptance (MergeComesNext) - nothing is asked (ConflictNeedsMerge): the merger merges the base
+// forward once the issue reaches merging (cybermonklabs/legion#4979), and an ask made before
+// stands there until it lands.
 func MergeForwardStands(line []phase.Phase, place record.TaskPlace) bool {
 	implementer, held := implementerPlace(line)
 	return held && place.Started() && place.Rank() >= implementer.Rank()
@@ -1534,9 +1537,9 @@ func ConflictDefersForRound(issue record.Issue) bool {
 
 // MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
 // of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
-// from it: the head sits in GitHub's merge queue, where GitHub answers `unknown`. A single read
-// still gets an answer when GitHub has computed the state. The workflow applies it like any
-// other answer, and `unknown` moves nothing.
+// from it, but not for its children (record.StandsAt): the head sits in GitHub's merge queue,
+// where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
+// state. The workflow applies it like any other answer, and `unknown` moves nothing.
 //
 // A push to the base queues the one read in its batch (workflow's basePush). At daemon start,
 // the start read itself counts (readIssuesAtStart, ladderAtStart). If it fails, the base's batch
@@ -1551,7 +1554,8 @@ func MergeStateReadOnce(issue record.Issue) bool {
 // is the contexts green on the head, sorted (GreenContexts). The first case that holds, in this
 // order, is the answer:
 //
-//   - Merging, or held from it: record.ConflictMergeNext. The merger merges the base forward.
+//   - Merging, or held from it but not for its children (record.StandsIn):
+//     record.ConflictMergeNext. The merger merges the base forward.
 //   - Reviewing, not held, after a technical handoff at the conflicting head
 //     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
 //   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
@@ -1630,24 +1634,21 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 }
 
 // MergeComesNext says whether the merge is the next step for issue, whose task walks line (one
-// phase for each step, then retro and merging): the issue stands in its retro or its merge, or in
-// accepting where no step of the task follows the acceptance, or is held from one of them. In
-// the default steps these are accepting, retro and merging. In merging the merger
-// merges the base forward itself, and before it the conflict waits for merging
-// (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step of the task follows the
-// acceptance, that step runs at the head before the merge, as a tester or a reviewer does after
-// the implementer. A line that holds no acceptance has no acceptance a step follows, so it answers
-// false in accepting.
+// phase for each step, then retro and merging, or merging alone on the line of the retro beside
+// the merge): the issue stands in its retro or its merge, or in accepting where no step of the
+// task follows the acceptance, or is held from one of them. In the default steps these are
+// accepting, retro and merging. In merging the merger merges the base forward itself, and before
+// it the conflict waits for merging (ConflictNeedsMerge, cybermonklabs/legion#4979). Where a step
+// of the task follows the acceptance, that step runs at the head before the merge, as a tester or
+// a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
+// follows, so it answers false in accepting.
 func MergeComesNext(issue record.Issue, line []phase.Phase) bool {
 	switch record.StandsAt(issue) {
 	case phase.Retro, phase.Merging:
 		return true
 	case phase.Accepting:
-		for at, p := range line {
-			if p == phase.Accepting {
-				return at+1 < len(line) && line[at+1] == phase.Retro
-			}
-		}
+		steps := record.LineSteps(line)
+		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
 	}
 	return false
 }

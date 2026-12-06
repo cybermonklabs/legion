@@ -128,7 +128,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		}
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
 	}
-	verdicts := mergewindow.Evaluate(snapshot, answers)
+	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
 		{Head: head1, Conclusion: "failure", Title: "Not judged: the state of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
@@ -174,7 +174,7 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts := mergewindow.Evaluate(snapshot, nil)
+		verdicts := mergewindow.Evaluate(snapshot, nil).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 {
 			t.Fatalf("%s: no verdict of the shared head in %+v", when, verdicts)

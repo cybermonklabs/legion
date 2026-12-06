@@ -45,7 +45,7 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verdicts := mergewindow.Evaluate(snapshot, nil)
+		verdicts := mergewindow.Evaluate(snapshot, nil).Heads
 		i := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == head })
 		if i < 0 || len(verdicts[i].PullRequests) != 1 {
 			t.Fatalf("%s: no verdict of one pull request at %s in %+v", when, head, verdicts)
