@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTablesMarkAStepWhoseStackProcessExited(t *testing.T) {
@@ -713,6 +715,47 @@ func TestTablesReadTheOlderLiveTransport(t *testing.T) {
 		t.Errorf("no note of the transport column names summary.json `live.transport`:\n%s", text)
 	}
 	checkRowWidths(t, md)
+}
+
+// A summary.json that a loadgen before the advisory-lock registry wrote holds commit_order_lock,
+// the reading of the commit-order lock probe, which went with the lock it watched. readStep, which
+// tables, curves and step-check read a step through, takes the file and warns once, naming the key
+// and advisory_locks, where Dispatch's per-lock waits and holds now are, with would_refuse=true
+// and nothing of the old reading; a summary.json without the key draws no warning.
+func TestAStepWhoseSummaryHoldsTheRetiredCommitOrderLockIsReadWithAWarning(t *testing.T) {
+	// Not parallel: it captures the process's default logger (logtest.SetDefault).
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	read := func(body string) (stepData, string) {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "summary.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := readStep(dir)
+		if err != nil {
+			t.Fatalf("summary.json %s was refused: %v", body, err)
+		}
+		return st, path
+	}
+	older, path := read(`{"config": {"step": "older"}, "commit_order_lock": {"samples": 7919, "held_fraction": 0.4213}}`)
+	if older.name != "older" {
+		t.Errorf("the older step reads as %q, want its config.step", older.name)
+	}
+	warnings := rolloutWarnings(logs)
+	if len(warnings) != 1 {
+		t.Fatalf("the older step logged %d rollout warnings, want 1: %v", len(warnings), warnings)
+	}
+	checkRolloutWarning(t, warnings[0], "commit_order_lock", "advisory_locks", path, "7919", "0.4213")
+
+	current, _ := read(`{"config": {"step": "current"}, "advisory_locks": {}}`)
+	if current.name != "current" {
+		t.Errorf("the current step reads as %q, want its config.step", current.name)
+	}
+	if warnings = rolloutWarnings(logs); len(warnings) != 1 {
+		t.Fatalf("a summary.json without commit_order_lock drew rollout warnings: %v", warnings[1:])
+	}
 }
 
 // TestTablesShowEachPopulationOfATwoPopulationStep: a step that drove both populations

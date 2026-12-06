@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -76,14 +77,24 @@ func runTables(args []string) error {
 	return nil
 }
 
+// Keep the retired field in this reader only, not in the summary writer.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
-	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	path := filepath.Join(dir, "summary.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return st, fmt.Errorf("step %s: %w", dir, err)
 	}
-	if err := json.Unmarshal(b, &st.sum); err != nil {
+	file := struct {
+		*summary
+		CommitOrderLock json.RawMessage `json:"commit_order_lock"`
+	}{summary: &st.sum}
+	if err := json.Unmarshal(b, &file); err != nil {
 		return st, fmt.Errorf("step %s: summary.json: %w", dir, err)
+	}
+	if len(file.CommitOrderLock) > 0 {
+		slog.Warn("loadgen: commit_order_lock is retired. Read advisory_locks for per-lock waits and holds. Rerun the step to record them.",
+			"file", path, "field", "commit_order_lock", "replacement", "advisory_locks", "would_refuse", true)
 	}
 	if st.sum.Config.Step != "" {
 		st.name = st.sum.Config.Step
