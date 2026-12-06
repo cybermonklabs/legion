@@ -473,13 +473,14 @@ func noTaskOfClaim(issue record.Issue, role claim.Role) string {
 	return fmt.Sprintf("nothing names the task of %s whose step the %s's claim works: its plan holds several tasks, and neither the claim's work, its entry nor one held step of its role names one", issue.Key, role)
 }
 
-// ownClaim says whether token, the claim a fact of role on issue names, is role's own claim
+// ownClaim says whether token, the claim a fact of role names, is role's own claim
 // (claim.NewToken): a token that names the role's own name, or none, as a fact built without its
-// claim is of the role's own. A record key that is no issue key names no claims (recordsSteps).
-func ownClaim(issue record.Issue, role claim.Role, token claim.Token) bool {
-	if !recordsSteps(issue) {
-		return false
-	}
+// claim is of the role's own; a token that names another agent is the claim of an agent of a key.
+// It reads the token alone, as record.ClaimTaskOf reads whether a token is a keyed agent's: a
+// record whose key is no issue key (claim.IsIssueKey refuses it, as it refuses the keys the admit
+// tests write) builds no claim token (claim.AgentToken refuses its key), so a fact of it names its
+// role alone, which is its role's own claim, not a keyed agent's.
+func ownClaim(role claim.Role, token claim.Token) bool {
 	_, agent, named := token.Cut()
 	return !named || agent == claim.Agent(role)
 }
@@ -488,11 +489,11 @@ func ownClaim(issue record.Issue, role claim.Role, token claim.Token) bool {
 // route named (fact.Task); for a fact that names none, the task record.ClaimTaskOf names from the
 // entry the completion is of (fact.Entry, on the issue's phases rows as this transaction holds
 // them), else, for a keyed agent's claim, the step its agent runs, else the role's one held task;
-// and where nothing names one, for a completion of the role's own claim (ownClaim), the plan's one
-// task, else the task that merges where the plan holds at most one merge, whose work a row raised
-// before the plan is of. A named task the plan does not hold, a keyed agent's claim that names no
-// task, and the role's own claim that names none while several tasks merge move no task. A run
-// with no plan rows is its issue.
+// and where nothing names one, for a completion of the role's own claim (ownClaim, of any record,
+// its key an issue key or not), the plan's one task, else the task that merges where the plan holds
+// at most one merge, whose work a row raised before the plan is of. A named task the plan does not
+// hold, a keyed agent's claim that names no task, and the role's own claim that names none while
+// several tasks merge move no task. A run with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -509,7 +510,7 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	task, ok := record.ClaimTaskOf(issue, stored, rows, record.ClaimWork{Role: fact.Role, Token: fact.Claim, Entry: fact.Entry})
-	if !ok && ownClaim(issue, fact.Role, fact.Claim) {
+	if !ok && ownClaim(fact.Role, fact.Claim) {
 		task, ok = stored.OneTask()
 		if !ok && len(stored.Merging()) <= 1 {
 			merging, _ := stored.MergingTask()

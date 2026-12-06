@@ -434,8 +434,8 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 // whether steps hold one: the step at the place of a step (record.StepAt), and for the retro the
 // task's last step of the type implementation, which runs it, as the read of an issue's running
 // steps finds it (pods.RunningColumn). The merge, no act and a step place past the task's steps
-// hold none. It is the one rule of that step: the agent of a place (agentOf) and the agent an
-// act's start waits for (placeAgent) each read it.
+// hold none. It is the one rule of that step: the agent of a place (agentOf) and the claim an
+// act's start waits for (placeClaim) each read it.
 func stepOf(steps []record.PlanStep, place record.TaskPlace) (record.PlanStep, bool) {
 	if place.Kind != record.PlaceRetro {
 		return record.StepAt(steps, place)

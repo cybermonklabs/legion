@@ -27,9 +27,16 @@ var (
 // and existing pull request, and b gets pull request #45. bMerges sets b's explicit merge flag.
 func seedMergingPair(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a, b record.TaskPlace, bMerges bool, others ...planTask) {
 	t.Helper()
+	seedMergingPairOf(t, pool, issue, [2]claim.Agent{"impl-a", "impl-b"}, a, b, bMerges, others...)
+}
+
+// seedMergingPairOf is seedMergingPair with the agents of a's and b's implementer steps named
+// agents.
+func seedMergingPairOf(t *testing.T, pool *pgxpool.Pool, issue record.Issue, agents [2]claim.Agent, a, b record.TaskPlace, bMerges bool, others ...planTask) {
+	t.Helper()
 	seedTasks(t, pool, issue.Key, issue.Generation, append([]planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
-		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting, merges: bMerges},
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{agents[0]}, state: record.TaskWaiting},
+		{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agents[1]}, state: record.TaskWaiting, merges: bMerges},
 	}, others...)...)
 	var branch string
 	seedRecord(t, pool, func(tx pgx.Tx) error {

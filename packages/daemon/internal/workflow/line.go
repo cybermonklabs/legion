@@ -68,9 +68,9 @@ type Walk struct {
 	HeldStart record.HeldStart
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
-	// start was delivered, and its agent for a step whose agent does a step of another task
-	// (Engine.start, waitForAgent). A step that waits stands in no step (standingStep): nothing of
-	// it started. None where the run has no plan rows.
+	// start was delivered, and its agent for a step whose agent's claim an act of another task runs
+	// on (record.ActClaim; Engine.start, waitForAgent). A step that waits stands in no step
+	// (standingStep): nothing of it started. None where the run has no plan rows.
 	Wait      record.StepWait
 	WaitSince *time.Time
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
@@ -198,27 +198,28 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 	return RoleFor(from)
 }
 
-// waitAgentOf names the agent whose availability gates a planned act (placeAgent). A run with no
-// plan rows does not wait. A merge GitHub has already made starts without waiting
-// (startStandingStep).
-func waitAgentOf(w *Walk, place record.TaskPlace) claim.Agent {
+// waitClaimOf is the claim whose acts gate a planned act at place of w's task (placeClaim): the
+// act waits while an act of another task runs on it. A run with no plan rows does not wait, and
+// neither does a step of the key owner, which runs on no worker's claim. A merge GitHub has already
+// made starts without waiting (startStandingStep).
+func waitClaimOf(w *Walk, place record.TaskPlace) (record.ActClaim, bool) {
 	if !w.Stored {
-		return ""
+		return record.ActClaim{}, false
 	}
-	return placeAgent(w.Steps, place)
+	return placeClaim(w.Steps, place)
 }
 
-// placeAgent names the agent that works place of a task whose plan steps are steps, as an issue's
-// running steps read it (pods.RunningColumn): the agent of the plan step stepOf finds there; for
-// the merge, the merger. A step of the key owner and a place the task does not hold name none.
-func placeAgent(steps []record.PlanStep, place record.TaskPlace) claim.Agent {
-	if place.Kind == record.PlaceMerge {
-		return record.PlaceAgent(record.PlanStep{}, false, phase.Merging)
+// placeClaim is the claim the act at place of a task whose plan steps are steps runs on
+// (record.PlaceClaim), as an issue's running steps read it (record.RunningStep.Claim): of the plan
+// step stepOf finds there, and for the merge, and a retro no step of the type implementation runs,
+// of the role that works it. A step of the key owner, no act and a step place the task does not
+// hold run on none.
+func placeClaim(steps []record.PlanStep, place record.TaskPlace) (record.ActClaim, bool) {
+	step, planned := stepOf(steps, place)
+	if !planned && place.Kind != record.PlaceMerge && place.Kind != record.PlaceRetro {
+		return record.ActClaim{}, false
 	}
-	if step, ok := stepOf(steps, place); ok {
-		return step.AgentName()
-	}
-	return ""
+	return record.PlaceClaim(step, planned, place)
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge

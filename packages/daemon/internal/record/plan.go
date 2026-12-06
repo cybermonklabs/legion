@@ -75,14 +75,16 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 func (state TaskState) Over() bool { return state == TaskDone || state == TaskLeft }
 
 // StepWait is what the step at a running task's place waits for before its start is delivered
-// (PlanTask.StepWait): nothing, or its agent, which runs a step of another task of the issue. A step
-// that waits is no running step (Issue.Running): nothing of it has started.
+// (PlanTask.StepWait): nothing, or its agent, whose claim (ActClaim) an act of another task of the
+// issue runs on. A step that waits is no running step (Issue.Running): nothing of it has started.
 type StepWait string
 
 const (
 	// StepWaitNone is a step that waits for nothing.
 	StepWaitNone StepWait = ""
-	// StepWaitAgent is a step that waits for its agent, which runs a step of another task.
+	// StepWaitAgent is a step that waits for its agent: an act of another task runs on the claim
+	// the step's agent runs on (ActClaim), the role's own claim for an agent named for its role
+	// and for an agent of that role with no name alike.
 	StepWaitAgent StepWait = "agent"
 )
 
@@ -1184,7 +1186,11 @@ const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 // step waits for its agent (StepWaitAgent), as a running step is read (pods.AgentWaitersColumn,
 // stepOfRow), the one that has waited longest first: by the moment its wait began
 // (PlanTask.StepWaitSince), then by task id. A task that is not running has no step that waits,
-// whatever its row still holds, and a run with no plan rows has none.
+// whatever its row still holds, and a run with no plan rows has none. It answers every waiting step
+// of the issue, whatever claim it waits for, and its reader groups them by the claim each runs on
+// (RunningStep.Claim) in Go: the claim of an agent with no name is its role's, which stepOfRow
+// reads from the step's role through plan.RunsAs and phase.RoleFor, and the owner's step runs on
+// none, so a query that keyed the steps itself would hold a second copy of those rules.
 func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]RunningStep, error) {
 	describe := fmt.Sprintf("read the steps of %s at generation %d that wait for their agent", issue, generation)
 	var raw []byte

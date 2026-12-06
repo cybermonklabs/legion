@@ -1,12 +1,17 @@
 package workflow
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A completion that names no task is of the task whose step the entry it carries runs
@@ -48,4 +53,52 @@ func TestACompletionOfTheRolesOwnClaimIsOfTheTaskItsEntryRuns(t *testing.T) {
 
 	mustTake(t, "the completion at a's entry", apply("a-implemented", completion("a", 1)))
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
+}
+
+// A completion of a record whose key is no issue key (claim.IsIssueKey refuses LEGION-ONE, as it
+// refuses the keys the admit tests write) is read on the one task of its plan of one task where it
+// names no task and no entry, as every completion of the role's own claim is: the claim it names,
+// the role's name alone, names no agent of a key, and such a key builds no claim token at all. The
+// planner's completion of LEGION-ONE, whose project's default steps run as task default at the
+// planner's step, is read on task default.
+//
+// The fault it catches is the fallback to a plan's one task read only for a record whose key is an
+// issue key (its control: ownClaim answering false where claim.IsIssueKey refuses the issue's key,
+// under which the completion is read on no task, and the handoff refuses it as of no step of the
+// plan, HANDOFF_NOT_CURRENT_PHASE).
+func TestACompletionOfARecordWhoseKeyIsNoIssueKeyIsOfItsPlansOneTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	const key = "LEGION-ONE"
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
+		Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	roles := plan.BuiltinRoles()
+	var steps []record.PlanStep
+	for i, role := range []string{"planner", "implementer", "reviewer"} {
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: plan.DefaultTask, Position: i + 1, Role: role,
+			Type: roles[role].Type, Agent: claim.Agent(role)})
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: stepClock},
+			[]record.PlanTask{{Issue: key, Generation: 1, Task: plan.DefaultTask, BlockText: "The project's default steps.", StepsByDefault: true,
+				State: record.TaskRunning, Place: stepPlace(1)}}, steps)
+	})
+
+	var s TaskScope
+	var ok bool
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		s, ok, err = engine.completionScope(ctx, tx, *issue, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner,
+			Claim: "planner", Summary: "planned", HandoffRecord: "plan", HandoffVersion: 1})
+		return err
+	}); err != nil {
+		t.Fatalf("read the scope of the planner's completion of %s: %v", key, err)
+	}
+	if !ok || s.walk.Task != plan.DefaultTask {
+		t.Fatalf("the planner's completion of %s is read on task %q (%t), want task %s, its plan's one task", key, s.walk.Task, ok, plan.DefaultTask)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -113,17 +114,28 @@ func TestARetroWaitsWhileItsAgentRunsAStepOfAnotherTask(t *testing.T) {
 	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1", "y retro 0", "x retro 0")
 }
 
-// Both tasks reach their merges, but b starts only when GitHub's merge of a ends a's run.
+// Both tasks reach their merges, but b starts only when GitHub's merge of a ends a's run. The
+// tasks' agents are named as record.NameAgents names them, a's implementer for the role and b's
+// with none, so both retros run on the implementer's one claim: a's retro runs, and b's waits for
+// that claim. a's retro ends: a's merge starts, and b's retro starts on the freed claim. b's retro
+// ends: b's merge waits for the merger's claim, which a's merge runs on, until GitHub's merge of a.
 func TestTwoMergesOfOneIssueAreOneAtATime(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Retro)
-	seedMergingPair(t, pool, root, atRetro, atRetro, false)
+	seedMergingPairOf(t, pool, root, [2]claim.Agent{"implementer", ""}, atRetro, atRetro, false)
+	since := stepClock
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "b", record.StepWaitAgent, &since)
+	})
 
 	completeTaskAct(t, pool, engine, root.Key, "a", TriggerRetroCompleted)
-	completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
 	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "a", atMerge, record.StepWaitNone)
+	assertWaits(t, tasks, "b", atRetro, record.StepWaitNone)
+	completeTaskAct(t, pool, engine, root.Key, "b", TriggerRetroCompleted)
+	tasks = tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "a", atMerge, record.StepWaitNone)
 	assertWaits(t, tasks, "b", atMerge, record.StepWaitAgent)
 	assertNothingStarted(t, pool, root.Key, "b", atMerge)

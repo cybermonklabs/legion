@@ -104,7 +104,7 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 // the fact left over ends (runOver): the runs of each issue the fact touched, the released parents
 // among them, of each issue whose run it named an end for (nameEnd) though it wrote no record of
 // that issue, as the end of a retro after a close names one (retroReported), and of each member of
-// a tree whose root the fact wrote and which lingers, or whose linger it closed. Last, each agent
+// a tree whose root the fact wrote and which lingers, or whose linger it closed. Last, each claim
 // the fact freed goes to the step that waited longest for it (handOnAgents). A second settle of one
 // fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
@@ -122,23 +122,24 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return e.handOnAgents(ctx, tx, record.IssuesWritten(ctx))
 }
 
-// handOnAgents is the one place an agent a step of another task waits for is handed on, after each
-// move and each start of the fact: so a move that frees an agent and a move that puts a step of the
-// same agent at its task's place, in one fact, each had their own start first (Engine.start), and
-// the step a move made ready in the same act waits behind the steps that waited longer. The issues
-// of keys, each issue the fact wrote, that hold a step that waits for its agent are read first, in
-// one query for them all (record.Store.IssuesWithAgentWaiters), so a fact that leaves no step
-// waiting reads nothing more. For each of them, in the order the fact wrote them, each step of a
-// running task that waits for its agent, the one that waited longest first
-// (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
-// (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
-// next. An issue of a tree that lingers starts nothing, as no move does there. An issue in
-// awaiting_children hands agents on to the tasks that hold no start of the wait: where the plan's
-// tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds none
-// works on at its own place while the issue waits on another task's start (record.StandingOfTask).
-// Only a waiting step whose own start the wait holds is skipped (handOn): the return out of
-// awaiting_children starts it then (ReturnFromChildren, Engine.start), and the settle of that
-// return hands any freed agent on.
+// handOnAgents is the one place a claim a step of another task waits for (record.ActClaim) is
+// handed on, after each move and each start of the fact: so a move that frees a claim and a move
+// that puts a step on the same claim at its task's place, in one fact, each had their own start
+// first (Engine.start), and the step a move made ready in the same act waits behind the steps that
+// waited longer. The issues of keys, each issue the fact wrote, that hold a step that waits for its
+// agent are read first, in one query for them all (record.Store.IssuesWithAgentWaiters), so a fact
+// that leaves no step waiting reads nothing more. For each of them, in the order the fact wrote
+// them, each step of a running task that waits for its agent, the one that waited longest first
+// (record.Store.AgentWaiters), is started where no running step of the issue holds the claim it
+// runs on (handOn): the agent named for its role and an agent of that role with no name hold one
+// claim, the role's own. An issue the record does not hold has no step to start, and the hand-on
+// goes on to the next. An issue of a tree that lingers starts nothing, as no move does there. An
+// issue in awaiting_children hands claims on to the tasks that hold no start of the wait: where the
+// plan's tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds
+// none works on at its own place while the issue waits on another task's start
+// (record.StandingOfTask). Only a waiting step whose own start the wait holds is skipped (handOn):
+// the return out of awaiting_children starts it then (ReturnFromChildren, Engine.start), and the
+// settle of that return hands any freed claim on.
 func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -181,11 +182,11 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 	return nil
 }
 
-// handOn starts the act of task id that waits for its agent, if another act does not occupy
-// the agent. It reads the issue, scope and running steps again because each start in the same
-// settle can change them. It reads running steps against the task's own phase: the stored issue
-// can be in awaiting_children for another task and list none. An act whose start waits for
-// children neither occupies the agent (agentBusyIn) nor starts here.
+// handOn starts the act of task id that waits for its agent, if no act of another task occupies
+// the claim it runs on (waitClaimOf, claimBusyIn). It reads the issue, scope and running steps
+// again because each start in the same settle can change them. It reads running steps against the
+// task's own phase: the stored issue can be in awaiting_children for another task and list none.
+// An act whose start waits for children neither occupies its claim (claimBusyIn) nor starts here.
 // Engine.start ends the wait and starts the act under its agent's claim, using the report, reason,
 // mark or return task saved in record.PlanTask.WaitedStart. No handoff is cleared: the start
 // that left the act waiting cleared its row already. A person's decision during the wait
@@ -200,8 +201,8 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		return err
 	}
 	w := &s.walk
-	agent := waitAgentOf(w, w.Place)
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || agent == "" ||
+	act, keyed := waitClaimOf(w, w.Place)
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !keyed ||
 		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
@@ -209,16 +210,16 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, busy := agentBusyIn(running, *issue, s.plan, agent, id); busy {
+	if _, busy := claimBusyIn(running, *issue, s.plan, act, id); busy {
 		return nil
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("hand agent %s of %s on to task %s: its plan holds no such task", agent, key, id)
+		return fmt.Errorf("hand claim %s of %s on to task %s: its plan holds no such task", act, key, id)
 	}
 	role := w.endingRole(w.placePhase())
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
-		"place", placeWords(w.Place), "role", role, "agent", agent)
+		"place", placeWords(w.Place), "role", role, "agent", agentOf(*w, w.Place), "claim", act.String())
 	return e.start(ctx, tx, s, role, row.WaitedStart)
 }
 

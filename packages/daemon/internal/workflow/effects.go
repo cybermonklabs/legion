@@ -566,15 +566,17 @@ const testerVerdictLabel = "Tester's verdict"
 // scope of the started task as its caller read it, after any move of its task (moveTask), which the
 // standing and the entry read in place of a read of their own: a transition reads its walk once.
 //
-// It is the one place a phase worker's step starts, and an agent does one step at a time: where
-// the step's agent does a step of another task, or a step of another task has waited for it since
-// earlier, the step waits for its agent instead (waitForAgent), and nothing of it starts: no entry
-// is raised, no start is counted, no start is queued and no record of the step is written. The task
-// stands at the step, and its row keeps begun whole (record.Store.KeepWaitedStart), so the start
-// after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
-// and tells the task this start would have, through this function again. A plan of one task never
-// waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
-// agent's check.
+// It is the one place a phase worker's step starts, and a claim does one act at a time: where an
+// act of another task runs on the claim the step's agent runs on (record.ActClaim: the role's own
+// claim for the agent named for its role and for an agent of that role with no name alike), or a
+// step of another task has waited for that claim since earlier, the step waits for its agent
+// instead (waitForAgent), and nothing of it starts: no entry is raised, no start is counted, no
+// start is queued and no record of the step is written. The task stands at the step, and its row
+// keeps begun whole (record.Store.KeepWaitedStart), so the start after the wait, which the settle
+// makes once the claim is free (handOnAgents), raises the entry and tells the task this start would
+// have, through this function again. A plan of one task never waits: no other task holds its
+// claim. The owner's acceptance, the architect's, starts above before any wait, and a run with no
+// plan rows names no claim for the rule and passes its check.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
 	if role == "" {
 		return nil
@@ -622,19 +624,24 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
 }
 
-// waitForAgent says whether the act at the place of s's task waits for its agent (waitAgentOf)
-// and records the wait (record.Store.SetStepWait). An act of another task occupies the agent
-// unless its start waits for children (agentBusyIn). The running steps are read again because
-// another start in the same transaction can have changed them. When a children wait stands,
-// the stored issue supplies the wait, and a missing record is an error.
-// A free agent goes to the ready act that waited longest (record.Store.AgentWaiters), except
-// that the retro following its own task's last step on that agent starts first. An act keeps
-// the time its wait began, and the log names what it waits behind. When the wait ends, it is
-// cleared on the task row and the walk, and the scope reads the running steps again.
+// waitForAgent says whether the act at the place of s's task waits for its agent, whose claim
+// (waitClaimOf, record.ActClaim) an act of another task runs on, and records the wait
+// (record.Store.SetStepWait). The rule is the claim's, not the agent name's: the agent named for its
+// role and an agent of that role with no name (record.NameAgents) run on the role's one claim, so
+// each waits while the other runs, and an act of the key owner, which runs on no worker's claim,
+// and an act of a run with no plan rows wait for nothing. An act of another task occupies the claim
+// unless its start waits for children (claimBusyIn). The running steps are read again because
+// another start in the same transaction can have changed them. When a children wait stands, the
+// stored issue supplies the wait, and a missing record is an error. A free claim goes to the ready
+// act that waited longest for it (record.Store.AgentWaiters, each waiter keyed by its own claim,
+// record.RunningStep.Claim), except that the retro following its own task's last step on that
+// claim starts first. An act keeps the time its wait began, and the log names the claim it waits
+// for and what it waits behind. When the wait ends, it is cleared on the task row and the walk, and
+// the scope reads the running steps again.
 func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role) (bool, error) {
 	issue, w := s.issue, &s.walk
-	agent := waitAgentOf(w, w.Place)
-	if agent == "" {
+	act, keyed := waitClaimOf(w, w.Place)
+	if !keyed {
 		return false, nil
 	}
 	on := issue
@@ -644,7 +651,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		if stored == nil {
-			return false, fmt.Errorf("read whether agent %s of %s is busy for task %s: the record holds no such issue", agent, issue.Key, w.Task)
+			return false, fmt.Errorf("read whether claim %s of %s is busy for task %s: the record holds no such issue", act, issue.Key, w.Task)
 		}
 		on = *stored
 	}
@@ -652,7 +659,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	holder, busy := agentBusyIn(running, on, s.plan, agent, w.Task)
+	holder, busy := claimBusyIn(running, on, s.plan, act, w.Task)
 	behind := ""
 	if !busy {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
@@ -660,11 +667,11 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			return false, err
 		}
 		for _, waiter := range waiters {
-			if waiter.Agent != agent || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
+			if waits, ok := waiter.Claim(); !ok || waits != act || record.StartHeldByChildren(on, s.plan, waiter.Task, waiter.Phase) {
 				continue
 			}
 			if waiter.Task != w.Task {
-				follows, err := e.retroFollowsItsStep(ctx, tx, s, agent)
+				follows, err := e.retroFollowsItsStep(ctx, tx, s, act)
 				if err != nil {
 					return false, err
 				}
@@ -693,7 +700,8 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		}
 		w.Wait, w.WaitSince = record.StepWaitAgent, &since
 	}
-	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agent}
+	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role,
+		"agent", agentOf(*w, w.Place), "claim", act.String()}
 	if busy {
 		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
 	} else {
@@ -703,10 +711,12 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	return true, nil
 }
 
-// retroFollowsItsStep reports whether the task stands at its retro and the latest act started
-// on that agent was a step of this task. It compares the latest start at each place the
-// agent works. Once another act starts on the agent, an earlier step gives no priority.
-func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScope, agent claim.Agent) (bool, error) {
+// retroFollowsItsStep reports whether the task stands at its retro and the latest act started on
+// act, the claim its retro runs on, was a step of this task. It compares the latest start at each
+// place whose act runs on that claim (placeClaim): a step of the agent named for its role and a
+// step of an agent of that role with no name alike. Once another act starts on the claim, an
+// earlier step gives no priority.
+func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScope, act record.ActClaim) (bool, error) {
 	if s.walk.Place.Kind != record.PlaceRetro {
 		return false, nil
 	}
@@ -725,22 +735,26 @@ func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScop
 			continue
 		}
 		place := record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}
-		if placeAgent(steps, place) == agent {
+		if ran, ok := placeClaim(steps, place); ok && ran == act {
 			newest, at = run.Place, run.StartedAt
 		}
 	}
 	return newest.Task == s.walk.Task && newest.Kind == record.PlaceStep, nil
 }
 
-// agentBusyIn returns the act of another task that occupies agent. An act whose start waits
-// for children does not occupy its agent (record.StartHeldByChildren). A held act occupies its agent
-// on purpose, though it takes no work (record.Issue.TakesWork): the agent's session keeps the held
-// act's work until the owner's retry resumes it there, and another task's act started on that agent
-// meanwhile would take the session from it; a stopped task's act is no running step, so it frees
-// its agent. Both waitForAgent and handOn read this rule.
-func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agent claim.Agent, task string) (record.RunningStep, bool) {
+// claimBusyIn returns the act of another task that occupies act, a claim (record.ActClaim), among
+// running, the issue's running steps, each keyed by the claim it runs on (record.RunningStep.Claim),
+// so the step of the agent named for its role occupies the claim of a step of an agent of that role
+// with no name, and the other way round; the owner's acceptance occupies no worker's claim. An act
+// whose start waits for children does not occupy its claim (record.StartHeldByChildren). A held
+// act occupies its claim on purpose, though it takes no work (record.Issue.TakesWork): the claim's
+// session keeps the held act's work until the owner's retry resumes it there, and another task's
+// act started on that claim meanwhile would take the session from it; a stopped task's act is no
+// running step, so it frees its claim. Both waitForAgent and handOn read this rule.
+func claimBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, act record.ActClaim, task string) (record.RunningStep, bool) {
 	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
-		return step.Agent == agent && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
+		runs, ok := step.Claim()
+		return ok && runs == act && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
 	})
 	if at < 0 {
 		return record.RunningStep{}, false

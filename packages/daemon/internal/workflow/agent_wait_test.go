@@ -653,18 +653,18 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 //
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
-// under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: `if _, busy := issue.StepOfAgent(agent); busy {` in internal/workflow/run_end.go,
-// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
-// again in waitForAgent); handOnAgents trying only the first waiter of each agent (its control: a
-// map of tried agents in handOnAgents's loop over waiting that skips later waiters of an
-// already-tried agent, under which c stays waiting in (4)); waitForAgent not skipping held
-// waiters (its control: `if waiter.Agent != agent {` in internal/workflow/effects.go, without
-// record.StartHeldByChildren, under which c's start waits behind a in (4)); and the busy rule
-// handOn and waitForAgent share counting a running step whose own start the children wait holds
-// (its control: `return step.Agent == agent && step.Task != task` in agentBusyIn in
-// internal/workflow/effects.go, under which a's held step reads as holding k and c stays waiting in
-// (5)).
+// under which c stays waiting in (1) and (2)); handOn reading the busy claim off the stored issue
+// (its control: `if _, busy := claimBusyIn(issue.Running, *issue, s.plan, act, id); busy {` in
+// internal/workflow/run_end.go, under which handOn logs a hand-on of k to c while b still runs on k
+// in (3), and c's start waits again in waitForAgent); handOnAgents trying only the first waiter of
+// each claim (its control: a map of tried claims in handOnAgents's loop over waiting that skips
+// later waiters of an already-tried claim, under which c stays waiting in (4)); waitForAgent not
+// skipping held waiters (its control: `if waits, ok := waiter.Claim(); !ok || waits != act {` in
+// internal/workflow/effects.go, without record.StartHeldByChildren, under which c's start waits
+// behind a in (4)); and the busy rule handOn and waitForAgent share counting a running step whose
+// own start the children wait holds (its control: `return ok && runs == act && step.Task != task`
+// in claimBusyIn in internal/workflow/effects.go, under which a's held step reads as holding k and
+// c stays waiting in (5)).
 func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
 	t.Parallel()
 	t.Run("b finishes and frees k", func(t *testing.T) {
