@@ -30,17 +30,18 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
-// project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by
-// the task copies' later 20261202072600), agent_message (added by the later 20261203093000) and
-// the three added above it (close_read and close_wait_publish of 20261201223437, and merge_read
-// of 20261201223438): no other kind this release queues is refused, and no kind it cannot run is
-// admitted. Migrating through 20261201022639 then admits project_controller_publish too, and
-// through 20261202072600 (the last migration that writes outbox_kind_check) the check admits
-// exactly record.OutboxLanes but agent_message and still refuses merge_holds_changed. Once
-// Migrate applies every migration above it, including 20261203030347 (which replaces the check
-// with outbox_kinds and its foreign key) and 20261203093000 (which adds agent_message to
-// outbox_kinds), outbox_kinds holds exactly record.OutboxLanes and the foreign key still refuses
-// merge_holds_changed. Its way back, the last paragraph of the migration's header
+// project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by the
+// task copies' later 20261202072600), agent_message and cap_prompt (added by the later
+// 20261203093000 and 20261204085751: kindsAboveOutboxKinds) and the three added above it
+// (close_read and close_wait_publish of 20261201223437, and merge_read of 20261201223438): no other
+// kind this release queues is refused, and no kind it cannot run is admitted. Migrating through
+// 20261201022639 then admits project_controller_publish too, and through 20261202072600 (the last
+// migration that writes outbox_kind_check) the check admits exactly record.OutboxLanes but
+// agent_message and cap_prompt and still refuses merge_holds_changed. Once Migrate applies every
+// migration above it, including 20261203030347 (which replaces the check with outbox_kinds and its
+// foreign key), 20261203093000 (which adds agent_message to outbox_kinds) and 20261204085751 (which
+// adds cap_prompt to it), outbox_kinds holds exactly record.OutboxLanes and the foreign key still
+// refuses merge_holds_changed. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
 // roll-forward applies the file again and deletes what that release queued.
