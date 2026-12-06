@@ -382,14 +382,17 @@ func (w *window) receive(hi bool) map[string]lent {
 		return recv[x].add(from, facts...)
 	}
 	var failed []lent
+	var lenders []string
 	if hi {
 		for k, peer := range o.peers {
 			if peer.s.Unread != "" && len(peer.prs) == 0 {
 				failed = append(failed, lent{{k + 1, -1}: {peerUnread}})
 			}
 		}
+		if len(failed) > 0 {
+			lenders = slices.Sorted(maps.Keys(dependents(w.s)))
+		}
 	}
-	lenders := dependents(w.s)
 	for changed := true; changed; {
 		changed = false
 		for _, u := range o.units {
@@ -411,7 +414,7 @@ func (w *window) receive(hi bool) map[string]lent {
 			}
 		}
 		for _, ranks := range failed {
-			for _, y := range slices.Sorted(maps.Keys(lenders)) {
+			for _, y := range lenders {
 				for _, x := range o.orders[y].After {
 					if pass, fact := w.link(x, []string{y}, hi); pass {
 						changed = into(x, ranks, fact) || changed
@@ -620,7 +623,8 @@ func (h orderHold) apply(j judgement, queuedHere bool) judgement {
 // and an issue of u (cycleOf); separate_entry where its open pull request is a lower layer of a
 // landing run u lands, which enters first on its own; and order_pending otherwise.
 func (w *window) holdReason(u *orderUnit, x string) string {
-	of := func(p int) bool { return w.prs[p].Rank.Known && w.prs[p].Rank.IssueKey == x }
+	places := w.order.byIssue[0][x]
+	of := func(p int) bool { return slices.Contains(places, p) }
 	switch {
 	case w.cycleOf(u, x) != nil, slices.ContainsFunc(u.requests, of):
 		return HoldUnenforceable
@@ -632,18 +636,27 @@ func (w *window) holdReason(u *orderUnit, x string) string {
 
 // pullOf is the number of the lowest-numbered open pull request of issue x in the window, or 0.
 func (w *window) pullOf(x string) int {
-	if k := slices.IndexFunc(w.prs, func(p PullRequest) bool { return p.Rank.Known && p.Rank.IssueKey == x }); k >= 0 {
-		return w.prs[k].Number
+	if places := w.order.byIssue[0][x]; len(places) > 0 {
+		return w.prs[places[0]].Number
 	}
 	return 0
 }
 
 // issueName is how a check run names issue x of the merge order, whose order dependents name it:
 // by its key where its project is a dependent's or a project Dispatch does not mark private, and
-// otherwise anotherProject. A check run's title and summary are public.
+// otherwise anotherProject (keyName).
 func (w *window) issueName(x string, dependents []string) string {
+	return w.keyName(x, func(project string) bool {
+		return slices.ContainsFunc(dependents, func(k string) bool { return w.order.orders[k].Project == project })
+	})
+}
+
+// keyName is how a check run names issue x of the merge order: by its key where its order was read
+// and its project is not one Dispatch marks private, or is one of the projects the text speaks for
+// (ofProject); otherwise anotherProject. A check run's title and summary are public.
+func (w *window) keyName(x string, ofProject func(project string) bool) string {
 	o := w.order.orders[x]
-	if o.Known && (!o.Private || slices.ContainsFunc(dependents, func(k string) bool { return w.order.orders[k].Project == o.Project })) {
+	if o.Known && (!o.Private || ofProject(o.Project)) {
 		return x
 	}
 	return anotherProject
@@ -680,20 +693,17 @@ func (w *window) predecessorNames(head string, keys []string) string {
 }
 
 // cycleText is the stored cycle through the issues of cycle, each named by its key where its
-// project is the project of an issue of unit u or not private, as "A merges after B, which merges
-// after A".
+// project is the project of an issue of unit u or not private (keyName), as "A merges after B,
+// which merges after A".
 func (w *window) cycleText(u *orderUnit, cycle []string) string {
 	var projects []string
 	for _, m := range u.members {
 		projects = append(projects, w.prs[m].Rank.Project)
 	}
+	ofProject := func(project string) bool { return slices.Contains(projects, project) }
 	var b strings.Builder
 	for k, key := range cycle {
-		o := w.order.orders[key]
-		name := key
-		if !o.Known || o.Private && !slices.Contains(projects, o.Project) {
-			name = anotherProject
-		}
+		name := w.keyName(key, ofProject)
 		switch k {
 		case 0:
 		case 1:

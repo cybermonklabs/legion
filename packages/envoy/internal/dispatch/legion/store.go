@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -96,17 +98,26 @@ func QueueLockObservations(batch *pgx.Batch) {
 	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
 }
 
-// insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
-// rows it inserted.
+// insertObservations runs insert, a statement that inserts into legion_observations with the
+// project as its $1, in tx under the observations' lock (QueueLockObservations), the two in one
+// round trip, and answers how many rows it inserted.
+//
+// Where a row it inserted is a `phase`, the same statement notifies mergewindow.MergeWindowChannel
+// once, naming the project, which Postgres sends at the commit. Each row either writer inserts is
+// its field's newest and differs from the value legion_current held (recordObservations,
+// recordEvents), so such a row changes the issue's `phase` row of legion_current, which the merge
+// window reads a predecessor's completion from (delivery.LoadMergeOrderInputs): its evaluator then
+// judges the merge order the move releases at once. A record that moves no phase notifies nothing
+// there.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
 	batch := &pgx.Batch{}
 	QueueLockObservations(batch)
-	var inserted int64
-	batch.Queue(insert, args...).Exec(func(tag pgconn.CommandTag) error {
-		inserted = tag.RowsAffected()
-		return nil
-	})
+	var inserted, woken int64
+	batch.Queue(`with inserted as (`+insert+` returning field), woken as (
+			select pg_notify($`+strconv.Itoa(len(args)+1)+`, $1) from inserted where field = '`+FieldPhase+`' limit 1
+		)
+		select (select count(*) from inserted), (select count(*) from woken)`, append(args, mergewindow.MergeWindowChannel)...).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&inserted, &woken) })
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, err
 	}
@@ -273,7 +284,10 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 // stateURL the daemon the setting names from the write on, "" for a delete. It resets the
 // project's cursor or leaves it as it is (resetCursor), by the rule that resetCursor and
 // cursor.reset hold whole (read-rule-cases rows 6.1 to 6.5), and notifies SettingsChannel, which
-// reaches the intake at the write's commit (Intake.SettingsChanged).
+// reaches the intake at the write's commit (Intake.SettingsChanged). A write that adds the
+// project's setting or removes it also notifies mergewindow.MergeWindowChannel, naming the
+// project: the merge window reads a predecessor's phase only where its project names a daemon
+// (delivery.LoadMergeOrderInputs). A write that names another daemon notifies nothing there.
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
 	if err == nil {
@@ -281,6 +295,11 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 	}
 	if err != nil {
 		return fmt.Errorf("forget where the Legion events of %s stood: %w", project, err)
+	}
+	if before == "" || stateURL == "" {
+		if _, err := tx.Exec(ctx, `select pg_notify($2, $1)`, project, mergewindow.MergeWindowChannel); err != nil {
+			return fmt.Errorf("wake the merge window at the Legion setting of %s: %w", project, err)
+		}
 	}
 	return nil
 }

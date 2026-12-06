@@ -4,11 +4,11 @@ package delivery
 // dispatch://INFRA-7889): one row per repository named to the window. The reconcile writes the
 // rules half at each rules read of a repository (recordRules); the evaluator writes the writer half
 // at each pass (mergewindow.Evaluator); WindowRulesSource answers the row to the API's check of a
-// merge_after write, to the evaluator's Load and to GET /api/v1/merge-window/rules.
+// merge_after write and to the evaluator's Load, and GET /api/v1/merge-window/rules reads the rows
+// and the window trunks itself (ReadWindowRules, ReadWindowTrunks).
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -144,6 +144,25 @@ func ReadWindowRules(ctx context.Context, q refs.Queryer, repos []string) (map[s
 	return read, nil
 }
 
+// ReadWindowTrunks reads the window trunk of each of repos the window has read whole, in one
+// statement, by repository: "refs/heads/" and the default branch its last complete read recorded
+// (merge_window_repositories). A repository the window never read whole has none.
+func ReadWindowTrunks(ctx context.Context, q refs.Queryer, repos []string) (map[string]string, error) {
+	rows, err := q.Query(ctx, `select repo, 'refs/heads/' || default_branch from merge_window_repositories where repo = any($1::text[])`, repos)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]string, len(repos))
+	var repo, trunk string
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &trunk}, func() error {
+		read[repo] = trunk
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
 // WindowRulesSource answers the merge window's rules observation of a repository
 // (mergewindow.RulesSource: its row of merge_window_rules_observations, as WindowRules.Observation
 // judges it at the source's now) and its window trunk (mergewindow.TrunkSource: "refs/heads/" and
@@ -189,16 +208,12 @@ func (s *WindowRulesSource) Rules(ctx context.Context, repo string) (mergewindow
 	return row.Observation(s.now()), nil
 }
 
-// Trunk answers repo's window trunk, "" where the window has not read it; an error is a read that
-// failed.
+// Trunk answers repo's window trunk (ReadWindowTrunks), "" where the window has not read it; an
+// error is a read that failed.
 func (s *WindowRulesSource) Trunk(ctx context.Context, repo string) (string, error) {
-	var branch string
-	err := s.q.QueryRow(ctx, `select default_branch from merge_window_repositories where repo = $1`, repo).Scan(&branch)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
-	case err != nil:
+	read, err := ReadWindowTrunks(ctx, s.q, []string{repo})
+	if err != nil {
 		return "", err
 	}
-	return "refs/heads/" + branch, nil
+	return read[repo], nil
 }

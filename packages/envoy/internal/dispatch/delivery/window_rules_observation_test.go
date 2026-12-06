@@ -417,20 +417,6 @@ func rulesSourceRow(t *testing.T, ctx context.Context, r *WindowReconcile, repo 
 	}
 }
 
-// errFailingQueryer is a database read that fails.
-var errFailingQueryer = errors.New("the database read failed")
-
-type refusedRulesQueryer struct{}
-
-func (refusedRulesQueryer) QueryRow(context.Context, string, ...any) pgx.Row { return failingRow{} }
-func (refusedRulesQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errFailingQueryer
-}
-
-type failingRow struct{}
-
-func (failingRow) Scan(...any) error { return errFailingQueryer }
-
 // The source answers the row as mergewindow.RulesObservation and the trunk as refs/heads/ and the
 // default branch the window last read: a writer half older than mergewindow.CoverageFresh reads
 // as no build (no_writer), a row with no writer half as no App (wrong_app), and a read that fails
@@ -481,11 +467,11 @@ func TestRulesObservationSourceAnswersTheRow(t *testing.T) {
 	if observation != want {
 		t.Fatalf("the observation of acme/widgets is %+v, want %+v", observation, want)
 	}
-	failing := NewWindowRulesSource(refusedRulesQueryer{}, nil)
-	if _, err := failing.Rules(ctx, "acme/widgets"); !errors.Is(err, errFailingQueryer) {
+	failing := NewWindowRulesSource(&failingQueryer{}, nil)
+	if _, err := failing.Rules(ctx, "acme/widgets"); !errors.Is(err, errReadRefused) {
 		t.Fatalf("a failed read of the observation answered %v, want its error", err)
 	}
-	if _, err := failing.Trunk(ctx, "acme/widgets"); !errors.Is(err, errFailingQueryer) {
+	if _, err := failing.Trunk(ctx, "acme/widgets"); !errors.Is(err, errReadRefused) {
 		t.Fatalf("a failed read of the trunk answered %v, want its error", err)
 	}
 	if coverage := mergewindow.CoverageAt(ctx, failing, failing, "acme/widgets", now); coverage.Reason != mergewindow.CoverageUnread {

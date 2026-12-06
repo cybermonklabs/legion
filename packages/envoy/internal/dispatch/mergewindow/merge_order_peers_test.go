@@ -23,8 +23,9 @@ const peerRepo = "o/peer"
 
 // passLog is what one evaluator's pass did, in order: each load of a repository's snapshot
 // ("load <repo>"), each read of o/peer GitHub answers before it mints a token scoped to it
-// ("scope o/peer", githubapp's repositoryScopedToken), and each question about forward merges the
-// conflict worker took ("carry <repo>").
+// ("scope o/peer", githubapp's repositoryScopedToken), each question about forward merges the
+// conflict worker took ("carry <repo>"), and each check run a repository's pass creates, the last
+// step of that pass ("post <repo>").
 type passLog struct {
 	mu       sync.Mutex
 	entries  []string
@@ -44,10 +45,13 @@ func (l *passLog) read() ([]string, []conflicts.ForwardMergeRequest) {
 }
 
 // RoundTrip is the transport of the evaluator's GitHub client: it logs each read of o/peer, which
-// a mint of a token scoped to it makes first.
+// a mint of a token scoped to it makes first, and each check run created.
 func (l *passLog) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request.Method == http.MethodGet && request.URL.Path == "/repos/"+peerRepo {
 		l.add("scope " + peerRepo)
+	}
+	if repo, ok := strings.CutSuffix(strings.TrimPrefix(request.URL.Path, "/repos/"), "/check-runs"); ok && request.Method == http.MethodPost {
+		l.add("post " + repo)
 	}
 	return http.DefaultTransport.RoundTrip(request)
 }
@@ -87,14 +91,16 @@ func (l *passLog) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestMergeOrderPassLoadsPeers: a repository's pass loads, through the same Load, the snapshot
-// of each other repository named to the window that holds an open pull request of an issue on an
-// order path into its own issues, and prepares that peer's approval carry, with a fetch token of
-// the peer's own, before the peer's own pass loads it. With no order path into its issues (an
-// order out of them alone, or none) it loads no other repository: each is loaded once in the
-// pass, by its own pass.
-// Negative control: a pass that loads no peer loads o/peer once in the first row, and one that
-// loads a peer for an order out of its issues loads o/peer twice in the second.
+// TestMergeOrderPassLoadsPeers: a pass loads each repository named to the window once, before any
+// repository's pass judges, and a repository's pass reads from those loads the snapshot of each
+// other repository that holds an open pull request of an issue on an order path into its own
+// issues, and prepares that peer's approval carry, with a fetch token of the peer's own, before it
+// posts. With no order path into its issues (an order out of them alone, or none), or with one
+// only from an issue that has no open pull request yet, it keeps no peer and prepares no peer's
+// carry, and no repository is loaded again.
+// Negative control: a pass that keeps no peer prepares no carry of o/peer before o/r posts in the
+// first row, one that keeps a peer for an order out of its issues prepares one in the second, and
+// a pass that loads a peer in each repository's pass loads o/peer twice in the first and the last.
 func TestMergeOrderPassLoadsPeers(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -104,16 +110,22 @@ func TestMergeOrderPassLoadsPeers(t *testing.T) {
 		// request's is ACME-2.
 		orders    map[string]mergewindow.MergeOrder
 		peerLoads int
+		// lends is whether o/peer lends o/r rank, so o/r's pass prepares o/peer's carry.
+		lends bool
 	}{
 		{"a dependent's pull request in another repository", map[string]mergewindow.MergeOrder{
 			"ACME-1": {Known: true, Project: "ACME"},
 			"ACME-2": {Known: true, After: []string{"ACME-1"}, Project: "ACME"},
-		}, 2},
+		}, 1, true},
 		{"a predecessor's pull request in another repository", map[string]mergewindow.MergeOrder{
 			"ACME-1": {Known: true, After: []string{"ACME-2"}, Project: "ACME"},
 			"ACME-2": {Known: true, Project: "ACME"},
-		}, 1},
-		{"no merge order", nil, 1},
+		}, 1, false},
+		{"no merge order", nil, 1, false},
+		{"a dependent with no open pull request yet", map[string]mergewindow.MergeOrder{
+			"ACME-1": {Known: true, Project: "ACME"},
+			"ACME-3": {Known: true, After: []string{"ACME-1"}, Project: "ACME"},
+		}, 1, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,15 +165,17 @@ func TestMergeOrderPassLoadsPeers(t *testing.T) {
 			if loads != row.peerLoads {
 				t.Fatalf("the pass loaded %s %d times, want %d: %q", peerRepo, loads, row.peerLoads, entries)
 			}
-			if row.peerLoads == 1 {
-				if want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo}; len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
+			if !row.lends {
+				// o/r's pass, which begins once each repository is loaded, posts with no step of
+				// o/peer's before it.
+				if want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "post " + mergewindowtest.Repo}; len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
 					t.Fatalf("the pass did %q, want it to begin %q", entries, want)
 				}
 				return
 			}
-			// o/r's pass loads o/peer, mints a token scoped to it and asks about its approval's
-			// carry with that token, all before o/peer's own pass loads it again.
-			want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "carry " + peerRepo, "load " + peerRepo}
+			// o/r's pass reads o/peer from the pass's loads, mints a token scoped to it and asks
+			// about its approval's carry with that token, all before it posts.
+			want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "carry " + peerRepo, "post " + mergewindowtest.Repo}
 			if len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
 				t.Fatalf("the pass did %q, want it to begin %q", entries, want)
 			}

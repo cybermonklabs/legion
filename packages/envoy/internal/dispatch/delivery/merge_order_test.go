@@ -124,7 +124,7 @@ func observePhase(t *testing.T, ctx context.Context, pool *store.Pool, issue, ph
 }
 
 // failingQueryer is a refs.Queryer over another that refuses each statement whose text holds
-// marker, as a read that failed.
+// marker, as a read that failed; with no marker it refuses every statement, and needs no other.
 type failingQueryer struct {
 	refs.Queryer
 	marker string

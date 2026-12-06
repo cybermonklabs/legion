@@ -338,16 +338,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
-	appID, appErr := reads.appID, error(nil)
-	if appID == 0 {
-		appErr = reads.take()
-		if appErr == nil {
-			appID, _, appErr = e.GitHub.AppIdentity(readCtx)
-			if appErr == nil {
-				reads.appID = appID
-			}
-		}
-	}
+	appID, appErr := e.appIdentity(readCtx, reads)
 	appAttempted := reads.remaining < appBefore
 	all := true
 	for _, o := range pending {

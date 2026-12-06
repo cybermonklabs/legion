@@ -898,7 +898,7 @@ func TestMergeOrderReasonsMapToReceipts(t *testing.T) {
 	t.Parallel()
 	waits := []string{delivery.MergeWaitOrderPending, delivery.MergeWaitOrderUnknown, delivery.MergeWaitSeparateEntry,
 		delivery.MergeWaitUnenforceable, delivery.MergeWaitQueuedAlias}
-	notices := []string{delivery.MergeOrderNoticeClosedUnmerged, delivery.MergeOrderNoticeParked}
+	notices := []string{delivery.MergeAttentionClosedUnmerged, delivery.MergeAttentionParked}
 	if field, ok := reflect.TypeFor[mergewindow.PullRequestVerdict]().FieldByName("Unenforced"); !ok || field.Type != reflect.TypeFor[[]string]() {
 		t.Fatalf("PullRequestVerdict has no Unenforced []string")
 	}

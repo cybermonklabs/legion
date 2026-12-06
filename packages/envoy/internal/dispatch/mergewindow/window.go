@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -16,15 +17,22 @@ import (
 // (GivesWay), and before it, every subject that needs a GitHub fact is Not judged.
 //
 // The fields after GiveWay are the merge order's inputs. LoadWindowSnapshot fills MergeOrders,
-// MergeCompletions and OrderUnread, the evaluator's pass fills Peers, and every other writer of a
-// Snapshot leaves them zero, which is no order.
+// MergeCompletions and OrderUnread, the evaluator's Load fills Coverage (cmd/dispatch's, by
+// CoverageOf of the repository's rules observation), and the evaluator's pass fills Peers. Every
+// other writer of a Snapshot leaves them zero: zero orders are no order, and a zero Coverage is not
+// enforced, so an order such a Snapshot carries is Not judged (window.orderAt).
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
-	Unread                       string // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
-	GiveWay                      bool
+	// ReadAt is the start of the repository's last complete read (SnapshotInput.ReadAt), nil
+	// before the first, from which the evaluator times its pass at the give-way bound (giveWayAt).
+	// It is no input of the verdicts, which read Unread and GiveWay, and is left out of the pass's
+	// fingerprint (fingerprintOf), since it moves at every complete read.
+	ReadAt  *time.Time `json:"-"`
+	Unread  string     // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
+	GiveWay bool
 	// MergeOrders is the merge order of the issue of each pull request and of every issue the
 	// merge_after relation connects to them, a predecessor or a dependent, keyed by issue key.
 	// nil, its zero value, is no order.

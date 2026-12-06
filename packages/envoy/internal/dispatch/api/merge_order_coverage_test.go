@@ -7,14 +7,11 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -99,30 +96,15 @@ func TestAMergeOrderWriteWakesTheMergeWindow(t *testing.T) {
 	unordered := rig.create(t, "CORE", "Unordered", nil)
 	dependent := rig.create(t, "CORE", "Dependent", nil)
 
-	ctx := t.Context()
-	conn, err := pgx.ConnectConfig(ctx, rig.database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect a listener: %v", err)
+	wakes := listenWakes(t, t.Context(), rig.database.Pool, mergewindow.MergeWindowChannel)
+	// woke waits for the nth wake since the listen and answers what it names.
+	woke := func(what string, n int) string {
+		t.Helper()
+		return testwait.Until(t, what, func() ([]string, bool) {
+			got := wakes()
+			return got, len(got) >= n
+		})[n-1]
 	}
-	if _, err := conn.Exec(ctx, "listen "+mergewindow.MergeWindowChannel); err != nil {
-		t.Fatalf("listen %s: %v", mergewindow.MergeWindowChannel, err)
-	}
-	wakes := make(chan string, 16)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			notification, err := conn.WaitForNotification(ctx)
-			if err != nil {
-				return
-			}
-			wakes <- notification.Payload
-		}
-	}()
-	t.Cleanup(func() {
-		<-done
-		_ = conn.Close(context.Background())
-	})
 
 	if response := rig.patch(t, unordered.Key, map[string]any{"title": "Unordered, retitled"}); response.Code != http.StatusOK {
 		t.Fatalf("a retitle: status=%d body=%s", response.Code, response.Body.String())
@@ -130,17 +112,17 @@ func TestAMergeOrderWriteWakesTheMergeWindow(t *testing.T) {
 	if response := rig.patch(t, dependent.Key, map[string]any{"merge_after": []string{predecessor.Key}}); response.Code != http.StatusOK {
 		t.Fatalf("a merge order added: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if woke := testwait.Receive(t, "the wake of the merge order added", wakes); woke != dependent.Key {
-		t.Fatalf("the first wake names %q, want the merge order added to %s", woke, dependent.Key)
+	if got := woke("the wake of the merge order added", 1); got != dependent.Key {
+		t.Fatalf("the first wake names %q, want the merge order added to %s", got, dependent.Key)
 	}
 	created := rig.create(t, "CORE", "Created ordered", map[string]any{"merge_after": []string{predecessor.Key}})
-	if woke := testwait.Receive(t, "the wake of the create naming a merge order", wakes); woke != created.Key {
-		t.Fatalf("the wake after the create names %q, want %s", woke, created.Key)
+	if got := woke("the wake of the create naming a merge order", 2); got != created.Key {
+		t.Fatalf("the wake after the create names %q, want %s", got, created.Key)
 	}
 	if response := rig.patch(t, dependent.Key, map[string]any{"merge_after": []string{}}); response.Code != http.StatusOK {
 		t.Fatalf("a merge order cleared: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if woke := testwait.Receive(t, "the wake of the merge order cleared", wakes); woke != dependent.Key {
-		t.Fatalf("the wake after the clear names %q, want %s", woke, dependent.Key)
+	if got := woke("the wake of the merge order cleared", 3); got != dependent.Key {
+		t.Fatalf("the wake after the clear names %q, want %s", got, dependent.Key)
 	}
 }

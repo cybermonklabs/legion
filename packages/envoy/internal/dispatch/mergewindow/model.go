@@ -22,7 +22,11 @@ const GitHubCaller = "merge_window"
 // adds or removes a merge order (merge_after), naming the issue, since it changes what the
 // evaluator holds a pull request for. So does a rules read that changes the facts of a
 // repository's rules observation (merge_window_rules_observations), naming the repository, since
-// it changes the window's coverage (Snapshot.Coverage).
+// it changes the window's coverage (Snapshot.Coverage). So do a record of a Legion daemon's state
+// that changes an issue's `phase` row of legion_current, and a write that adds or removes a
+// project's legion_settings row, each naming the project (legion's insertObservations and
+// settingWritten), since a predecessor's merge completion reads that row where its project names
+// a daemon (Snapshot.MergeCompletions).
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or

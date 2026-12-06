@@ -19,7 +19,7 @@ func reserve(t *testing.T, ctx context.Context, pool *store.Pool, dependent, pre
 		t.Fatalf("begin the post: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := ReserveMergeOrderAttention(ctx, tx, dependent, predecessor, reason, reason+": check run 801"); err != nil {
+	if err := ReserveMergeOrderAttention(ctx, tx, []MergeOrderNotice{{Dependent: dependent, Predecessor: predecessor, Reason: reason, Detail: reason + ": check run 801"}}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -41,12 +41,12 @@ func TestReserveMergeOrderAttentionKeysEachNoticeByItsLinksGeneration(t *testing
 	seedReceiptIssues(t, ctx, pool, "RCPT-1", "RCPT-2", "RCPT-3")
 	made := time.Date(2026, 12, 5, 21, 0, 0, 0, time.UTC)
 	linkMergeAfter(t, ctx, pool, "RCPT-1", "RCPT-2", made)
-	for _, reason := range []string{MergeOrderNoticeClosedUnmerged, MergeOrderNoticeCoverageLost} {
+	for _, reason := range []string{MergeAttentionClosedUnmerged, MergeAttentionCoverageLost} {
 		if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-2", reason); err != nil {
 			t.Fatalf("reserve %s: %v", reason, err)
 		}
 	}
-	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-3", MergeOrderNoticeParked); err != nil {
+	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-3", MergeAttentionParked); err != nil {
 		t.Fatalf("reserve a notice with no link: %v", err)
 	}
 	first := attentionRows(t, ctx, pool)
@@ -71,7 +71,7 @@ func TestReserveMergeOrderAttentionKeysEachNoticeByItsLinksGeneration(t *testing
 		t.Fatalf("the closed_unmerged row's detail is %q (%v), want the window's words", detail, err)
 	}
 
-	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-2", MergeOrderNoticeClosedUnmerged); err != nil {
+	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-2", MergeAttentionClosedUnmerged); err != nil {
 		t.Fatalf("reserve closed_unmerged again: %v", err)
 	}
 	if again := attentionRows(t, ctx, pool); len(again) != len(first) || again[0] != first[0] {
@@ -81,7 +81,7 @@ func TestReserveMergeOrderAttentionKeysEachNoticeByItsLinksGeneration(t *testing
 	unlinkMergeAfter(t, ctx, pool, "RCPT-1", "RCPT-2")
 	readded := made.Add(time.Hour)
 	linkMergeAfter(t, ctx, pool, "RCPT-1", "RCPT-2", readded)
-	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-2", MergeOrderNoticeClosedUnmerged); err != nil {
+	if err := reserve(t, ctx, pool, "RCPT-1", "RCPT-2", MergeAttentionClosedUnmerged); err != nil {
 		t.Fatalf("reserve closed_unmerged of the new generation: %v", err)
 	}
 	after := attentionRows(t, ctx, pool)

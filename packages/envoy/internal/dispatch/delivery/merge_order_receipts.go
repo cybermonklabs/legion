@@ -5,8 +5,8 @@ package delivery
 // posted verdict (merge_window_issue_receipts), the one notice an abnormal wait gets
 // (merge_order_attention), and the reads that tell a current receipt from a stale one. It is a
 // projection, never a second evaluator: the window's successful-post recording transaction is its
-// one writer (RecordIssueMergeReceipts) once the window's posting code calls it, and until then
-// nothing writes these tables. Nothing here decides a status, a hold or a merge, and a reader
+// one writer (RecordMergeOrderPost, through RecordIssueMergeReceipts and
+// ReserveMergeOrderAttention). Nothing here decides a status, a hold or a merge, and a reader
 // takes a receipt as current only while the issue's head and merge order are the ones the window
 // judged. A missing or stale receipt reads UNKNOWN, never an empty wait.
 
@@ -122,17 +122,17 @@ type storedReceipt struct {
 }
 
 // RecordIssueMergeReceipts replaces, in tx, every receipt of repo's head with receipts, the
-// dependents check run checkRunID judged in the pass of input fingerprint. Its one caller is to be
-// the window's successful-post recording transaction, so a receipt is never written for a verdict
-// GitHub did not take; until the window's posting code calls it, only tests do, and nothing writes
-// these tables. Each receipt row is new, so its receipt_seq is above every row before it.
+// dependents check run checkRunID judged in the pass of input fingerprint. Its one caller is the
+// window's successful-post recording transaction (RecordMergeOrderPost), so a receipt is never
+// written for a verdict GitHub did not take. Each receipt row is new, so its receipt_seq is above
+// every row before it.
 //
 // For each wait the window cannot settle by itself (mergeWaitNotices), it reserves the one due
-// notice of that link's generation in merge_order_attention, keyed by the dependent, the
-// predecessor, the merge_after link's issue_links.created_at and the reason; `on conflict do
-// nothing` makes a replayed or repeated post reserve nothing more, and a link removed and added
-// again is a new generation with a notice of its own. A wait whose predecessor the dependent
-// holds no merge_after link to names no generation and reserves nothing.
+// notice of that link's generation in merge_order_attention (reserveAttention), keyed by the
+// dependent, the predecessor, the merge_after link's issue_links.created_at and the reason; `on
+// conflict do nothing` makes a replayed or repeated post reserve nothing more, and a link removed
+// and added again is a new generation with a notice of its own. A wait whose predecessor the
+// dependent holds no merge_after link to names no generation and reserves nothing.
 //
 // For each issue whose receipt changed from the row it replaces at this head (none there, another
 // merge order, other waits or another inherited rank), it appends one issue.merge_wait_changed,
@@ -169,7 +169,7 @@ func RecordIssueMergeReceipts(
 	digests := make([]string, len(receipts))
 	waits := make([]string, len(receipts))
 	ranks := make([]string, len(receipts))
-	var dependents, predecessors, reasons, details []string
+	var notices []MergeOrderNotice
 	var changed []model.Event
 	for index, receipt := range receipts {
 		receipt.Waits = nonNilWaits(receipt.Waits)
@@ -184,10 +184,9 @@ func RecordIssueMergeReceipts(
 		}
 		keys[index], digests[index], waits[index], ranks[index] = receipt.IssueKey, receipt.RelationDigest, string(encodedWaits), string(encodedRank)
 		for _, wait := range receipt.Waits {
-			if notice := mergeWaitNotices[wait.Reason]; notice != "" {
-				dependents, predecessors = append(dependents, receipt.IssueKey), append(predecessors, wait.Predecessor)
-				reasons = append(reasons, notice)
-				details = append(details, fmt.Sprintf("%s: check run %d at %s@%s", wait.Reason, checkRunID, repo, head))
+			if reason := mergeWaitNotices[wait.Reason]; reason != "" {
+				notices = append(notices, MergeOrderNotice{Dependent: receipt.IssueKey, Predecessor: wait.Predecessor, Reason: reason,
+					Detail: attentionDetail(wait.Reason, checkRunID, repo, head)})
 			}
 		}
 		if stored, held := before[receipt.IssueKey]; held && stored.digest == receipt.RelationDigest &&
@@ -211,16 +210,8 @@ func RecordIssueMergeReceipts(
 	`, repo, head, checkRunID, fingerprint, keys, digests, waits, ranks); err != nil {
 		return failed(err)
 	}
-	if len(dependents) > 0 {
-		if _, err := tx.Exec(ctx, `
-			insert into merge_order_attention (dependent, predecessor, relation_created_at, reason, detail)
-			select l.issue_key, l.target_key, l.created_at, w.reason, w.detail
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as w(dependent, predecessor, reason, detail)
-			join issue_links l on l.issue_key = w.dependent and l.kind = 'merge_after' and l.target_key = w.predecessor
-			on conflict do nothing
-		`, dependents, predecessors, reasons, details); err != nil {
-			return failed(err)
-		}
+	if err := reserveAttention(ctx, tx, notices); err != nil {
+		return failed(err)
 	}
 	if len(changed) == 0 {
 		return nil, nil
@@ -239,6 +230,39 @@ func RecordIssueMergeReceipts(
 		appended = append(appended, written)
 	}
 	return appended, nil
+}
+
+// attentionDetail is a merge_order_attention row's detail, the window's own words: why, then the
+// check run that said it and the repository, lower-cased, and head it was posted at.
+func attentionDetail(why string, checkRunID int64, repo, head string) string {
+	return fmt.Sprintf("%s: check run %d at %s@%s", why, checkRunID, strings.ToLower(repo), head)
+}
+
+// reserveAttention reserves, in tx and in one statement, the one due merge_order_attention row of
+// each of notices, under #6373's key: the dependent, the predecessor, the generation of the
+// dependent's merge_after link to it (issue_links.created_at) and the reason, with the notice's
+// detail beside it. `on conflict do nothing` keeps a row already reserved, with its message id, and
+// a notice whose dependent holds no merge_after link to its predecessor reserves nothing. It reads
+// no reason: each caller writes only its own (RecordIssueMergeReceipts, ReserveMergeOrderAttention).
+func reserveAttention(ctx context.Context, tx pgx.Tx, notices []MergeOrderNotice) error {
+	if len(notices) == 0 {
+		return nil
+	}
+	dependents := make([]string, len(notices))
+	predecessors := make([]string, len(notices))
+	reasons := make([]string, len(notices))
+	details := make([]string, len(notices))
+	for index, notice := range notices {
+		dependents[index], predecessors[index], reasons[index], details[index] = notice.Dependent, notice.Predecessor, notice.Reason, notice.Detail
+	}
+	_, err := tx.Exec(ctx, `
+		insert into merge_order_attention (dependent, predecessor, relation_created_at, reason, detail)
+		select l.issue_key, l.target_key, l.created_at, w.reason, w.detail
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as w(dependent, predecessor, reason, detail)
+		join issue_links l on l.issue_key = w.dependent and l.kind = 'merge_after' and l.target_key = w.predecessor
+		on conflict do nothing
+	`, dependents, predecessors, reasons, details)
+	return err
 }
 
 // deleteHeadReceipts deletes every receipt of repo's head in tx and answers what each held, by

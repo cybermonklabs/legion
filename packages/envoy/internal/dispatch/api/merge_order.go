@@ -61,13 +61,13 @@ var mergeOrderReasons = map[string]string{
 	mergewindow.CoverageStale:       fmt.Sprintf("the merge window's latest observation of its rules is more than %s old", mergewindow.CoverageFresh),
 }
 
-// mergeWindowCoverage is the merge window's coverage of repo, owner/name lower-cased, as one write
+// windowCoverage is the merge window's coverage of repo, owner/name lower-cased, as one write
 // judges it: its rules observation (Deps.MergeWindowRules) against its window trunk
 // (Deps.MergeWindowTrunks), on the server's clock (mergewindow.CoverageAt), each read through q
 // where its source can (mergeWindowSources). A source that is not wired, or that fails, gives the
 // zero observation or the empty trunk, which mergewindow.CoverageOf judges unavailable, so no
 // merge order is written that no read shows enforced.
-func (s *server) mergeWindowCoverage(ctx context.Context, q queryer, repo string) mergewindow.Coverage {
+func (s *server) windowCoverage(ctx context.Context, q queryer, repo string) mergewindow.Coverage {
 	rules, trunks := s.mergeWindowSources(q)
 	return mergewindow.CoverageAt(ctx, rules, trunks, repo, s.clock().Now())
 }
@@ -119,7 +119,7 @@ func (s *server) refuseUnenforcedMergeOrder(ctx context.Context, tx pgx.Tx, depe
 			}
 			coverage, seen := judged[repo]
 			if !seen {
-				coverage = s.mergeWindowCoverage(ctx, tx, repo)
+				coverage = s.windowCoverage(ctx, tx, repo)
 				judged[repo] = coverage
 			}
 			if !coverage.Enforced {

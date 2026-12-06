@@ -62,7 +62,7 @@ type SnapshotInput struct {
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups,
+		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, ReadAt: in.ReadAt,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
@@ -92,6 +92,25 @@ func GiveWayUnreadSince(s Snapshot, watched, now time.Time) Snapshot {
 		s.Unread, s.GiveWay = "GitHub not read since "+watched.UTC().Format(time.RFC3339), true
 	}
 	return s
+}
+
+// giveWayAt is the first moment s gives way (GiveWay) unless a complete read comes first: the
+// first moment more than GitHubReadBound after the start of its last complete read (ReadAt), or,
+// before any complete read (Unread notReadYet), after watched (GiveWayUnreadSince); the zero time
+// where s gives way already, or where it is a snapshot BuildSnapshot did not judge, which never
+// gives way. No event marks that moment, since nothing is written at it, so the evaluator's pass
+// is due then (Evaluator.repository); a complete read before it notifies the evaluator itself,
+// and the snapshot that pass reads has a later bound.
+func giveWayAt(s Snapshot, watched time.Time) time.Time {
+	switch {
+	case s.GiveWay:
+		return time.Time{}
+	case s.ReadAt != nil:
+		return s.ReadAt.Add(GitHubReadBound + time.Nanosecond)
+	case s.Unread == notReadYet:
+		return watched.Add(GitHubReadBound + time.Nanosecond)
+	}
+	return time.Time{}
 }
 
 // rankOf is p's delivery rank from the issues Dispatch holds.

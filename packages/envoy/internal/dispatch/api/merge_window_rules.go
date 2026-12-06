@@ -3,13 +3,15 @@ package api
 // merge_window_rules.go serves GET /api/v1/merge-window/rules: for each repository named to the
 // merge window (Deps.MergeWindowRepos), its rules observation as the window's reconcile and
 // evaluator recorded it (delivery.ReadWindowRules), and the coverage a merge_after write of it is
-// judged by now (mergeWindowCoverage). It reads PostgreSQL alone, never GitHub.
+// judged by now (windowCoverage's judgement, mergewindow.CoverageOf). It reads PostgreSQL alone,
+// never GitHub.
 
 import (
 	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // mergeWindowRulesAnswer is GET /api/v1/merge-window/rules: each repository named to the merge
@@ -36,7 +38,10 @@ type mergeWindowCoverage struct {
 	Reason   string `json:"reason"`
 }
 
-// getMergeWindowRules answers the route for any authenticated caller.
+// getMergeWindowRules answers the route for any authenticated caller. It reads the observations in
+// one statement (delivery.ReadWindowRules) and the window trunks in one more
+// (delivery.ReadWindowTrunks), and judges each repository's coverage from the two at the server's
+// clock, as a write's check judges it (windowCoverage), with no read of its own.
 func (s *server) getMergeWindowRules(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -49,20 +54,21 @@ func (s *server) getMergeWindowRules(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	_, trunks := s.mergeWindowSources(pool)
+	trunks, err := delivery.ReadWindowTrunks(ctx, pool, repos)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	now := s.clock().Now()
 	answer := mergeWindowRulesAnswer{Repositories: make([]mergeWindowRepositoryRules, 0, len(repos))}
 	for _, repo := range repos {
-		repository := mergeWindowRepositoryRules{Repo: repo}
+		repository := mergeWindowRepositoryRules{Repo: repo, WindowTrunk: trunks[repo]}
+		var observation mergewindow.RulesObservation
 		if row, ok := rows[repo]; ok {
 			repository.Observation = &row
+			observation = row.Observation(now)
 		}
-		if trunks != nil {
-			if repository.WindowTrunk, err = trunks.Trunk(ctx, repo); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		coverage := s.mergeWindowCoverage(ctx, pool, repo)
+		coverage := mergewindow.CoverageOf(observation, repository.WindowTrunk, now)
 		repository.Coverage = mergeWindowCoverage{Enforced: coverage.Enforced, Reason: coverage.Reason}
 		answer.Repositories = append(answer.Repositories, repository)
 	}

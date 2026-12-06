@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -41,7 +42,7 @@ const mergeOrderRelationQuery = `
 //   - its Dispatch status;
 //   - whether Dispatch's attribution holds a merged pull request of it: one attributed to it
 //     (Attributor.MergeOfIssue's rows), or one its links name in a repository it does not resolve
-//     to (Attributor.MergeIn's rows, linkedPullRequestTerms' rule over every issue of $1 at once);
+//     to (Attributor.MergeIn's rows, linkedPullRequestTerms over every issue of $1 at once);
 //   - its newest phase observation, the text of the issue's `phase` row of legion_current
 //     (legion.FieldPhase) under its project, where the row holds a value and the project names a
 //     daemon (legion_settings), as api's readLegionIssue reads an issue's Legion state.
@@ -50,21 +51,7 @@ const mergeOrderRelationQuery = `
 // renamed repository by its old name finds no stored row, each being stored under the canonical
 // name, and reads as no merge there.
 var mergeCompletionQuery = `
-	with recursive subjects as (select unnest($1::text[]) as key), ` + refs.IssueRepoTerms + `,
-	linked_pulls as materialized (
-		select link.issue_key, link.repo, link.number
-		from (
-			select parsed.issue_key, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
-			from (
-				select l.issue_key, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-				from issue_external_links l where l.issue_key = any($1::text[])
-			) parsed
-			where parsed.part is not null and parsed.part[2] not in ('.', '..')
-		) link
-		join issues i on i.key = link.issue_key
-		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld(refs.Renames{}, "link.repo") + `
-	)
+	with recursive ` + linkedPullRequestTerms(refs.Renames{}, linkSubjects) + `
 	select s.key, i.status,
 		exists (select 1 from pull_request_heads h where h.issue_key = s.key and h.state = 'merged')
 			or exists (select 1 from linked_pulls l ` + linkedHeadJoin + ` where l.issue_key = s.key and h.state = 'merged'),
@@ -150,7 +137,7 @@ func completionOf(status string, merged bool, phase *string) mergewindow.MergeCo
 	switch {
 	case merged && !workLeft:
 		return mergewindow.MergeCompletion{Known: true, Complete: true}
-	case status == "backlog" || status == "icebox":
+	case slices.Contains(model.IssueStatusesParked, status):
 		reason = mergewindow.CompletionParked
 	case status == "done" && !merged:
 		reason = mergewindow.CompletionClosedUnmerged

@@ -1317,7 +1317,7 @@ var headsAttributedQuery = `
 // headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
 // read over renames (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "")
+	return newHeadsStatement(linkedPullRequestTerms(renames, oneLinkSubject), headsAttributedQuery, 1, "")
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,

@@ -1285,12 +1285,12 @@ func main() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts; on events, which carry priority, board
-		// rank or issue link changes; and on each record of a Legion daemon's state
-		// (legion.StateChannel), which carries a predecessor's move out of merging, so a merge
-		// order's release is judged at the next pass rather than at the PassInterval backstop.
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel),
-			listenerHub.Wake(legion.StateChannel)}
+		// The evaluator wakes on writes of window facts, which a Legion record that moves an
+		// issue's phase and a write that adds or removes a project's Legion setting also notify
+		// (legion's insertObservations and settingWritten), so a merge order a predecessor's move
+		// out of merging releases is judged at the next pass rather than at the PassInterval
+		// backstop; and on events, which carry priority, board rank or issue link changes.
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1579,8 +1579,19 @@ func main() {
 				if err != nil {
 					return s, err
 				}
-				// A source read that fails is the zero observation, which judges unread.
-				s.Coverage = mergewindow.CoverageAt(ctx, windowRules, windowRules, repo, now)
+				// The window trunk is the default branch the snapshot just read, from the same
+				// merge_window_repositories row WindowRulesSource.Trunk reads, "" before the first
+				// complete read, which CoverageOf judges wrong_trunk; a rules read that fails is the
+				// zero observation, which it judges unread.
+				observation, err := windowRules.Rules(ctx, repo)
+				if err != nil {
+					observation = mergewindow.RulesObservation{}
+				}
+				trunk := ""
+				if s.DefaultBranch != "" {
+					trunk = "refs/heads/" + s.DefaultBranch
+				}
+				s.Coverage = mergewindow.CoverageOf(observation, trunk, now)
 				return s, nil
 			},
 			// Each post's receipts and notices of the merge order, in the transaction that records
