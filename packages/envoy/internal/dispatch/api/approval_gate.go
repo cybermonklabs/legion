@@ -81,8 +81,10 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 
 // gateArtifactsTerms resolves only the artifacts selected by the stored steps, using the
 // issue read's role predicates. All three statements in the batch take the same issue keys:
-// pgx needs their arguments before it reads any result. The version probe and the retirement
-// probe appear only in the last statement, not in either lookup of review or request ids.
+// pgx needs their arguments before it reads any result. All three read artifact_retirements
+// through the shared role predicate (aliasedVerificationRole, documentRolePredicate); the last
+// statement (gateVersionsStatement) adds the version probe, and the retired value it returns
+// beside the latest version number.
 var gateArtifactsTerms = `
 	with gate_issues as (
 		select i.key, ` + issueGateSteps + ` as steps

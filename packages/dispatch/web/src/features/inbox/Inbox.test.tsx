@@ -2388,24 +2388,23 @@ interface OwnSendAfter {
 }
 
 /** What the rules say each step of `order` leaves with the list of `size`, or null for an order in
- *  which the read-back answers before the write it reads back, or in which a step follows a read
- *  whose listing is `"either"`. Before the read the list holds X. At the read, X leaves while the
- *  column or the reading view shows it; while it shows Y, or nothing once Back has closed X's
- *  reading view, the list keeps X past the read, and from then on until the write answers,
- *  whichever row the reader picks. Once the write has answered and the read has left X out, X is
- *  gone, but for the hand rule beside the read: the reader's hand keeps X where its band holds
- *  another row, and with X the only row the rules allow either outcome (`"either"`): the hand
- *  keeps X, or X leaves with its band. The first read after the write's answer, its read-back,
- *  leaves X out whoever's hand is on it. The reader's hand is where their focus is: the pane, or
- *  the row they came to; a pick of Y puts it on Y's row and the column on Y. A pick of X comes
- *  back to X's row while the list holds it; with the row gone there is nothing to click. Escape
- *  comes back to X's row only from X's pane, while the list holds the row. From the pane with the
- *  row gone and the write out, the column still shows X (`ownSendHeld`), and Escape finds no row
- *  to go back to. Elsewhere Escape is no way back to X, so the reader presses nothing: with the
- *  write answered and the row gone the column shows Y, whose row Escape would come back to, and
+ *  which the read-back answers before the write it reads back. Before the read the list holds X. At
+ *  the read, X leaves while the column or the reading view shows it; while it shows Y, or nothing
+ *  once Back has closed X's reading view, the list keeps X past the read, and from then on until
+ *  the write answers, whichever row the reader picks. Once the write has answered and the read has
+ *  left X out, X is gone, but for the hand rule beside the read: the reader's hand keeps X where
+ *  its band holds another row, and with X the only row the rules allow either outcome (`"either"`):
+ *  the hand keeps X, or X leaves with its band. The first read after the write's answer, its
+ *  read-back, leaves X out whoever's hand is on it. The reader's hand is where their focus is: the
+ *  pane, or the row they came to; a pick of Y puts it on Y's row and the column on Y. A pick of X
+ *  comes back to X's row while the list holds it; with the row gone there is nothing to click.
+ *  Escape comes back to X's row only from X's pane, while the list holds the row. From the pane
+ *  with the row gone and the write out, the column still shows X (`ownSendHeld`), and Escape finds
+ *  no row to go back to. Elsewhere Escape is no way back to X, so the reader presses nothing: with
+ *  the write answered and the row gone the column shows Y, whose row Escape would come back to, and
  *  with the hand on Y's row Escape would clear the focus. Back comes before every read that leaves
- *  X out, so the list holds X then: it closes the view, which then shows nothing, and the return
- *  to the list puts the reader's hand on X's row. */
+ *  X out, so the list holds X then: it closes the view, which then shows nothing, and the return to
+ *  the list puts the reader's hand on X's row. */
 function ownSendListing(order: readonly OwnSendStep[], size: OwnSendSize): OwnSendAfter[] | null {
   let hand: "pane" | "X" | "Y" = "pane";
   let shown: "X" | "Y" | undefined = "X";
@@ -2416,7 +2415,6 @@ function ownSendListing(order: readonly OwnSendStep[], size: OwnSendSize): OwnSe
   const listed = (): boolean | "either" => !read || (landed ? underHand : kept);
   const after: OwnSendAfter[] = [];
   for (const step of order) {
-    if (after.at(-1)?.listed === "either") return null;
     let back: OwnSendAfter["back"];
     if (step === "pick Y") {
       hand = "Y";
@@ -2550,13 +2548,15 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
 
 /** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
  *  with the list of `size`), with each read adopted at once or later, and holds the page after
- *  every step to the rules: the list holds X exactly where `expected` says (`ownSendListing`),
- *  and where the rules allow either (`"either"`) the page's own outcome is held to the rules of
- *  that outcome; the focus is somewhere other than the body. Where X is the only row, the list
- *  holds no row once X has left, and the step that takes X's column or view away too leaves no row
- *  and no column or view stop: from then on the focus is on the list's own stop where that loss
- *  was the reader's (`readerLoss`), else on the body, and that step moves no focus and scrolls
- *  nothing. */
+ *  every step to the rules: the list holds X exactly where `expected` says (`ownSendListing`);
+ *  the focus is somewhere other than the body. Where X is the only row, the list holds no row once
+ *  X has left, and the step that takes X's column or view away too leaves no row and no column or
+ *  view stop: from then on the focus is on the list's own stop where that loss was the reader's
+ *  (`readerLoss`), else on the body, and that step moves no focus and scrolls nothing. Where the
+ *  rules allow either (`"either"`), the page takes one of two outcomes, and any other fails: X
+ *  stays listed with the focus on its row, or X leaves at that step with no column or view stop
+ *  left, a loss none of the reader's, so the focus is on the body, and nothing moved it or
+ *  scrolled. */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -2680,6 +2680,14 @@ async function ownSendThrough(
         focusLost: focusLost(),
         listed: rowIds().includes(sent),
         ...(alone ? { rows: rowIds() } : {}),
+        // Where the rules allow either outcome, X kept has the focus on its row, and X gone leaves
+        // no column or view stop at this very step.
+        ...(rule === "either"
+          ? {
+              lostHere: lostAt === at,
+              onRow: listed && document.activeElement === shortRow(sent),
+            }
+          : {}),
         ...(lostAt === undefined
           ? {}
           : { onListStop: document.activeElement === screen.getByTestId("inbox-list") }),
@@ -2695,6 +2703,7 @@ async function ownSendThrough(
         focusLost: !byReader,
         listed,
         ...(alone ? { rows: [] } : {}),
+        ...(rule === "either" ? { lostHere: !listed, onRow: listed } : {}),
         ...(lostAt === undefined ? {} : { onListStop: byReader }),
         ...(quiet ? { focused: 0, scrolled: 0, scrollY: before.scrollY } : {}),
       });
@@ -5700,9 +5709,9 @@ test("beside the column, the reader's own Dismiss of the last row from the colum
 });
 
 // Beside the list, a live read takes the last row away while the reading column's own stop holds
-// the focus and nothing of the reader's is armed: their pick of the row has ended (`armHandOff`).
-// The loss is none of the reader's, so the focus stays on the body and nothing scrolls
-// (`causedByReader`), as on a page with no hand-off.
+// the focus and nothing of the reader's is armed: a pick of a row arms no press. The loss is none
+// of the reader's, so the focus stays on the body and nothing scrolls (`causedByReader`), as on a
+// page with no hand-off.
 test("beside the column, a live read that takes the last row away with nothing of the reader's armed leaves the focus on the body and scrolls nothing", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -5721,10 +5730,8 @@ test("beside the column, a live read that takes the last row away with nothing o
     await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
     const scroller = await screen.findByTestId("inbox-pane-scroller");
     act(() => scroller.focus());
-    // The pointer leaves the list, so no hand of the reader's holds the row; the pick holds
-    // nothing, so its press ends a frame and a task after it.
+    // The pointer leaves the list, so no hand of the reader's holds the row.
     await act(async () => rest());
-    await afterFrameAndTasks();
     const scrollY = window.scrollY;
     const focusedBefore = moves.focused.length;
     const scrolledBefore = moves.scrolled.length;

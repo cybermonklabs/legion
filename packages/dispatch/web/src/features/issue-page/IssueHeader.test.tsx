@@ -354,12 +354,11 @@ test("the header hides whose turn when the server sent open asks without waiting
 
 // The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
 // coverage, the comments of each document a decision's block stands in, the open asks and the
-// reader's unread threads, and a root issue's header reads the projects for its gated steps, under
-// the key the shell's sidebar reads them by. The header mounts again each time the reader comes
-// back to the issue's page, and under the app's `staleTime` a read is stale 30 s after it answered
-// (`main.tsx`), each observer judging it by its own options: read with the app's defaults, the
-// header mounted again past that would send all six and the projects read again, although the
-// feed's events keep them fresh (decision 180).
+// reader's unread threads. The header draws its gated steps from the issue's own read, and reads
+// no projects. It mounts again each time the reader comes back to the issue's page, and under the
+// app's `staleTime` a read is stale 30 s after it answered (`main.tsx`), each observer judging it
+// by its own options: read with the app's defaults, the header mounted again past that would send
+// all six again, although the feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
   const restore = stubHeader(issue);
   // The issue's own read keeps the app's 30 s staleness, so the second mount sends it again.
