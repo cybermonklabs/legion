@@ -1167,12 +1167,10 @@ const quickFillRelease = 90 * time.Millisecond
 // decide it at either length.
 const quickShutdownProbe = 120 * time.Millisecond
 
-// quickShutdownSlack is what the row below allows past its drain and its probes: the shutdown's
-// fixed part on this real binary - the signal reaching the process, the document service returning
-// with no room to settle, the waits between the drain and the first probe, and the exit after the
-// warning. The rule that sizes it is twice the largest fixed part 20 runs of the row measure, and
-// at least 250 ms: two Jobs of 20 runs on CI's runner size (4 CPU) exited 594 to 597 ms after the
-// signal, a fixed part of at most 7 ms past the drain and the probes, so the floor holds.
+// quickShutdownSlack is what the row below allows past its drain, its agent's exit and its probes:
+// the shutdown's fixed part on this real binary - the signal reaching the process, the document
+// service returning with no room to settle, the waits between the drain and the first probe, and
+// the exit after the warning.
 const quickShutdownSlack = 250 * time.Millisecond
 
 // A database that stops answering - a failover, a partition - holds every connection waiting on it,
@@ -1238,12 +1236,14 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	exited := time.Since(signalled)
 	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), exited)
 	// The request in flight holds the HTTP drain for its whole share, and the keyword fill's release
-	// ends inside it; then the document service returns at once with no room to settle, the record
-	// of the agent's exit takes its share, and each failed probe takes its quickShutdownProbe and the
-	// pause after it, as the process sets them (shutdownProbes). quickShutdownSlack is the rest of
-	// the exit on this real binary.
+	// ends inside it; then the document service returns at once with no room to settle, the agent
+	// process takes up to agentExitGrace to exit after its standard input closes and the record of
+	// its exit takes its share, agentExitRecordWait, as the supervisor's close bounds them
+	// (agentSupervisor.Close), and each failed probe takes its quickShutdownProbe and the pause
+	// after it, as the process sets them (shutdownProbes). quickShutdownSlack is the rest of the
+	// exit on this real binary.
 	probes := shutdownProbes(quickShutdownProbe)
-	if bound := quickHTTPDrain + agentExitRecordWait + silentProbes*(probes.probeTimeout+probes.pause) + quickShutdownSlack; exited > bound {
+	if bound := quickHTTPDrain + agentExitGrace + agentExitRecordWait + silentProbes*(probes.probeTimeout+probes.pause) + quickShutdownSlack; exited > bound {
 		t.Errorf("Dispatch exited %v after SIGTERM with the database unanswering, want within %v", exited, bound)
 	}
 	output := process.Output.String()
@@ -1571,14 +1571,15 @@ func TestADiscardedConnectionDoesNotStartTheSilentProbesAgain(t *testing.T) {
 		t.Fatal("the frozen database answered the ping of the shared connection")
 	}
 	back := time.Now().Add(15 * time.Second)
-	probe := 2*time.Second + drainPollInterval
+	bounds := shutdownProbes(0)
+	probe := bounds.probeTimeout + bounds.pause
 	time.Sleep(time.Until(back.Add(-2*probe - time.Second)))
 	before := pool.Use()
 	if before.InUse != 1 {
 		t.Fatalf("the pools hold %d connections in use before the wait, want the discarded one", before.InUse)
 	}
 	began := time.Now()
-	if waitUntilIdle(make(chan struct{}), pool, shutdownProbes(0)) {
+	if waitUntilIdle(make(chan struct{}), pool, bounds) {
 		t.Fatal("waitUntilIdle reported the pools idle with HTTP still draining")
 	}
 	took := time.Since(began)
