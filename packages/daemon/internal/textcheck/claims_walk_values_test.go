@@ -1,6 +1,7 @@
 package textcheck
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,15 +29,28 @@ func plantStore(t *testing.T, source string) (string, string) {
 	return root, path
 }
 
+// plantedAt is the path:line of the first line of source, planted at path, that holds marker.
+func plantedAt(t *testing.T, source, path, marker string) string {
+	t.Helper()
+	at := strings.Index(source, marker)
+	if at < 0 {
+		t.Fatalf("the planted source holds no %q", marker)
+	}
+	return path + ":" + strconv.Itoa(strings.Count(source[:at], "\n")+1)
+}
+
 // The walk reads every value a function gives a local, so a call whose text a later assignment
 // changes is one statement for each text it can send, all of one key and one line: a clause one
 // branch adds (the shape of store.PausePodHoldsSince's issue set), a query grown by += in one
 // branch, one rewritten by q = q + ..., in which q is each value it held before, a local read
 // twice, directly or through another local, which takes one value both times, a fragment
 // function's own local, and a helper's two templates, each filled with each text of its argument.
-// A helper that calls itself, directly or through another helper, sends its own text: each call
-// through it is one statement of that text, whichever helper of the loop the walk reads first.
-// A send whose texts combine more than 64 ways fails the walk, naming the send and the count.
+// It reads the values a function gives with no assignment too: a `var x string` with no value is
+// "", a string parameter holds its incoming value before any the body gives it (a helper's
+// parameter, the {name} its template writes), and each return of a fragment function that holds
+// table text is one text of each call. A method called on its own receiver is that receiver
+// type's method, whatever another type declares under the name. SQL's empty array literal '{}' is
+// text the walk read, so the matcher does not let it stand for other text.
 func TestTheClaimsWalkReadsEveryValueALocalIsGiven(t *testing.T) {
 	t.Parallel()
 	root, _ := plantStore(t, `package store
@@ -115,40 +129,60 @@ func throughHelper(ctx any, tx querier, one bool) {
 	helper(ctx, tx, filter, one)
 }
 
-func again(ctx any, tx querier, filter string, twice bool) {
-	if twice {
-		again(ctx, tx, filter, false)
+func unassigned(ctx any, tx querier, issue string) {
+	sel := "select c.token from claims c"
+	var where string
+	if issue != "" {
+		where = " where c.issue = $1"
 	}
+	tx.Query(ctx, sel+where)
+}
+
+func liveFilter(ctx any, tx querier, filter string, live bool) {
+	if live {
+		filter += " and not c.retired"
+	}
+	tx.Query(ctx, "select c.token from claims c where "+filter)
+}
+
+func throughLiveFilter(ctx any, tx querier, live bool) {
+	liveFilter(ctx, tx, "c.issue = $1", live)
+}
+
+func claimsOf(live bool) string {
+	if live {
+		return "select token from claims where not retired"
+	}
+	return "select token from claims where true"
+}
+
+func throughReturns(ctx any, tx querier, live bool) {
+	tx.Query(ctx, claimsOf(live)+" order by token")
+}
+
+type claimsReader struct{}
+
+func (c claimsReader) read(ctx any, tx querier, filter string) {
 	tx.Query(ctx, "select token from claims where "+filter)
 }
 
-func throughAgain(ctx any, tx querier) {
-	again(ctx, tx, "token = $1", true)
+func (c claimsReader) byToken(ctx any, tx querier) {
+	c.read(ctx, tx, "token = $1")
 }
 
-func first(ctx any, tx querier, filter string, twice bool) {
-	if twice {
-		second(ctx, tx, filter)
-	}
-	tx.Query(ctx, "select token from claims where "+filter)
-}
+type otherReader struct{}
 
-func second(ctx any, tx querier, filter string) {
-	first(ctx, tx, filter, false)
-}
+func (o otherReader) read(ctx any, tx querier, filter string) {}
 
-func throughFirst(ctx any, tx querier) {
-	first(ctx, tx, "token = $1", true)
-}
-
-func throughSecond(ctx any, tx querier) {
-	second(ctx, tx, "issue = $1")
+func emptyArray(ctx any, tx querier) {
+	tx.Query(ctx, "select token from claims where tags = '{}'")
 }
 `)
 	result, err := claimwalk.Walk(root, "claims")
 	if err != nil {
 		t.Fatal(err)
 	}
+	const emptyArray = "select token from claims where tags = '{}'"
 	want := map[string][]string{
 		"internal/store ofIssues 1": {
 			"select 1 from claims c where c.project = $1",
@@ -182,9 +216,20 @@ func throughSecond(ctx any, tx querier) {
 			"select token from claims where token = $1",
 			"select token from claims where token = $1 for update",
 		},
-		"internal/store throughAgain 1":  {"select token from claims where token = $1"},
-		"internal/store throughFirst 1":  {"select token from claims where token = $1"},
-		"internal/store throughSecond 1": {"select token from claims where issue = $1"},
+		"internal/store unassigned 1": {
+			"select c.token from claims c",
+			"select c.token from claims c where c.issue = $1",
+		},
+		"internal/store throughLiveFilter 1": {
+			"select c.token from claims c where c.issue = $1",
+			"select c.token from claims c where c.issue = $1 and not c.retired",
+		},
+		"internal/store throughReturns 1": {
+			"select token from claims where not retired order by token",
+			"select token from claims where true order by token",
+		},
+		"internal/store claimsReader.byToken 1": {"select token from claims where token = $1"},
+		"internal/store emptyArray 1":           {emptyArray},
 	}
 	got := map[string][]string{}
 	sites := map[string]string{}
@@ -208,12 +253,91 @@ func throughSecond(ctx any, tx querier) {
 			t.Errorf("the walk found %s, which the planted file does not send: %q", key, got[key])
 		}
 	}
+	matcher := result.Matcher()
+	if found := matcher.Match(emptyArray); !slices.ContainsFunc(found, func(s claimwalk.Statement) bool { return s.Key() == "internal/store emptyArray 1" }) {
+		t.Errorf("%q as sent matches %v, want internal/store emptyArray 1 among them", emptyArray, found)
+	}
+	if other := strings.Replace(emptyArray, "'{}'", "'x'", 1); len(matcher.Match(other)) != 0 {
+		t.Errorf("%q matches %v: the '{}' of %q stands for other text, as a part the walk could not read does", other, matcher.Match(other), emptyArray)
+	}
+}
 
-	tooMany := `package store
+// The walk fails, naming the place, wherever it cannot read a text of claims, and never lists what
+// it could not read as text: a send whose text reads a local inside one of its own values (a
+// cycle), and one whose read descends past maxDepth, through a fragment function that calls itself,
+// through a long text or through a long fragment function's return; a send whose texts combine
+// more than 64 ways, with the count; a helper that sends through itself, directly or through
+// another helper, naming the helper; a call that two helper methods of one name could answer; and
+// each literal of claims that no statement's text holds: a loop's value, a struct's field, a
+// strings.Builder's text, a strings.Join's part and the lost result of a function of two. A walk
+// that fails on such literals alone (claimwalk.UnheldLiterals) still returns every statement it
+// read; any other failure returns none.
+func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
+	t.Parallel()
+	const head = "package store\n\n" +
+		"import \"strings\"\n\n" +
+		"var _ = strings.Join\n\n" +
+		"type querier interface {\n\tQuery(any, string, ...any) (any, error)\n\tExec(any, string, ...any) (any, error)\n}\n\n"
+	long := `"select token from claims where true"` + strings.Repeat(` + " and true"`, 70)
+	for _, tc := range []struct {
+		name, source string
+		// want is each text the walk's error must hold; at is the path:line of the first planted
+		// line that holds marker.
+		want func(at func(marker string) string) []string
+		// kept is each statement, by key, and its one text, that the Result returned beside the
+		// error holds: set where the walk fails on unheld literals alone, and empty elsewhere.
+		kept map[string]string
+	}{
+		{
+			name: "a cycle of values",
+			source: `func cycle(ctx any, t querier, flip bool) {
+	a := "select token from claims where token = $1"
+	b := a
+	if flip {
+		a = b
+	}
+	t.Query(ctx, a, "x")
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store cycle sends at " + at("t.Query") + " a text that reads the local a inside one of its own values"}
+			},
+		},
+		{
+			name: "a fragment function that calls itself",
+			source: `func deeper(n int) string {
+	if n > 0 {
+		return deeper(n-1) + " and true"
+	}
+	return "select token from claims where true"
+}
 
-type querier interface{ Query(any, string, ...any) (any, error) }
-
-func tooMany(ctx any, tx querier, a, b, c, d, e, f, g bool) {
+func deep(ctx any, t querier) {
+	t.Query(ctx, deeper(3))
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store deep sends at " + at("t.Query") + " a text whose read descends past maxDepth (64)"}
+			},
+		},
+		{
+			name:   "a long text",
+			source: "func long(ctx any, t querier) {\n\tt.Query(ctx, " + long + ")\n}\n",
+			want: func(at func(string) string) []string {
+				return []string{"internal/store long sends at " + at("t.Query") + " a text whose read descends past maxDepth (64)"}
+			},
+		},
+		{
+			name: "a long fragment function's return",
+			source: "func longClaims() string {\n\treturn " + long + "\n}\n\n" +
+				"func throughLong(ctx any, t querier) {\n\tt.Query(ctx, longClaims())\n}\n",
+			want: func(at func(string) string) []string {
+				return []string{"internal/store longClaims returns at " + at("return") + " a text whose read descends past maxDepth (64)"}
+			},
+		},
+		{
+			name: "texts that combine 128 ways",
+			source: `func tooMany(ctx any, tx querier, a, b, c, d, e, f, g bool) {
 	byA, byB, byC, byD, byE, byF, byG := "", "", "", "", "", "", ""
 	if a {
 		byA = " and a"
@@ -238,13 +362,150 @@ func tooMany(ctx any, tx querier, a, b, c, d, e, f, g bool) {
 	}
 	tx.Query(ctx, "select 1 from claims where true"+byA+byB+byC+byD+byE+byF+byG)
 }
-`
-	root, path := plantStore(t, tooMany)
-	line := strings.Count(tooMany[:strings.Index(tooMany, "tx.Query")], "\n") + 1
-	if _, err := claimwalk.Walk(root, "claims"); err == nil {
-		t.Error("the walk of a send whose seven two-valued locals combine 128 ways passed")
-	} else if site := path + ":" + strconv.Itoa(line); !strings.Contains(err.Error(), "internal/store tooMany sends at "+site) ||
-		!strings.Contains(err.Error(), " 128 combinations") {
-		t.Errorf("the walk failed with %q, want it to name internal/store tooMany at %s and 128 combinations", err, site)
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store tooMany sends at " + at("tx.Query"), " 128 combinations"}
+			},
+		},
+		{
+			name: "a helper that calls itself",
+			source: `func again(ctx any, tx querier, filter string, twice bool) {
+	if twice {
+		again(ctx, tx, filter, false)
+	}
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+func throughAgain(ctx any, tx querier) {
+	again(ctx, tx, "token = $1", true)
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store again calls the helper internal/store again at " + at("again(ctx, tx, filter, false)")}
+			},
+		},
+		{
+			name: "a helper that calls itself through another",
+			source: `func first(ctx any, tx querier, filter string, twice bool) {
+	if twice {
+		second(ctx, tx, filter)
+	}
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+func second(ctx any, tx querier, filter string) {
+	first(ctx, tx, filter, false)
+}
+
+func throughFirst(ctx any, tx querier) {
+	first(ctx, tx, "token = $1", true)
+}
+
+func throughSecond(ctx any, tx querier) {
+	second(ctx, tx, "issue = $1")
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store second calls the helper internal/store first at " + at("first(ctx, tx, filter, false)")}
+			},
+		},
+		{
+			name: "two helper methods of one name",
+			source: `type tokens struct{}
+
+func (k tokens) read(ctx any, tx querier, filter string) {
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+type issues struct{}
+
+func (i issues) read(ctx any, tx querier, filter string) {
+	tx.Query(ctx, "select issue from claims where "+filter)
+}
+
+func either(ctx any, tx querier, k tokens) {
+	k.read(ctx, tx, "token = $1")
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store either calls k.read at " + at("k.read(") + ", which can be any of the methods tokens.read, issues.read"}
+			},
+		},
+		{
+			name: "literals no statement's text holds",
+			source: `type queries struct{ read string }
+
+func ranged(ctx any, t querier) {
+	for _, q := range []string{"update claims set state = 'x'"} {
+		t.Exec(ctx, q)
+	}
+}
+
+func field(ctx any, t querier) {
+	q := queries{read: "select token from claims"}
+	t.Query(ctx, q.read)
+}
+
+func built(ctx any, t querier) {
+	var b strings.Builder
+	b.WriteString("select token from claims where token = $1")
+	t.Query(ctx, b.String())
+}
+
+func joined(ctx any, t querier) {
+	t.Query(ctx, strings.Join([]string{"select issue", "from claims"}, " "))
+}
+
+func claimQuery() (string, []any) {
+	return "select role from claims where token = $1", nil
+}
+
+func lost(ctx any, t querier) {
+	q, args := claimQuery()
+	t.Query(ctx, q, args...)
+}
+
+func readable(ctx any, t querier) {
+	t.Query(ctx, "select session from claims where token = $1")
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{
+					"the walk cannot read 5 string literals",
+					at("update claims") + `: "update claims set state = 'x'"`,
+					at(`"select token from claims"`) + `: "select token from claims"`,
+					at("b.WriteString") + `: "select token from claims where token = $1"`,
+					at("strings.Join([]string") + `: "from claims"`,
+					at(`"select role`) + `: "select role from claims where token = $1"`,
+				}
+			},
+			kept: map[string]string{"internal/store readable 1": "select session from claims where token = $1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := head + tc.source
+			root, path := plantStore(t, source)
+			result, err := claimwalk.Walk(root, "claims")
+			if err == nil {
+				t.Fatalf("the walk passed, finding %v", result.Statements)
+			}
+			for _, want := range tc.want(func(marker string) string { return plantedAt(t, source, path, marker) }) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the walk failed with\n\t%s\nwant it to hold %q", err, want)
+				}
+			}
+			var unheld *claimwalk.UnheldLiterals
+			if errors.As(err, &unheld) != (tc.kept != nil) {
+				t.Errorf("the walk failed with a %T, want a *claimwalk.UnheldLiterals exactly where it fails on unheld literals alone", err)
+			}
+			got := map[string]string{}
+			for _, statement := range result.Statements {
+				got[statement.Key()] = statement.Text
+			}
+			if !maps.Equal(got, tc.kept) {
+				t.Errorf("the walk returned the statements %v beside its failure, want %v", got, tc.kept)
+			}
+		})
 	}
 }

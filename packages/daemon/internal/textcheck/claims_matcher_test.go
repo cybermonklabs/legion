@@ -3,7 +3,6 @@ package textcheck
 //ci:reads packages/daemon/**/*.go TestTheClaimsMatcherNamesEachStatementAsItIsSent walks every non-test .go file under packages/daemon (../..)
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +23,8 @@ func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	matcher := result.Matcher()
-	unread := regexp.MustCompile(`\{[^{}]*\}`)
 	for _, statement := range result.Statements {
-		sent := unread.ReplaceAllString(statement.Text, "c.issue = $9")
+		sent := claimwalk.Unread.ReplaceAllString(statement.Text, "c.issue = $9")
 		sent = "-- " + statement.Function + "\n" + strings.ReplaceAll(sent, " ", "\n\t")
 		found := matcher.Match(sent)
 		if !slices.ContainsFunc(found, func(match claimwalk.Statement) bool { return match.Key() == statement.Key() }) {
@@ -44,7 +42,7 @@ func TestTheClaimsMatcherNamesEachStatementAsItIsSent(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("the walk found no %s with no issue set", holds)
 	}
-	sweep := unread.ReplaceAllString(result.Statements[at].Text, "x")
+	sweep := claimwalk.Unread.ReplaceAllString(result.Statements[at].Text, "x")
 	ofIssue := strings.Replace(sweep, "where h.project = $1", "where h.project = $1"+ofIssues, 1)
 	if ofIssue == sweep {
 		t.Fatalf("%s holds no `where h.project = $1` to add the issue set to:\n%s", holds, sweep)

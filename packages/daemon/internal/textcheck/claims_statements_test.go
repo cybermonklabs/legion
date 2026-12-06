@@ -4,6 +4,7 @@ package textcheck
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -23,7 +24,9 @@ var (
 	claimsRoot = flag.String("root", "../..", "the packages/daemon tree TestEveryStatementThatReadsClaimsIsInTheInventory walks")
 	// dumpStatements names a file the walk writes each statement's texts to, one a line (package,
 	// function, order, a tab, the text), a statement that can send several texts a line for each:
-	// how internal/store/testdata/claims-statements-at-main.txt was made from main's tree.
+	// how internal/store/testdata/claims-statements-at-main.txt was made from main's tree. The dump
+	// is written, and each literal logged, where the walk fails only on string literals it could
+	// not read into a statement (claimwalk.UnheldLiterals), whose Result is whole.
 	dumpStatements = flag.String("dump-statements", "", "write each statement the walk finds, a line for each of its texts, to this file")
 )
 
@@ -106,17 +109,25 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
-// fails here, naming it. A statement with no where on claims fails whatever its line says, as
+// fails here, naming it. The walk reads each text a statement can send, through each value its
+// function gives a local, a string parameter's incoming value, each return of a fragment function
+// that holds table text, the templates of a helper and constants (claimwalk's package doc), and it
+// fails, naming the send or the literal, wherever it cannot read a literal of claims, so this test
+// fails with it. With -dump-statements alone, a walk that fails only on string literals of claims
+// it read into no statement (claimwalk.UnheldLiterals) writes its statements and logs each
+// literal, since another commit's tree, as main's, can hold one; any other failure of the walk
+// fails the dump too. A statement with no where on claims fails whatever its line says, as
 // readClaims(ctx, tx, "") did (store.Claims), but an upsert, whose arbiter is the token's index; a
 // page with no token range or no limit fails. A statement that can send several texts is held to
 // these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared, and
 // only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
-	if err != nil {
-		t.Fatalf("walk %s: %v", *claimsRoot, err)
-	}
 	if *dumpStatements != "" {
+		var unheld *claimwalk.UnheldLiterals
+		if err != nil && !errors.As(err, &unheld) {
+			t.Fatalf("walk %s: %v", *claimsRoot, err)
+		}
 		var out strings.Builder
 		for _, statement := range result.Statements {
 			fmt.Fprintf(&out, "%s\t%s\n", statement.Key(), statement.Text)
@@ -125,7 +136,15 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("wrote %d statements to %s", len(result.Statements), *dumpStatements)
+		if unheld != nil {
+			for _, literal := range unheld.Literals {
+				t.Logf("the walk read this string literal of claims into no statement: %s", literal)
+			}
+		}
 		return
+	}
+	if err != nil {
+		t.Fatalf("walk %s: %v", *claimsRoot, err)
 	}
 	for _, failure := range inventoryFailures(t, result, readInventory(t, filepath.Join(*claimsRoot, claimsInventory))) {
 		t.Error(failure)

@@ -104,10 +104,6 @@ func textsMatcher(t *testing.T, texts map[string][]string) *claimwalk.Matcher {
 	return walked.Matcher()
 }
 
-// unreadPart is a part of a statement's text the walk could not read, as claimwalk writes it:
-// {name}, never empty, where SQL's empty array literal '{}' is.
-var unreadPart = regexp.MustCompile(`\{[^{}]+\}`)
-
 // readInventoryMarks is each line of claims-statements.txt and whether it is marked changed.
 func readInventoryMarks(t *testing.T) map[string]bool {
 	t.Helper()
@@ -186,10 +182,12 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // testdata/claims-statements-at-main.txt holds each text of each statement of main at the merge
 // base of the change that measures, a line for each, made with `go test ./internal/textcheck/ -run
 // '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
-// -dump-statements=<file>`. So the test is evidence for that change's measurement, not a lasting
-// rule: main moves on, and a later change that measures writes the file again. It runs beside the
-// measurement and skips without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction
-// does.
+// -dump-statements=<file>`. Where the walk of main's tree fails only on string literals of claims
+// it read into no statement (claimwalk.UnheldLiterals), the dump is still written, whole, and logs
+// each such literal; any other failure of the walk writes no file. So the test is evidence for that
+// change's measurement, not a lasting rule: main moves on, and a later change that measures writes
+// the file again. It runs beside the measurement and skips without LEGION_CLAIMS_MEASURE, as
+// TestClaimsStatementsAtTenTimesProduction does.
 func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
@@ -706,9 +704,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("main's %s, the pair of %s, has %d texts, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
 				pair.main, pair.now, len(mainTexts))
 			continue
-		case unreadPart.MatchString(mainTexts[0]):
+		case claimwalk.Unread.MatchString(mainTexts[0]):
 			t.Errorf("main's %s, the pair of %s, holds %s, a part the walk could not read, so it cannot be sent from claims-statements-at-main.txt, and mainCalls holds no call that sends it",
-				pair.main, pair.now, unreadPart.FindString(mainTexts[0]))
+				pair.main, pair.now, claimwalk.Unread.FindString(mainTexts[0]))
 			continue
 		default:
 			args, explicit := mainArgs[pair.now]
@@ -764,11 +762,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
-	// everyClaim is the pairs, by their statement now, whose answer is every claim of the seed: the
-	// read of every claim of the project, on a seed of one project's claims. Such a read's cost is
-	// the whole table, and the stored column retired that the migration adds widens each row, so it
-	// is held to main's hits and reads plus the pages the migration adds to claims (growth).
-	everyClaim := map[string]bool{everyClaimOfProject: true}
 	for _, row := range rows {
 		mainBlocks, nowBlocks := pgplan.SharedBlocks(t, row.main.Plan), pgplan.SharedBlocks(t, row.now.Plan)
 		main := row.pair.main
@@ -782,7 +775,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			row.main.ExecutionTime, row.now.ExecutionTime)
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
 		bound, named := mainTotal, fmt.Sprintf("main's %d", mainTotal)
-		if everyClaim[row.pair.now] {
+		if row.pair.now == everyClaimOfProject {
 			bound = mainTotal + growth
 			named = fmt.Sprintf("%d, main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
 		}
@@ -791,11 +784,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}
 		// The read of every claim of the project answers what main's whole read answered, and the
 		// seed holds one project's claims, as a production database holds almost only its own
-		// project's claims: it is held to main's count plus the pages the migration adds to claims
-		// (everyClaim), since the stored column retired widens each row and its cost is the whole
-		// table, and not below main's. The problem row it stands for is below main's through the
-		// reads its other callers now make (the live claims, one issue's, one tree's), each its own
-		// pair.
+		// project's claims: it is held to main's count plus the pages the migration adds to claims,
+		// and not below main's. The problem row it stands for is below main's through the reads its
+		// other callers now make (the live claims, one issue's, one tree's), each its own pair.
 		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}

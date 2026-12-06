@@ -46,20 +46,26 @@ func capturedWithLines(t *testing.T, name string) (json.RawMessage, []string) {
 	return OnePlan(t, []byte(strings.Join(plan, "\n"))), other
 }
 
+// Each captured plan (testdata/*.out) begins with the psql command that captured it and the
+// PostgreSQL 18 version line of the server it ran on. testdata also holds the fixtures' SQL
+// (fixture.go), which captures nothing.
 func TestEachCapturedFixtureNamesItsCommandAndServer(t *testing.T) {
 	t.Parallel()
-	entries, err := os.ReadDir("testdata")
+	captures, err := filepath.Glob(filepath.Join("testdata", "*.out"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		raw, err := os.ReadFile(filepath.Join("testdata", entry.Name()))
+	if len(captures) == 0 {
+		t.Fatal("testdata holds no captured plan")
+	}
+	for _, path := range captures {
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.SplitN(string(raw), "\n", 3)
 		if len(lines) < 3 || !strings.Contains(lines[0], "psql \"$DSN\"") || !strings.HasPrefix(lines[1], "-- PostgreSQL 18") {
-			t.Errorf("%s does not begin with its capture command and a PostgreSQL 18 version line", entry.Name())
+			t.Errorf("%s does not begin with its capture command and a PostgreSQL 18 version line", filepath.Base(path))
 		}
 	}
 }
