@@ -2,11 +2,14 @@ package advisorystore
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func rowProblems(rows []*Row) []string {
+// rowProblems checks rows against the registry's rules; functions is the map of SQL functions
+// (SQLFunctions) that a row's SQL-only modes must name.
+func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 	var problems []string
 	byName := make(map[string]*Row)
 	for _, row := range rows {
@@ -40,6 +43,9 @@ func rowProblems(rows []*Row) []string {
 			if row.unlockSQL != "" {
 				problem("SQL-only row exposes an unlock")
 			}
+			if len(row.SQLModes) != 0 {
+				problem("SQL-only row lists SQLModes")
+			}
 			continue
 		}
 		if row.ReachedBy != "" {
@@ -54,8 +60,33 @@ func rowProblems(rows []*Row) []string {
 			modes |= s.Mode
 			scopes |= s.Scope
 		}
-		if modes != row.Modes || scopes != row.Scopes {
-			problem("statements do not match Modes and Scopes")
+		var sqlModes Mode
+		for _, m := range row.SQLModes {
+			if m.Mode == 0 || m.Mode&(m.Mode-1) != 0 || m.Function == "" {
+				problem("each SQL-only mode needs one mode and a function")
+				continue
+			}
+			sqlModes |= m.Mode
+			switch named, listed := functions[m.Function]; {
+			case !listed:
+				problem(fmt.Sprintf("SQL-only %s mode's function %s is not in SQLFunctions", modeName(m.Mode), m.Function))
+			case !slices.Contains(named, row):
+				problem(fmt.Sprintf("SQL-only %s mode's function %s does not name the row in SQLFunctions", modeName(m.Mode), m.Function))
+			}
+		}
+		for _, mode := range []Mode{Exclusive, Shared, Tried} {
+			statement, sql, listed := modes&mode != 0, sqlModes&mode != 0, row.Modes&mode != 0
+			switch {
+			case statement && sql:
+				problem(modeName(mode) + " mode is both taken by a statement and listed in SQLModes")
+			case listed && !statement && !sql:
+				problem(modeName(mode) + " mode has neither a statement nor an SQL-only function")
+			case !listed && (statement || sql):
+				problem(modeName(mode) + " mode is taken but not in Modes")
+			}
+		}
+		if scopes != row.Scopes {
+			problem("statements do not match Scopes")
 		}
 	}
 	return problems
@@ -63,7 +94,7 @@ func rowProblems(rows []*Row) []string {
 
 func TestEveryRowStatesWhatItGuards(t *testing.T) {
 	t.Parallel()
-	for _, problem := range rowProblems(Rows) {
+	for _, problem := range rowProblems(Rows, SQLFunctions) {
 		t.Error(problem)
 	}
 	known := make(map[*Row]bool)
@@ -92,27 +123,33 @@ func TestEveryRowStatesWhatItGuards(t *testing.T) {
 func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
+		name  string
 		row   Row
-		field string
+		plant func(*Row)
+		want  string
 	}{
-		{IssueRank, "ChanceMeeting"},
-		{OwnerLockGate, "ReachedBy"},
-		{PriorityRank, "Why"},
+		{"ChanceMeeting", IssueRank, func(row *Row) { row.ChanceMeeting = "" }, "ChanceMeeting"},
+		{"ReachedBy", OwnerLockGate, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
+		{"Why", PriorityRank, func(row *Row) { row.Why = "" }, "Why"},
+		{"SQL-only modes removed", PriorityMembers, func(row *Row) { row.SQLModes = nil },
+			"shared mode has neither a statement nor an SQL-only function"},
+		{"a mode in both lists", PriorityMembers, func(row *Row) {
+			row.SQLModes = append(slices.Clone(row.SQLModes), SQLMode{Mode: Exclusive, Function: "priority_members_lock_shared"})
+		}, "exclusive mode is both taken by a statement and listed in SQLModes"},
+		{"SQL-only function not in the map", PriorityMembers, func(row *Row) {
+			row.SQLModes = slices.Clone(row.SQLModes)
+			row.SQLModes[0].Function = "planted_lock_shared"
+		}, "SQL-only shared mode's function planted_lock_shared is not in SQLFunctions"},
 	} {
-		t.Run(tc.field, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			row := tc.row
 			row.Name = "planted-" + row.Name
-			switch tc.field {
-			case "ChanceMeeting":
-				row.ChanceMeeting = ""
-			case "ReachedBy":
-				row.ReachedBy = ""
-			case "Why":
-				row.Why = ""
-			}
-			problems := rowProblems([]*Row{&row})
-			if len(problems) != 1 || !strings.Contains(problems[0], row.Name) || !strings.Contains(problems[0], tc.field) {
-				t.Fatalf("row check returned %v for %s; want a failure naming %s", problems, row.Name, tc.field)
+			tc.plant(&row)
+			// The map names the planted copy, so only the planted fault shows.
+			functions := map[string][]*Row{"priority_members_lock_shared": {&row}}
+			problems := rowProblems([]*Row{&row}, functions)
+			if len(problems) != 1 || !strings.Contains(problems[0], row.Name) || !strings.Contains(problems[0], tc.want) {
+				t.Fatalf("row check returned %v for %s; want one failure naming %q", problems, row.Name, tc.want)
 			}
 		})
 	}

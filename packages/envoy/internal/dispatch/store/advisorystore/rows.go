@@ -74,8 +74,20 @@ type Statement struct {
 	sql   string
 }
 
+// SQLMode is a mode of a Go row's key that only a migration's SQL function takes: Function, which
+// SQLFunctions lists under the row, takes the key in Mode, which has no Statement, no take and no
+// timer. KeyCapturedAt is the commit at which that mode's key was captured, which can differ from
+// the row's.
+type SQLMode struct {
+	Mode          Mode
+	Function      string
+	KeyCapturedAt string // empty for a key captured at the registry's original base
+}
+
 // Row describes a distinct key family. Use the typed take constructors rather than forming
 // parameters from Key. Rows with ReachedBy are SQL-only; they have no Go take or timer.
+// A row with a Go take lists in SQLModes each mode of Modes that only SQL takes: each mode of
+// Modes is a statement's or an SQL mode's, never both.
 type Row struct {
 	Name          string
 	Key           Key
@@ -88,6 +100,7 @@ type Row struct {
 	ReachedBy     string
 	KeyCapturedAt string // empty for keys captured at the registry's original base
 	Statements    []Statement
+	SQLModes      []SQLMode
 	unlockSQL     string
 }
 
@@ -399,11 +412,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
 	PriorityMembers = Row{
-		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of either boot fill (store.FillPriorityMembers, store.FillIssueResolved) takes it before it reads a source row.",
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of either boot fill (store.FillPriorityMembers, store.FillIssueResolved) takes it exclusive before it reads a source row. The deferred triggers on issues of migration 20261206010101 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair and issues_priority_members_delete, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
 		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
+		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
 	}
 )
 
@@ -427,4 +441,5 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock_fleet":               {&OwnerLockGate},
 	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":          {&PriorityMembers},
+	"priority_members_lock_shared":   {&PriorityMembers},
 }

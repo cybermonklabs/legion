@@ -369,4 +369,12 @@ select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-m
 \echo '# captured at 3dbd603c (internal/dispatch/store/migrations/20261203101732_priority_members.up.sql:78)'
 select 'priority-members', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- dd5508d2 internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:67-74,
+-- the body of priority_members_lock_shared, with dispatch.priority_members_exclusive unset
+begin;
+select priority_members_lock_shared() \g /dev/null
+\echo '# captured at dd5508d2 (internal/dispatch/store/migrations/20261206010100_priority_members_fields.up.sql:72)'
+select 'priority-members', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
 \endif

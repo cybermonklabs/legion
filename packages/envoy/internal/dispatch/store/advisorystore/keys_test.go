@@ -46,17 +46,22 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 				t.Fatalf("apply %s: %v", name, err)
 			}
 		}
-		// The priority_members lock is a function of a migration whose triggers need the whole
-		// schema, so only the function, in the migration's own text, is installed here.
-		const name = "20261203101732_priority_members"
-		p, err := os.ReadFile("../migrations/" + name + ".up.sql")
-		must(t, err)
-		function := regexp.MustCompile(`(?s)create or replace function priority_members_lock\(\).*?end \$\$;`).Find(p)
-		if function == nil {
-			t.Fatalf("%s defines no priority_members_lock", name)
-		}
-		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
-			t.Fatalf("install %s's priority_members_lock: %v", name, err)
+		// The priority_members locks are functions of migrations whose triggers need the whole
+		// schema, so only the functions, in their migrations' own text, are installed here:
+		// priority_members_lock_shared after priority_members_lock, which it calls.
+		for _, lock := range []struct{ migration, function string }{
+			{"20261203101732_priority_members", "priority_members_lock"},
+			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
+		} {
+			p, err := os.ReadFile("../migrations/" + lock.migration + ".up.sql")
+			must(t, err)
+			function := regexp.MustCompile(`(?s)create or replace function ` + lock.function + `\(\).*?end \$\$;`).Find(p)
+			if function == nil {
+				t.Fatalf("%s defines no %s", lock.migration, lock.function)
+			}
+			if _, err := pool.Exec(t.Context(), string(function)); err != nil {
+				t.Fatalf("install %s's %s: %v", lock.migration, lock.function, err)
+			}
 		}
 	}
 	return pool
@@ -260,24 +265,39 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 			// The Go take must match the existing SQL take, not replace its check.
 			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
+		// A statement's case is at the row's capture commit; a mode that only SQL takes is taken
+		// through its function, at that mode's own capture commit.
+		type baseCase struct {
+			statement            Statement
+			function, capturedAt string
+		}
+		cases := make([]baseCase, 0, len(statements)+len(row.SQLModes))
 		for _, statement := range statements {
-			key := fixtureKey{row.Name, modeName(statement.Mode), scopeName(statement.Scope)}
+			cases = append(cases, baseCase{statement, "", row.KeyCapturedAt})
+		}
+		for _, m := range row.SQLModes {
+			cases = append(cases, baseCase{Statement{Mode: m.Mode, Scope: Transaction}, m.Function, m.KeyCapturedAt})
+		}
+		for _, c := range cases {
+			key := fixtureKey{row.Name, modeName(c.statement.Mode), scopeName(c.statement.Scope)}
 			want, exists := fixtures[key]
 			if !exists {
 				t.Errorf("no key fixture for %+v", key)
 				continue
 			}
 			seen[key] = true
-			if want.capturedAt != row.KeyCapturedAt {
-				t.Errorf("%+v: fixture capture commit %q, row capture commit %q (empty means the original base)", key, want.capturedAt, row.KeyCapturedAt)
+			if want.capturedAt != c.capturedAt {
+				t.Errorf("%+v: fixture capture commit %q, the mode's capture commit in the registry %q (empty means the original base)", key, want.capturedAt, c.capturedAt)
 			}
 			name := key.row + "/" + key.mode + "/" + key.scope
-			if statement.sql == ownerWriteLock {
+			if c.function != "" {
+				name += "/sql-function"
+			} else if c.statement.sql == ownerWriteLock {
 				name += "/write"
-			} else if row == &DeliveryChangeLog && statement.sql == "" {
+			} else if row == &DeliveryChangeLog && c.statement.sql == "" {
 				name += "/trigger-function"
 			}
-			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
+			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, c.statement, c.function, want) })
 		}
 		for key := range seen {
 			delete(fixtures, key)
@@ -294,7 +314,9 @@ type fixtureRunner interface {
 	Querier
 }
 
-func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, want fixture) {
+// checkBaseTake takes statement's lock of row, or calls function, the SQL function of a mode that
+// only SQL takes, and compares what pg_locks shows the connection holding with want.
+func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
 	pooled, err := pool.Acquire(ctx)
@@ -312,6 +334,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
+	case function != "":
+		// The transaction is fresh, so it set no dispatch.priority_members_exclusive.
+		_, err = q.Exec(ctx, `select public.`+function+`()`)
+		must(t, err)
 	case row == &OwnerLockGate:
 		if statement.Mode == Tried {
 			var legacy bool
