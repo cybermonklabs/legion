@@ -129,11 +129,20 @@ voids the run.
   association remain unmatched.
   The current dry-run cases hold no such association, so they get no derived GraphQL thread mutation
   routes.
-- A review's comments, `pulls/<n>/reviews/<id>/comments`, are the captured review comments of that
-  review, for a query whose first page holds them all.
+- A review's comments, `pulls/<n>/reviews/<id>/comments`, are that review's comments in the pull
+  request's review comments when the call comes: those captured at the cut and those kept since.
+  The review must be one captured at the cut or one a kept reply or review comment made; any other
+  review id has no route, and so has a review kept from a submission, whose inline comments are not
+  kept.
 - The base branch's ref, `git/ref/heads/<base>` or `git/refs/heads/<base>`, names the cut's base
   commit.
 - `commits/<base>` is answered only where the case holds GitHub's answer for the base commit, and
   `issues/<n>/labels` only where it holds the pull request's or the issue's REST answer with labels.
+  A label added during the run does not show in that read.
+- A review's comments and the labels are paged as GitHub pages them: the call's `page` of
+  `per_page` items, 30 by default and at most 100. With `--paginate`, gh asks for 100 to a page
+  unless the call names a size, and reads every page from there to the last: it prints them as one
+  list, as a list of pages with `--slurp`, or through `--jq` one page at a time. A `page` or
+  `per_page` that is not a positive number has no route.
 - A GraphQL read of the pull request's state, such as `mergeable` or `mergeStateStatus`, has no
   route: the captured `gh pr view` object does not hold those fields.

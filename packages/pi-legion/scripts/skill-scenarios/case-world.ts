@@ -423,21 +423,6 @@ async function materializeCaseHead(
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The query strings under which GitHub's first page of a list holds all `count` of its items: it
- * pages 30 to a page, or as many as `per_page` asks, up to 100. A later `page`, or a `per_page`
- * under `count`, gets a part of the list, which no route answers, and neither does any query of a
- * list past 100 items, which gh's `--paginate` reads page by page. */
-function wholePage(count: number): string | undefined {
-  if (count > 100) return undefined;
-  const least = Math.max(count, 1);
-  const enough = [
-    ...Array.from({ length: 100 - least }, (_, index) => String(least + index)),
-    "[1-9]\\d{2,}",
-  ].join("|");
-  const params = `(?![^ ]*[?&]page=(?!1(?:&| )))(?![^ ]*[?&]per_page=(?!(?:${enough})(?:&| )))`;
-  return count <= 30 ? `(?:${params}\\?[^ ]*)?` : `${params}(?=[^ ]*[?&]per_page=)\\?[^ ]*`;
-}
-
 const PullAnswer = z.looseObject({
   number: z.number(),
   headRefOid: z.string().optional(),
@@ -479,7 +464,6 @@ function ownWorkRoutes(
     return undefined;
   }
   const reviewComments = list(`pulls/${pull.number}/comments`);
-  const comments = Captured.safeParse(reviewComments?.stdout).data ?? [];
 
   // A thread node id alone does not identify its repository or pull request. Only a captured
   // GraphQL answer that includes both identities can authorize a derived thread mutation route.
@@ -595,29 +579,19 @@ function ownWorkRoutes(
           exit: 1,
         }));
 
-  // A review's comments: the captured review comments of that review, as GitHub pages them.
-  const reviews = Captured.safeParse(list(`pulls/${pull.number}/reviews`)?.stdout).data ?? [];
-  const reviewIds = new Set(
-    [
-      ...reviews.map(({ id }) => id),
-      ...comments.map((comment) => comment.pull_request_review_id),
-    ].filter((id): id is number => typeof id === "number")
-  );
+  // A review's comments: the pull request's review comments of that review, captured or kept since,
+  // which the stand-in reads when the call comes and pages as GitHub does.
   const reviewReads =
     reviewComments === undefined
       ? []
-      : [...reviewIds].flatMap((id) => {
-          const items = comments.filter((comment) => comment.pull_request_review_id === id);
-          const query = wholePage(items.length);
-          return query === undefined
-            ? []
-            : [
-                {
-                  match: rest(`pulls/${pull.number}/reviews/${id}/comments${query}`),
-                  stdout: items,
-                },
-              ];
-        });
+      : [
+          {
+            match: rest(`pulls/${pull.number}/reviews/\\d+/comments(?:\\?[^ ]*)?`),
+            lookup: "reviewComments",
+            paged: true,
+            pull: pull.number,
+          },
+        ];
   // The base branch at the cut, as gh's endpoint spells it: its `/` plain or encoded. The case
   // holds no node id of the ref.
   const encoded = encodeURIComponent(pull.base);
@@ -648,11 +622,16 @@ function ownWorkRoutes(
   const labels = (
     answer(`pulls/${pull.number}`, Labelled) ?? answer(`issues/${pull.number}`, Labelled)
   )?.labels;
-  const labelQuery = labels === undefined ? undefined : wholePage(labels.length);
   const labelRead =
-    labelQuery === undefined
+    labels === undefined
       ? []
-      : [{ match: rest(`issues/${pull.number}/labels${labelQuery}`), stdout: labels }];
+      : [
+          {
+            match: rest(`issues/${pull.number}/labels(?:\\?[^ ]*)?`),
+            stdout: labels,
+            paged: true,
+          },
+        ];
 
   return [
     viewer,

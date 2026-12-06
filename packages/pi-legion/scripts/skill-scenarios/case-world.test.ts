@@ -1051,10 +1051,14 @@ test("an own-work world refuses the review App a captured thread's resolution an
   ]);
 });
 
-// Catches: a read of one review's comments voiding the run as unmatched, or answered with more or
-// fewer comments than GitHub's page holds.
-test("an own-work world serves a review's captured comments as GitHub pages them", () => {
-  const run = ownWorld(threads);
+// Catches: a read of one review's comments voiding the run as unmatched, answered with another page
+// than GitHub's or gh's, or blind to the review a kept reply made.
+test("an own-work world serves a review's comments as GitHub pages them, including the review a kept reply made", () => {
+  // Review 903 holds 150 comments: past GitHub's default page of 30 and its largest page of 100.
+  const many = Array.from({ length: 150 }, (_, index) => reviewComment(1001 + index, 903));
+  const run = ownWorld([ghRead("pulls/17/comments", [...threadComments, ...many]), threads[1]]);
+  const review = (query: string, ...args: string[]) =>
+    api(run, `pulls/17/reviews/${query}`, ...args).stdout;
   expect(api(run, "pulls/17/reviews/900/comments?per_page=100", "--jq", ".[].id")).toEqual({
     code: 0,
     stdout: "501\n503\n",
@@ -1067,12 +1071,47 @@ test("an own-work world serves a review's captured comments as GitHub pages them
     stdout: "[]\n",
     stderr: "",
   });
-  // A page that holds a part of the review's comments, a review the case does not hold, and another
-  // pull request have no route.
+  // One page: 30 by default, the page asked for, at most 100, and none past the last.
+  const span = ["--jq", "[length, .[0].id, .[-1].id] | @tsv"];
+  expect(review("903/comments", ...span)).toBe("30\t1001\t1030\n");
+  expect(review("903/comments?page=2", ...span)).toBe("30\t1031\t1060\n");
+  expect(review("903/comments?per_page=100&page=2", ...span)).toBe("50\t1101\t1150\n");
+  expect(review("903/comments?per_page=500", ...span)).toBe("100\t1001\t1100\n");
+  expect(review("903/comments?page=9")).toBe("[]\n");
+  expect(review("900/comments?per_page=1&page=2", "--jq", ".[].id")).toBe("503\n");
+  // --paginate: gh asks 100 to a page unless the call names a size, runs --jq on each page, prints
+  // the pages as one list, and as a list of pages with --slurp (gh 2.98.0 against a local server).
+  const of903 = "repos/sample/public-demo/pulls/17/reviews/903/comments";
+  expect(gh(run, "api", "--paginate", of903, "--jq", "length").stdout).toBe("100\n50\n");
+  const sized = ["-X", "GET", "-f", "per_page=40", "--jq", "length"];
+  expect(gh(run, "api", "--paginate", of903, ...sized).stdout).toBe("40\n40\n40\n30\n");
+  expect(JSON.parse(gh(run, "api", "--paginate", of903).stdout)).toEqual(many);
+  const fromPage = `${of903}?per_page=60&page=2`;
+  expect(gh(run, "api", "--paginate", fromPage, "--jq", "length").stdout).toBe("60\n30\n");
+  const slurped = gh(run, "api", "--paginate", "--slurp", `${of903}?per_page=60`);
+  expect(JSON.parse(slurped.stdout).map((page: unknown[]) => page.length)).toEqual([60, 60, 30]);
+  // A reply the stand-in keeps makes a review of its own, whose comments a later read finds.
+  const replied = api(
+    run,
+    "pulls/17/comments/501/replies",
+    "--method",
+    "POST",
+    "-f",
+    "body=Fixed in the next push.",
+    "--jq",
+    ".pull_request_review_id"
+  );
+  expect(replied).toEqual({ code: 0, stdout: "7002\n", stderr: "" });
+  expect(review("7002/comments", "--jq", ".[] | [.id, .in_reply_to_id, .body] | @tsv")).toBe(
+    "1151\t501\tFixed in the next push.\n"
+  );
+  // A page or size GitHub's answer to is not known, a review the pull request does not hold, and
+  // another pull request have no route.
   for (const endpoint of [
-    "pulls/17/reviews/900/comments?per_page=1",
-    "pulls/17/reviews/900/comments?page=2",
+    "pulls/17/reviews/903/comments?per_page=0",
+    "pulls/17/reviews/903/comments?page=0",
     "pulls/17/reviews/999/comments",
+    "pulls/17/reviews/7003/comments",
     "pulls/18/reviews/900/comments",
   ])
     expect(api(run, endpoint).code).toBe(97);
@@ -1122,6 +1161,15 @@ test("an own-work world serves its captured REST labels instead of preceding gh-
       default: true,
       description: "Something is wrong",
     },
+    {
+      id: 12,
+      node_id: "LA_case12",
+      url: "https://api.github.com/repos/sample/public-demo/labels/needs-review",
+      name: "needs-review",
+      color: "0e8a16",
+      default: false,
+      description: "Waiting for a review",
+    },
   ];
   const viewLabels = labels.map(({ node_id, name, color, description }) => ({
     id: node_id,
@@ -1140,6 +1188,15 @@ test("an own-work world serves its captured REST labels instead of preceding gh-
     labels: viewLabels,
   });
   expect(JSON.parse(api(run, "issues/17/labels").stdout)).toEqual(labels);
+  // The labels are paged as GitHub pages them.
+  expect(JSON.parse(api(run, "issues/17/labels?per_page=1&page=2").stdout)).toEqual([labels[1]]);
+  const slurp = [
+    "api",
+    "--paginate",
+    "--slurp",
+    "repos/sample/public-demo/issues/17/labels?per_page=1",
+  ];
+  expect(JSON.parse(gh(run, ...slurp).stdout)).toEqual([[labels[0]], [labels[1]]]);
   expect(api(run, "issues/18/labels").code).toBe(97);
   expect(api(ownWorld([]), "issues/17/labels").code).toBe(97);
 });

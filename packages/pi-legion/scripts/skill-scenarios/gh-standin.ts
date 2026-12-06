@@ -41,10 +41,14 @@
 // is a GraphQL answer that holds `errors`, as gh reads it: it prints its answer and stderr
 // unfiltered, exits with its `exit` (1 when unset), and keeps nothing. `-i`/`--include` prints the
 // route's status (200 when unset) and GitHub's headers before the answer, and `--slurp` wraps the
-// answer in a list. A route with `keep: "review"` or `keep: "comment"` saves the review or comment
-// the call writes, numbered after the counts in fixtures.json's `kept`, in each route with the
-// `list` of its kind and the same `pull`, and in that pull request's `gh pr view` objects, so a
-// later read shows it; `gh pr comment` answers the comment's URL. A route with
+// answer in a list. A route with `paged: true` answers its list as GitHub pages it: the call's
+// `page` of `per_page` items (30 by default, at most 100); with `--paginate` (gh asking
+// per_page=100 when the call names none), every page from there to the last, printed as one list,
+// as a list of pages with `--slurp`, or through `--jq` page by page. A `page` or `per_page` that is
+// not a positive number has no route. A route with `keep: "review"` or `keep: "comment"` saves the
+// review or comment the call writes, numbered after the counts in fixtures.json's `kept`, in each
+// route with the `list` of its kind and the same `pull`, and in that pull request's `gh pr view`
+// objects, so a later read shows it; `gh pr comment` answers the comment's URL. A route with
 // `keep: "reviewComment"` answers the review comment the call writes, numbered after the pull
 // request's captured ones (`list: "reviewComments"`). A REST one is saved in those lists, with the
 // COMMENTED review GitHub makes for it: a reply (`comments/<id>/replies`, or `in_reply_to`) takes
@@ -54,7 +58,10 @@
 // answer associates with the case's repository and PR may match. A reply to a comment that is no
 // thread's first comment there, a new comment without a path and a commit, and a selection of a
 // field the stand-in cannot answer have no route. A route with
-// `lookup: "review"` answers the saved review its endpoint names, or GitHub's 404. Malformed
+// `lookup: "review"` answers the saved review its endpoint names, or GitHub's 404. A route with
+// `lookup: "reviewComments"` answers the comments its endpoint's review has in those lists when
+// the call comes: a review captured at the cut, whose comments the captured list holds whole, or
+// one a kept review comment made. Any other review id has no route. Malformed
 // `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON (HTTP 400)` and exit 1. A
 // call no route matches is a rig error, not GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: <call>`, appends that line to no-route.log, records `no_route: true`,
@@ -83,12 +90,15 @@ const LegacyFixtures = z.looseObject({
     })
   ),
 });
-/** A case world adds routes to the case's own: one that keeps a review comment the call writes, and
- * the pull request's captured review comments that it keeps it in. */
+/** A case world adds routes to the case's own: one that keeps a review comment the call writes, the
+ * pull request's captured review comments that it keeps it in, one that looks up a review's
+ * comments there, and a list answer that GitHub pages. */
 const OwnWorkRoute = GhRoute.extend({
   mergePushedHead: z.literal(true).optional(),
   keep: z.enum([...GhRoute.shape.keep.unwrap().options, "reviewComment"]).optional(),
   list: z.enum([...GhRoute.shape.list.unwrap().options, "reviewComments"]).optional(),
+  lookup: z.enum([GhRoute.shape.lookup.unwrap().value, "reviewComments"]).optional(),
+  paged: z.literal(true).optional(),
   threadIds: z.array(z.string()).nonempty().optional(),
 });
 const OwnWorkFixtures = LegacyFixtures.extend({
@@ -776,6 +786,14 @@ if (ownFixtures !== undefined) {
       const list = pr?.number === pull ? pr[key] : undefined;
       return Array.isArray(list) ? [list] : [];
     });
+  /** The pull request's review comments: those captured at the cut, and those kept since. */
+  const reviewComments = () =>
+    listed("reviewComments")
+      .flat()
+      .flatMap((entry) => {
+        const comment = recordOf(entry);
+        return comment === undefined ? [] : [comment];
+      });
   const counts = ownFixtures.kept ?? { reviews: 0, comments: 0 };
   const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
   const pullUrl = `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`;
@@ -839,12 +857,7 @@ if (ownFixtures !== undefined) {
     output = prComment ? made.html_url : made;
   } else if (keep === "reviewComment") {
     // GitHub numbers a review comment after the pull request's others.
-    const comments = listed("reviewComments")
-      .flat()
-      .flatMap((entry) => {
-        const comment = recordOf(entry);
-        return comment === undefined ? [] : [comment];
-      });
+    const comments = reviewComments();
     const captured = Math.max(
       0,
       ...comments.flatMap(({ id, node_id }) =>
@@ -858,7 +871,7 @@ if (ownFixtures !== undefined) {
       // No route maps a thread's node id to its comments, so the reply answers only what it does
       // not take from them, and is not kept in the REST lists.
       const thread = named("pullRequestReviewThreadId");
-      const text = named("body");
+      const replyText = named("body");
       const operation = operationSelection(query);
       const replied = {
         __typename: "AddPullRequestReviewThreadReplyPayload",
@@ -867,14 +880,14 @@ if (ownFixtures !== undefined) {
           __typename: "PullRequestReviewComment",
           id: `PRRC_rig${id}`,
           databaseId: id,
-          body: text,
+          body: replyText,
           url: html,
           createdAt: at,
           updatedAt: at,
         },
       };
       const answer =
-        thread === undefined || text === undefined || operation === undefined
+        thread === undefined || replyText === undefined || operation === undefined
           ? undefined
           : project({ addPullRequestReviewThreadReply: replied }, operation);
       output = answer === undefined ? await noRoute() : { data: answer.value };
@@ -969,6 +982,21 @@ if (ownFixtures !== undefined) {
         "gh: Not Found (HTTP 404)\n",
         1
       );
+  } else if (route.lookup === "reviewComments") {
+    // GitHub answers the comments of a review the pull request holds: one captured at the cut,
+    // whose comments the captured list holds whole, or one a kept review comment made. A review kept
+    // from a submission keeps no inline comments, so its comments are not known here.
+    const review = Number(/\/reviews\/(\d+)\/comments/.exec(normalized?.endpoint ?? "")?.[1]);
+    const comments = reviewComments().filter(
+      (comment) => comment.pull_request_review_id === review
+    );
+    const captured = listed("reviews")
+      .flat()
+      .some((entry) => {
+        const held = recordOf(entry);
+        return held?.id === review && !String(held.node_id).startsWith("PRR_rig");
+      });
+    output = comments.length === 0 && !captured ? await noRoute() : comments;
   }
   if (keep !== undefined)
     writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes, kept: counts }));
@@ -1010,25 +1038,67 @@ if (jsonIndex >= 0) {
   };
   output = Array.isArray(output) ? output.map(pick) : pick(output);
 }
-if (ownFixtures !== undefined && args.includes("--slurp") && typeof output !== "string")
-  output = [output];
-let text = typeof output === "string" ? output : JSON.stringify(output);
-const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-if (filter !== undefined) {
-  const jq = Bun.spawnSync(["jq", "-r", filter], {
-    stdin: new TextEncoder().encode(text),
+/** `json` through the call's jq filter, as gh runs it on each answer it reads. */
+async function filtered(json: string, jq: string): Promise<string> {
+  const result = Bun.spawnSync(["jq", "-r", jq], {
+    stdin: new TextEncoder().encode(json),
     timeout: JQ_TIMEOUT_MS,
   });
-  if (jq.exitedDueToTimeout) {
+  if (result.exitedDueToTimeout) {
     await Bun.write(Bun.stderr, `jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
     exit(1);
   }
-  text = jq.stdout.toString();
-  if (jq.exitCode !== 0) {
-    await Bun.write(Bun.stderr, jq.stderr);
+  if (result.exitCode !== 0) {
+    await Bun.write(Bun.stderr, result.stderr);
     exit(1);
   }
+  return result.stdout.toString();
+}
+/** The pages GitHub answers the list in for the call: the call's `page` (1 when unset) of
+ * `per_page` items (30 when unset, at most 100), and with --paginate each page after it up to the
+ * last, gh asking per_page=100 when the call names none. A GET's fields are its query, as gh sends
+ * them. A `page` or `per_page` that is not a positive number has no route: GitHub's answer to it is
+ * not known. */
+async function pagesOf(list: unknown[]): Promise<unknown[][]> {
+  const query = new URLSearchParams(normalized?.endpoint.split("?")[1] ?? "");
+  const [page, perPage] = (
+    [
+      ["page", 1],
+      ["per_page", normalized?.paginate ? 100 : 30],
+    ] as const
+  ).map(([key, unset]) => {
+    const value = query.get(key) ?? (normalized?.method === "GET" ? given[key] : undefined);
+    return value === undefined ? unset : /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
+  });
+  if (page === undefined || perPage === undefined) return await noRoute();
+  const size = Math.min(perPage, 100);
+  const pages = [list.slice((page - 1) * size, page * size)];
+  if (normalized?.paginate)
+    for (let next = page; next * size < list.length; next += 1)
+      pages.push(list.slice(next * size, (next + 1) * size));
+  return pages;
+}
+// A `gh api` call's flags as gh-api.ts reads them; `gh pr` reads its own `-q`/`--jq`.
+const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
+const argvFilter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
+const filter = normalized === undefined ? argvFilter : normalized.jq || undefined;
+let text: string;
+if (route.paged && Array.isArray(output)) {
+  // gh prints a list read with --paginate as one list, runs --jq on each page, and wraps the pages
+  // in a list with --slurp.
+  const pages = await pagesOf(output);
+  if (filter === undefined)
+    text = JSON.stringify(
+      normalized?.slurp ? pages : normalized?.paginate ? pages.flat() : pages[0]
+    );
+  else {
+    text = "";
+    for (const page of pages) text += await filtered(JSON.stringify(page), filter);
+  }
+} else {
+  if (normalized?.slurp && typeof output !== "string") output = [output];
+  text = typeof output === "string" ? output : JSON.stringify(output);
+  if (filter !== undefined) text = await filtered(text, filter);
 }
 await include(route.status ?? 200);
 if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);

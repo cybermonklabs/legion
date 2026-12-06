@@ -5,6 +5,10 @@ type Request = {
   fields: Field[];
   params: ParamMap;
   input?: string;
+  /** `--paginate`, `--slurp` and the `--jq` filter (`""` for none), as gh reads its flags. */
+  paginate: boolean;
+  slurp: boolean;
+  jq: string;
 };
 
 const valueFlag =
@@ -93,6 +97,9 @@ export function parseGhApi(argv: readonly string[]): Request | { error: string }
     fields,
     params,
     input,
+    paginate,
+    slurp,
+    jq,
   };
 }
 
