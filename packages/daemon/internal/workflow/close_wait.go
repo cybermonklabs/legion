@@ -1204,9 +1204,9 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // request merged before it reached merging. No fact records a merge GitHub made before the run
 // began, neither the read of a link (earlierRunCause,
 // dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
-// delivers late (earlierRunChange), but the issue's own merge that GitHub made while its run had no
-// start is recorded, and the start its first phase writes after it then places it before the run,
-// so the row's merge counts by the rule of the issue's own merge at a leave (madeInRun, own): where
+// delivers late (earlierRunChange); the issue's own merge that GitHub made while its run had no
+// start is recorded, and the start its first phase writes is no later than that merge (runStart).
+// The row's merge counts by the rule of the issue's own merge at a leave (madeInRun, own): where
 // GitHub made it at or after the run's start (record.RunRetro, a carried start included), or
 // whenever it did in a run the record holds no start of (dispatch://INFRA-5910 D6). A row whose
 // merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)

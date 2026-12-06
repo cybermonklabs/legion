@@ -3785,7 +3785,8 @@ type Store interface {
 	OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error)
 	// MarkRunStarted records that the run (issue, generation) of tree started at at, keeping the
 	// earliest start the row holds: the one write of RunRetro.StartedAt, made where an issue's
-	// first phase starts and for each issue above it. MarkRetroStarted records the start of a
+	// first phase starts and for each issue above it, at no later than each merge of the issue's
+	// set the record holds then (workflow's runStart). MarkRetroStarted records the start of a
 	// retro step of the run in the transaction that writes the step's start, keeping the first
 	// (RunRetro.RetroStartedAt). Both are what the close reads to decide whether a retro is owed.
 	MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time) error

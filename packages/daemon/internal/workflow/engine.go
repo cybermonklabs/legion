@@ -4055,11 +4055,21 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // its own first phase or by the first phase of an issue beneath it. A tree's root has none above
 // it, so its tree's members are not read. A run the record already holds as started keeps its
 // first moment (record.Store.MarkRunStarted), so a parent started by its child keeps that start at
-// its own first phase. It is what the close reads to decide that the run owes its retro
-// (retroAtClose).
+// its own first phase. A run with no start takes one no later than each merge of its set that the
+// record holds, each of which it counted while it had none (runStart), so that merge stays the
+// run's (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a). It is what
+// the close reads to decide that the run owes its retro (retroAtClose), and what places a change
+// GitHub made to a pull request of the set in or out of the run (changedInRun).
 func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	now := e.now()
-	if err := e.store.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
+	mark := func(started record.Issue) error {
+		at, err := e.runStart(ctx, tx, started, now)
+		if err != nil {
+			return err
+		}
+		return e.store.MarkRunStarted(ctx, tx, started.Key, started.Generation, started.Tree, at)
+	}
+	if err := mark(issue); err != nil || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return err
 	}
 	members, err := e.treeMembers(ctx, tx, issue)
@@ -4067,7 +4077,7 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	for _, above := range record.Above(issue, members) {
-		if err := e.store.MarkRunStarted(ctx, tx, above.Key, above.Generation, above.Tree, now); err != nil {
+		if err := mark(above); err != nil {
 			return err
 		}
 	}

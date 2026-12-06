@@ -572,13 +572,15 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // another issue's branch. No merge opens a production check while its issue runs
 // (dispatch://INFRA-5910 D6): the move into verifying writes the merge of the set whose check the
 // close waits for as the snapshot (closeMerged, keepMergeOfRun). A merge that GitHub made before
-// the issue's run began, by its merged_at, of a pull request the record holds open (a row a clear
-// kept, whose merge event GitHub delivers late), records nothing of the pull request and is asked
-// before anything is written (earlierRunChange, decision
+// the issue's run began, of a pull request the record holds open (a row a clear kept, whose merge
+// event GitHub delivers late) or closed (one whose reopen has not reached the daemon), records
+// nothing of the pull request and is asked before anything is written (earlierRunChange, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e): the pull request is no part
 // of that run, so its row goes as a clear takes a row, and the merge itself moves nothing, opens
-// no check and tells nobody; a merge with no merged_at is of the run. A redelivered merge changes
-// nothing.
+// no check and tells nobody. The merge is timed as every leave times the row it writes
+// (record.MergeMadeAt): by its merged_at, else by the head_updated_at the row holds, and of the run
+// where neither is known; so no merge this records is one a leave places before the run
+// (checkMergeAtLeave). A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -620,7 +622,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if pr.State == record.PullRequestMerged {
 		return intake.Result{}, nil
 	}
-	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
+	merging := *pr
+	merging.MergedAt = fact.MergedAt
+	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", record.MergeMadeAt(&merging)); err != nil || earlier {
 		return intake.Result{}, err
 	}
 	prior := *pr
@@ -1000,14 +1004,18 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // first, as the issue's merge snapshot, the merge of the set whose check that close reads
 // (checkMergeAtLeave, keepMergeOfRun: the newest by GitHub's merge time of the merges GitHub made
 // in the run, a linked one included, applied breaking a tie, D6), so the stored wait, each read of
-// the checks and the production check verifying opens (openCheckAtRead) are of that merge. Where
-// no merge of the set counts for the run (madeInRun), nothing of the run has merged: the issue
+// the checks and the production check verifying opens (openCheckAtRead) are of that merge. Every
+// merge of the set that this release records counts for the run (madeInRun): no fact records a
+// merge that a leave places before the run, neither the read of a link (earlierRunCause) nor a
+// merge event (earlierRunChange), each placing it by the time the leave weighs it by
+// (record.MergeMadeAt), and the start a run's first phase writes is no later than each merge of the
+// set the record holds then, which the run counted while it had no start (runStart), the issue's
+// own among them. A merge in hand that counts for no leave is a merged row a release before this
+// one wrote: main records every merge, an own merge GitHub made while the run had no start among
+// them, and writes the start at the first phase, after it, and this release cannot tell that merge
+// from one GitHub made before the run's re-entry. Then nothing of the run has merged: the issue
 // stays where it stands, waiting for a merge of its run as it waits with none, and no read in
-// verifying opens the check of a merge of no run. No fact records a merge GitHub made before the
-// run began, neither the read of a link (earlierRunCause) nor a merge event delivered late
-// (earlierRunChange). A merge in hand that counts for no leave is, for one, the issue's own that
-// GitHub made while its run had no start, which counts then (changedInRun, own), so its event
-// records it, and which the start the run's first phase writes after it then places before the run.
+// verifying opens the check of a merge of no run.
 //
 // In a tree that does not linger the move is the table's: the merge's row into verifying, where
 // the close waits for anything, which is every merge, since no read of the checks made before it
@@ -1144,8 +1152,10 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
-	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", fact.UpdatedAt); err != nil || earlier {
-		return intake.Result{}, err
+	if pr.State == record.PullRequestOpen {
+		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "closed", fact.UpdatedAt); err != nil || earlier {
+			return intake.Result{}, err
+		}
 	}
 	repeated := classify.RepeatedClose(*pr, fact.UpdatedAt)
 	if fact.HeadSHA != "" && fact.HeadSHA != pr.HeadSHA {
@@ -1175,22 +1185,24 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // GitHub made at made, the rule of a pull request that GitHub merged or closed before the run of
 // its issue began, which is no part of that run (dispatch://INFRA-5910 D6, decision
 // dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e). The handlers of that merge
-// and that close (merged, closed) ask it before they write anything, of a row the record holds
-// open: a row a clear kept, whose merge or close no fact brought since, whose event GitHub delivers
-// late. Where the change is before the run began, by the one rule by which a leave counts a merge
-// and the read of a link places a change (changedInRun, with the own the leave passes, ownOfRow; a
-// change of no known time is of the run), the fact records nothing of the pull request, as the read
-// of its link records nothing of it (pullRequestLinkRead, earlierRunCause): its row goes as a clear
-// takes a row (record.Store.ClearEarlierRunPullRequest), so no reader of a merged or closed row
-// meets it, not the leave, not PhaseFinished, not pickOwnRow, and where the issue links it, its
-// link is marked read with nothing recorded (record.PullRequestLink.ClearedRead), so no later read
-// of the link records that change either, and the wait of the issue's merge is judged again
-// (judgeMergeWait), since the link held the close while its row stood open. The change itself
-// moves nothing, opens no check and tells nobody: no `pr-merged`, no base-merged notice and no
-// close notice. It answers whether it applied; a row that is not open, and a pull request whose
-// issue the record does not hold, are the handler's as before.
+// and that close (merged, closed) ask it before they write anything: the close of a row the record
+// holds open, a row a clear kept, whose close no fact brought since, whose event GitHub delivers
+// late; the merge of a row the record holds open, such a row, or closed, one whose reopen has not
+// reached the daemon, so that every merge the record holds is one a fact placed in the run by the
+// rule the leave places it by. Where the change is before the run began, by the one rule by which
+// a leave counts a merge and the read of a link places a change (changedInRun, with the own the
+// leave passes, ownOfRow; a change of no known time is of the run), the fact records nothing of the
+// pull request, as the read of its link records nothing of it (pullRequestLinkRead,
+// earlierRunCause): its row goes as a clear takes a row (record.Store.ClearEarlierRunPullRequest),
+// so no reader of a merged or closed row meets it, not the leave, not PhaseFinished, not
+// pickOwnRow, and where the issue links it, its link is marked read with nothing recorded
+// (record.PullRequestLink.ClearedRead), so no later read of the link records that change either,
+// and the wait of the issue's merge is judged again (judgeMergeWait), since a link whose row stood
+// open held the close. The change itself moves nothing, opens no check and tells nobody: no
+// `pr-merged`, no base-merged notice and no close notice. It answers whether it applied; a merged
+// row, and a pull request whose issue the record does not hold, are the handler's as before.
 func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.PullRequest, what string, made time.Time) (bool, error) {
-	if pr.State != record.PullRequestOpen {
+	if pr.State == record.PullRequestMerged {
 		return false, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)

@@ -44,14 +44,16 @@ const (
 // methods below are its one writer and its one reader.
 //
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
-// beneath it. RetroStartedAt is when a retro step of the run first started, whatever its result
-// and whether before the close or after, and nil while none has. OpenedAt, BoundAt, Agent and
-// Entry belong to the retro after a close: OpenedAt is when the close opened it, BoundAt is
-// RetroAfterCloseBound after the retro step's start, Agent is the claim token of the agent that
-// does it, and Entry is the phase entry of a retro that was already running at the close (its
-// completion is taken on that entry), 0 for every other row. EndedAt, Outcome and EndedBy are set
-// together when it ends. The table's checks hold each of these pairings, so a row that breaks one
-// is refused at its write rather than read back.
+// beneath it, or, where the record held merges of the issue's set at that phase while the run had
+// no start, the earliest time GitHub made one (MergeMadeAt), so each merge the run counted then
+// stays a merge of the run (workflow's runStart). RetroStartedAt is when a retro step of the run
+// first started, whatever its result and whether before the close or after, and nil while none
+// has. OpenedAt, BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the
+// close opened it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the
+// claim token of the agent that does it, and Entry is the phase entry of a retro that was already
+// running at the close (its completion is taken on that entry), 0 for every other row. EndedAt,
+// Outcome and EndedBy are set together when it ends. The table's checks hold each of these
+// pairings, so a row that breaks one is refused at its write rather than read back.
 type RunRetro struct {
 	Issue          string
 	Generation     uint64
