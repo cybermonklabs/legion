@@ -7,6 +7,9 @@
  * skips unless `DISPATCH_E2E_CORPUS=1`, imports `test` from `./corpus-test` (no database reset),
  * and asserts its viewport width first. Each group's title is distinct so `--grep '<group title>'`
  * selects exactly one group.
+ *
+ * @stack real the issue read's stored count and its count source, the live socket's backlink_count
+ * frames and the server's timing over the production-sized corpus, which no recording holds
  */
 
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";

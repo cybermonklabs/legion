@@ -7,6 +7,9 @@
  * Every row carries `@corpus`, imports `test` from `./corpus-test` (no database reset), skips
  * unless `DISPATCH_E2E_CORPUS=1`, and carries a distinct group title so `--grep '<group title>'`
  * selects exactly one group.
+ *
+ * @stack real two Dispatch processes over one Postgres: the background worker's counts, their
+ * notices relayed between the processes and a listener's recovery after its connection breaks
  */
 
 import { execFile } from "node:child_process";
