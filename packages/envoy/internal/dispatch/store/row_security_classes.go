@@ -182,11 +182,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
 	"issue_sessions":          {RowSecurityIssue, reasonThroughIssue},
-	"issue_resolved": {RowSecurityIssue, "the issue it names, under the row security of issues: what that issue resolves by the walks up its chain, " +
-		"computed as the owner over every issue (issue_resolved_recompute); a row of a visible issue can hold a priority and its source " +
-		"from an issue above it in a project the viewer does not see, so its readers, the issue listings (api's listingSource, " +
-		"listingValuesResolved and issueComponentsTermsResolved), read it only on the fast path, as one switch answers " +
-		"(api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain under the viewer otherwise"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -352,6 +347,13 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
 		"its two readers, the priorities read (api's readPriorities) and the issue listings (api's listingSource), read it only on the fast path, " +
 		"as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk the issues otherwise"},
+	"issue_resolved": {RowSecurityFastPath, "what each issue resolves by the walks up its chain, its repository, its priority with the issue that priority comes from " +
+		"(priority_source) and its component owner, computed as the owner over every issue (issue_resolved_recompute): a row of a visible issue can hold " +
+		"a priority and its source from an issue above it in a project the viewer does not see, which the walk under that viewer leaves out, " +
+		"and a policy on the row's own issue would show its row and so tell the viewer of the hidden issue its priority_source names; " +
+		"its readers, the issue listings' priority list (api's issueResolvedJoin, listingValuesResolved) and their component owners " +
+		"(issue_components.go's issueComponentsTermsResolved), which climb each row's chain until the fill is done (api's listingSource, issueResolvedFilled), " +
+		"read it only on the fast path, as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain otherwise"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},

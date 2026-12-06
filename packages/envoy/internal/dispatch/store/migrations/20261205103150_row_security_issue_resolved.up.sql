@@ -1,31 +1,33 @@
 -- 20261205103150_row_security_issue_resolved.up.sql — row security on main's stored projection of
--- what each issue resolves by its parent chain (20261205103100): issue_resolved takes the policy
--- of the issue it names (class I), and the three functions that write it, issue_resolved_recompute
+-- what each issue resolves by its parent chain (20261205103100): issue_resolved takes the
+-- fast-path policy (class FP), and the three functions that write it, issue_resolved_recompute
 -- (20261205103100) and the functions of the deferred triggers on issues (issues_issue_resolved,
 -- 20261205103100) and on issue_components (issue_components_issue_resolved, 20261205103101), run
 -- as their owner.
 --
--- Class I: a row of issue_resolved says what its issue resolves by the walks up its chain, its
--- repository, its priority and the issue that priority comes from, and the owner of its component
--- attachment, content of that issue's project, so it passes where the issue it names passes the
--- project rule (dispatch_issue_visible), as issue_sessions does (20261204124955). The table gets
--- row security, not forced, and one policy named viewer, for all commands and to public, whose
--- USING and WITH CHECK are the same three arms: the statement does not run as the request role
--- (dispatch_request_role), or the viewer is open while no project is private (the R5 fast path), or
--- the issue the row names passes dispatch_issue_visible. Only dispatch_app meets the third arm. So
--- a request reads no row of an issue its viewer does not see. The priority walk climbs into any
--- project, so a row of an issue the viewer sees can still hold a priority, and the issue it comes
+-- Class FP: a row of issue_resolved says what its issue resolves by the walks up its chain, its
+-- repository, its priority and the issue that priority comes from (priority_source), and the owner
+-- of its component attachment, computed as the owner over every issue. The priority walk climbs
+-- into any project, so a row of an issue a viewer sees can hold a priority, and the issue it comes
 -- from, from an issue above it in a project that viewer does not see, which the walk under that
--- viewer leaves out: so the listings read issue_resolved only where they read priority_members, on
+-- viewer leaves out; a policy on the row's own issue would show that row and so tell the viewer of
+-- the hidden issue. So the listings read issue_resolved only where they read priority_members, on
 -- the fast path (api's listingSource and readsPriorityMembers), and walk each row's chain under the
--- viewer otherwise, as at a cut. The table's owner bypasses row security, which is not forced, so
--- the migrations, the system pool (the boot's fill, store.FillIssueResolved, and its record's read)
--- and the release before this one, which run as the owner, read and write every row as before, and
--- every other role (the read login) passes the first arm. The policy names no role, so it is made
--- before dispatch_app exists. issue_resolved_fill (20261205103102), the fill's one progress row,
--- which only the fill and the listings' read of its record touch, both on the system pool, holds no
--- content of a project and stays class N. store.RowSecurityClasses names each table's class and
--- reason, and store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
+-- viewer otherwise, as at a cut. The table gets row security, not forced, and one policy named
+-- viewer, for all commands and to public, whose USING and WITH CHECK are the same two arms: the
+-- statement does not run as the request role (dispatch_request_role), or the viewer is open while
+-- no project is private (the R5 fast path). While a project is private, no request reads a row of
+-- it, so a reader routed to it by mistake reads no row rather than a hidden key. The table's owner
+-- bypasses row security, which is not forced, so the migrations, the system pool (the boot's fill,
+-- store.FillIssueResolved, and its record's read), the three functions below and the release before
+-- this one, which run as the owner, read and write every row as before, and every other role (the
+-- read login) passes the first arm. The policy names no role, so it is made before dispatch_app
+-- exists. issue_resolved_fill (20261205103102), the fill's one progress row, which only the fill
+-- and the listings' read of its record touch, both on the system pool, holds no content of a
+-- project and stays class N. store.RowSecurityClasses names each table's class and reason, and
+-- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog. store's
+-- TestARestrictedViewerReadsNoRowOfIssueResolved reads it as a viewer who does not see every
+-- project.
 --
 -- The three functions: the deferred constraint triggers on issues (issues_issue_resolved_insert,
 -- issues_issue_resolved_update) and on issue_components (issue_components_issue_resolved,
@@ -64,11 +66,9 @@
 alter table public.issue_resolved enable row level security;
 create policy viewer on public.issue_resolved for all to public
 	using ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_visible(issue_resolved.issue_key))
+		or (select dispatch_viewer_open() and not dispatch_viewer_private()))
 	with check ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_visible(issue_resolved.issue_key));
+		or (select dispatch_viewer_open() and not dispatch_viewer_private()));
 
 create or replace function public.issue_resolved_recompute(
   p_root_keys text[],

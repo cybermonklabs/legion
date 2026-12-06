@@ -666,6 +666,205 @@ func TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole(t *testing.
 	}
 }
 
+// readsOnly is the reason a function on reviewedPublicCalls keeps PUBLIC's EXECUTE: it writes no
+// table, and it answers only what answers names, which the read login reads itself.
+func readsOnly(answers string) string {
+	return "it writes no table, and answers " + answers + ", which the read login reads itself"
+}
+
+// reviewedPublicCalls is each function of schema public that runs as its owner (security
+// definer), is no trigger function and that PUBLIC may call (EXECUTE), by name, with its reason
+// (plan rd-function-execute). Postgres gives PUBLIC EXECUTE on each function a migration makes, so
+// every role may call such a function as its owner, the read login among them, which holds SELECT
+// alone. Each function here keeps that grant for two reasons:
+//   - It writes no table. It is not volatile (each is stable), which
+//     TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable holds, so Postgres runs its
+//     statements read-only, and it calls no function that writes.
+//   - It answers nothing the read login cannot read itself. A policy's first arm passes every role
+//     but dispatch_app (dispatch_request_role, 20261128165628_row_security_functions;
+//     dispatch_caller_reads_every_row, 20261129015910_search_candidates), so the read login reads
+//     every row of each table these functions read, and every column but people.refresh_token and
+//     agent_tokens.token_hash, which none of them reads. A table a release makes it reads once the
+//     CronJob that gives its grants runs after the deploy.
+//
+// The rules that the policies call are here, since the read login runs every policy, and so are
+// the owner's lookups that dispatch_app calls. A function that runs as its owner and writes a
+// table loses PUBLIC's EXECUTE in 20261205103200_dispatch_app_role instead (ownerRunWriters in
+// request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
+// function that runs as its invoker calls it under the request role.
+var reviewedPublicCalls = map[string]string{
+	// The rules of the policies (plan D4, D5): each answers one boolean.
+	"session_clause_visible":             readsOnly("whether the viewer passes access.SessionClause for a session, from the session's pairs, its listener record and the private projects"),
+	"session_content_visible":            readsOnly("whether the viewer passes access.SessionContentClause for a session, from the session's pairs, ties, reached projects and listener record"),
+	"dispatch_sees_project":              readsOnly("whether the viewer sees a project, from that project's key and visibility"),
+	"dispatch_going_request_visible":     readsOnly("whether the viewer passes going_requests' rule for a question about a project, from the projects' keys and the viewer's settings"),
+	"dispatch_going_request_id_visible":  readsOnly("whether the viewer passes going_requests' rule for the request of an id"),
+	"dispatch_repo_visible":              readsOnly("whether the viewer may read a repository, from the issues and projects that resolve to it"),
+	"dispatch_session_visible":           readsOnly("whether the viewer passes a session's rule"),
+	"dispatch_session_content_visible":   readsOnly("whether the viewer passes the rule of a session's content"),
+	"dispatch_party_visible":             readsOnly("whether the viewer passes the rule of a conversation's parties"),
+	"dispatch_role_visible":              readsOnly("whether the viewer passes a role's rule, from its held_by tuples and their holders"),
+	"dispatch_node_visible":              readsOnly("whether the viewer passes a graph node's rule, from the node's item, a role's held_by tuples, a session's pairs and a person's member_kind"),
+	"dispatch_tuple_end_visible":         readsOnly("whether the viewer passes the rule of the node an end of a tuple names"),
+	"dispatch_broadcast_visible":         readsOnly("whether the viewer passes a broadcast's rule, from the broadcast and its copies"),
+	"dispatch_workflow_node_visible":     readsOnly("whether the viewer passes a workflow node's rule, from its part_of tuple and its issue"),
+	"dispatch_workflow_tuple_visible":    readsOnly("whether the viewer passes the rule of the workflow nodes a tuple joins"),
+	"dispatch_message_visible":           readsOnly("whether the viewer is a party of the conversation of a message on no issue, from the message's node and its thread root"),
+	"dispatch_message_row_visible":       readsOnly("whether the viewer passes a message's rule"),
+	"dispatch_message_id_visible":        readsOnly("whether the viewer passes the rule of the message of an id"),
+	"dispatch_issue_visible":             readsOnly("whether the viewer sees an issue, from its project"),
+	"dispatch_artifact_row_visible":      readsOnly("whether the viewer passes a document's rule"),
+	"dispatch_artifact_visible":          readsOnly("whether the viewer passes the rule of the document of an id"),
+	"dispatch_issue_or_document_visible": readsOnly("whether the viewer passes the rule of the issue, else the document, a row belongs to"),
+	"dispatch_issue_or_repo_visible":     readsOnly("whether the viewer passes a pull request's rule, by its issue or its repository"),
+	"dispatch_pull_request_visible":      readsOnly("whether the viewer passes a pull request's rule, from its stored head row or its repository"),
+	"dispatch_comment_visible":           readsOnly("whether the viewer passes the rule of the comment of an id"),
+	"dispatch_ask_visible":               readsOnly("whether the viewer passes the rule of the ask of an id"),
+	"dispatch_event_row_visible":         readsOnly("whether the viewer passes an event's rule"),
+	"dispatch_event_visible":             readsOnly("whether the viewer passes the rule of the event of an id"),
+	"dispatch_check_result_visible":      readsOnly("whether the viewer passes the rule of the check result of an id"),
+	"dispatch_priority_tuple_visible":    readsOnly("whether the viewer passes a priority tuple's rule, from both its ends"),
+	"dispatch_ref_visible":               readsOnly("whether the viewer passes a reference's rule, from both its ends"),
+	"dispatch_embedding_visible":         readsOnly("whether the viewer passes an embedding's rule, from its project or its item"),
+	"dispatch_embedding_window_visible":  readsOnly("whether the viewer passes an embedding window state's rule, from its owner"),
+	"dispatch_search_record_visible":     readsOnly("whether the viewer passes a search record's rule, from the projects its filters name and the projects of the deployment"),
+	"dispatch_search_record_id_visible":  readsOnly("whether the viewer passes the rule of the search record of an id"),
+
+	// Plan D6's candidate functions (form F3): each answers keys of rows its table's policy passes.
+	"dispatch_issue_matches":          readsOnly("the keys of the issues whose words match a query, of the projects the viewer sees"),
+	"dispatch_comment_matches":        readsOnly("the ids of the comments whose words match a query and that comments' policy passes"),
+	"dispatch_ask_matches":            readsOnly("the ids of the asks whose words match a query and that asks' policy passes"),
+	"dispatch_issue_message_matches":  readsOnly("the ids of the messages on an issue whose words match a query and that messages' policy passes"),
+	"dispatch_document_matches":       readsOnly("the ids of the documents whose latest version matches a query and that artifacts' policy passes"),
+	"dispatch_text_version_matches":   readsOnly("the keys of the versions of search_text_versions that match a query, begun by a cut, of the projects the viewer sees"),
+	"dispatch_open_approval_asks":     readsOnly("the ids of the open approval requests that name a document and that asks' policy passes"),
+	"dispatch_person_words_to":        readsOnly("the ids of a session's answers that events' policy passes"),
+	"dispatch_person_words_to_at_cut": readsOnly("the ids of a session's answers at a cut that events' policy passes"),
+
+	// Plan D6's owner lookups by visible keys (form F2): each answers keys of the rows that
+	// belong to the keys it is given.
+	"dispatch_ask_answered_events":        readsOnly("the ids of the ask.answered events of the asks it is given"),
+	"dispatch_ask_edit_events":            readsOnly("the ids of the ask.edited events of an ask"),
+	"dispatch_ask_opened_event_ids":       readsOnly("the id of the opening event of each ask it is given"),
+	"dispatch_block_refs_by_source":       readsOnly("the primary key and kind of each block_refs row from a document to a target"),
+	"dispatch_document_anchored_asks":     readsOnly("the ids of the asks anchored to a document"),
+	"dispatch_document_anchored_comments": readsOnly("the ids of the comments anchored to a document"),
+
+	// The api readers' lookups (plan D6 groups D and E).
+	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),
+	"dispatch_document_block_anchors": readsOnly("the kind and id of each comment and ask anchored to a document's blocks"),
+	"dispatch_session_asks":           readsOnly("the ids of the asks of the sessions it is given that the viewer sees"),
+	"dispatch_owner_windows":          readsOnly("the ids of the embedding windows of one kind of a document or an item"),
+	"dispatch_session_last_event":     readsOnly("the id of a session's newest event that events' policy passes"),
+	"dispatch_person_answer_events":   readsOnly("the ids of a person's ask.answered events that events' policy passes"),
+	"dispatch_person_ask_replies":     readsOnly("the ids of a person's replies to asks that comments' policy passes"),
+	"dispatch_person_direct_roots":    readsOnly("the ids of the roots of a person's direct conversations that messages' policy passes"),
+
+	// The results path's lookups (plan D6 group G).
+	"dispatch_pull_request_heads_at_commit":   readsOnly("the repository and number of each stored head at a commit that pull_request_heads' policy passes"),
+	"dispatch_pull_request_head_of":           readsOnly("the repository and number of a pull request's stored head where pull_request_heads' policy passes it"),
+	"dispatch_pull_request_heads_merged_from": readsOnly("the repository and number of each merged head of a branch that pull_request_heads' policy passes"),
+	"dispatch_issue_links_at_url":             readsOnly("the URLs of the external links at the spellings it is given that issue_external_links' policy passes"),
+
+	// The reads at a past time (plan D6): each answers what a row's own events say of that row at
+	// a cut.
+	"dispatch_issue_state_at":               readsOnly("the seq, time and payload of an issue's newest whole-issue event at a cut"),
+	"dispatch_issue_claim_at":               readsOnly("the seq and claim of an issue's newest claim event at a cut"),
+	"dispatch_issue_changed_at":             readsOnly("the latest time of an issue's events at a cut"),
+	"dispatch_issue_activity_seq_at":        readsOnly("the newest seq of an issue's events at a cut"),
+	"dispatch_project_issues_created_after": readsOnly("how many of a project's issues were created after a cut"),
+	"dispatch_project_last_seq_at":          readsOnly("the newest seq of a project's own events at a cut"),
+	"dispatch_project_default_assignee_at":  readsOnly("a project's newest default assignee at a cut, and whether a later one exists"),
+	"dispatch_project_settings_at":          readsOnly("the payloads of a project's newest project.created or project.updated events at a cut, and whether a later one exists"),
+	"dispatch_ask_state_at":                 readsOnly("the id and payload of an ask's newest state event at a cut"),
+	"dispatch_ask_state_after":              readsOnly("the type and payload of an ask's first state event after a cut"),
+	"dispatch_ask_handed_back_at":           readsOnly("the id of an ask's newest hand-back at a cut"),
+	"dispatch_ask_opened_by_session_at":     readsOnly("the session that opened an ask, if a session did, with that event's id and time, at a cut"),
+	"dispatch_ask_follows_at":               readsOnly("an ask's follows and unfollows at a cut"),
+	"dispatch_ask_events_at":                readsOnly("the id, type, time, payload and actor of each of an ask's state events at a cut"),
+	"dispatch_ask_unchanged_after":          readsOnly("whether every state event of an ask began at or before a cut"),
+	"dispatch_comment_created_at":           readsOnly("the id, time and payload of a comment's creating event at a cut"),
+	"dispatch_comment_state_at":             readsOnly("the id and payload of a comment's newest state event at a cut"),
+	"dispatch_comment_state_after":          readsOnly("the type and payload of a comment's first state event after a cut"),
+	"dispatch_comment_rewrite_after":        readsOnly("the id and time of a comment's first edit or delete after a cut"),
+	"dispatch_comment_rewrites_at":          readsOnly("how many of a comment's edits and deletes since a time are at a cut"),
+	"dispatch_comment_unchanged_after":      readsOnly("whether every state event of a comment began at or before a cut"),
+	"dispatch_message_state_at":             readsOnly("the id and payload of a message's newest state event at a cut"),
+	"dispatch_message_rewrite_after":        readsOnly("the id and time of a message's first edit or delete after a cut"),
+	"dispatch_message_rewrites_at":          readsOnly("how many of a message's edits and deletes since a time are at a cut"),
+	"dispatch_message_unchanged_after":      readsOnly("whether every state event of a message began at or before a cut"),
+	"dispatch_text_version_later_at":        readsOnly("the event_seq of a later version of a version's item begun by a cut"),
+	"dispatch_comment_delivery_at":          readsOnly("the id and payload of a comment delivery attempt's newest receipt at a cut"),
+	"dispatch_message_delivery_at":          readsOnly("the id and payload of a message delivery attempt's newest receipt at a cut"),
+	"dispatch_artifact_renamed_after":       readsOnly("the name that a document's first rename after a cut replaced"),
+	"dispatch_artifact_last_seq_at":         readsOnly("the newest seq of a document's own events at a cut"),
+}
+
+// TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable (plan rd-function-execute): every
+// function of schema public a freshly migrated database holds (pg_proc, no extension's member)
+// that runs as its owner (prosecdef), is no trigger function and that PUBLIC may call
+// (has_function_privilege) is on reviewedPublicCalls and is not volatile, so Postgres runs its
+// statements read-only; and every name on that list is such a function. So a role that holds
+// SELECT alone, as the read login does, writes no table through a function that runs as its
+// owner, and one that writes a table is refused by name until the role migration takes PUBLIC's
+// EXECUTE from it.
+func TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	rows, err := store.Pool.Query(ctx, `
+		select p.proname::text, p.oid::regprocedure::text, p.provolatile = 'v'
+		from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and p.prosecdef
+			and p.prorettype <> 'trigger'::regtype
+			and has_function_privilege('public', p.oid, 'EXECUTE')
+			and not exists (select from pg_depend d
+				where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+		order by 2`)
+	if err != nil {
+		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
+	}
+	callable := map[string]bool{}
+	var unreviewed, volatile []string
+	for rows.Next() {
+		var name, signature string
+		var isVolatile bool
+		if err := rows.Scan(&name, &signature, &isVolatile); err != nil {
+			t.Fatalf("read an owner-run function of schema public that PUBLIC may call: %v", err)
+		}
+		callable[name] = true
+		switch _, reviewed := reviewedPublicCalls[name]; {
+		case !reviewed:
+			unreviewed = append(unreviewed, signature)
+		case isVolatile:
+			volatile = append(volatile, signature)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owner-run functions of schema public that PUBLIC may call: %v", err)
+	}
+	if len(callable) == 0 {
+		t.Fatal("the migrated database holds no owner-run function of schema public that PUBLIC may call, so this test compares nothing")
+	}
+	var stale []string
+	for _, name := range slices.Sorted(maps.Keys(reviewedPublicCalls)) {
+		if !callable[name] {
+			stale = append(stale, name)
+		}
+	}
+	if len(unreviewed) > 0 {
+		t.Errorf("%d functions of schema public run as their owner, are no trigger function, and PUBLIC may call them, but are not on reviewedPublicCalls: a role that holds SELECT alone, as the read login does, calls each as its owner. Where one writes a table, the role migration revokes EXECUTE on it from PUBLIC; else it is reviewed there with what it answers:\n  %s",
+			len(unreviewed), strings.Join(unreviewed, "\n  "))
+	}
+	if len(volatile) > 0 {
+		t.Errorf("%d functions on reviewedPublicCalls are volatile, so Postgres does not run their statements read-only and the review cannot hold that they write no table: make each stable, or revoke EXECUTE on it from PUBLIC in the role migration:\n  %s",
+			len(volatile), strings.Join(volatile, "\n  "))
+	}
+	if len(stale) > 0 {
+		t.Errorf("reviewedPublicCalls names %d functions that the migrated database does not hold as an owner-run function that PUBLIC may call: %s", len(stale), strings.Join(stale, ", "))
+	}
+}
+
 // TestTheConversationRulesFailClosedAndFoldTheStoredLogin (plan D2, D4): dispatch_party_visible
 // answers false for a party list that holds a NULL party, as for any party the viewer does not
 // see, with no viewer setting at all (every reader at its fail-closed default) and for an open

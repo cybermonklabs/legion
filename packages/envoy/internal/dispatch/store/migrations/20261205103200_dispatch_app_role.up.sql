@@ -35,6 +35,24 @@
 -- repositories, read and written only on the system pool by the window's evaluator
 -- (mergewindow.Run).
 --
+-- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Six
+-- functions run as their owner (security definer) and write a table: user_threads_record,
+-- delivery_change_log, priority_members_recompute, search_coverage_issue_refresh,
+-- recompute_issue_session and issue_resolved_recompute. Through them a role that holds SELECT
+-- alone, such as the read login, could write rows and take locks it may not take itself. So PUBLIC
+-- loses EXECUTE on each, and dispatch_app is granted it on the four that a trigger function
+-- running as its invoker calls under the request role: user_threads_record (user_threads_message,
+-- user_threads_comment, user_threads_ask), delivery_change_log (the delivery tables' *_changed
+-- triggers), priority_members_recompute (issues_priority_members_recompute,
+-- priority_tuples_priority_members_recompute) and search_coverage_issue_refresh
+-- (search_coverage_issues_refresh, search_coverage_artifacts_refresh,
+-- search_coverage_artifact_versions_refresh). Only trigger functions that run as their owner call
+-- recompute_issue_session and issue_resolved_recompute, so dispatch_app gets no grant on them. The
+-- owner keeps EXECUTE on all six, so the system pool, the fills and those triggers run as before.
+-- store's TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable refuses any other function that
+-- runs as its owner, is no trigger function and that PUBLIC may call, unless its review there says
+-- it writes no table and answers nothing the read login cannot read itself.
+--
 -- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
 -- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
 -- later migration's catalog-only change, concurrent index build or bounded write of a table above
@@ -63,3 +81,18 @@ alter default privileges in schema public grant usage, select, update on sequenc
 
 revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
 revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq, public.merge_window_post_attempts_id_seq from dispatch_app;
+
+revoke execute on function
+  public.user_threads_record(uuid, text, text, text, timestamp with time zone, uuid, boolean, text, uuid),
+  public.delivery_change_log(text, text, text, text, timestamp with time zone, timestamp with time zone),
+  public.priority_members_recompute(text[], text, boolean),
+  public.search_coverage_issue_refresh(text),
+  public.recompute_issue_session(text, text),
+  public.issue_resolved_recompute(text[], boolean)
+  from public;
+grant execute on function
+  public.user_threads_record(uuid, text, text, text, timestamp with time zone, uuid, boolean, text, uuid),
+  public.delivery_change_log(text, text, text, text, timestamp with time zone, timestamp with time zone),
+  public.priority_members_recompute(text[], text, boolean),
+  public.search_coverage_issue_refresh(text)
+  to dispatch_app;

@@ -17,8 +17,8 @@ import (
 // that a listing that names an `advances` key reads issue_resolved, and the stored membership,
 // only for a reader that sees every row (listingSource, readsPriorityMembers), and answers every
 // other viewer as the walk answers it under that viewer, before and after the fill of
-// issue_resolved records itself done. issue_resolved (class I) passes the request role the row of
-// each issue its viewer sees, and the priority walk climbs into any project, so a visible child's
+// issue_resolved records itself done. issue_resolved (class FP) passes the request role no row
+// while a project is private, since the priority walk climbs into any project, so a visible child's
 // stored row holds the priority, and the issue it comes from, of a parent in a project the viewer
 // does not see, which the walk under that viewer leaves out.
 //
@@ -37,9 +37,10 @@ import (
 //
 // Negative control: listingSource gated on the fill of priority_members alone
 // (priorityMembersFilled), as the merge base gates it, sends bob the resolved text once PRIV is
-// private, whose rows of PUB-2 and PUB-3 pass their stored rows through, priority 1 from PRIV-1,
-// and the stored text before the fill, which reads no row of priority_members for him; it fails
-// this test on the statement sent, on the answer and on the issue a priority comes from.
+// private, which reads no row of issue_resolved or of priority_members for him, so no issue holds
+// a stored membership and PUB-2 and PUB-3 lose the repository the walk gives them (acme/pub), and
+// the stored text before the fill, which reads no row of priority_members for him; it fails this
+// test on the statement sent and on the answer.
 func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheResolvedFill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
