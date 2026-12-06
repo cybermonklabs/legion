@@ -1183,21 +1183,40 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+}
+
+// answerUploadV2 is the body the /api/v2 uploads answer on the upload's own transaction, before
+// it commits: the artifact's row (loadArtifactRowByID) and the version the upload wrote, read by
+// uploadRowV2 on tx, so the row counts that version.
+func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
+	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := loadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
-		heads, err := loadArtifactHeads(ctx, tx, []*model.Artifact{&artifact})
-		if err != nil {
-			return nil, err
-		}
-		rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactV2Include{})
-		if err != nil {
-			return nil, err
-		}
-		return artifactUploadV2{Artifact: rows[0], Version: version}, nil
-	})
+		return s.uploadRowV2(ctx, tx, r, artifact, version)
+	}
+}
+
+// uploadBodyV2 is the body a replayed /api/v2 upload answers (replayUpload), read on the pool after
+// the upload committed.
+func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	return s.uploadRowV2(ctx, s.deps.Store.Pool, r, artifact, version)
+}
+
+// uploadRowV2 is artifact's row, as GET /api/v2/artifacts/{id} reads it, with its head read on q
+// (loadArtifactHeads), and version, the body of an /api/v2 upload's answer.
+func (s *server) uploadRowV2(ctx context.Context, q queryer, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	heads, err := loadArtifactHeads(ctx, q, []*model.Artifact{&artifact})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactV2Include{})
+	if err != nil {
+		return nil, err
+	}
+	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 
 // artifactUploadV2 is the body the /api/v2 uploads answer: the artifact's row, as a

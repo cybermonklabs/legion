@@ -3727,6 +3727,30 @@ A rating row left in place is not harmless in the same way: the release that rec
 
 The kind check keeps the name after the rollback, and the rollback needs no statement for it: an earlier release never writes the kind, so the check refuses nothing that release writes.
 
+#### Rolling back the release that binds an admission slot to a review approval
+
+Migration `20261201135504_slot_binding.up.sql` adds nullable columns on `issues` for the effective approval that keeps a slot in `accepting`, `retro` or `merging`.
+An issue already past review at upgrade receives no binding.
+An earlier daemon gives the slot back in those phases, so a queued start marked `needsSlot` in one of them cannot run under that daemon.
+
+Stop the daemon of the project that rolls back before re-pinning the earlier image.
+Run the last paragraph of the migration's header in one `psql` session with `ON_ERROR_STOP=1`, replacing `<PROJECT>` with the project's key (`project` in `legion.yaml`).
+It unmarks every such start of the project, leased or not: the stopped daemon finishes no lease it holds, and a start left marked would never run under the earlier daemon.
+
+```sql
+begin;
+update outbox set payload = payload - 'needsSlot'
+where kind = 'supervise' and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
+  and payload->>'phase' in ('accepting', 'retro', 'merging') and split_part(issue, '-', 1) = '<PROJECT>';
+update issues set slot_binding_tree = null, slot_binding_generation = null, slot_binding_task = null,
+  slot_binding_pr = null, slot_binding_entry = null, slot_binding_head = null, slot_binding_at = null,
+  slot_binding_owed = null where project = '<PROJECT>' and slot_binding_tree is not null;
+commit;
+```
+
+The rollback keeps each row's identity and retry state, leaves the columns and migration version in place, and changes no other project's rows.
+A roll forward sees no binding left by work the earlier daemon could have changed.
+
 #### Rolling back the release that runs a task's steps in any order
 
 This release takes a plan whose steps stand in another order than today's: the planner at any place, and the tester, the reviewer and the owner's acceptance in any order after the implementer (`Supported` in `internal/plan/validate.go`).
@@ -5689,6 +5713,9 @@ For their own steps, see **Rolling back or recovering controller publication** b
 The block therefore holds over this migration and leaves the table standing.
 The earlier release names the table in no statement.
 This migration carries no way back.
+
+20261201135504_slot_binding adds eight nullable `issues.slot_binding_*` columns, null on every row it finds, and the check `issues_slot_binding_shape`; it touches none of the six, so the block holds over it and leaves the columns standing, which the earlier release names in no statement.
+A rollback to a release before it runs the way back in its own header first, for the project that rolls back with its daemon stopped ([Rolling back the release that binds an admission slot to a review approval](#rolling-back-the-release-that-binds-an-admission-slot-to-a-review-approval)).
 
 20261201160224_outbox_awaits_pod adds `outbox.awaits_pod_since`, null on existing rows.
 The phase entry block does not touch the column.
@@ -10003,10 +10030,12 @@ Concurrently running issue pods are bounded by the nodes the NodePool's `limits.
 Karpenter checks the limits eventually consistently, because it provisions in parallel, so a rapid scale-out can make nodes past a limit (the same page).
 At the defaults three pods fit a floor node, so `limits.cpu: 256` makes about 32 floor nodes and places about 96 two-CPU pods (less what the nodes' daemonsets hold), and a larger instance type places more, up to the 128 two-CPU pods that 256 CPU holds; `limits.memory` divided by 64 GiB, a floor node's memory, bounds the nodes too when that is the smaller, three pods to each (a `Burstable` issue pod's lower request places more on each node)
 — where the tree-volume layout ran one tree per node, each pinned to a node of its own.
-`admission_cap` counts the issues the daemon has started, not the pods: an issue holds no admission slot in `accepting`, `retro` or `merging`, and, save three roots that keep theirs, none while it waits on another issue in a phase that keeps one (`docs/site/src/content/docs/legion/concepts.md`, "Admission and the `legion` label"), and its pod can stand where it holds no slot — through its acceptance, its retro and its merge; while it waits on another issue, from the release of its slot for that wait until it takes a slot again; while it owes its worker a start and waits in the line for a slot, as after a merge sends it back to work; and, past the close, during each look of its production check.
-So the issue pods a deployment runs at once are at most `admission_cap`, plus the issues standing in `accepting`, `retro` or `merging`, plus the issues that released their slot to wait on another issue, plus the issues owed a start that wait in the line for a slot, plus the production-check looks open at that moment.
+`admission_cap` counts the issues the daemon has started, not the pods: an issue holds no admission slot in `accepting`, `retro` or `merging` unless it has a live binding to the effective review approval of its head.
+A wait on another issue can also give back a slot, but not in those three phases ([Admission and the `legion` label](site/src/content/docs/legion/concepts.md#admission-and-the-legion-label)).
+Its pod can stand where it holds no slot: through an acceptance, retro or merge with no binding; while it waits on another issue, from the release of its slot for that wait until it takes a slot again; while it owes its worker a start and waits in the line for a slot; and in `verifying`, from its merge to its close, which also waits for its production check where the project asks for one.
+So the issue pods a deployment runs at once are at most `admission_cap`, plus the issues standing in `accepting`, `retro` or `merging`, plus the issues that released their slot to wait on another issue, plus the issues owed a start that wait in the line for a slot, plus the merged issues standing in `verifying`.
 Fewer run than that bound, for two reasons.
-Under the default idle release a pod with no turn in progress and no turn due for ten minutes is released with its disk (a [kept volume](#a-kept-volume-on-a-microvm-pod) stays) while its slot stands, and the daemon makes the pod again at that issue's next turn; `idle_minutes: 0` turns the release off, and a pod then stands from its issue's first role start to its close, and again for each look of a production check after it.
+Under the default idle release a pod with no turn in progress and no turn due for ten minutes is released with its disk (a [kept volume](#a-kept-volume-on-a-microvm-pod) stays) while its slot stands, and the daemon makes the pod again at that issue's next turn; `idle_minutes: 0` turns the release off, and a pod then stands from its issue's first role start to its close, which waits for its production check where the project asks for one, or to the end of its retro after the close.
 And an open issue of a live tree is not a running pod by itself: a child the daemon has not started yet has no slot and no pod, and neither has any issue of a tree whose root still waits in the line.
 A pod for which no node has room and no NodePool may add one stays `Pending`, unscheduled;
 once it has been for longer than `worker_boot_timeout_seconds` the boot watchdog reads it dead ([Liveness rules](#liveness-rules)), one launch failure, its relaunch meets the same nodes, and the claim fails once its launch failures run out
@@ -10014,7 +10043,9 @@ once it has been for longer than `worker_boot_timeout_seconds` the boot watchdog
 Two pods beside the issue pods count against the same limits:
 the image probe pod, its own 500m / 1Gi, present at every boot and daemon restart for as long as the probe runs;
 and, under `controller: daemon`, the controller's pod, 1 CPU / 4Gi at the default, for as long as the daemon runs.
-Size the NodePool's limits for the nodes that bound needs, three default issue pods to a floor node, plus room for those two pods, since `admission_cap` counts the issues the daemon has started rather than the pods kept by an issue in `accepting`, `retro` or `merging`, by an issue that released its slot to wait on another issue and by a production check.
+Size the NodePool's limits for the nodes that bound needs, three default issue pods to a floor node, plus room for those two pods.
+An issue in `accepting`, `retro` or `merging` can keep its pod with no slot if the effective review approval of its head does not bind one.
+An issue that released its slot to wait on another issue, or a merged issue in `verifying` until its close, can also keep a pod without a slot.
 
 A NodePool with no room for the probe pod itself does not refuse the boot.
 The probe pod stays `Pending` with `PodScheduled=False Unschedulable`;

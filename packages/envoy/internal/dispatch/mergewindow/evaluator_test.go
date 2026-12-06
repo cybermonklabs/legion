@@ -86,6 +86,9 @@ type pair struct {
 	w          *writes
 }
 
+// qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
+func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the state of #1") }
+
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 
 // newPairWith is newPair with P's change to pFile, which conflicts with Q's only where it is
