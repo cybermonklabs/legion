@@ -9,7 +9,7 @@ If a decisive read needs no merge after your technical handoff, the daemon tells
 If no read decides, the first entry sweep at or after 30 minutes from your completion tells the architect.
 If the architect asks for your decision, submit `APPROVE` of the head you read or `REQUEST_CHANGES` for a behavioural finding.
 The daemon already recorded your completion.
-Retro commits nothing, so the merger reads the approved head.
+The retro commits nothing, whether it runs beside the merge or, on a run that started before this release, before it, so the merger reads the approved head.
 Your approval of the head the implementer's later push that changes only text makes is read by no daemon check once the issue is in `accepting`: the architect reads it there.
 
 No conflict holds your active review.

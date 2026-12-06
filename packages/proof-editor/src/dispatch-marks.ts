@@ -16,18 +16,26 @@
  * direct transaction and rendered via its own toDOM/CSS.
  */
 
-import { $markSchema, $markAttr, $remark } from '@milkdown/kit/utils';
-import type { Attrs, MarkType, Mark as ProseMirrorMark, Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-import type { EditorView } from '@milkdown/kit/prose/view';
-import type { ParserState, Root } from '@milkdown/kit/transformer';
-import type { Transformer } from 'unified';
+import type {
+  Attrs,
+  MarkType,
+  Mark as ProseMirrorMark,
+  Node as ProseMirrorNode,
+} from "@milkdown/kit/prose/model";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import type { ParserState } from "@milkdown/kit/transformer";
+import { $markAttr, $markSchema } from "@milkdown/kit/utils";
+import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
-import { generateMarkId } from 'proof-sdk-upstream/src/formats/marks.js';
-import { proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks.js';
-import type { MarkRange } from 'proof-sdk-upstream/src/editor/plugins/marks';
+import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
+import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 
-export type SelectionBarActionKind = 'comment' | 'ask' | 'suggest';
-export type PopoverActionKind = 'reply' | 'resolve' | 'unresolve' | 'accept' | 'reject' | 'delete';
+// ============================================================================
+// Public action-hook types (the CreateProofEditorOptions.onMarkAction contract)
+// ============================================================================
+
+export type SelectionBarActionKind = "comment" | "ask" | "suggest";
+export type PopoverActionKind = "reply" | "resolve" | "unresolve" | "accept" | "reject" | "delete";
 
 /** Where a record mark was written, in a form that outlives this editor: the id of the textblock
  *  that held it, the text the editor read on each side of the selected words at the moment they
@@ -63,14 +71,18 @@ export type MarkAction =
        *  blocks, the way the bar read the quote out of it (`remarkRecordMark`). */
       placement: RecordMarkPlacement | null;
     }
-  | { kind: 'quote-comment'; from: number; to: number }
-  | { kind: 'reply'; markId: string; text: string }
-  | { kind: Exclude<PopoverActionKind, 'reply'>; markId: string };
+  | { kind: "quote-comment"; from: number; to: number }
+  | { kind: "reply"; markId: string; text: string }
+  | { kind: Exclude<PopoverActionKind, "reply">; markId: string };
+
+// ============================================================================
+// ProseMirror mark schema
+// ============================================================================
 
 function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
   return {
-    id: dom.getAttribute('data-id'),
-    by: dom.getAttribute('data-by') || 'unknown',
+    id: dom.getAttribute("data-id"),
+    by: dom.getAttribute("data-by") || "unknown",
   };
 }
 
@@ -81,7 +93,7 @@ type DispatchMarkNode = {
   children?: unknown[];
 };
 
-export const dispatchAskAttr = $markAttr('dispatchAsk', () => ({}));
+export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
 
 /** The asks the markdown parser has open on one parser state: the attrs of those no equal ask
  *  around them holds, outermost first (`distinct`: a mark set keeps one of two equal marks, so
@@ -137,13 +149,13 @@ function openAsksOf(state: ParserState, markType: MarkType): OpenAsks {
   return asks;
 }
 
-export const dispatchAskSchema = $markSchema('dispatchAsk', (ctx) => ({
+export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
   attrs: {
     id: { default: null },
-    by: { default: 'unknown' },
+    by: { default: "unknown" },
   },
   inclusive: false,
-  excludes: '',
+  excludes: "",
   spanning: true,
   parseDOM: [
     {
@@ -154,19 +166,21 @@ export const dispatchAskSchema = $markSchema('dispatchAsk', (ctx) => ({
   toDOM: (mark) => {
     const extra = ctx.get(dispatchAskAttr.key)(mark);
     const domAttrs: Record<string, string> = {
-      'data-dispatch': 'ask',
+      "data-dispatch": "ask",
       ...extra,
     };
-    if (mark.attrs.id) domAttrs['data-id'] = String(mark.attrs.id);
-    if (mark.attrs.by) domAttrs['data-by'] = String(mark.attrs.by);
-    return ['span', domAttrs, 0];
+    if (mark.attrs.id) domAttrs["data-id"] = String(mark.attrs.id);
+    if (mark.attrs.by) domAttrs["data-by"] = String(mark.attrs.by);
+    return ["span", domAttrs, 0];
   },
   parseMarkdown: {
-    match: (node) => (node as DispatchMarkNode).type === 'dispatchMark' && (node as DispatchMarkNode).dispatch === 'ask',
+    match: (node) =>
+      (node as DispatchMarkNode).type === "dispatchMark" &&
+      (node as DispatchMarkNode).dispatch === "ask",
     runner: (state, node, markType) => {
       const n = node as DispatchMarkNode;
       const attrs = n.attrs || {};
-      const askAttrs = { id: attrs.id ?? null, by: attrs.by ?? 'unknown' };
+      const askAttrs = { id: attrs.id ?? null, by: attrs.by ?? "unknown" };
       // Two readers' asks may cover the same text, so their spans nest. Once an ask's content is
       // read, the open ask marks are those of the asks around it, in their order, whatever closed
       // inside it, as the earlier runner gave them: it closed every ask mark there and opened
@@ -213,16 +227,17 @@ export const dispatchAskSchema = $markSchema('dispatchAsk', (ctx) => ({
     },
   },
   toMarkdown: {
-    match: (mark) => mark.type.name === 'dispatchAsk',
+    match: (mark) => mark.type.name === "dispatchAsk",
     runner: (state, mark) => {
-      state.withMark(mark, 'dispatchMark', undefined, {
-        dispatch: 'ask',
+      state.withMark(mark, "dispatchMark", undefined, {
+        dispatch: "ask",
         attrs: { id: mark.attrs.id ?? null, by: mark.attrs.by ?? null },
       });
     },
   },
 }));
 
+/** Pass to `.use()` in the same place `proofMarkPlugins` is used (browser and headless). */
 export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
 
 // ============================================================================
@@ -245,7 +260,7 @@ type MdastNode = {
 type MdastParent = { children: MdastNode[] };
 
 function isDispatchHtml(value: string): boolean {
-  return value.includes('<span') && value.includes('data-dispatch');
+  return value.includes("<span") && value.includes("data-dispatch");
 }
 
 function parseAttributes(input: string): Record<string, string> | null {
@@ -256,7 +271,7 @@ function parseAttributes(input: string): Record<string, string> | null {
     while (i < input.length && /\s/.test(input[i])) i++;
     if (i >= input.length) break;
 
-    let name = '';
+    let name = "";
     while (i < input.length && /[^\s=]/.test(input[i])) {
       name += input[i];
       i++;
@@ -265,12 +280,12 @@ function parseAttributes(input: string): Record<string, string> | null {
 
     while (i < input.length && /\s/.test(input[i])) i++;
 
-    let value = '';
-    if (input[i] === '=') {
+    let value = "";
+    if (input[i] === "=") {
       i++;
       while (i < input.length && /\s/.test(input[i])) i++;
       const quote = input[i];
-      if (quote === '"' || quote === '\'') {
+      if (quote === '"' || quote === "'") {
         i++;
         while (i < input.length && input[i] !== quote) {
           value += input[i];
@@ -308,21 +323,21 @@ function parseDispatchHtml(value: string): MdastNode[] | null {
 
   let i = 0;
   while (i < value.length) {
-    const nextLt = value.indexOf('<', i);
+    const nextLt = value.indexOf("<", i);
     if (nextLt === -1) {
       const text = value.slice(i);
-      if (text) pushNode({ type: 'text', value: text });
+      if (text) pushNode({ type: "text", value: text });
       break;
     }
 
     if (nextLt > i) {
       const text = value.slice(i, nextLt);
-      if (text) pushNode({ type: 'text', value: text });
+      if (text) pushNode({ type: "text", value: text });
       i = nextLt;
     }
 
-    if (value.startsWith('</span', i)) {
-      const end = value.indexOf('>', i);
+    if (value.startsWith("</span", i)) {
+      const end = value.indexOf(">", i);
       if (end === -1) return null;
       if (stack.length === 0) return null;
       stack.pop();
@@ -330,19 +345,19 @@ function parseDispatchHtml(value: string): MdastNode[] | null {
       continue;
     }
 
-    if (value.startsWith('<span', i)) {
-      const end = value.indexOf('>', i);
+    if (value.startsWith("<span", i)) {
+      const end = value.indexOf(">", i);
       if (end === -1) return null;
       const attrSource = value.slice(i + 5, end).trim();
       const attrs = parseAttributes(attrSource);
       if (!attrs) return null;
-      const dispatch = attrs['data-dispatch'];
+      const dispatch = attrs["data-dispatch"];
       if (!dispatch) return null;
 
       const node: MdastNode & DispatchMarkNode = {
-        type: 'dispatchMark',
+        type: "dispatchMark",
         dispatch,
-        attrs: { id: attrs['data-id'], by: attrs['data-by'] },
+        attrs: { id: attrs["data-id"], by: attrs["data-by"] },
         children: [],
       };
 
@@ -360,13 +375,13 @@ function parseDispatchHtml(value: string): MdastNode[] | null {
 }
 
 type DispatchSpanToken =
-  | { type: 'open'; dispatch: string; attrs: Record<string, string | null | undefined> }
-  | { type: 'close' };
+  | { type: "open"; dispatch: string; attrs: Record<string, string | null | undefined> }
+  | { type: "close" };
 
 function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
   const trimmed = value.trim();
   if (/^<\/span\s*>$/i.test(trimmed)) {
-    return { type: 'close' };
+    return { type: "close" };
   }
 
   const openMatch = trimmed.match(/^<span\b([^>]*)>$/i);
@@ -374,13 +389,13 @@ function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
 
   const attrs = parseAttributes(openMatch[1].trim());
   if (!attrs) return null;
-  const dispatch = attrs['data-dispatch'];
+  const dispatch = attrs["data-dispatch"];
   if (!dispatch) return null;
 
   return {
-    type: 'open',
+    type: "open",
     dispatch,
-    attrs: { id: attrs['data-id'], by: attrs['data-by'] },
+    attrs: { id: attrs["data-id"], by: attrs["data-by"] },
   };
 }
 
@@ -404,11 +419,11 @@ function normalizeSplitDispatchSpans(parent: MdastParent): void {
 
   for (const child of children) {
     const current = stack[stack.length - 1];
-    if (child.type === 'html' && typeof child.value === 'string') {
+    if (child.type === "html" && typeof child.value === "string") {
       const token = parseDispatchSpanToken(child.value);
-      if (token?.type === 'open') {
+      if (token?.type === "open") {
         const node: MdastNode & DispatchMarkNode = {
-          type: 'dispatchMark',
+          type: "dispatchMark",
           dispatch: token.dispatch,
           attrs: token.attrs,
           children: [],
@@ -423,7 +438,7 @@ function normalizeSplitDispatchSpans(parent: MdastParent): void {
         continue;
       }
 
-      if (token?.type === 'close' && current) {
+      if (token?.type === "close" && current) {
         stack.pop();
         continue;
       }
@@ -450,7 +465,7 @@ function visit(node: MdastNode): void {
 
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
-    if (child.type === 'html' && typeof child.value === 'string' && isDispatchHtml(child.value)) {
+    if (child.type === "html" && typeof child.value === "string" && isDispatchHtml(child.value)) {
       const parsed = parseDispatchHtml(child.value);
       if (parsed) {
         rebuilt ??= children.slice(0, i);
@@ -474,51 +489,49 @@ export function remarkDispatchMarks() {
   };
 }
 
-export const remarkDispatchMarksPlugin = $remark('remarkDispatchMarks', () => () => remarkDispatchMarks() as unknown as Transformer<Root, Root>);
-
 function escapeAttr(value: string): string {
   return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function renderInlineNodes(nodes?: MdastNode[]): string {
-  if (!nodes || nodes.length === 0) return '';
-  return nodes.map(renderInlineNode).join('');
+  if (!nodes || nodes.length === 0) return "";
+  return nodes.map(renderInlineNode).join("");
 }
 
 function renderInlineNode(node: MdastNode): string {
   switch (node.type) {
-    case 'text':
-      return node.value ?? '';
-    case 'strong':
+    case "text":
+      return node.value ?? "";
+    case "strong":
       return `**${renderInlineNodes(node.children)}**`;
-    case 'emphasis':
+    case "emphasis":
       return `*${renderInlineNodes(node.children)}*`;
-    case 'delete':
+    case "delete":
       return `~~${renderInlineNodes(node.children)}~~`;
-    case 'inlineCode': {
-      const val = node.value ?? '';
-      if (val.includes('`')) return `\`\` ${val} \`\``;
+    case "inlineCode": {
+      const val = node.value ?? "";
+      if (val.includes("`")) return `\`\` ${val} \`\``;
       return `\`${val}\``;
     }
-    case 'link': {
-      const href = String((node as MdastNode & { url?: string }).url ?? '');
+    case "link": {
+      const href = String((node as MdastNode & { url?: string }).url ?? "");
       const text = renderInlineNodes(node.children);
       return `[${text}](${href})`;
     }
-    case 'image': {
-      const src = String((node as MdastNode & { url?: string }).url ?? '');
-      const alt = String((node as MdastNode & { alt?: string }).alt ?? '');
+    case "image": {
+      const src = String((node as MdastNode & { url?: string }).url ?? "");
+      const alt = String((node as MdastNode & { alt?: string }).alt ?? "");
       return `![${alt}](${src})`;
     }
-    case 'break':
+    case "break":
       return `\\\n`;
-    case 'html':
-      return typeof node.value === 'string' ? node.value : '';
-    case 'dispatchMark':
+    case "html":
+      return typeof node.value === "string" ? node.value : "";
+    case "dispatchMark":
       return renderDispatchMarkNode(node as MdastNode & DispatchMarkNode);
     // A dispatchMark can nest inside a proofMark (e.g. an Ask anchored fully
     // within a Comment's range). The reverse — a proofMark nested inside a
@@ -531,18 +544,18 @@ function renderInlineNode(node: MdastNode): string {
     // lose its <span data-dispatch> wrapper on markdown serialization only
     // (the ProseMirror doc and DOM rendering are unaffected). See the PR
     // description for this known, documented limitation.
-    case 'proofMark':
+    case "proofMark":
       return proofMarkHandler.call({}, node as never);
     default:
       if (node.children && node.children.length > 0) {
         return renderInlineNodes(node.children);
       }
-      return node.value ?? '';
+      return node.value ?? "";
   }
 }
 
 function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
-  const dispatch = node.dispatch || 'ask';
+  const dispatch = node.dispatch || "ask";
   const attrs = node.attrs ?? {};
   const parts: string[] = [`data-dispatch="${escapeAttr(dispatch)}"`];
 
@@ -550,18 +563,24 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   if (attrs.by) parts.push(`data-by="${escapeAttr(String(attrs.by))}"`);
 
   const content = renderInlineNodes(node.children as MdastNode[] | undefined);
-  return `<span ${parts.join(' ')}>${content}</span>`;
+  return `<span ${parts.join(" ")}>${content}</span>`;
 }
 
+/** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside `proofMark: proofMarkHandler`. */
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
   _parent?: unknown,
   _state?: unknown,
-  _info?: unknown,
+  _info?: unknown
 ): string {
   return renderDispatchMarkNode(node);
 }
+
+// ============================================================================
+// Mutation helpers — plain ProseMirror mark add/remove/find, independent of
+// the unified marks plugin's metadata/decoration system.
+// ============================================================================
 
 export interface AskMarkResult {
   id: string;
@@ -569,7 +588,13 @@ export interface AskMarkResult {
   to: number;
 }
 
-export function createAskMark(view: EditorView, range: MarkRange, by: string): AskMarkResult | null {
+/** Anchors a fresh dispatchAsk mark over `range` with a newly generated id. Returns null if the
+ *  range is empty or the schema doesn't have the mark registered. */
+export function createAskMark(
+  view: EditorView,
+  range: MarkRange,
+  by: string
+): AskMarkResult | null {
   const { state } = view;
   const markType = state.schema.marks.dispatchAsk;
   if (!markType) return null;
@@ -590,7 +615,7 @@ function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan
   doc.descendants((node, pos) => {
     if (!node.isText) return true;
     for (const mark of node.marks as ProseMirrorMark[]) {
-      if (mark.type.name === 'dispatchAsk' && mark.attrs.id === markId) {
+      if (mark.type.name === "dispatchAsk" && mark.attrs.id === markId) {
         ranges.push({ from: pos, to: pos + node.nodeSize, mark });
       }
     }
@@ -599,6 +624,7 @@ function collectAskMarkRanges(doc: ProseMirrorNode, markId: string): AskMarkSpan
   return ranges;
 }
 
+/** Resolves the current anchor range for a dispatchAsk mark id, or null if not found. */
 export function findAskMarkRange(doc: ProseMirrorNode, markId: string): MarkRange | null {
   const ranges = collectAskMarkRanges(doc, markId);
   if (ranges.length === 0) return null;

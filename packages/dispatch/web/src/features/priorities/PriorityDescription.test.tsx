@@ -166,6 +166,23 @@ test("the description is the documents' editor, named for it, drawn as the markd
   expect(link.getAttribute("href")).toBe("https://example.com/rb");
 });
 
+// The coverage marks of a requirement are the Spec panel's alone: the description's editor, the
+// documents' own that `recordedEditors` records, draws a requirement it holds as the typed block's
+// own view draws it, with no slot for a mark.
+test("a requirement in the description is drawn with no slot", async () => {
+  const { editor } = described(":::requirement{#r1}\nEvery machine runs the daemon.\n:::");
+  const { handle } = await editor();
+  const requirement = await waitFor(() => {
+    const drawn = handle.view.dom.querySelector(
+      '[data-proof-block-type="requirement"][data-block-id="r1"]'
+    );
+    if (drawn === null) throw new Error("the editor drew no requirement r1");
+    return drawn;
+  });
+  expect(requirement.textContent).toContain("Every machine runs the daemon.");
+  expect(requirement.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
+});
+
 test("a selection in it offers no comment, suggestion or ask, and writes no mark", async () => {
   const { editor, onSave, view } = described(OUTLINE);
   const { handle } = await editor();

@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The cases of this file hold the daemon to two rules. A refusal OpenAI gives a session's content
-// for cyber policy clears, as every model failure the plugin falls back from does: the turn goes
-// on in the same session on the next model of its chain, and the refused model's cooldown, which
-// no prompt of the daemon's ends, decides when the session goes back to it. And a claim a daemon
-// before this one failed for such a refusal stays held: its agent is launched again only by a
-// retry someone decided, in a new session.
+// The cases of this file hold the daemon to one rule for every model fallback
+// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). A refusal OpenAI gives a
+// session's content for cyber policy clears, as every model failure the plugin falls back from
+// does: the turn goes on in the same session on the next model of its chain, and the refused
+// model's cooldown, which no prompt of the daemon's ends, decides when the session goes back to it.
+// A claim a daemon before this one failed for such a refusal, and held, is retried as any claim
+// failed for a provider error that cannot clear, resuming its recorded session.
 
 // cyberPluginTurn is a turn that ran no prompt of the daemon's — a phase reminder, an Envoy
 // message, a background job's result — that OpenAI refused for cyber policy, as pi-legion
@@ -27,28 +28,6 @@ func (h *harness) cyberPluginTurn(sequence uint64, status int) {
 	h.t.Helper()
 	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: sequence, Refused: true,
 		Message: "cyber_policy: synthetic refusal text", HTTPStatus: status, Unprompted: true, Code: codeCyberPolicy})
-}
-
-// wantHeldForCyberPolicy fails the case unless the claim failed under CauseCyberPolicy, with a
-// sentence that names the class and none of the provider's own words.
-func (h *harness) wantHeldForCyberPolicy() {
-	h.t.Helper()
-	h.wantState(StateFailed)
-	c := h.claim()
-	if c.FailureCause != CauseCyberPolicy {
-		h.t.Fatalf("the failure's cause is %q, want %q", c.FailureCause, CauseCyberPolicy)
-	}
-	for _, want := range []string{"cannot clear", "cyber_policy"} {
-		if !strings.Contains(c.Failure, want) {
-			h.t.Errorf("the failure is %q, want it to name %q", c.Failure, want)
-		}
-	}
-	if strings.Contains(c.Failure, "synthetic refusal text") {
-		h.t.Errorf("the failure is %q, want none of the provider's own words", c.Failure)
-	}
-	if stored := h.store.load(h.token); stored.FailureCause != CauseCyberPolicy {
-		h.t.Errorf("the stored claim carries cause %q, want %q persisted", stored.FailureCause, CauseCyberPolicy)
-	}
 }
 
 // A turn that ran no prompt of the daemon's and that OpenAI refused for cyber policy fails
@@ -116,166 +95,88 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 // for OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const heldForCyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// heldForCyberPolicy is c as a daemon before this one stored it after it failed c for OpenAI's
-// cyber-policy refusal: failed, under CauseCyberPolicy, with that daemon's sentence. This daemon
-// writes no such claim (classifyProviderError), so the cases of the hold build it here.
-func heldForCyberPolicy(c Claim) Claim {
-	c.State, c.FailureCause, c.Failure = StateFailed, CauseCyberPolicy, heldForCyberPolicyFailure
-	return c
-}
-
-// holdForCyberPolicy has the claim, idle, failed and stored as a daemon before this one left it
-// after OpenAI's cyber-policy refusal (heldForCyberPolicy), and this daemon start over it. The
-// failure itself is a 400 that cannot clear, so the process goes as a failure lets it go, and the
-// stored claim then takes the cause and sentence of the refusal.
-func (h *harness) holdForCyberPolicy() {
+// failedByAnEarlierDaemon has the claim, idle, failed and stored under cause as a daemon before
+// this one left it after OpenAI's cyber-policy refusal, with that daemon's sentence, and this
+// daemon start over it. The failure itself is a 400 that cannot clear, so the process goes as a
+// failure lets it go. cause is CauseCyberPolicy, the word that daemon held the claim under, or
+// CauseProviderError, the word the claim store reads once migration
+// 20261205174728_release_cyber_policy_holds has cleared claims.held_for.
+func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	h.t.Helper()
 	h.pluginTurn(1, true, 400)
 	h.wantState(StateFailed)
-	if err := h.store.PutClaim(h.ctx, heldForCyberPolicy(h.store.load(h.token))); err != nil {
+	c := h.store.load(h.token)
+	c.FailureCause, c.Failure = cause, heldForCyberPolicyFailure
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		h.t.Fatal(err)
 	}
 	h.restart()
-}
-
-// failedForCyberPolicy is a phase worker a daemon before this one failed for OpenAI's cyber-policy
-// refusal of a turn that ran no prompt of the daemon's.
-func failedForCyberPolicy(t *testing.T) *harness {
-	t.Helper()
-	h := idleClaim(t)
-	h.holdForCyberPolicy()
-	h.wantHeldForCyberPolicy()
-	return h
-}
-
-// wantStartedInANewSession fails the case unless retry, admitted for a claim held for a
-// cyber-policy refusal, launched the claim's agent again in a new session: one spawn and no
-// resume, the recorded session abandoned under the failure's sentence, the run of provider-error
-// turns started over, and the one line of a retry in a new session, saying why. A resume would
-// hand the refused session the retry's first task, which ends Oh My Pi's hold and sends that
-// content to OpenAI again.
-func (h *harness) wantStartedInANewSession(retry Event) {
-	h.t.Helper()
-	resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
-	lines := len(h.records.of("supervise: retrying in a new session"))
-	h.must(retry)
-	h.wantState(StateLaunching)
-	h.wantNoFailure()
-	h.wantCalls("Spawn", spawns+1)
-	h.wantCalls("Resume", resumes)
-	c := h.claim()
-	if c.Session != "" || c.SessionFile != "" || c.Abandoned.Session != session || !strings.Contains(c.Abandoned.Why, "cyber_policy") {
-		h.t.Fatalf("the retried claim records session %q (%s) and abandoned %+v, want %q left behind under the failure's sentence",
-			c.Session, c.SessionFile, c.Abandoned, session)
-	}
-	if c.ProviderErrorRun != 0 {
-		h.t.Errorf("the retried claim keeps a run of %d provider-error turns, want it started over with the new session", c.ProviderErrorRun)
-	}
-	if got := h.records.of("supervise: retrying in a new session"); len(got) != lines+1 {
-		h.t.Errorf("the retry logged %d lines of a retry in a new session, want one", len(got)-lines)
+	if c := h.claim(); c.State != StateFailed || c.FailureCause != cause || c.Session != session {
+		h.t.Fatalf("the claim is %s under %q recording %q, want it failed under %q with %q", c.State, c.FailureCause, c.Session, cause, session)
 	}
 }
 
-// No retry the daemon makes by itself launches again the agent of a claim a daemon before this one
-// held for a cyber-policy refusal: the next start of its role, a re-admission of its tree, a
-// production check's look, the controller keeper (RequestRetry with no decision behind it). Each
-// is refused with ErrHeldForCyberPolicy, and the claim stays failed with its record, its session
-// and its task. A retry someone decided launches the agent again: the held phase's retry, which
-// the architect's retry_or_escalate, the operator's `legion claims retry` of a phase worker and a
-// person's todo on a held root each start (RequestRetry.Decided), and the retry the operator or
-// the controller asks (RequestAskedRetry). Each of those starts the agent in a new session, asked
-// for or not: the recorded session would send the refused content again. A claim an operator
-// stopped after it failed keeps the record, so a retired one is held the same way.
-func TestOnlyADecidedRetryLaunchesTheAgentOfAHeldClaimAgain(t *testing.T) {
-	refused := func(t *testing.T, h *harness, from string) {
-		t.Helper()
-		before, calls, sent := h.claim(), len(h.rt.Calls()), len(h.prompts())
-		err := h.handle(RequestRetry{Claim: h.token})
-		var refusal *RefusedError
-		if !errors.Is(err, ErrHeldForCyberPolicy) || !errors.As(err, &refusal) || refusal.State != before.State {
-			t.Fatalf("the daemon's own retry of a claim %s returned %v, want ErrHeldForCyberPolicy", from, err)
+// A claim a daemon before this one failed for OpenAI's cyber-policy refusal, and held, is retried
+// as any claim failed for a provider error that cannot clear. The daemon's own retry
+// (RequestRetry: a role's next phase start, a re-admission of its tree, a production check's look)
+// and the retry the operator or the controller asks (RequestAskedRetry) each launch the agent again
+// on its recorded session, with fresh budgets, of a failed claim and of one an operator stopped
+// after it failed alike. The daemon before refused the first and started the second in a new
+// session. The refused model's cooldown in that session's transcript decides when the session goes
+// back to that model.
+func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
+		for _, tc := range []struct {
+			name    string
+			stopped bool
+			retry   Event
+		}{
+			{"the daemon's own retry", false, RequestRetry{Claim: testToken}},
+			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken}},
+			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByController}},
+		} {
+			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
+				h := idleClaim(t)
+				failedByAnEarlierDaemon(h, cause)
+				if tc.stopped {
+					h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+					h.wantState(StateRetired)
+				}
+				resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
+				h.must(tc.retry)
+				h.wantState(StateLaunching)
+				h.wantNoFailure()
+				h.wantCalls("Resume", resumes+1)
+				h.wantCalls("Spawn", spawns)
+				if c := h.claim(); c.Session != session || c.Abandoned.Session != "" {
+					t.Fatalf("the retried claim records session %q and abandoned %+v, want %q resumed", c.Session, c.Abandoned, session)
+				}
+			})
 		}
-		if want := "`" + RetryCommand(h.token) + "`"; !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "--fresh-session") {
-			t.Errorf("the refusal %q names no way back, want the operator's %s and no flag it does not need", err, want)
-		}
-		if after := h.claim(); after.State != before.State || after.FailureCause != CauseCyberPolicy ||
-			after.Session != before.Session || after.Generation != before.Generation {
-			t.Errorf("the refused retry moved the claim: %+v -> %+v", before, after)
-		}
-		if got := h.rt.Calls()[calls:]; len(got) != 0 {
-			t.Errorf("the refused retry asked the runtime %+v", got)
-		}
-		h.advance(2 * promptRetryMax)
-		h.wantPrompts(sent)
 	}
-	stopped := func(t *testing.T) *harness {
-		t.Helper()
-		h := failedForCyberPolicy(t)
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateRetired)
-		return h
-	}
-
-	t.Run("failed", func(t *testing.T) {
-		refused(t, failedForCyberPolicy(t), "failed for cyber policy")
-	})
-	t.Run("retired after it failed", func(t *testing.T) {
-		refused(t, stopped(t), "an operator stopped after it failed for cyber policy")
-	})
-	for _, tc := range []struct {
-		name  string
-		claim func(*testing.T) *harness
-		retry Event
-	}{
-		{"the held phase's retry", failedForCyberPolicy, RequestRetry{Claim: testToken, Decided: true}},
-		{"the held phase's retry asking for a new session", failedForCyberPolicy, RequestRetry{Claim: testToken, Decided: true, FreshSession: true}},
-		{"the operator's retry", failedForCyberPolicy, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
-		{"the operator's retry in a new session", failedForCyberPolicy, RequestAskedRetry{Claim: testToken, FreshSession: true, By: SuspendedByOperator}},
-		{"the controller's retry", failedForCyberPolicy, RequestAskedRetry{Claim: testToken, By: SuspendedByController}},
-		{"the operator's retry of a claim it stopped after it failed", stopped, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tc.claim(t).wantStartedInANewSession(tc.retry)
-		})
-	}
-	// A claim held for any other cause is retried by the daemon as before, on its recorded
-	// session: the control that the new session above is the hold's and no retry's own.
-	t.Run("a provider error that cannot clear", func(t *testing.T) {
-		h := idleClaim(t)
-		h.pluginTurn(1, true, 400)
-		h.wantState(StateFailed)
-		resumes := len(h.calls("Resume"))
-		h.must(RequestRetry{Claim: h.token})
-		h.wantState(StateLaunching)
-		h.wantCalls("Resume", resumes+1)
-		if c := h.claim(); c.Session != session || c.Abandoned.Session != "" {
-			t.Fatalf("the retried claim records session %q and abandoned %+v, want %q resumed", c.Session, c.Abandoned, session)
-		}
-	})
 }
 
-// The daemon's controller is retried by its keeper alone, so the operator's retry of it is refused
-// (TestTheOperatorsRetryOfTheControllerIsRefused). A controller a daemon before this one held for a
-// cyber-policy refusal is the exception: its keeper retries it no more (Claim.KeeperRetries), so
-// the operator's retry is the one way back, and it is admitted, in a new session whether it asks
-// for one or not.
-func TestTheOperatorsRetryStartsAHeldControllerInANewSession(t *testing.T) {
-	for _, fresh := range []bool{false, true} {
-		t.Run(fmt.Sprintf("--fresh-session %t", fresh), func(t *testing.T) {
+// The daemon's controller is retried by its keeper alone, whatever failed it: the keeper's retry
+// (RequestRetry) of a controller a daemon before this one held for a cyber-policy refusal launches
+// it again, and the operator's retry is refused as for every controller
+// (TestTheOperatorsRetryOfTheControllerIsRefused). The daemon before refused the keeper's retry
+// and admitted the operator's.
+func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
+		t.Run(string(cause), func(t *testing.T) {
 			h := newHarnessOf(t, controllerClaim())
 			h.reach(StateIdle)
-			h.holdForCyberPolicy()
-			h.wantHeldForCyberPolicy()
-			if h.claim().KeeperRetries() {
-				t.Fatal("the held controller reads as one its keeper retries")
-			}
+			failedByAnEarlierDaemon(h, cause)
 
-			if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, ErrHeldForCyberPolicy) {
-				t.Fatalf("the keeper's retry of the held controller returned %v, want ErrHeldForCyberPolicy", err)
+			if err := h.handle(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrRetryNotTheController) {
+				t.Fatalf("the operator's retry of the controller returned %v, want ErrRetryNotTheController", err)
 			}
-			h.wantStartedInANewSession(RequestAskedRetry{Claim: h.token, FreshSession: fresh, By: SuspendedByOperator})
-			if c := h.claim(); c.Role != claim.RoleController || !c.KeeperRetries() {
-				t.Fatalf("the retried controller is %+v, want it the keeper's again", c)
+			h.wantState(StateFailed)
+			h.must(RequestRetry{Claim: h.token})
+			h.wantState(StateLaunching)
+			if c := h.claim(); c.Role != claim.RoleController || c.FailureCause != "" {
+				t.Fatalf("the retried controller is %+v, want it launching with no failure record", c)
 			}
 		})
 	}
@@ -285,87 +186,43 @@ func TestTheOperatorsRetryStartsAHeldControllerInANewSession(t *testing.T) {
 // (retry, revive's admitted): an admission the tree lifecycle refuses — its cleanup is reserved —
 // leaves the claim exactly as it was, its session, its file, its run of provider-error turns and
 // its failure record kept on the live machine, which `legion claims list` reads, and nothing
-// abandoned or logged as a retry in a new session. Every decided retry of a claim a daemon before
-// this one held for a cyber-policy refusal takes that road, and so does the operator's
-// --fresh-session retry of any claim. Once the reservation is gone, the same retry leaves the
-// session behind and launches the agent in a new one, which is the control: the claim is one the
-// retry does reach.
+// abandoned or logged as a retry in a new session. The operator's --fresh-session retry takes that
+// road. Once the reservation is gone, the same retry leaves the session behind and launches the
+// agent in a new one, which is the control: the claim is one the retry does reach.
 func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
-	held := func() Claim {
-		c := heldForCyberPolicy(retiredOfEpoch(1))
-		c.ProviderErrorRun = 3
-		return c
-	}
 	stopped := retiredOfEpoch(1)
 	stopped.ProviderErrorRun = 3
-	for _, tc := range []struct {
-		name  string
-		claim Claim
-		retry func(claim.Token) Event
-	}{
-		{"the held phase's retry of a claim held for cyber policy", held(),
-			func(token claim.Token) Event { return RequestRetry{Claim: token, Decided: true} }},
-		{"the operator's retry of a claim held for cyber policy", held(),
-			func(token claim.Token) Event { return RequestAskedRetry{Claim: token, By: SuspendedByOperator} }},
-		{"the operator's --fresh-session retry of a stopped claim", stopped,
-			func(token claim.Token) Event {
-				return RequestAskedRetry{Claim: token, FreshSession: true, By: SuspendedByOperator}
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store := &epochStore{epoch: 1, reserved: true}
-			h := lifecycleHarness(t, store, tc.claim)
-			before := h.m.Claim()
-			lines := len(h.records.of("supervise: retrying in a new session"))
+	store := &epochStore{epoch: 1, reserved: true}
+	h := lifecycleHarness(t, store, stopped)
+	retry := RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+	before := h.m.Claim()
+	lines := len(h.records.of("supervise: retrying in a new session"))
 
-			if err := h.handle(tc.retry(h.token)); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
-				t.Fatalf("the retry during a reserved cleanup = %v, want the reservation's wait", err)
-			}
-			after := h.m.Claim()
-			if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Abandoned.Session != "" ||
-				after.ProviderErrorRun != before.ProviderErrorRun || after.FailureCause != before.FailureCause || after.State != before.State {
-				t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, %d provider-error turns and cause %q; want it as it was: %s, %q (%s), nothing abandoned, %d, %q",
-					after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.ProviderErrorRun, after.FailureCause,
-					before.State, before.Session, before.SessionFile, before.ProviderErrorRun, before.FailureCause)
-			}
-			if got := h.records.of("supervise: retrying in a new session"); len(got) != lines {
-				t.Errorf("the refused retry logged %d lines of a retry in a new session, want none", len(got)-lines)
-			}
-			if calls := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); calls != 0 {
-				t.Fatalf("the refused retry started %d launches, want none", calls)
-			}
-
-			store.reserved = false
-			h.must(tc.retry(h.token))
-			if c := h.m.Claim(); c.State != StateLaunching || c.Session != "" || c.Abandoned.Session != before.Session || c.ProviderErrorRun != 0 {
-				t.Fatalf("the admitted retry left the claim %s with session %q, abandoned %q and %d provider-error turns; want it launching in a new session, %q abandoned, the run at 0",
-					c.State, c.Session, c.Abandoned.Session, c.ProviderErrorRun, before.Session)
-			}
-			if spawns := len(h.rt.CallsOf("Spawn")); spawns != 1 || len(h.rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("the admitted retry made %d spawns and %d resumes, want one spawn", spawns, len(h.rt.CallsOf("Resume")))
-			}
-		})
+	if err := h.handle(retry); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+		t.Fatalf("the retry during a reserved cleanup = %v, want the reservation's wait", err)
 	}
-}
+	after := h.m.Claim()
+	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Abandoned.Session != "" ||
+		after.ProviderErrorRun != before.ProviderErrorRun || after.FailureCause != before.FailureCause || after.State != before.State {
+		t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, %d provider-error turns and cause %q; want it as it was: %s, %q (%s), nothing abandoned, %d, %q",
+			after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.ProviderErrorRun, after.FailureCause,
+			before.State, before.Session, before.SessionFile, before.ProviderErrorRun, before.FailureCause)
+	}
+	if got := h.records.of("supervise: retrying in a new session"); len(got) != lines {
+		t.Errorf("the refused retry logged %d lines of a retry in a new session, want none", len(got)-lines)
+	}
+	if calls := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); calls != 0 {
+		t.Fatalf("the refused retry started %d launches, want none", calls)
+	}
 
-// The one decoder of a stored cause and its held_for (DecodeCause), which the claim store and the
-// record store's role-claim read both use: held_for counts only beside the `provider_error` it was
-// written with, so a cause a release before migration 20261125223008_claim_held_for rewrote after
-// a rollback reads as that release wrote it, and an empty held_for leaves every word as it is.
-func TestAStoredCauseReadsAsCyberPolicyOnlyBesideItsProviderError(t *testing.T) {
-	for _, tc := range []struct {
-		column, heldFor string
-		want            FailureCause
-	}{
-		{"provider_error", "cyber_policy", CauseCyberPolicy},
-		{"provider_error", "", CauseProviderError},
-		{"died", "cyber_policy", CauseDied},
-		{"", "cyber_policy", ""},
-		{"never_registered", "", CauseNeverRegistered},
-	} {
-		if got := DecodeCause(tc.column, tc.heldFor); got != tc.want {
-			t.Errorf("DecodeCause(%q, %q) = %q, want %q", tc.column, tc.heldFor, got, tc.want)
-		}
+	store.reserved = false
+	h.must(retry)
+	if c := h.m.Claim(); c.State != StateLaunching || c.Session != "" || c.Abandoned.Session != before.Session || c.ProviderErrorRun != 0 {
+		t.Fatalf("the admitted retry left the claim %s with session %q, abandoned %q and %d provider-error turns; want it launching in a new session, %q abandoned, the run at 0",
+			c.State, c.Session, c.Abandoned.Session, c.ProviderErrorRun, before.Session)
+	}
+	if spawns := len(h.rt.CallsOf("Spawn")); spawns != 1 || len(h.rt.CallsOf("Resume")) != 0 {
+		t.Fatalf("the admitted retry made %d spawns and %d resumes, want one spawn", spawns, len(h.rt.CallsOf("Resume")))
 	}
 }
 

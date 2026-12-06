@@ -1,3 +1,5 @@
+/** @stack real drag writes a rank, read back after a reload; rank writes; the server's rank
+ *  rejection is the assertion */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";

@@ -1321,7 +1321,9 @@ export class Writes {
           if (uploaded !== entry.write.uploaded) this.#show(entry, { ...entry.write, uploaded });
         },
         failed: () => {
-          if (current()) this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
+            this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
+          }
         },
         signal: stop.signal,
         // The person's session may have lapsed under the write: the page reads who is signed in
