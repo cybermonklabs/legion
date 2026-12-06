@@ -405,7 +405,7 @@ func newTextVersionFixture(t *testing.T, sets ...textVersionSet) textVersionFixt
 		owner.id = scanFixture(t, seed, "write an owner of "+owner.name(), row.insert)
 		if owner.item == "" {
 			owner.ownerKey, owner.markdown, owner.blocks = owner.id, markdown, blocks
-			if _, _, _, err := IndexBlocks(ctx, seed, owner.id, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}); err != nil {
+			if _, _, _, err := IndexBlocks(ctx, seed, owner.id, 1, time.Now(), markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil {
 				t.Fatalf("index the blocks of %s: %v", owner.name(), err)
 			}
 		} else {

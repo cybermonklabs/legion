@@ -8,14 +8,17 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/decisions"),
-		Description: "The issue's decisions: the `##` sections of its decisions.md in document order - a `###` " +
-			"section under `## Replaced` for a replaced one - with its heading block, ref and markdown, its text_sha256, " +
-			"the ask ids its blocks mention (kind person when it has any, agent otherwise), whether a paragraph of it " +
-			"starts `Unsure:`, the version its text last changed in, the keep a person recorded, whether it waits for " +
-			"review, and one entry per link from its blocks to a spec block, each stale when the decision changed after " +
-			"it first linked that block and the block has not changed since. limit 1 to 200 (default 50) and offset; " +
-			"document the dispatch:// address of its decisions.md, null with no " +
-			"decisions where it has none. include=open_questions adds open_questions beside them, its open asks whose " +
+		Description: "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its " +
+			"decisions member: each live `decision` block node of any of its documents and each answered ask the issue " +
+			"asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's " +
+			"own words, none of the readings it closes with), kind agent for a decision and person for an answered ask " +
+			"or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is " +
+			"replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, " +
+			"and one link per spec node it shaped, each stale when the decision's words changed after the tie and the " +
+			"node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 " +
+			"(default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. " +
+			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
+			"include=open_questions adds open_questions beside them, its open asks whose " +
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueDecisionsV2,
 		Resource: "decisions", Kind: kindCollection, Key: "{block_id}",
