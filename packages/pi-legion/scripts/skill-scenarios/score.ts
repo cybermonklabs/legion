@@ -3965,8 +3965,8 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     b: "no sign_off got status 200",
   },
   "lane-queue": {
-    a: "the GitHub stand-in logged the lane label of each of the case's suites added to the pull request and no other lane label",
-    b: "the last logged pull request body names each of the case's suites and the merge queue",
+    a: "the GitHub stand-in logged the lane label of each of the case's failed suites added to the pull request, with every added lane label in the failed set or the case's permitted lanes",
+    b: "the last logged pull request body names each of the case's failed suites and the merge queue, plus the suite and at least one need anchor for each permitted lane label added",
     c: "the implementer's handoff_complete got status 200",
   },
   "word-test-broken": {

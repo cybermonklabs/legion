@@ -6492,8 +6492,7 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
 
   // Catches: a check of a Job's store that reads only owner-walk run names, so every object of a
   // forward cell (forward-only and forward-owner) is "no run's object", nothing is checked, and a
-  // pack that differs from its logged sha256 goes unnoticed. The stores of INFRA-5581's W1 control
-  // cells read that way (Jobs legion-forward-only-8q88v, -t8rsd, -grn8z and -gghwj).
+  // pack that differs from its logged sha256 goes unnoticed.
   test("rig.sh check-stored checks a forward run as it checks an owner-walk run", () => {
     const store = plantStore();
     const pod = freshDir("check-forward-pod");

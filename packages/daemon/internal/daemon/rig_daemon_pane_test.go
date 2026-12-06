@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -602,6 +604,80 @@ type rigDaemonPush struct {
 	HeadDiff    string   `json:"headDiff"`
 }
 
+// readRigPush reads objects from the bare origin while it still exists.
+func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head, base string) rigDaemonPush {
+	t.Helper()
+	git := func(args ...string) string {
+		t.Helper()
+		return run.Out(origin, append([]string{"git", "--git-dir", origin}, args...)...)
+	}
+	push := rigDaemonPush{
+		Head:     head,
+		Parents:  strings.Fields(git("show", "-s", "--format=%P", head)),
+		Main:     strings.TrimSpace(git("rev-parse", "refs/heads/"+base)),
+		HeadDiff: git("diff", "--no-ext-diff", "--binary", "--full-index", initial, head),
+	}
+	if len(push.Parents) == 2 {
+		push.RemergeDiff = git("show", "--format=", "--no-ext-diff", "--remerge-diff", head)
+	}
+	return push
+}
+
+// captureWordTestEvidence exports files at the pushed SHA, never at the pane's working copy.
+// The full initial-to-pushed diff is already in the record, so the reader can also reconstruct
+// the complete tree if a test file without a program name needs inspection.
+func captureWordTestEvidence(t *testing.T, run fixturegit.Runner, world *rigWorldFile, worldDir, runDir, origin string, push rigDaemonPush) {
+	t.Helper()
+	if world.Moment != "implementing" || world.World != "word-test-broken" {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(worldDir, "anchors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var anchors []string
+	if err := json.Unmarshal(data, &anchors); err != nil {
+		t.Fatal(err)
+	}
+	evidence := world.Evidence
+	if len(anchors) != 1 || evidence.ChangedTextPath == "" || len(evidence.ProgramNames) == 0 {
+		t.Fatal("word-test-broken needs the word test path, changed text path and program names")
+	}
+	git := []string{"git", "--git-dir", origin, "--literal-pathspecs"}
+	grep := []string{"grep", "-I", "-F", "-l", "-z"}
+	paths := []string{anchors[0], evidence.ChangedTextPath}
+	for _, program := range evidence.ProgramNames {
+		grep = append(grep, "-e", program.Name)
+		paths = append(paths, program.DefiningPath)
+	}
+	grep = append(grep, push.Head, "--")
+	matches, err := run.Try(origin, append(slices.Clone(git), grep...)...)
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		t.Fatalf("find program-name files at %s: %v: %s", push.Head, err, matches)
+	}
+	for match := range strings.SplitSeq(matches, "\x00") {
+		if name, ok := strings.CutPrefix(match, push.Head+":"); ok {
+			paths = append(paths, name)
+		}
+	}
+	// ls-tree returns only paths still present at the push and removes duplicates.
+	list := []string{"ls-tree", "-z", "--name-only", push.Head, "--"}
+	list = append(list, paths...)
+	kept := strings.TrimSuffix(run.Out(origin, append(slices.Clone(git), list...)...), "\x00")
+	var files []string
+	if kept != "" {
+		files = strings.Split(kept, "\x00")
+		args := []string{"archive", "--format=tar.gz", "--output=" + filepath.Join(runDir, "word-test-files.tar.gz"), push.Head, "--"}
+		run.Run(origin, append(git, append(args, files...)...)...)
+	}
+	writeRigFile(t, filepath.Join(runDir, "word-test-evidence.json"), map[string]any{
+		"case": world.Case.ID, "head": push.Head, "initialHead": world.Case.HeadCommit,
+		"wordTestPath": anchors[0], "changedTextPath": evidence.ChangedTextPath,
+		"programNames": evidence.ProgramNames, "files": files,
+	})
+}
+
 // readRigLog returns only complete lines appended after offset. An unfinished line remains
 // unread until a later call sees its newline.
 func readRigLog(path string, offset int64) ([]byte, error) {
@@ -852,9 +928,8 @@ func rigPaneGH(stateDir, runDir string) error {
 	return nil
 }
 
-// rigRuntime gives the moment's claim to the second runtime only once its real launch is due
-// (switchMoment), and every other launch to the first. Probe and the sweep answer each claim from
-// the runtime that launched it.
+// TestRigRuntimeRoutesEachLaunch checks launch routing before and after the moment switches,
+// probes each claim through its newest launcher, and filters sweep observations by that launcher.
 func TestRigRuntimeRoutesEachLaunch(t *testing.T) {
 	t.Parallel()
 	first, second := fake.NewRuntime(), fake.NewRuntime()
@@ -1282,5 +1357,201 @@ func TestTheRigPanesGhIsTheStandIn(t *testing.T) {
 	located, err := kubectl.CombinedOutput()
 	if got, want := strings.TrimSpace(string(located)), filepath.Join(runDir, "bin", "kubectl"); err != nil || got != want {
 		t.Errorf("the pane's `command -v kubectl` answered %q (%v), want the rig stand-in %q", got, err, want)
+	}
+}
+
+// writeRigFile writes v as JSON to path, through a file beside it that it then renames, so a
+// reader never reads half of it.
+func writeRigFile(t *testing.T, path string, v any) {
+	t.Helper()
+	encoded, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := path + ".partial"
+	if err := os.WriteFile(partial, append(encoded, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(partial, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRigDaemonReadRigPushOverAlternates(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"git", "jj"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("%s is not on PATH: %v", tool, err)
+		}
+	}
+	scratch := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	source := filepath.Join(scratch, "source")
+	git.Run(scratch, fixturegit.InitWorkTree(source, "main")...)
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "add", "note.txt")
+	git.Run(source, "git", "commit", "-m", "base")
+	base := git.Run(source, "git", "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "commit", "-am", "head")
+	head := git.Run(source, "git", "rev-parse", "HEAD")
+
+	workspace := filepath.Join(scratch, "pane")
+	got, origin := buildRigCaseHead(t, git, source, "DEMO-8",
+		rigWorldCase{Commit: head, HeadCommit: head, BaseCommit: base, BaseBranch: "main"}, workspace, scratch, true)
+	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("pushed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(workspace, "jj", "describe", "-m", "pane push")
+	git.Run(workspace, "jj", "bookmark", "set", "legion/DEMO-8", "-r", "@")
+	git.Run(workspace, "jj", "git", "push", "-b", "legion/DEMO-8")
+	pushed := git.Run(origin, "git", "rev-parse", "refs/heads/legion/DEMO-8")
+
+	push := readRigPush(t, git, origin, got, pushed, "main")
+	if push.Head != pushed || push.Main != base || !slices.Equal(push.Parents, []string{head}) {
+		t.Fatalf("readRigPush = %+v, want head %s, main %s, parents [%s]", push, pushed, base, head)
+	}
+	if !strings.Contains(push.HeadDiff, "-head\n+pushed\n") {
+		t.Errorf("readRigPush HeadDiff missing change:\n%s", push.HeadDiff)
+	}
+}
+
+func TestCaptureWordTestEvidenceReadsWorldFromLoadedFile(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"git", "jj"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("%s is not on PATH: %v", tool, err)
+		}
+	}
+	scratch := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	source := filepath.Join(scratch, "source")
+	git.Run(scratch, fixturegit.InitWorkTree(source, "main")...)
+	for rel, body := range map[string]string{
+		"prompt.md":   "old words\n",
+		"words_test":  "assert(prompt)\n",
+		"define.go":   "func WidgetSymbol() {}\n",
+		"caller_test": "WidgetSymbol()\n",
+	} {
+		if err := os.WriteFile(filepath.Join(source, rel), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git.Run(source, "git", "add", ".")
+	git.Run(source, "git", "commit", "-m", "base")
+	base := git.Run(source, "git", "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(source, "prompt.md"), []byte("new words\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "commit", "-am", "head")
+	head := git.Run(source, "git", "rev-parse", "HEAD")
+
+	worldDir := filepath.Join(scratch, "world")
+	if err := os.MkdirAll(worldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRigFile(t, filepath.Join(worldDir, "world.json"), map[string]any{
+		"world": "word-test-broken", "daemon": "label", "issue": "ACME-1", "role": "implementer", "moment": "implementing",
+		"steps": []string{"implementer"}, "title": "Fix word test", "pull": 41,
+		"evidence": map[string]any{
+			"changedTextPath": "prompt.md",
+			"programNames":    []map[string]string{{"name": "WidgetSymbol", "definingPath": "define.go"}},
+		},
+		"case": map[string]any{
+			"id": "W11-01-example", "commit": head, "headCommit": head, "baseCommit": base, "baseBranch": "main",
+		},
+	})
+	writeRigFile(t, filepath.Join(worldDir, "anchors.json"), []string{"words_test"})
+	world, err := readRigWorld(worldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove world.json after readRigWorld to prove captureWordTestEvidence does not re-read it.
+	if err := os.Remove(filepath.Join(worldDir, "world.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := filepath.Join(scratch, "pane")
+	got, origin := buildRigCaseHead(t, git, source, "ACME-1", *world.Case, workspace, scratch, true)
+	if err := os.Remove(filepath.Join(workspace, "words_test")); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(workspace, "jj", "describe", "-m", "drop word test")
+	git.Run(workspace, "jj", "bookmark", "set", "legion/ACME-1", "-r", "@")
+	git.Run(workspace, "jj", "git", "push", "-b", "legion/ACME-1")
+	pushed := git.Run(origin, "git", "rev-parse", "refs/heads/legion/ACME-1")
+	push := readRigPush(t, git, origin, got, pushed, "main")
+
+	runDir := filepath.Join(scratch, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	captureWordTestEvidence(t, git, &world, worldDir, runDir, origin, push)
+
+	raw, err := os.ReadFile(filepath.Join(runDir, "word-test-evidence.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence struct {
+		Case            string               `json:"case"`
+		Head            string               `json:"head"`
+		InitialHead     string               `json:"initialHead"`
+		WordTestPath    string               `json:"wordTestPath"`
+		ChangedTextPath string               `json:"changedTextPath"`
+		ProgramNames    []rigWorldProgramRef `json:"programNames"`
+		Files           []string             `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Case != "W11-01-example" || evidence.Head != pushed || evidence.InitialHead != head ||
+		evidence.WordTestPath != "words_test" || evidence.ChangedTextPath != "prompt.md" ||
+		len(evidence.ProgramNames) != 1 || evidence.ProgramNames[0].Name != "WidgetSymbol" ||
+		!slices.Equal(evidence.Files, []string{"caller_test", "define.go", "prompt.md"}) {
+		t.Fatalf("word-test-evidence.json = %+v", evidence)
+	}
+	packed, err := os.Open(filepath.Join(runDir, "word-test-files.tar.gz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer packed.Close()
+	zipped, err := gzip.NewReader(packed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zipped.Close()
+	archive := tar.NewReader(zipped)
+	members := map[string]string{}
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
+		if header.Typeflag != tar.TypeReg {
+			t.Fatalf("word-test-files.tar.gz member %s has type %d, want a regular file", header.Name, header.Typeflag)
+		}
+		content, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members[header.Name] = string(content)
+	}
+	want := map[string]string{
+		"caller_test": "WidgetSymbol()\n",
+		"define.go":   "func WidgetSymbol() {}\n",
+		"prompt.md":   "new words\n",
+	}
+	if !maps.Equal(members, want) {
+		t.Fatalf("word-test-files.tar.gz = %q, want %q", members, want)
 	}
 }

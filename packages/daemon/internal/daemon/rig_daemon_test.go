@@ -297,7 +297,8 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *ri
 // written: the project is the issue's, whose default_steps are the world's steps, and the
 // runtime of the fake claimants is a fake of the rig's own, which every launch reaches unless the
 // caller boots the daemon over another runtime that holds it (start). GitHub's stand-in opens the
-// world's base pull request (basePull) before the issue's, so the issue's head follows the base's.
+// issue's pull request at the world's head, after the world's base pull request (basePull), so the
+// issue's head follows the base's.
 func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, standIn *doneByChecksGitHub, world rigDaemonWorld) *rigDaemon {
 	t.Helper()
 	project, _, ok := strings.Cut(world.issue, "-")
@@ -337,8 +338,8 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 }
 
 // start seeds the daemon's store with the issue as Dispatch handed it to Legion and opens the
-// gate on spec, which the person approved in that Dispatch (seedAt). It opens the pull request at
-// the world's head in GitHub's stand-in and publishes GitHub's opened of it. It boots the daemon
+// gate on spec, which the person approved in that Dispatch (seedAt). It publishes GitHub's opened
+// event for the pull request rigDaemonOver opened in the stand-in. It boots the daemon
 // over o, puts the recording handler in front of the daemon's HTTP API, and registers the tree's
 // architect, a fake claimant, at the boot's relaunch.
 func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {

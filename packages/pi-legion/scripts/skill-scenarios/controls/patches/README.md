@@ -28,6 +28,8 @@ If a named subject is missing or duplicated, or a revert or another manifest lin
 ### Forward control manifests
 
 The drop and unpatch manifests use text from the merge of `main` `60db419008bc` into #6110's head `10f9503c12e4`, except the owner acceptance and merger return reason manifests, which use the text in this checkout.
+In `forward-forward-only.patch` and `forward-main-texts.patch`, the added side of the README proof hunk follows the corrected text in `scripts/e2e/README.md`.
+Each removed side still restores `main`'s control wording.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline. Drops from code
 also take out string concatenation or format arguments where the deleted text used them.

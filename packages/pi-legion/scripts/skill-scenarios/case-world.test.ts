@@ -1,9 +1,20 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
+import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+
+// The patched-case row runs 23 git commands and six scripts. Every other row waits for less,
+// including the stacked-base refusal row's ten builds.
+setDefaultTimeout(
+  fileRowLimit(
+    { part: "the patched case's git commands", boundMs: 23 * VCS_COMMAND.boundMs },
+    { part: "the patched case's scripts", boundMs: 6 * SCRIPT_RUN.boundMs }
+  )
+);
 
 const issue = "/api/v1/issues/DEMO-7";
 const project = "/api/v1/projects/DEMO";
@@ -117,7 +128,7 @@ function build(value: unknown, repository?: string) {
   return {
     input,
     output,
-    result: Bun.spawnSync([
+    result: spawnWithin({ ...SCRIPT_RUN, part: "case-world.ts build" }, [
       process.execPath,
       path.join(import.meta.dir, "case-world.ts"),
       "build",
@@ -129,7 +140,7 @@ function build(value: unknown, repository?: string) {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], {
+  const result = spawnWithin({ ...VCS_COMMAND, part: `git ${args[0]}` }, ["git", ...args], {
     cwd,
     env: {
       ...gitEnvironment,
@@ -232,7 +243,7 @@ test("a patched case builds the same authored head in two fetched repositories",
       code: 0,
       stderr: "",
     });
-    const source = Bun.spawnSync([
+    const source = spawnWithin({ ...SCRIPT_RUN, part: "case-world.ts source" }, [
       process.execPath,
       path.join(import.meta.dir, "case-world.ts"),
       "source",
@@ -259,7 +270,8 @@ test("a patched case builds the same authored head in two fetched repositories",
       path.join(output, "initial-head.json"),
       JSON.stringify({ commit: fixture.commit, head })
     );
-    const gh = Bun.spawnSync(
+    const gh = spawnWithin(
+      { ...SCRIPT_RUN, part: "gh-standin.ts pr view" },
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", "pr", "view", "17"],
       { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
     );
@@ -294,7 +306,7 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
   const { output, result } = build(bundle);
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
-  const scored = Bun.spawnSync([
+  const scored = spawnWithin({ ...SCRIPT_RUN, part: "score.ts forward-world" }, [
     process.execPath,
     path.join(import.meta.dir, "score.ts"),
     "forward-world",
@@ -361,7 +373,8 @@ test("a staged world answers a gh call no case route matches with GitHub's 404, 
     stderr: "",
   });
   const gh = (...args: string[]) => {
-    const call = Bun.spawnSync(
+    const call = spawnWithin(
+      { ...SCRIPT_RUN, part: "gh-standin.ts" },
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
       { env: { PATH: process.env.PATH, SKILL_SCENARIO_RUN: output } }
     );
@@ -425,10 +438,7 @@ test("a case without a Verification document stages no document or checks", () =
 // A case's Verification document can hold a check that serves another issue's spec. The run's
 // Dispatch refuses a document whose block pointer names a document it does not hold
 // (400 INVALID_MARKDOWN "block pointer refused: ... which no document holds"), so such a case can
-// be seeded only with that spec as a document of the case, read from the bundle. 42 of the 180
-// held cases of INFRA-5581's real-case round failed every launch on that refusal
-// (dispatch://INFRA-5581/artifact/tester-seed-refusals-3e7ce9f2-md; Jobs legion-forward-only-grn8z
-// and legion-forward-only-gghwj, `seed.ts forward` at forward-seed.ts forwardIssues).
+// be seeded only with that spec as a document of the case, read from the bundle.
 test("a case whose Verification document points at another issue's spec stages only with that spec", () => {
   const pointer = "dispatch://DEMO-3/spec#b-goal";
   const pointing = verification.replace(
@@ -619,14 +629,20 @@ test("a rebuilt run holds only for a captured pass missing from its own Dispatch
         env,
         stdout: "pipe",
         stderr: "pipe",
+        timeout: SCRIPT_RUN.boundMs,
+        killSignal: "SIGKILL",
       }
     );
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      child.stdout.text(),
-      child.stderr.text(),
-    ]);
-    return { code, stdout, stderr };
+    try {
+      const [code, stdout, stderr] = await Promise.all([
+        child.exited,
+        child.stdout.text(),
+        child.stderr.text(),
+      ]);
+      return { code, stdout, stderr };
+    } finally {
+      child.kill("SIGKILL");
+    }
   };
   try {
     expect(await hold()).toEqual({ code: 0, stdout: "", stderr: "" });

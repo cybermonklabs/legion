@@ -25,7 +25,7 @@ bash -c '
 
 Every answer is one `slack_post` call: `channel` the mention's `channel_id`, `thread_ts` its `thread_ts` (else its `ts`), and `text` of at most 4,000 characters, written as `skill://dispatch-writing-specs`'s "Rules for the text" say. Address the author as `<@user_id>` (a bot by `bot_name`), and give each issue as its key, its title and the Dispatch link exactly as `dispatch` printed it: never build a link.
 
-`slack_post` is sent once and never retried. When Slack did not answer, the reply may already be posted: do not post again. `not_in_channel` (the app is not in that channel) and `missing_scope` (`chat:write` to post; `channels:history` or `groups:history` to read) need a person in the workspace, as does a broker that has not granted the Slack read credential: name each under the next daily report's operations you lack.
+`slack_post` is sent once and never retried. When Slack did not answer, the reply may already be posted: do not post again. `not_in_channel` (the app is not in that channel) and `missing_scope` (`chat:write` to post; `channels:history` or `groups:history` to read) need a person in the workspace, as does a broker that has not granted the Slack read credential or the posting grant for `slack_post`: name each under the next daily report's operations you lack.
 
 ## Decide what the person wants
 

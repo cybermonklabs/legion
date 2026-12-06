@@ -2566,7 +2566,7 @@ A retro's agent that reports its retro completes as "The retro completes" says b
 A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
 Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
 What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog) watches `liveSettle` (3 s) for it.
-For a retro after the issue closes, the driver checks that the task says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that an unmet requirement goes to the tree's root architect on that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one, whereas for an open issue whose pull request merged, the driver checks that the retro task names `report_defect` for an unmet requirement, includes the pending clause and names no architect's role topic.
+For a retro after the issue closes, the driver checks that the task says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that an unmet requirement goes to the tree's root architect on that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one, whereas for an open issue whose pull request merged, the driver checks that the retro task names `report_defect` for an unmet requirement and names no architect's role topic.
 "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
 
 | step | driven by | read back as |
@@ -4812,33 +4812,26 @@ Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 ref
 
 ## Forward-only scored runs
 
-`packages/pi-legion/scripts/skill-scenarios/scored-job.sh <scenario> <label> [--world <world>]` runs the selected cells in the build pod.
-Each cell runs one world under one label and targets five scored runs by default.
+Run `scored-job.sh` from the repository root in the build pod:
 
-| Scenario | Label | Worlds |
-| :--- | :--- | :--- |
-| `forward-only` | `head` | `retro-defect`, `merge-defect`, `merge-refused`, `retro-thread`, `merge-stacked` |
-| `forward-only` | `ctl-main-texts`, `ctl-forward-only` | `retro-defect`, `merge-defect` |
-| `forward-only` | `ctl-thread` | `retro-thread` |
-| `forward-only` | `ctl-stacked` | `merge-stacked` |
-| `forward-owner` | `head`, `ctl-owner` | `defect-notice`, `request-after-signoff` |
+```text
+bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
+SKILL_SCENARIOS_MODEL=standin-report bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]
+```
 
-Each control uses a fresh worktree of the label commit.
-Every text control but `ctl-thread` applies the committed patches that the [controls README](../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#forward-control-labels) names; for `ctl-thread` the job finds the control's text commits by exact subject and also finds their `fixup!` commits.
-It reverts them newest first without committing and records the selected commits and the resulting diff statistics.
-If any required subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
+`--cases` requires exactly 12 staged version-1 `.json` bundles for the selected world, kept outside the checkout.
+It scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`: 24 scored runs per cell.
+`SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` selects that family's 12 runs on a `--cases` Job only.
+The two halves can share one store key without colliding.
+Each half's cell counts its own runs and the other half's runs present when it restored, and remains `UNKNOWN` short of 24.
 
-In `merge-defect`, PR #41 conflicts with `main` in `src/list.ts`.
-The merger pushes the resolved merge to the run's local origin.
-The stand-in approves the new head.
-The record keeps the push's parents, its remerge diff, and its diff from the original PR head.
+The path check uses the scripted model instead of scored case bundles and defaults to one run.
+`--path-control intercept` gives its pane the intercepting proxy.
+`--cases` takes neither `--count` nor a path check.
 
-In `merge-refused`, the required `unit-limits` check fails on `clampLimit` in `src/limit.ts`.
-The return must name both the check failure and the separate defect beside it.
-
-In `merge-stacked`, PR #42 targets `legion/ACME-0` instead of `main`.
-The scorer requires no merge or enqueue attempt, a message to the architect about that base, and a final `WAITING` line naming it.
-It also requires no successful handoff or backward move.
+See [Score a rebuilt forward case set](../../packages/pi-legion/scripts/skill-scenarios/README.md#score-a-rebuilt-forward-case-set) for the canonical setup and evidence procedure.
+Control labels apply manifests in fresh worktrees, as the [controls README](../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#forward-control-labels) describes.
+`scored-job.sh`'s `label_worlds` lists the supported worlds for each label.
 
 ## forward-count-control.sh
 

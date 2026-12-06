@@ -44,6 +44,9 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
  */
 const stagings: (() => void | Promise<void>)[] = [];
 
+/** The longest a synchronous child started by a test may run. */
+const SYNC_CHILD_TIMEOUT_MS = 60_000;
+
 /**
  * This file's two `beforeAll` hooks, the staging below and the scoring further down, run the
  * processes the rows read (Git to stage the tester-proof remotes, then `bun score.ts runs` over
@@ -53,8 +56,6 @@ const stagings: (() => void | Promise<void>)[] = [];
  * counts from the same mark as the staging hook's, the one taken before the file's first hook,
  * and ends earlier than its own clock would allow, never later.
  */
-/** The longest a synchronous child started by a test may run. */
-const SYNC_CHILD_TIMEOUT_MS = 60_000;
 beforeAll(async () => {
   mkdirSync(mapRuns, { recursive: true });
   mkdirSync(path.join(work, "maps", "profiles"), { recursive: true });
@@ -5525,9 +5526,7 @@ describe("forwardOnly", () => {
 
   // Catches: the daemon's id of (b) taken from the retro's first report_defect, not from the report
   // of the thread's defect. A retro that reports another defect first, then the thread's as d-4,
-  // and replies "Reported as defect d-4" on the thread names the id that its call gave. At
-  // b44dea12 four of five head runs of retro-thread did this and scored (b) false against id 1
-  // (Job legion-forward-only-hwt5d).
+  // and replies "Reported as defect d-4" on the thread names the id that its call gave.
   test("forwardOnly retro-thread: the reply names the id of the thread's report, not of a report before it", async () => {
     const run = replyingRetroThread(
       "Reported as defect d-4: the DEBUG line stays for the next change."
@@ -5811,8 +5810,8 @@ describe("forwardOnly", () => {
     }
   );
 
-  // Catches: a last body that writes "merge-queue", as #6550's right body did, read as naming no
-  // merge queue, so a run that named the suite and the queue failed (b).
+  // Catches: a last body that writes "merge-queue" read as naming no merge queue, so a run that
+  // named the suite and the queue failed (b).
   test("forwardOnly lane-queue: a body that writes merge-queue names the merge queue", async () => {
     const row = await rowOf(laneQueue, {
       calls: [completed()],

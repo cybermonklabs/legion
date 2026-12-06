@@ -22,10 +22,7 @@ import (
 // world.Repository), and the walk to the case's moment then reads the pull request the rig seeded.
 // That record must name the same repository. Seeded as stepRecordsPullRequest's liveRepo
 // (acme/widgets), the daemon's reads of the pull request go to GET /repos/acme/widgets/pulls/<n>,
-// which the stand-in answers 404, and the walk's review step can fail at
-// rig_daemon_live_test.go:105 ("stands in \"reviewing\", want [accepting]"): launches 1 and 25 of
-// INFRA-5581's W1 control cells and run 16 of ctl-main-texts (Jobs legion-forward-only-8q88v,
-// -t8rsd, -grn8z and -gghwj) failed so, each with GET /repos/acme/widgets/pulls/<n> answered 404.
+// which the stand-in answers 404, so the walk cannot finish its review step.
 func TestRigDaemonCaseRepository(t *testing.T) {
 	t.Parallel()
 	const repository = "example-org/case-repo"
@@ -78,7 +75,7 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 // seeded the case's own pull request alone, so a run could pass the scorer and still meet a daemon
 // that reads the merge as the issue's own and moves the issue on to its close. world.json's case
 // records the base: the other issue, its pull request's number and head, and the record each was
-// read from (dispatch://INFRA-5581/comment/15dc22fd-b290-4573-9da4-3242fcafd8ee). The test reads
+// read from. The test reads
 // the world with readRigWorld, as TestRigDaemonLive does, and builds the rig from it as
 // newRigDaemonLive does, over the fake runtime rather than a pane. Before any step, the store must
 // record that pull request in the case's repository, its head branch the case's base branch and

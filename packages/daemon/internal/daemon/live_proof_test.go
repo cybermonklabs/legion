@@ -230,7 +230,7 @@ func (r *recordingJetStream) Publish(_ context.Context, subject string, _ []byte
 
 func TestRigGitHubSubjectsMatchDaemonPrefix(t *testing.T) {
 	t.Parallel()
-	// Expected prefixes match internal/intake's githubRepositoryPrefix (consume.go:1576)
+	// Expected prefixes match internal/intake's githubRepositoryPrefix
 	// with "notifications.github." stripped: owner and name stay cased, dots become "_".
 	cases := []struct {
 		repo       string
