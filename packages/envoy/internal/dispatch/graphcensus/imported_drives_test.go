@@ -722,8 +722,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// An ask alice opens on the issue, its question reworded for a run she asked: the ask's node
 		// named changed by it. The ask is one of its own, so the ask ses_asker opened keeps the
 		// question alice's answer of it confirms (askDrives).
-		Name: "api/asks.go#editAsk, made for a run", Database: r.database,
-		Sites: []string{"api/asks.go#editAsk"},
+		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
+		Sites: []string{"api/asks.go#rewordAsk"},
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID
@@ -736,8 +736,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: changedByRunCounted(graphstore.KindAsk),
 	}, {
 		// A comment of alice's reworded for a run she asked: the comment's node named changed by it.
-		Name: "api/comment_actions.go#editComment, made for a run", Database: r.database,
-		Sites: []string{"api/comment_actions.go#editComment"},
+		Name: "api/comment_actions.go#editCommentAs, made for a run", Database: r.database,
+		Sites: []string{"api/comment_actions.go#editCommentAs"},
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run rewords."}, "alice", http.StatusCreated)).ID
@@ -751,8 +751,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue, its words edited for a run she asked: the message's
 		// node named changed by it.
-		Name: "api/message_corrections.go#editMessage, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#editMessage"},
+		Name: "api/message_corrections.go#editMessageAs, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#editMessageAs"},
 		Ready: func(t *testing.T) {
 			correctedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run edits."}, "alice", http.StatusCreated)).ID
@@ -766,8 +766,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
-		Name: "api/comment_delete.go#deleteComment, made for a run", Database: r.database,
-		Sites: []string{"api/comment_delete.go#deleteComment"},
+		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
+		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID
@@ -780,8 +780,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue deleted for a run she asked: the message's node named
 		// changed by it.
-		Name: "api/message_corrections.go#deleteMessage, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessage"},
+		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID
