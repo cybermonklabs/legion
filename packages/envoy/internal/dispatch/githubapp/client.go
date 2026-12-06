@@ -1039,11 +1039,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	installation := c.TokenScope(token)
 	graphQL := graphQLScope(installation)
 	if c.limits != nil {
-		// GraphQLScope first, then the token's own GraphQL scope where it is another.
-		for i, scope := range [...]string{GraphQLScope, graphQL} {
-			if i > 0 && scope == GraphQLScope {
-				break
-			}
+		for _, scope := range slices.Compact([]string{GraphQLScope, graphQL}) {
 			wait, recorded, err := c.limitWait(ctx, scope)
 			switch {
 			case err != nil:

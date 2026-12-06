@@ -19,14 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
+// passState is a repository's row of merge_window_passes as a pass reads it. watched is its
+// watched_at, or the pass's now where the repository has no row yet: the pass's insert then stores
+// that time.
 type passState struct {
 	completed, pending string
 	retryAt            time.Time
 	failures           int
 	observe            bool
-	// watched is the row's watched_at, and stored whether the repository has a row.
-	watched time.Time
-	stored  bool
+	watched            time.Time
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -39,9 +40,8 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s, nil
+		return passState{watched: now}, nil
 	}
-	s.stored = err == nil
 	if retry != nil {
 		s.retryAt = *retry
 	}

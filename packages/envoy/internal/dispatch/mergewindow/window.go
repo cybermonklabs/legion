@@ -26,13 +26,13 @@ type Snapshot struct {
 	RequiredChecks               []string
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
-	// ReadAt is the start of the repository's last complete read (SnapshotInput.ReadAt), nil
-	// before the first, from which the evaluator times its pass at the give-way bound (giveWayAt).
-	// It is no input of the verdicts, which read Unread and GiveWay, and is left out of the pass's
-	// fingerprint (fingerprintOf), since it moves at every complete read.
-	ReadAt  *time.Time `json:"-"`
-	Unread  string     // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
-	GiveWay bool
+	Unread                       string // "", "GitHub not read yet", "GitHub not read since <time>", or, for a peer whose load failed, "Dispatch's facts of the repository not read"
+	GiveWay                      bool
+	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
+	// built the snapshot from, for the moment it gives way (giveWayAt). No verdict reads it, and
+	// json.Marshal skips it, so fingerprintOf does not hash it: it moves at every complete read,
+	// and hashing it would have the evaluator judge every repository again at each.
+	readAt *time.Time
 	// MergeOrders is the merge order of the issue of each pull request and of every issue the
 	// merge_after relation connects to them, a predecessor or a dependent, keyed by issue key.
 	// nil, its zero value, is no order.
@@ -128,7 +128,7 @@ type PullRequestVerdict struct {
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it. Rank is the delivery rank its post is ordered by
-// (planPosts): the highest effective rank of a pull request at the head that was read, by
+// (installationOrder): the highest effective rank of a pull request at the head that was read, by
 // postOrder, and a rank not read where none was read or the head is a merge group's.
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string

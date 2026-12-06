@@ -311,9 +311,11 @@ var (
 	MergeAfterInput = both("MERGE_AFTER_INPUT", http.StatusBadRequest)
 	// MergeOrderUnavailable refuses a write that would leave an issue with a merge order its
 	// repository's merge window does not enforce (refuseUnenforcedMergeOrder): a nonempty
-	// merge_after, or a move of an open issue holding one, where the repository is not one the window
-	// runs or the window's latest observation is stale, unread, not required, bound to another
-	// App or from a writer that reads no merge order. Neither relation list changes.
+	// merge_after, a move of an open issue holding one, or a reopen of an issue holding one
+	// (refuseUnenforcedReopen), where the repository is not one the window runs or the window's
+	// latest observation is stale, unread, not required, bound to another App or from a writer that
+	// reads no merge order. Neither relation list changes, and a refused reopen leaves the issue
+	// closed.
 	MergeOrderUnavailable = both("MERGE_ORDER_UNAVAILABLE", http.StatusConflict)
 	MentionInput          = both("MENTION_INPUT", http.StatusBadRequest)
 	MessageIDInput        = both("MESSAGE_ID_INPUT", http.StatusBadRequest)

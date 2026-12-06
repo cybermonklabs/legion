@@ -434,8 +434,25 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// A write of the issue's merge order or of its repository is one too: a merge order is written
 	// only where the window of the repository its issue resolves to enforces it
 	// (refuseUnenforcedMergeOrder), so a merge order and a move of an issue holding one, or of an
-	// issue above it, run one after the other rather than each judging the other's old state.
+	// issue above it, run one after the other rather than each judging the other's old state. So is
+	// a reopen of a closed issue that holds a merge order, which judges that order again
+	// (refuseUnenforcedReopen): a move reads open issues alone, so it can carry a closed holder
+	// to a repository whose window does not enforce the order.
 	dependencyWrite := input.BlockedBy != nil || input.MergeAfter != nil || repoProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// Whether a status write reopens an issue holding a merge order is read here, with no lock
+	// held and in one statement, since the dependency lock comes before every owner lock. An issue
+	// closed holding one after this read is found under the owner lock, where the write cannot take
+	// the dependency lock any more, and refuseUnenforcedReopen refuses it 409 ISSUE_CHANGED.
+	if !dependencyWrite && input.Status != nil && !closes {
+		if err := tx.QueryRow(ctx, `
+			select exists (
+				select 1 from issues i join issue_links l on l.issue_key = i.key and l.kind = $2
+				where i.key = $1 and i.closed_at is not null
+			)
+		`, key, mergeAfterLink.name).Scan(&dependencyWrite); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -588,15 +605,18 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
 	if before.ClosedAt != nil {
 		// A closed issue takes only its rank (board order), its component attachment
-		// (classified without reopening), and an external_links write that adds no URL the issue
+		// (classified without reopening), an external_links write that adds no URL the issue
 		// does not already have (so a link can move to the issue that replaced it; a same-set
 		// resend or a kept URL's retyped kind rewrites the rows and emits issue.updated the same
-		// as any other accepted write here, it just adds nothing new) — alone or beside a
-		// reopening status; every other field, its repository included, and closing it again,
-		// waits for a reopen.
+		// as any other accepted write here, it just adds nothing new), and a clear of its merge
+		// order (merge_after: []) — alone or beside a reopening status. So a reopen that
+		// refuseUnenforcedReopen refuses for the order the issue holds is one write away: the same
+		// reopen beside merge_after: []. Every other field, its repository and a nonempty merge
+		// order included, and closing it again, waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.MergeAfter != nil || input.Advances != nil || repoProvided || dueDateProvided
-		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
+		clearsMergeOrder := input.MergeAfter != nil && len(mergeAfter) == 0
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || len(mergeAfter) > 0 || input.Advances != nil || repoProvided || dueDateProvided
+		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && !clearsMergeOrder && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
@@ -796,8 +816,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: askIDs(closingAsks.asks),
-		opened:   askIDs(restore.restored),
+		excluded: scopedAskIDs(closingAsks.asks),
+		opened:   scopedAskIDs(restore.restored),
 	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
@@ -887,6 +907,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// and its repository.
 	if len(mergeAfter) > 0 {
 		if err := s.refuseUnenforcedMergeOrderOf(ctx, tx, key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	// A reopen leaves the issue holding the merge order it held unless the write clears it (a
+	// closed issue takes no nonempty merge_after), so a reopen of an issue that held none, or that
+	// clears it, reads nothing more here.
+	if reopening && input.MergeAfter == nil && len(before.MergeAfter) > 0 {
+		if err := s.refuseUnenforcedReopen(ctx, tx, key, dependencyWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
