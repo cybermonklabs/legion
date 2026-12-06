@@ -36,6 +36,7 @@ import { assistantMessages, entries, text, userMessages } from "./session-settin
 type LiveStopRig = Omit<Rig, "models" | "defaultLevel" | "unkeyedModel"> & {
   readonly basePlugin: string;
   readonly oldDispatchUrl: string;
+  readonly releasedPlugin: string;
 };
 
 interface Host {
