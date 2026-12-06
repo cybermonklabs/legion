@@ -2297,7 +2297,7 @@ func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) err
 
 // WorkHoldStands answers that every tree's work hold stands over every issue: no test of this
 // fake opens one or takes an issue out of the workflow.
-func (*supervisedSandboxStore) WorkHoldStands(context.Context, string, string) (supervise.WorkHoldReading, error) {
+func (*supervisedSandboxStore) WorkHoldStands(context.Context, string, supervise.HoldWork) (supervise.WorkHoldReading, error) {
 	return supervise.WorkHoldStands, nil
 }
 

@@ -1866,14 +1866,17 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 }
 
 // retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
-// read-only transaction: whether the retro Legion runs after the close of key, on the run the
-// claim's held task names, is still open (record.RunRetro.Open). A todo that takes the issue into a
-// new run ends it as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
-// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
-// dropped here rather than sent into that new run; a retro its report or its bound ended has
-// nothing left to ask either. A run of which the record holds no retro is none open, as the
-// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
-// holds the task, as phaseHolds holds a task of an issue it does not record.
+// read-only transaction: whether the retro Legion runs as a task of no phase, after the close of
+// key or beside its merge, on the run the claim's held task names, is still open
+// (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
+// the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
+// the merger's return out of merging (workflow's endRetroAtReturn) each end the retro as stopped
+// and stop no claim of the issue, so a
+// retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
+// report or its bound ended has nothing left to ask either. A run of which the record holds no
+// retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
+// the record does not hold holds the task, as phaseHolds holds a task of an issue it does not
+// record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1882,10 +1885,10 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 			return err
 		}
 		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open()
+		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", run, key, err)
+		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
 	}
 	return open, nil
 }
@@ -2214,11 +2217,12 @@ func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 	return encoded, nil
 }
 
-// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or the retro's
-// after a close (workflow's retroAfterCloseTask opens with the same line), with its working
-// copy line written again at the moment it is about to be sent, from the repository the process
-// it goes to works (supervise.Claim.WorkingRepository), which the launch that started that process
-// recorded: the repository its pod was built from, or that of its spec where its place names none.
+// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or a retro's of
+// no phase, after the close or beside the merge (workflow's retroTask opens with the same line),
+// with its working copy line written again at the moment it is about to be sent, from the
+// repository the process it goes to works (supervise.Claim.WorkingRepository), which the launch
+// that started that process recorded: the repository its pod was built from, or that of its spec
+// where its place names none.
 // The engine composed the line from the issue's record when the start was written, and the task
 // is kept as composed (record.PhaseRow.EntryTask, the claim's pending delivery, an outbox row
 // waiting for its lane) until a send. A correction of the issue's repository
@@ -3184,27 +3188,33 @@ func (w *workflowRuntime) workHoldEndedUnderStop(c supervise.Claim, version int)
 	}
 }
 
-// workHoldStopAfterLeave is supervise's Deps.WorkHoldStopAfterLeave: c's stop was written after
-// its issue left the workflow or entered verifying. The decision read running phase work before
-// that transition. The fact is applied at once with the gated document's version from the stop.
-// What ends c's hold is the workflow's rule (workflow's workHoldStopAfterLeave).
-// One log line names the issue, the role and the version.
+// workHoldStopAfterLeave reports supervise's stop outside running phase work, or an unread
+// retro that an exempt look will replace. The workflow preserves a durable taskful restart
+// before the look consumes WorkHeld or Pending. The canonical recovery rule is workflow's
+// workHoldStopAfterLeave.
 //
 // It is applied as workHoldEndedUnderStop applies the fact of the hold's end, for the same
 // reasons: inside the machine's decision, under a hold mark of its own
 // (store.ForConcurrentWorker), on a context with no deadline and no cancellation. Its event names
-// the claim, its generation and the version, so a fact applied twice for one stop applies once. An
-// error ends the workflow (w.failed), since the claim would otherwise stay stopped.
-func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int) {
-	w.log.Info("the work hold's stop was written after its issue left the workflow or entered verifying; the daemon is told",
+// the claim, its generation and the version, plus the retro delivery when one is pending.
+// A retry applies once, but a later unread copy can be preserved too. An error ends the workflow.
+func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int) error {
+	w.log.Info("the daemon is told of a work-hold stop or an unread retro giving way to a look",
 		"issue", c.Issue, "role", c.Role, "tree", c.Tree, "version", version)
 	ctx := store.ForConcurrentWorker(context.Background())
-	id := fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d", c.Token, c.Generation, version)
+	var id string
+	if p := c.Pending; p != nil && p.RetroRun != 0 {
+		id = fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d:%s", c.Token, c.Generation, version, p.ID)
+	} else {
+		id = fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d", c.Token, c.Generation, version)
+	}
 	if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, intake.WorkHoldStopAfterLeave{Issue: c.Issue, Claim: c.Token, Version: version},
 		w.handlers...); err != nil {
-		w.log.Error("the daemon was not told of the work hold's stop written after its issue left the workflow or entered verifying", "claim", c.Token, "issue", c.Issue, "error", err)
+		w.log.Error("preserve the claim's work after the hold's stop or before a look replaces its unread retro", "claim", c.Token, "issue", c.Issue, "error", err)
 		w.fail(err)
+		return err
 	}
+	return nil
 }
 
 // applyTerminal applies a claim's ready or failure as a workflow fact. The daemon's own controller

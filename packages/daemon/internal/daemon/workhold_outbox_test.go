@@ -135,6 +135,8 @@ type workHoldRig struct {
 	// refuseHoldRead, where set, refuses every read of a tree's work hold row while it is true, by
 	// the claims of each supervisor a restart builds (supervise, refusedHoldRead).
 	refuseHoldRead *atomic.Bool
+	// productionCheckRole enables the production term for cases that must remain in verifying.
+	productionCheckRole claim.Role
 }
 
 func newWorkHoldRig(t *testing.T, tree holdTree) *workHoldRig {
@@ -215,7 +217,8 @@ func (r *workHoldRig) deploy(hold config.Hold) {
 	r.tree.hold = hold
 	r.engine = workflow.New(r.records, workflow.Config{Project: r.tree.project, Repositories: testRepositories,
 		Steps: r.tree.steps, Hold: hold, Pods: podRecords, Linger: time.Hour, Clock: func() time.Time { return r.clock.Now() },
-		Deployment: r.tree.deployment,
+		Deployment:          r.tree.deployment,
+		ProductionCheckRole: r.productionCheckRole,
 		Hooks: []workflow.Hook{{Name: "back-to-implementing", On: workflow.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
 			Prompt: "Read the tester's report before you write anything."}}}, quietLogger())
 	r.admission = admit.New(r.records, r.engine, 2, r.tree.project, quietLogger())
@@ -239,7 +242,9 @@ func (r *workHoldRig) supervise(clock *heldClock) {
 		return &workflowRuntime{pool: r.pool, handlers: []intake.Handler{r.engine, r.admission}, log: r.runner.log}
 	}
 	sup.deps.WorkHoldEndedUnderStop = func(c supervise.Claim, version int) { workflowOf().workHoldEndedUnderStop(c, version) }
-	sup.deps.WorkHoldStopAfterLeave = func(c supervise.Claim, version int) { workflowOf().workHoldStopAfterLeave(c, version) }
+	sup.deps.WorkHoldStopAfterLeave = func(c supervise.Claim, version int) error {
+		return workflowOf().workHoldStopAfterLeave(c, version)
+	}
 	for role, conn := range r.conns {
 		sup.deps.Conns.(*fake.Conns).Register(r.token(role), conn)
 	}
@@ -854,6 +859,37 @@ func heldForAFiledChildAtTheClose(t *testing.T) *workHoldRig {
 	return r
 }
 
+// heldBesideTheMergeAtTheClose is heldForAFiledChildAtTheClose's tree on the line of the retro
+// beside the merge: the run's row of run_retros, which its start writes, holds that line
+// (record.RunRetro.RetroBesideMerge), so the root's task, held for ownersChild, stands at its
+// merge, and its hold is from merging. The child is filed under it in Dispatch and still at todo
+// when the close at version 4 has just closed the gate; the root's architect is at work, and its
+// implementer, released before the close, is the one worker the close stops, its stop queued and
+// not made yet. The admission pass that reads the child's close releases the root into merging,
+// which starts its merger and gives the implementer the retro beside the merge, a start of no
+// phase that names the run (workflow.Engine.StartHeldRetro, giveRetroBesideMerge).
+func heldBesideTheMergeAtTheClose(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Reviewing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.released(claim.RoleImplementer)
+	r.planned(r.tree.key, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning, "implementer", "reviewer")
+	held := r.issue()
+	held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.HoldTask(r.ctx, tx, r.tree.key, 1, "a", record.HoldForChildren); err != nil {
+			return err
+		}
+		if err := r.records.MarkRunStarted(r.ctx, tx, r.tree.key, 1, r.tree.key, r.clock.Now().Add(-time.Hour)); err != nil {
+			return err
+		}
+		return r.records.PutIssue(r.ctx, tx, held)
+	})
+	r.childInDispatch("todo", 1)
+	r.close(4)
+	return r
+}
+
 // awaitingChildrenAtTheClose is a tree under `work` whose root the admission pass's stop moved out
 // of the middle of its testing into awaiting_children (workflow.Engine.StopForChildren), holding
 // the start of testing for ownersChild, filed under it in Dispatch and still at todo
@@ -1108,6 +1144,10 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 		{name: "startMidPhaseMembers' start of a role that works no phase", act: func(r *workHoldRig) {
 			r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: claim.RoleImplementer, Generation: 1})
 		}},
+		{name: "the review round cap's prompt to a worker the hold holds", act: func(r *workHoldRig) {
+			r.enqueue(record.CapPrompt{Role: claim.RoleTester, Claim: r.token(claim.RoleTester),
+				Body: "Agree with the task's other agents on one list of the findings still open."})
+		}, left: []record.OutboxKind{record.OutboxKindCapPrompt}},
 		{name: "a CI settlement's wake", early: true, starts: claim.RoleTester, act: func(r *workHoldRig) {
 			r.apply("settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head1", Generation: 1,
 				Snapshot: "head1-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}})
@@ -1155,6 +1195,14 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 			held: []claim.Role{claim.RoleImplementer}, starts: claim.RoleImplementer, act: func(r *workHoldRig) {
 				r.childInDispatch("done", 2)
 				r.apply("tick", intake.ControllerTick{})
+			}},
+		{name: "StartHeldRetro on the line of the retro beside the merge, which gives the implementer the retro beside the merger's start",
+			rig: heldBesideTheMergeAtTheClose, held: []claim.Role{claim.RoleImplementer}, starts: claim.RoleImplementer, act: func(r *workHoldRig) {
+				r.childInDispatch("done", 2)
+				r.apply("tick", intake.ControllerTick{})
+				if starts := r.startsOf(claim.RoleImplementer); len(starts) != 1 || starts[0].RetroRun != 1 || starts[0].Phase != "" {
+					r.t.Fatalf("the release queued the implementer's starts %+v, want the one start of the retro beside the merge of run 1", starts)
+				}
 			}},
 		{name: "ReturnFromChildren into testing, which admission's pass makes once the last open child closes", rig: awaitingChildrenAtTheClose,
 			held: []claim.Role{claim.RoleTester}, starts: claim.RoleTester, act: func(r *workHoldRig) {
@@ -2779,12 +2827,12 @@ func (s heldReadAfterStop) PutClaim(ctx context.Context, c supervise.Claim) erro
 	return err
 }
 
-func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
+func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (supervise.WorkHoldReading, error) {
 	if s.written.CompareAndSwap(true, false) {
 		close(s.reading)
 		<-s.proceed
 	}
-	return s.Store.WorkHoldStands(ctx, tree, issue)
+	return s.Store.WorkHoldStands(ctx, tree, work)
 }
 
 // Spec step 7, H33, the other order: the released tester's stop is made and committed before the
@@ -2966,11 +3014,11 @@ type refusedHoldRead struct {
 	refuse *atomic.Bool
 }
 
-func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
+func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (supervise.WorkHoldReading, error) {
 	if s.refuse.Load() {
 		return supervise.WorkHoldEnded, errors.New("the database did not answer")
 	}
-	return s.Store.WorkHoldStands(ctx, tree, issue)
+	return s.Store.WorkHoldStands(ctx, tree, work)
 }
 
 // Spec step 7, the backstop of a stop made with no read of the tree's work hold row (the stop

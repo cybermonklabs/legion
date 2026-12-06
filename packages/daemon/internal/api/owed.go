@@ -24,9 +24,9 @@ type OwedRequest struct {
 
 // OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
 // and what that work is called, as a person reads it in a reminder — "the testing phase of
-// LEGION-208", "the production check of LEGION-208", "the retro after the close of LEGION-208".
-// Work is empty exactly when Owes is false, so a reminder renders the phrase it is given and never
-// one of its own.
+// LEGION-208", "the production check of LEGION-208", "the retro beside the merge of LEGION-208",
+// "the retro after the close of LEGION-208". Work is empty exactly when Owes is false, so a
+// reminder renders the phrase it is given and never one of its own.
 //
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
@@ -176,7 +176,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // The claim decides one thing first: whether its turn is on a look of a production check. A claim
 // serving a look the record holds open — the check open, its look open, the look the claim serves
 // being the check's current one of this check instance, and the check the claim's role's — owes
-// that look. Every other claim owes the retro after the close, its phase or nothing, by the rules
+// that look. Every other claim owes a retro of no phase, its phase or nothing, by the rules
 // below, and that includes a claim whose served look the check has left: a phase task leaves the
 // served look in place (supervise's ServingCheck), so a tester that once served a look and holds
 // testing work again, a root reopened in its linger, owes its testing phase, and the completion
@@ -190,20 +190,21 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A claim the work hold holds (supervise.Claim.WorkHeld) owes no phase until the hold's opening
 // starts it again, since its close message told it to end its turn and no phase of its tree but
-// the merge runs while the standing design gate is closed. It owes no retro after the close
-// either, whatever it serves, while the hold holds it: the hold holds no work of an issue that has
-// left the workflow, so the start of that retro passes the hold's fence (the outbox's
-// startWaitsForTheHold) and ends the hold of a claim the hold stopped, with the retro's task alone
-// (the outbox's startOfAHeldClaim), and the claim owes the retro, as below, from that start on. A
-// claim whose stop is only held over the retro's turn that ran at the close gets no such start: it
-// owes the retro once its next decision drops that stop (supervise's readHoldForStop), and nothing
-// before.
+// the merge runs while the standing design gate is closed. It owes no retro of no phase either,
+// whatever it serves, while the hold holds it: a start of that retro ends the hold of a claim the
+// hold stopped, with the retro's task (the outbox's startOfAHeldClaim), and the claim owes the
+// retro, as below, from that start on. While the gate holds work, that start passes the hold's
+// fence only once the issue is out of the workflow. See workflow's workHoldStopAfterLeave for
+// the recovery rule. A claim whose stop is only held over the retro's turn that ran at the
+// close gets no such start: it owes the retro once its next decision drops that stop (supervise's
+// readHoldForStop), and nothing before.
 //
-// The retro Legion runs after the issue's close is read the same way, after the look and the work
-// hold: a claim serving that retro (servedRetroRun, the rule the completion route takes the
-// retro's report on: the retro's task the worker took, or the retro's own turn that was running
-// at the close) owes it while the record holds it open, of the run the claim serves, and the
-// claim is its agent (record.RunRetro.Agent). A done issue runs no phase, so that retro is the
+// The retro Legion runs as a task of no phase, after the issue's close or beside its merge, is read
+// the same way, after the look and the work hold: a claim serving that retro (servedRetroRun, the
+// rule the completion route takes the retro's report on: the retro's task the worker took, or the
+// retro's own turn that was running at the close) owes it while the record holds it open, of the
+// run the claim serves, and the claim is its agent (record.RunRetro.Agent). Its work is named by
+// where the issue stands (record.RetroName). A done issue runs no phase, so that retro is the
 // whole of what its agent can owe there, beside a look; a retro the record has ended, by its
 // report, its bound or a todo, is owed by nobody, whatever the claim still serves.
 //
@@ -281,7 +282,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	}
 	if run := servedRetroRun(c, c.Token, position.retro); run > 0 {
 		if retro := position.retro; retro != nil && retro.Open() && retro.Generation == run && retro.Agent == c.Token {
-			return OwedResponse{Owes: true, Work: "the retro after the close of " + issue.Key, Architect: owner}
+			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
 	works := issue.RunsAt(issue.Phase, c.Role)

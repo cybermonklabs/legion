@@ -58,7 +58,7 @@ type gateClosingUnderTheRequest struct {
 	closedReads int
 }
 
-func (g *gateClosingUnderTheRequest) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
+func (g *gateClosingUnderTheRequest) WorkHoldStands(ctx context.Context, tree string, work supervise.HoldWork) (supervise.WorkHoldReading, error) {
 	g.mu.Lock()
 	if g.open > 0 {
 		g.open--
@@ -67,7 +67,7 @@ func (g *gateClosingUnderTheRequest) WorkHoldStands(ctx context.Context, tree, i
 	}
 	g.closedReads++
 	g.mu.Unlock()
-	return g.Store.WorkHoldStands(ctx, tree, issue)
+	return g.Store.WorkHoldStands(ctx, tree, work)
 }
 
 // openFor has the next reads reads of a tree's work hold row find the gate open, and counts the

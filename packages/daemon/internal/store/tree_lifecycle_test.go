@@ -94,7 +94,7 @@ func TestWorkHoldStandsWhileTheTreesRowExists(t *testing.T) {
 	records := record.NewStore()
 	stands := func(tree string) supervise.WorkHoldReading {
 		t.Helper()
-		got, err := store.WorkHoldStands(ctx, tree, "")
+		got, err := store.WorkHoldStands(ctx, tree, supervise.HoldWork{})
 		if err != nil {
 			t.Fatalf("read the work hold of %s: %v", tree, err)
 		}
@@ -139,7 +139,7 @@ func TestWorkHoldStandsReadsAnOpenedHoldAsEnded(t *testing.T) {
 		t.Fatalf("open the work hold of %s: %v", rootIssue, err)
 	}
 
-	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldEnded {
+	if got, err := store.WorkHoldStands(ctx, rootIssue, supervise.HoldWork{}); err != nil || got != supervise.WorkHoldEnded {
 		t.Fatalf("the read of the opened hold = %s, %v; want %s", got, err, supervise.WorkHoldEnded)
 	}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -153,17 +153,16 @@ func TestWorkHoldStandsReadsAnOpenedHoldAsEnded(t *testing.T) {
 	}
 
 	closeWorkHold(t, store, records)
-	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldStands {
+	if got, err := store.WorkHoldStands(ctx, rootIssue, supervise.HoldWork{}); err != nil || got != supervise.WorkHoldStands {
 		t.Fatalf("the read after a close that follows the opening = %s, %v; want %s", got, err, supervise.WorkHoldStands)
 	}
 }
 
 // The read a claim's decision makes with the claim's issue (supervise.Store.WorkHoldStands), on a
 // store the daemon handed the workflow's status rule (ReadOutOfWorkflowWith): the tree's hold
-// stands over a claim of an issue whose work runs again, and over no claim of an issue whose work
-// does not (record.RunsAgain), whatever the tree's row: one waiting in verifying, where its
-// production check's looks run and a stop must not cut the checking role's look, one done, and one
-// a person moved to the backlog. A store handed no rule reads the row alone, as a read that names
+// stands over running phase work. Without a current-run open retro, verifying claims remain
+// exempt, so a stop must not cut the checking role's look. Done issues and issues moved to
+// the backlog are exempt too. A store handed no rule reads the row alone, as a read that names
 // no issue does.
 func TestWorkHoldStandsOverNoClaimOfAnIssueWhoseWorkDoesNotRunAgain(t *testing.T) {
 	t.Parallel()
@@ -182,7 +181,7 @@ func TestWorkHoldStandsOverNoClaimOfAnIssueWhoseWorkDoesNotRunAgain(t *testing.T
 	}
 	read := func(issue string) supervise.WorkHoldReading {
 		t.Helper()
-		got, err := store.WorkHoldStands(ctx, rootIssue, issue)
+		got, err := store.WorkHoldStands(ctx, rootIssue, supervise.HoldWork{Issue: issue})
 		if err != nil {
 			t.Fatalf("read the work hold of %s over %q: %v", rootIssue, issue, err)
 		}
@@ -278,7 +277,7 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	}
 	reads := make(chan read, 1)
 	go func() {
-		got, err := store.WorkHoldStands(ctx, rootIssue, "")
+		got, err := store.WorkHoldStands(ctx, rootIssue, supervise.HoldWork{})
 		reads <- read{got, err}
 	}()
 	testwait.Eventually(t, "the read to wait for the opening's lock of the row", func() bool { return waitingOnALock(t, store) })
@@ -295,7 +294,7 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	}
 
 	closeWorkHold(t, store, records)
-	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldStands {
+	if got, err := store.WorkHoldStands(ctx, rootIssue, supervise.HoldWork{}); err != nil || got != supervise.WorkHoldStands {
 		t.Fatalf("the read of the closed hold = %s, %v; want %s", got, err, supervise.WorkHoldStands)
 	}
 	quick, cancelQuick := context.WithTimeout(ctx, 10*time.Second)
@@ -320,7 +319,7 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	}
 	bounded, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
-	if got, err := store.WorkHoldStands(bounded, rootIssue, ""); err == nil {
+	if got, err := store.WorkHoldStands(bounded, rootIssue, supervise.HoldWork{}); err == nil {
 		t.Fatalf("the read past its deadline = %s, no error; want an error", got)
 	}
 }

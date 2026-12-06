@@ -48,9 +48,19 @@ body: |-
   the same look id, without waiting for the gate. Where the hold stopped a worker before its
   retro or look starts, that start ends the hold with its own task alone: no sentence of the
   gate's opening, and not the task of the phase the worker held. A retro that ran when the hold
-  stopped its worker gets its task at the close.
-  The daemon makes no stop of a worker whose issue has left the workflow or entered `verifying`.
-  The hold's opening starts stopped workers of an issue in `verifying` with a task that contains no phase work.
+  stopped its worker gets its task at the close. The retro beside the merge waits while its issue
+  is in `merging` or `verifying`: the hold stops the unfinished current run's recorded agent and
+  restores the actual retro task once at the opening, including after a daemon restart or a late
+  stop. Other verifying claims stay exempt. A production-check look on that same agent still
+  takes its own task and reports its own look; the retro stays paused until the opening even if
+  that look consumed the claim's hold. An unread retro is preserved before a look replaces it,
+  whether its agent was stopped or remained idle, and later looks still run while the gate is
+  closed. The retro's task is delivered once after the opening, including after a daemon restart.
+  If the restart cannot be recorded, the look waits and keeps the pending retro and any existing
+  hold; a later attempt replaces that copy only after the restart is committed.
+  A retro that ended or belongs to an earlier run gets no stale stop or restart.
+  A retro after the issue leaves the workflow remains exempt.
+  Other stopped workers of an issue in `verifying` get a task that contains no phase work at the opening.
   The checking role instead receives its look's task while a look of its production check holds.
   A merged child's close also leaves its checking role to the look's start.
   The retro's start ends a stop of the retro's agent.

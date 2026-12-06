@@ -247,9 +247,9 @@ func (w *workflowRuntime) stuckResumeStep(ctx context.Context, resume store.PodR
 
 // podResume stamps what a supervisor's durable transition says about a woken role's open resume: a
 // ready claim is the replacement pod up, the first observation the daemon has of it, and a working
-// claim is the woken role's first turn, which ends the resume R5 measures. A wake for a notice, a
-// phase-ended message or a hook prompt gives the role no delivery to confirm, so the turn itself —
-// not a confirmation — is what says the pod came back and took its work.
+// claim is the woken role's first turn, which ends the resume R5 measures. A wake for a delivery
+// the daemon publishes to the role (wakeForDelivery) gives the role no delivery to confirm, so the
+// turn itself — not a confirmation — is what says the pod came back and took its work.
 //
 // A ready claim also ends a pause's hold of its pod (decision 13 of dispatch://INFRA-3759): a role
 // of the pod runs again, so the pod is in the state a released pod's wake leaves it in
@@ -318,14 +318,14 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is, the message that
-// tells a released merger its pull request left the merge queue (mergeQueueRemoval), and a message
-// of a merge forward whose role is released (mergeForwardMessage). Every other delivery is an
-// outbox `start` or a task, for which the supervise machine already resumes a suspended agent
-// (deliverResuming); these five publish to a live session instead, so the row's own retry is what
-// waits for the pod, and this is what makes the pod come back for it to find. The phase-ended
-// message and the hook prompt reach its body, deliveryWake, through publishKeptToRole, on the
-// claim's one read of their attempt (claimWakeOf).
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
+// review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
+// merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
+// forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
+// or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
+// these publish to a live session instead, so the row's own retry is what waits for the pod, and
+// this is what makes the pod come back for it to find. The kept role messages reach its body,
+// deliveryWake, through publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
 //
 // It answers whether the row must wait for a launch of the claim, and when that launch runs where
 // the wake pacing holds it. The row waits for a released claim, which it resumes here, and for a
@@ -333,12 +333,12 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // while it waits for its turn. The pacing does not exempt the resume (supervise's exemptWake lets
 // only an operator's requests through), so over a wave it can wait more than an hour, the machine
 // holding the claim launching with no process and its view naming the waiting wake (supervise's
-// waitOnMachine, ClaimView.WakeWaiting). The row waits through that park because a phase-ended
-// message or a hook prompt published then would be kept for the listener's one hour from that
-// publish, which can end before the pod starts. So a waiting wake that starts a process
-// (supervise.StartsProcess) over a claim that records no process holds the row until the launch
-// runs, whichever launch it is. A relaunch parked over a process the claim still records holds
-// nothing: the machine keeps that claim's state, and its live session can take the publish now.
+// waitOnMachine, ClaimView.WakeWaiting). The row waits through that park because a kept role
+// message published then would be kept for the listener's one hour from that publish, which can
+// end before the pod starts. So a waiting wake that starts a process (supervise.StartsProcess) over
+// a claim that records no process holds the row until the launch runs, whichever launch it is. A
+// relaunch parked over a process the claim still records holds nothing: the machine keeps that
+// claim's state, and its live session can take the publish now.
 //
 // For such a park it answers the wake's turn as well (supervise.WakeWaiting.At), and each caller
 // returns the wait parkedWait builds from it: the row runs again at the turn, or parkedWakeBound
@@ -515,6 +515,26 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 	return open, err
 }
 
+// wakeWaitsForTheHold fences a released agent by the work it serves. Out of the workflow the hold
+// holds no work, so the agent of a retro after its issue's close is never held here, though that
+// retro's record still names it (record.RunRetro.HeldBy). In verifying only the current run's open
+// retro served by its recorded agent is held: a production look stays exempt even when the same
+// agent owes a retro that it has not taken yet.
+func (r *outbox) wakeWaitsForTheHold(ctx context.Context, issue record.Issue, c supervise.Claim) error {
+	run := c.WorkHoldRetro()
+	held := record.RunsAgain(issue)
+	if !held && record.InWorkflow(issue) && run != 0 && uint64(run) == issue.Generation {
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			retro, err := r.records.RunRetro(ctx, tx, issue.Key, uint64(run))
+			held = retro.HeldBy(issue, c.Token)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return r.startWaitsForTheHold(ctx, issue, c.Role, !held)
+}
+
 // deliveryWake is wakeReleasedFor on the claim's one read of this attempt (claimWakeOf). A claim
 // the work hold holds is woken by nothing and its row waits, routinely, for the hold's opening,
 // as wakeForDelivery says; fenced leaves out the hold's fence on a released claim
@@ -524,8 +544,9 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 // taken, and its row waits on its backoff. Every delivery's wake of a released claim comes here:
 // wakeReleasedFor's, for a delivery (wakeForDelivery, an architect's notice) and for a held message
 // (deliverHeld, fenced: a merge-queue removal, a merge forward's message and a conflict's), and
-// publishKeptToRole's, for a hook prompt or a phase-ended message, unfenced. A workflow's wake row
-// is a start, which the supervise executor fences instead (designGateHoldsStart).
+// publishKeptToRole's, for each kept role message (a hook prompt, a phase-ended message and the
+// review round cap's prompt), unfenced. A workflow's wake row is a start, which the supervise
+// executor fences instead (designGateHoldsStart).
 func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64, fenced bool) (waits bool, turn time.Time, err error) {
 	if wake.view.WorkHeld() {
 		return false, time.Time{}, routineWaiting{err: wait.Errorf("%s waits for the work hold of the %s's tree to end: the hold holds the role, and its opening starts it",
@@ -539,7 +560,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	}
 	machine, issue, held := wake.machine, wake.issue, wake.view
 	if !fenced {
-		if err := r.startWaitsForTheHold(ctx, issue, held.Role, false); err != nil {
+		if err := r.wakeWaitsForTheHold(ctx, issue, held.Claim); err != nil {
 			return false, time.Time{}, fmt.Errorf("%s does not wake the released %s: %w", detail, held.Role, err)
 		}
 	}
@@ -693,8 +714,8 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 // role, a CI settlement or a backstop), each queue a start row, and the claim reads released until
 // that start runs. A queued start holds no delivery of a role with an open resume
 // (store.Store.TakeDeliveryWake), and the resume wakes every lane at once (projectPause.Resumed),
-// so a held notice, hook prompt, merge-queue removal or merge forward's message of the same role
-// can run before that start and find the role released under the held wake. The third is the wake
+// so a held delivery of the same role that wakeForDelivery wakes for can run before that start and
+// find the role released under the held wake. The third is the wake
 // an earlier delivery row of the role, which the pause held, took after the resume. That row
 // resumes the claim in process at once, and the claim reads launching, with no process, while its
 // launch waits for its turn in the wake pacing (supervise's parkWake). A later row finds that

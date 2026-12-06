@@ -55,7 +55,8 @@ const (
 )
 
 // stepRecordsTen is the walk's ten records, as a walk to done with one failed review leaves them:
-// each of the task default; the failed review returns the issue to step 2, implementing.
+// each of the task default; the failed review returns the issue to step 2, implementing. The
+// owner's sign-off starts the merge and the retro beside it in one transition.
 var stepRecordsTen = []stepWant{
 	{kind: "step", step: 1, attempt: 1, role: "planner", typ: "planning", result: "passed"},
 	{kind: "step", step: 2, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
@@ -65,14 +66,18 @@ var stepRecordsTen = []stepWant{
 	{kind: "step", step: 4, attempt: 1, role: "reviewer", typ: "review", result: "failed", returnedTo: new(2)},
 	{kind: "step", step: 4, attempt: 2, role: "reviewer", typ: "review", result: "passed"},
 	{kind: "step", step: 5, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
-	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 	{kind: "merge", step: 0, attempt: 1, role: "merger", result: "passed"},
+	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
 // The read of an issue's steps: one issue walks to done with one failed review, and the read of the
 // issue lists its ten steps, each with its role, type, agent, attempt, start, end and result, and
-// each record of kind step with the model that answered it. The control deletes the failed review's
-// record from Dispatch's store, its node and its tuples, and the same assertion must then name the
+// each record of kind step with the model that answered it. The run started after the retro beside
+// the merge, so the read lists the merge and the retro as the owner's sign-off starts them, in its
+// one transition (besideTheMerge), and the retro's record names its rating of the plan. The walk
+// reads no line past the sign-off: the implementer does its retro wherever the sign-off moved the
+// issue, so the read alone says how the two ran. The control deletes the failed review's record
+// from Dispatch's store, its node and its tuples, and the same assertion must then name the
 // missing record.
 func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
@@ -84,11 +89,17 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	r.implement()
 	r.test()
 	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
+	into, rating := r.signOff(r.key), stepRecordsRating
+	r.work(claim.RoleImplementer, "", retroCompletionIn(into, &rating), phase.Merging)
 	r.merge()
 	var read stepRecordsRead
-	r.waitSteps("the ten records of the walk", func(got stepRecordsRead) error { read = got; return stepsHold(got, stepRecordsTen) })
+	r.waitSteps("the ten records of the walk, the merge and the retro started together", func(got stepRecordsRead) error {
+		read = got
+		if err := stepsHold(got, stepRecordsTen); err != nil {
+			return err
+		}
+		return besideTheMerge(got, stepRecordsRating)
+	})
 	failed := read.find("step", 4, 1)
 
 	t.Run("control", func(t *testing.T) {
@@ -104,19 +115,52 @@ func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	})
 }
 
+// stepRecordsRating is the rating the walk's retro gives the plan (retro).
+var stepRecordsRating = record.PlanRating{Rating: 4, Reason: "The plan fit the work."}
+
+// besideTheMerge says whether read lists the merge and the retro of the run as the owner's sign-off
+// starts them, in its one transition: the retro ends after the merge started, each starts once the
+// acceptance has ended and before the other ends, and the retro's record names rating with its
+// reason. The error names the first that does not hold.
+func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
+	acceptance, merge, retro := read.find("step", 5, 1), read.find("merge", 0, 1), read.find("retro", 0, 1)
+	for _, got := range []stepRecordRead{acceptance, merge, retro} {
+		if got.StartedAt == nil || got.EndedAt == nil {
+			return fmt.Errorf("the %s record of step %d started %v and ended %v, want both", got.Kind, got.Step, got.StartedAt, got.EndedAt)
+		}
+	}
+	// A start is written to the microsecond (workflow's startStep), and the end before it to the
+	// nanosecond.
+	signedOff := acceptance.EndedAt.Truncate(time.Microsecond)
+	switch {
+	case !retro.EndedAt.After(*merge.StartedAt):
+		return fmt.Errorf("the retro ended at %s, before the merge started at %s: the merge waited for the retro", retro.EndedAt, merge.StartedAt)
+	case merge.StartedAt.Before(signedOff) || retro.StartedAt.Before(signedOff):
+		return fmt.Errorf("the merge started at %s and the retro at %s, before the acceptance ended at %s", merge.StartedAt, retro.StartedAt, acceptance.EndedAt)
+	case !retro.StartedAt.Before(*merge.EndedAt):
+		return fmt.Errorf("the retro started at %s, once the merge had ended at %s, want it started beside the merge", retro.StartedAt, merge.EndedAt)
+	case retro.Rating == nil || retro.RatingReason == nil || *retro.Rating != rating.Rating || *retro.RatingReason != rating.Reason:
+		return fmt.Errorf("the retro's record names the rating %v with the reason %v, want %d %q", retro.Rating, retro.RatingReason, rating.Rating, rating.Reason)
+	}
+	return nil
+}
+
 // Dispatch does not answer while step records are due, and nothing of the walk waits for it but the
-// architect's sign-off and the merge. The handoff records of planning, implementing and testing
-// are Dispatch's own, which the daemon reads at each of those completions, so Dispatch stops once
-// the issue is in reviewing, with the record of every step from there on still to be written; the
-// review walks the issue to accepting. The architect's sign-off is the one act of the walk that
-// writes Dispatch before it records (retro, the acceptance every other project's daemon reads
-// there), so while Dispatch is stopped it is refused with a coded 502 and records nothing, and it
-// is taken once Dispatch is back; Dispatch then stops again, and the retro walks the issue to
-// merging. The merger's start reads Dispatch's approval of the tree's spec before it acts (the
-// outbox's designGateStandsInDispatch), so it waits for Dispatch, and once Dispatch is back on the
-// same database the merge walks the issue to done and its seven records reach it, each ended. The
-// control holds the second outage real: while Dispatch is stopped, the outbox holds the issue's
-// step records unfinished and the read finds no server.
+// architect's sign-off and the merge's records. The handoff records of planning, implementing and
+// testing are Dispatch's own, which the daemon reads at each of those completions, so Dispatch
+// stops once the issue is in reviewing, with the record of every step from there on still to be
+// written; the review walks the issue to accepting. The architect's sign-off is the one act of the
+// walk that writes Dispatch before it records (the acceptance, which every other project's daemon
+// reads there), so while Dispatch is stopped it is refused with a coded 502 and records nothing,
+// and it is taken once Dispatch is back: it moves the issue to merging and starts the merger and
+// the retro beside it while Dispatch answers. Dispatch then stops again, and the retro completes.
+// During that second outage the retro's record and the merge's records wait in the outbox, and
+// once Dispatch is back on the same database the merge walks the issue to done and its seven
+// records reach it, each ended. The merger's start reads Dispatch's approval of the tree's spec
+// before it acts (the outbox's designGateStandsInDispatch), so where the outbox runs it during the
+// second outage it waits too; the walk does not hold that it does, since the sign-off queues it
+// before the outage. The control holds the second outage real: while Dispatch is stopped, the
+// outbox holds the issue's step records unfinished and the read finds no server.
 func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -205,8 +249,8 @@ var stepRecordsSeven = []stepWant{
 	{kind: "step", step: 3, attempt: 1, role: "tester", typ: "testing", result: "passed"},
 	{kind: "step", step: 4, attempt: 1, role: "reviewer", typ: "review", result: "passed"},
 	{kind: "step", step: 5, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
-	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 	{kind: "merge", step: 0, attempt: 1, role: "merger", result: "passed"},
+	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
 // A rollback of this release and its roll forward, through the whole daemon and the store it
@@ -333,6 +377,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	r.dispatch.start()
 	r.reboot()
+	// With no plan rows the run walks today's line, phase.Order, whose sign-off moves the issue into
+	// its retro.
+	r.onTodaysLine(true)
 	// No delivery of the earlier release stands in the store, so the tester's claim still serves
 	// the entry it confirmed before the rollback, and the boot's admission sends it the task of the
 	// entry its row names (workflow's SendOwedEntry), which the tester works. That send starts no
@@ -583,7 +630,8 @@ const phaseStepKeyMigration = "_phase_step_key.up.sql"
 // the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
 // its step 5 names that architect, with the session its claim holds and the model that answered it
 // last. The child stands in reviewing under the walk's root, on a pull request of its own; a
-// person's approval moves it to accepting.
+// person's approval moves it to accepting. It holds no plan rows, so it walks today's line, and its
+// sign-off moves it into its retro.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
@@ -638,7 +686,9 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Run("the child's own architect was never started", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		child := r.childInAccepting()
-		r.signOff(child)
+		if into := r.signOff(child); into != phase.Retro {
+			t.Fatalf("the sign-off of %s, which holds no plan rows, moved it into %s, want retro", child, into)
+		}
 		acceptance(r, child, r.tokenOf(child, claim.RoleArchitect), "", "")
 	})
 }
@@ -925,8 +975,8 @@ func TestEachRecordNamesItsOwnAgentsSessionAndModel(t *testing.T) {
 		own(claim.RoleReviewer, "stand-in/reviewer"),
 		own(claim.RoleReviewer, "stand-in/reviewer-2"),
 		own(claim.RoleArchitect, "stand-in/architect"),
-		own(claim.RoleImplementer, "stand-in/implementer-3"),
 		&stepOwner{agent: string(r.token(claim.RoleMerger))},
+		own(claim.RoleImplementer, "stand-in/implementer-3"),
 	)
 	r.waitSteps("the ten records of the walk, each its own agent's", func(got stepRecordsRead) error { return stepsHold(got, want) })
 }

@@ -16,11 +16,10 @@ package supervise
 // starts the claim (Deps.WorkHoldEndedUnderStop). The opening's start drops a stop not yet made
 // too, and starts a claim the hold stopped with one task (EndHold). The hold's stop asked again
 // after the opening reads the row as every such decision does, so the stop's outbox row reads no
-// gate of its own (internal/daemon's holdStop). The hold holds no work of an issue out of the
-// workflow or waiting in verifying. The same read identifies those issues, so no stop is made
-// (ErrIssueLeftWorkflow). What ends a stop already made is the workflow's rule
-// (workflow's workHoldStopAfterLeave). The read after that stop tells the daemon of it
-// (Deps.WorkHoldStopAfterLeave).
+// gate of its own (internal/daemon's holdStop). Outside the workflow no stop is made. In
+// verifying the read holds only the current run's open retro served by its recorded agent;
+// looks and other work remain exempt. What ends a stop already made is the workflow's rule
+// (workflow's workHoldStopAfterLeave), told through Deps.WorkHoldStopAfterLeave.
 
 import (
 	"context"
@@ -119,7 +118,7 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 	if !c.WorkHeld() {
 		reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 		defer cancel()
-		got, err := m.deps.Store.WorkHoldStands(reading, c.Tree, "")
+		got, err := m.deps.Store.WorkHoldStands(reading, c.Tree, HoldWork{})
 		if err != nil {
 			return fmt.Errorf("read the work hold of %s for the controller's start of %s: %w", c.Tree, c.Token, err)
 		}
@@ -136,8 +135,8 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 // EndHold is the work hold's end for this claim, and the one door the hold's opening takes into
 // the claim; it is no event of the table, as StartedBy is none, because no request of a rule may
 // lift the hold. The outbox calls it once the claim's tree no longer holds work, before the start
-// it is running against a claim the hold holds goes on as an ordinary start, and for a start of
-// work of an issue that has left the workflow whatever its tree holds (leftWorkflow).
+// it is running against a claim the hold holds goes on as an ordinary start, and for an exempt
+// start (the outbox's leftWorkflowStart).
 //
 //   - A stop the hold asked for and has not made — held for a turn, a compaction, a launch's ready,
 //     or an idle claim's next turn — is not made: it is dropped, and a task it held back is sent
@@ -158,12 +157,15 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 //     true. With task nil the claim is started with whatever it kept. The start stamps a claim
 //     that is a member of an open pod round it has not left with its moment, whatever task it is
 //     given (stampHoldEnd, Claim.UpdateHoldOpenedAt).
-//   - task of an issue that has left the workflow (leftWorkflow: a production check's look, or the
-//     retro Legion runs after a close) is the one task, alone. The hold holds no such work, so the
-//     outbox ends the hold with that start while the tree still holds work, and gives it no
-//     opening's sentences (the outbox's startOfAHeldClaim). The claim's kept task of a run is
-//     never that one task (openingTask): it is the work of a phase the issue has left, and it is
-//     retired as above. An operator's task the claim kept goes first, as the next item says.
+//   - task of a look or of a retro of no phase (taskAlone) is the one task, alone. A look and
+//     a retro outside the workflow can end the hold while the tree still holds work. A look
+//     cannot cancel a held stop over a running retro: it waits until that stop is made. Before
+//     it consumes a stopped claim's hold, the workflow preserves the retro's fenced restart
+//     (workHoldStopAfterLeave). A retro in merging or verifying waits until the gate opens and
+//     takes the opening's sentences on (the outbox's startOfAHeldClaim). The claim's
+//     kept task of a run is never that one task (openingTask): it is the work of a phase the issue
+//     has left, or the retro's own earlier task, and it is retired as above. An operator's task
+//     the claim kept goes first, as the next item says.
 //   - A claim the hold stopped that kept an operator's task that no turn has taken
 //     (KeptOperatorTask) is started again with that task first. The operator's deliver route
 //     queues such a task with no run, no phase and no entry (api's deliverEvent). An operator's
@@ -183,13 +185,13 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 //     start ends the hold here, and the outbox gives it the opening's sentences all the same: task
 //     carries them, built from the tree's record, and the outbox writes them on the start's own
 //     row first, so the later attempt that delivers task behind the operator's task builds them
-//     again (the outbox's startOfAHeldClaim, record.Store.TakeOnOpening). A start of a look or of
-//     the retro after a close (leftWorkflow) is the exception: it neither waits for a start of the
-//     opening nor takes the opening on, and ends the hold here with its own task alone, which
-//     still goes after the operator's task. Limit: under `start`, where the boot ended the hold, a
-//     start waits for the start of the opening only while the claim is stopped: a later start that
-//     records itself first finishes that start of the opening, and the worker is not told the
-//     boot's sentence.
+//     again (the outbox's startOfAHeldClaim, record.Store.TakeOnOpening). An exempt start
+//     (leftWorkflowStart) neither waits for a start of the opening nor takes it on, and ends
+//     the hold here with its
+//     own task alone, which still goes after the operator's task. Limit: under `start`, where the
+//     boot ended the hold, a start waits for the start of the opening only while the claim is
+//     stopped: a later start that records itself first finishes that start of the opening, and
+//     the worker is not told the boot's sentence.
 //   - Any other claim — one an operator's suspension or the daemon's own took over, one the hold
 //     never reached — is left as it is, and EndHold reports false.
 //
@@ -219,7 +221,23 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 	if err := m.repairBeforeTheHold(ctx); err != nil {
 		return false, err
 	}
-	if dropped, err := m.dropHoldStop(ctx, task != nil && task.leftWorkflow()); dropped || err != nil {
+	// An exempt look may take a stopped retro's claim, but may not cancel its turn-end stop.
+	// Record the retro's fenced restart before the look consumes the claim's hold.
+	if task != nil && task.CheckLook.Look != 0 && m.claim.WorkHeld() {
+		got, err := m.readWorkHold(ctx)
+		if err != nil {
+			return false, err
+		}
+		if got == WorkHoldRetro && m.held != nil && m.held.By == SuspendedByHold {
+			return false, ErrSuspendHeld
+		}
+		if m.claim.StoppedByHold() && m.claim.WorkHoldRetro() != 0 {
+			if err := m.holdStopAfterLeave(0); err != nil {
+				return false, err
+			}
+		}
+	}
+	if dropped, err := m.dropHoldStop(ctx, task != nil && task.taskAlone()); dropped || err != nil {
 		return false, err
 	}
 	if !m.claim.WorkHeld() {
@@ -230,8 +248,8 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 	}
 	if task != nil {
 		who := "the work hold's opening"
-		if task.leftWorkflow() {
-			who = "the start of work of an issue that has left the workflow"
+		if task.taskAlone() {
+			who = "the start of a look or a retro of no phase"
 		}
 		if one, kept := m.openingTask(*task); !m.given(one) {
 			switch p := m.claim.Pending; {
@@ -252,7 +270,7 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 			}
 		}
 	}
-	m.log.Info("supervise: the work hold ended; the claim it stopped starts again", "delivery", pendingID(m.claim.Pending))
+	m.log.Info("supervise: the claim's hold ended; the claim starts again", "delivery", pendingID(m.claim.Pending))
 	// The hold's end is judged by nothing under the lock (the zero StartWork): its runner judged
 	// the start it ends the hold for (internal/daemon's outbox, record.Issue.HoldsStart), and a
 	// start of the opening whose phase the issue has left goes on as one of no phase.
@@ -306,17 +324,21 @@ func (m *Machine) repairBeforeTheHold(ctx context.Context) error {
 
 // dropHoldStop drops a stop the work hold asked for and has not made — held for a turn, a
 // compaction, a launch's ready, or an idle claim's next turn — and sends a task it held back where
-// it may go now. It reports whether there was one. leftWorkflow says the start that ends the hold
-// is of work of an issue that has left the workflow (RequestDeliver.leftWorkflow): it drops the
-// stop while the hold stands, so the line names the issue's leave, not the hold's end
-// (dropUnmadeHoldStop). A project pause's hold whose pause has ended is dropped first, as at the
-// start of every decision (dropEndedPauseHold).
-func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, error) {
+// it may go now. It reports whether there was one. taskAlone says the start that ends the hold
+// is of a look or a retro of no phase (RequestDeliver.taskAlone), which can drop the stop while
+// the hold stands, so the line names that start, not the hold's end (dropUnmadeHoldStop). A
+// project pause's hold whose pause has ended is dropped first, as at the start of every decision
+// (dropEndedPauseHold).
+func (m *Machine) dropHoldStop(ctx context.Context, taskAlone bool) (bool, error) {
 	m.dropEndedPauseHold()
 	if m.held == nil || m.held.By != SuspendedByHold {
 		return false, nil
 	}
-	m.dropUnmadeHoldStop(leftWorkflow)
+	why := holdEndedBeforeStop
+	if taskAlone {
+		why = ownWorkBeforeStop
+	}
+	m.dropUnmadeHoldStop(why)
 	return true, m.sendPending(ctx)
 }
 
@@ -344,13 +366,11 @@ func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, er
 //     errClaimWriteOwed instead, not ErrWorkHoldEnded: the row asks again, and the next decision
 //     makes the owed write first (Handle's repair) and then tells the daemon.
 //
-// The same read identifies an issue out of the workflow or waiting in verifying. Its hold stop
-// is not made, and a held stop is dropped as above. The error is ErrIssueLeftWorkflow, whatever
-// the tree's row. A stop already written is reported through holdStopAfterLeave, including when
-// an earlier read after the stop failed. What ends the stop is the workflow's rule
-// (workflow's workHoldStopAfterLeave).
-// As for ErrWorkHoldEnded, a stop whose claim write is still owed tells nobody, and err wraps
-// errClaimWriteOwed.
+// The same read exempts an issue outside the workflow, and work in verifying other than the
+// current run's open retro served by its recorded agent. A held stop over exempt work is dropped
+// as above. ErrIssueLeftWorkflow reports that exemption, whatever the tree's row. A stop already
+// written follows the workflow's rule (workflow's workHoldStopAfterLeave). As for
+// ErrWorkHoldEnded, a stop whose claim write is still owed tells nobody and wraps errClaimWriteOwed.
 //
 // The decision holds no lock on the row after this read. The opening waits for the row under the
 // lock every fact takes (intake.SerializeFacts), so a decision that held the row across a call of
@@ -398,11 +418,11 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 		return false, nil
 	}
 	switch got {
-	case WorkHoldStands:
+	case WorkHoldStands, WorkHoldRetro:
 		return false, nil
 	case WorkHoldIssueLeft:
 		if held {
-			m.dropUnmadeHoldStop(true)
+			m.dropUnmadeHoldStop(issueLeftBeforeStop)
 			dropped = true
 		}
 		if stopping {
@@ -411,13 +431,15 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 					return dropped, fmt.Errorf("supervise: the issue of %s left the workflow under the work hold's stop, whose claim write is still owed: %w",
 						m.claim.Token, errClaimWriteOwed)
 				}
-				m.holdStopAfterLeave(request.HoldVersion)
+				if err := m.holdStopAfterLeave(request.HoldVersion); err != nil {
+					return dropped, err
+				}
 			}
 			err = ErrIssueLeftWorkflow
 		}
 	case WorkHoldEnded:
 		if held {
-			m.dropUnmadeHoldStop(false)
+			m.dropUnmadeHoldStop(holdEndedBeforeStop)
 			dropped = true
 		}
 		if stopping {
@@ -440,9 +462,28 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 // wait is bounded. Both reads of the row go through it: the decision's (readHoldForStop) and the
 // read after the hold's stop (holdReadAfterStop).
 func (m *Machine) readWorkHold(ctx context.Context) (WorkHoldReading, error) {
+	return m.readWorkHoldFor(ctx, m.claim.WorkHoldRetro())
+}
+
+// WorkHoldRetro identifies the turn the hold may stop. An unread retro behind a running look
+// does not turn that look into retro work. Once the look's turn ends, the pending retro is the
+// next work, and can be held without stopping a look. A stopped claim keeps the same identity.
+func (c Claim) WorkHoldRetro() RetroRun {
+	if p := c.Pending; p != nil && p.RetroRun != 0 &&
+		(c.State == StateReady || c.State == StateIdle || c.StoppedByHold()) {
+		return p.RetroRun
+	}
+	return c.ServingRetro()
+}
+
+// readWorkHoldFor bounds the read of a specific work identity. queue names an unread pending
+// retro explicitly: the current turn can still serve an exempt look rather than that retro.
+func (m *Machine) readWorkHoldFor(ctx context.Context, retro RetroRun) (WorkHoldReading, error) {
 	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 	defer cancel()
-	return m.deps.Store.WorkHoldStands(reading, m.claim.Tree, m.claim.Issue)
+	return m.deps.Store.WorkHoldStands(reading, m.claim.Tree, HoldWork{
+		Issue: m.claim.Issue, Agent: m.claim.Token, Retro: retro,
+	})
 }
 
 // holdReadAfterStop reads the tree's work hold row again once the work hold's stop (request, By
@@ -482,8 +523,10 @@ func (m *Machine) holdReadAfterStop(ctx context.Context, request RequestSuspend)
 	}
 	switch got {
 	case WorkHoldStands:
+	case WorkHoldRetro:
+		return m.holdStopAfterLeave(request.HoldVersion)
 	case WorkHoldIssueLeft:
-		m.holdStopAfterLeave(request.HoldVersion)
+		return m.holdStopAfterLeave(request.HoldVersion)
 	case WorkHoldEnded:
 		m.holdEndedUnderStop(request.HoldVersion)
 	}
@@ -503,27 +546,34 @@ func (m *Machine) holdEndedUnderStop(version int) {
 	}
 }
 
-// holdStopAfterLeave reports a hold stop written after the issue left the workflow or entered
-// verifying, with the gated document's version from that stop. What ends the stop is the
-// workflow's rule (workflow's workHoldStopAfterLeave).
-// The daemon applies the fact under its fact lock. This decision holds no work-hold row lock.
-func (m *Machine) holdStopAfterLeave(version int) {
-	m.log.Info("supervise: the issue left the workflow or entered verifying before the work hold's stop was written; the daemon is told",
+// holdStopAfterLeave reports a stop outside running phase work, or an unread retro an exempt
+// look will replace, with the gated document's version. The canonical recovery rule is workflow's
+// workHoldStopAfterLeave. The fact takes its own lock; this decision holds no work-hold row lock.
+func (m *Machine) holdStopAfterLeave(version int) error {
+	m.log.Info("supervise: the daemon is told of a work-hold stop or an unread retro giving way to a look",
 		"issue", m.claim.Issue, "version", version)
 	if m.deps.WorkHoldStopAfterLeave != nil {
-		m.deps.WorkHoldStopAfterLeave(m.current(), version)
+		if err := m.deps.WorkHoldStopAfterLeave(m.current(), version); err != nil {
+			return fmt.Errorf("preserve the work of %s after the hold's stop or before a look: %w", m.claim.Token, err)
+		}
 	}
+	return nil
 }
 
-// dropUnmadeHoldStop drops the work hold's held stop, which is not made, and logs it: the hold
-// ended, or the claim's issue left the workflow (issueLeft), as the decision's read found it
-// (readHoldForStop) or as the start of its look or retro says (dropHoldStop).
-func (m *Machine) dropUnmadeHoldStop(issueLeft bool) {
-	what := "supervise: the work hold ended before its stop was made; the stop is not made"
-	if issueLeft {
-		what = "supervise: the claim's issue left the workflow, which the work hold does not hold, before the hold's stop was made; the stop is not made"
-	}
-	m.log.Info(what, "reason", m.held.Reason, "deadline", m.held.Deadline, "launch", m.heldLaunch)
+// The lines dropUnmadeHoldStop logs, by why the work hold's stop is not made: the hold ended, the
+// claim's issue left the workflow or entered verifying as the decision's read found it
+// (readHoldForStop), or the start of a look or of a retro of no phase ended the hold first
+// (dropHoldStop).
+const (
+	holdEndedBeforeStop = "supervise: the work hold ended before its stop was made; the stop is not made"
+	issueLeftBeforeStop = "supervise: the claim's issue left the workflow, which the work hold does not hold, before the hold's stop was made; the stop is not made"
+	ownWorkBeforeStop   = "supervise: the start of a look or of a retro of no phase ended the work hold before its stop was made; the stop is not made"
+)
+
+// dropUnmadeHoldStop drops the work hold's held stop, which is not made, and logs why, one of the
+// lines above.
+func (m *Machine) dropUnmadeHoldStop(why string) {
+	m.log.Info(why, "reason", m.held.Reason, "deadline", m.held.Deadline, "launch", m.heldLaunch)
 	m.dropHeld()
 }
 
@@ -583,10 +633,9 @@ func OpeningKeeps(pending *Delivery, generation uint64, entry int64, resend bool
 // queued, so that start ends the hold, and the daemon's waitForOpeningInFlight keeps that wait
 // until that start's task is queued, so it goes second. Where no such start is queued, such a
 // start ends the hold itself and takes the opening on (the daemon's startOfAHeldClaim): its task
-// follows the operator's task with the opening's sentences in front of its own work. A start of a
-// look or of the retro after a close (RequestDeliver.leftWorkflow) neither waits for a start of
-// the opening nor takes the opening on: it ends the hold itself, and its own task alone follows
-// the operator's task.
+// follows the operator's task with the opening's sentences in front of its own work. An exempt
+// start (the daemon's leftWorkflowStart) neither waits for a start of the opening nor takes it on: it ends
+// the hold itself, and its own task alone follows the operator's task.
 func KeptOperatorTask(pending *Delivery) bool {
 	return HoldsTask(pending) && pending.ConfirmedAt.IsZero() && pending.Generation == 0
 }
@@ -599,9 +648,10 @@ func KeptOperatorTask(pending *Delivery) bool {
 // (Delivery.LookID, which the look fence lookHolds reads) and review round, under task's id and
 // row, a resend of its entry (RequestDeliver.ResendEntry), so the row decides it and the entry the
 // claim was given stands.
-// kept says which of the two it is. A task of an issue that has left the workflow (leftWorkflow)
-// is always the one task: the claim's kept task is work of a phase that issue has left, and the
-// look or the retro is the work the start gives.
+// kept says which of the two it is. A task of a look or of a retro of no phase (taskAlone) is
+// always the one task: it is the work the start gives, and the claim's kept task is work of a
+// phase the issue has left, or that retro's own earlier task, which the kept copy would carry with
+// no retro run.
 //
 // The kept task's work is its text with the sentences of an earlier opening taken off its front
 // (Delivery.Work): a claim an earlier opening started and a later close stopped before any turn
@@ -618,7 +668,7 @@ func KeptOperatorTask(pending *Delivery) bool {
 // that news again behind the newest sentences.
 func (m *Machine) openingTask(task RequestDeliver) (one RequestDeliver, kept bool) {
 	p := m.claim.Pending
-	if task.leftWorkflow() || !OpeningKeeps(p, task.Generation, task.Entry, task.ResendEntry) {
+	if task.taskAlone() || !OpeningKeeps(p, task.Generation, task.Entry, task.ResendEntry) {
 		return task, false
 	}
 	one = task
@@ -636,18 +686,18 @@ func (m *Machine) openingTask(task RequestDeliver) (one RequestDeliver, kept boo
 	return one, true
 }
 
-// leftWorkflow is whether task is work of an issue that has left the workflow (LeftWorkflow, over
-// its look and its retro run). Its start ends the hold of a claim the hold stopped with task alone
-// (EndHold, openingTask).
-func (r RequestDeliver) leftWorkflow() bool {
-	return LeftWorkflow(r.CheckLook.Look, r.RetroRun)
+// taskAlone is whether task is a look's or a retro's of no phase (TaskAlone, over its look
+// and its retro run). Its start ends the hold of a claim the hold stopped with task alone (EndHold,
+// openingTask).
+func (r RequestDeliver) taskAlone() bool {
+	return TaskAlone(r.CheckLook.Look, r.RetroRun)
 }
 
-// LeftWorkflow is whether a task or a start is work of an issue that has left the workflow, which
-// the work hold does not hold: look, the production check's look it is of, or run, the run of the
-// retro after a close it is of, is set. It is the one statement of "a look or the retro after a
-// close": RequestDeliver.leftWorkflow reads it for a delivery, and internal/daemon's
-// leftWorkflowStart reads it for the start row that queues that delivery.
-func LeftWorkflow(look int, run RetroRun) bool {
+// TaskAlone classifies a task, not the issue's standing: a production check's look or a retro
+// of no phase, after a close or beside the merge. Such work is the one task its start gives
+// (openingTask). Whether the gate holds that work is the daemon's narrower leftWorkflowStart:
+// looks and retros outside the workflow are exempt; retros in merging or verifying are held.
+// RequestDeliver.taskAlone and the daemon's heldClaimStartTask share this classification.
+func TaskAlone(look int, run RetroRun) bool {
 	return look != 0 || run != 0
 }

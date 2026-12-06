@@ -276,7 +276,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 	}
 	if held.Released() {
-		if err := r.startWaitsForTheHold(ctx, m.issue, m.role, false); err != nil {
+		if err := r.wakeWaitsForTheHold(ctx, m.issue, held.Claim); err != nil {
 			return fmt.Errorf("%s does not wake the released %s: %w", m.what, m.role, err)
 		}
 	}

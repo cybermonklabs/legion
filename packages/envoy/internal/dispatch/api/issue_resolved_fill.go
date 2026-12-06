@@ -11,22 +11,7 @@ import (
 // records itself done, its progress row is gone, or ctx ends, with no lease, as the fill of
 // priority_members runs (runUnleasedFill says why none).
 func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
-	runIssueResolvedFillOn(ctx, clock.Real(), database)
-}
-
-// runIssueResolvedFillOn is RunIssueResolvedFill with its retry wait on c, so a test can advance a
-// fake clock without waiting wall time.
-func runIssueResolvedFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
-	runUnleasedFill(ctx, c, leasedFill{
-		fill:           database.FillIssueResolved,
-		done:           database.IssueResolvedFillDone,
-		retry:          unleasedFillRetry,
-		gone:           store.ErrIssueResolvedProgressGone,
-		table:          "issue_resolved_fill",
-		failedLine:     "dispatch: the issue_resolved fill failed",
-		doneFailedLine: "dispatch: reading whether the issue_resolved fill is finished failed",
-		goneLine:       "dispatch: the issue_resolved fill has no progress row to record its place in, so this process will not try to fill again",
-	})
+	runUnleasedFill(ctx, clock.Real(), database, &store.IssueResolvedFill)
 }
 
 // issueResolvedFilled answers whether a listing that names an `advances` key reads each row's

@@ -1570,10 +1570,10 @@ type plan struct {
 	// ended under the stop (workflowRuntime.workHoldEndedUnderStop); nil without a workflow,
 	// where no tree holds work.
 	workHoldEndedUnderStop func(c supervise.Claim, version int)
-	// workHoldStopAfterLeave tells the workflow of a claim the work hold stopped whose issue its
-	// machine found out of the workflow once the stop was written
-	// (workflowRuntime.workHoldStopAfterLeave); nil without a workflow, where no tree holds work.
-	workHoldStopAfterLeave func(c supervise.Claim, version int)
+	// workHoldStopAfterLeave preserves stopped work or an unread retro before a look replaces
+	// it (workflowRuntime.workHoldStopAfterLeave). An error refuses that replacement.
+	// It is nil without a workflow, where no tree holds work.
+	workHoldStopAfterLeave func(c supervise.Claim, version int) error
 	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
 	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
 	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is

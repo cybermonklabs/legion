@@ -3342,6 +3342,44 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 	})
 }
 
+// Two agents of one role keep independent queued work, both in a bulk read and alone. Explicit
+// claims cannot overwrite the role's implicit candidate or supply another agent's opening.
+func TestRoleRunsKeepsTheQueuedRowsOfEachAgentSeparate(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 1}
+	own := claim.Token("legion-legion-legion-208-implementer")
+	named := claim.Token("legion-legion-legion-208-implementer-2")
+	first := SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing, Task: "The role's own task."}
+	second := first
+	second.Claim, second.Task = named, "The named agent's task."
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, start := range []SuperviseRequest{first, second} {
+			row, err := NewOutboxRow(issue.Key, start, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+	})
+	a, b := RunKey(own, issue, claim.RoleImplementer), RunKey(named, issue, claim.RoleImplementer)
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, keys := range [][]RoleRunKey{{a, b}, {b, a}, {a}, {b}} {
+			runs, err := records.RoleRuns(ctx, tx, keys)
+			must(t, err)
+			for _, key := range keys {
+				want := first
+				if key.Token() == named {
+					want = second
+				}
+				if got := runs[key.Token()].Queued; len(got) != 1 || got[0].Request != want {
+					t.Fatalf("the queued rows of %s in %+v = %+v, want only %+v", key.Token(), keys, got, want)
+				}
+			}
+		}
+	})
+}
+
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
 // statement without its first. The undecodable supervise row of the same issue is the witness
 // that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim
