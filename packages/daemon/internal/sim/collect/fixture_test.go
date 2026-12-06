@@ -50,6 +50,10 @@ var (
 // The repository's ruleset, whose history GitHub refuses as it refuses the real one.
 const fixtureRuleset = 4242
 
+// fixtureRepositoryID is acme/repo-1's numeric id, which GitHub's Link header may name a later
+// page of one of its listings by, under /repositories/<id>/.
+const fixtureRepositoryID = "4107"
+
 // fixtureSharedBranch is the second base branch a fixture that shares commits holds, and
 // fixtureSharedPull the pull request based on it, which the daemon's lines name.
 const (
@@ -190,9 +194,10 @@ type fixture struct {
 	// ruleset, as GitHub refuses a read the token's App holds no permission of.
 	rulesetRefused bool
 	// gitArgv is every git command line the collector ran, which its seam records.
-	gitArgv [][]string
-	mu      sync.Mutex
-	cfg     Config
+	gitArgv         [][]string
+	mu              sync.Mutex
+	cfg             Config
+	capacityHandler func(http.ResponseWriter, *http.Request) bool
 }
 
 // newFixture builds the repository, stands up the two servers and writes the local log, launcher
@@ -773,11 +778,21 @@ func (f *fixture) detailOf(key string) string {
 // timeline, the base branch's commits and the pull requests of each, the Actions runs of the
 // window, and the merge queue's settings, whose history it refuses as GitHub refuses the real
 // one. Every request must carry the token of the owner of the repository it names, as a request
-// of GitHub carries the token of an installation of that owner's repositories.
+// of GitHub carries the token of an installation of that owner's repositories. The capacity
+// reads are answered (serveCapacity) only for a collection that names a census repository, the
+// one kind that sends them; any other collection that sends one meets githubtest.Unexpected,
+// but for an all-event runs listing of another owner's repository, which serveOther answers as
+// it answers that repository's event listings. A test that reads an occupancy repository alone
+// answers its runs and jobs itself (capacityHandler).
 func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	path := r.URL.Path
 	owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
+	if strings.HasPrefix(path, "/repositories/"+fixtureRepositoryID+"/") {
+		// GitHub's Link can name a later page of acme/repo-1 by the repository's numeric id
+		// (githubrest.PathUnder); the request still carries the token of its owner.
+		owner = "acme"
+	}
 	if token, taken := f.tokens[owner]; !taken || r.Header.Get("Authorization") != "Bearer "+token {
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 		return
@@ -786,13 +801,19 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 		http.Error(w, `{"message":"Bad credentials: the request carries no live grant"}`, http.StatusUnauthorized)
 		return
 	}
+	if f.capacityHandler != nil && f.capacityHandler(w, r) {
+		return
+	}
+	if f.cfg.CensusRepository != "" && f.serveCapacity(w, r) {
+		return
+	}
 	if f.serveOther(w, path) {
 		return
 	}
 	const repo = "/repos/acme/repo-1"
 	switch {
 	case path == repo, f.renamed != "" && path == "/repos/"+f.renamed:
-		fmt.Fprint(w, `{"full_name":"acme/repo-1"}`)
+		fmt.Fprint(w, `{"full_name":"acme/repo-1","default_branch":"main"}`)
 	case path == repo+"/pulls/10":
 		fmt.Fprint(w, f.pull10())
 	case path == repo+"/pulls/20":
@@ -840,7 +861,7 @@ func (f *fixture) serveGitHub(t *testing.T, w http.ResponseWriter, r *http.Reque
 	case f.afterRunOut && (path == repo+"/commits/"+fixtureAfterTheRunOut+"/pulls" ||
 		path == repo+"/commits/"+fixturePastTheBound+"/pulls"):
 		fmt.Fprint(w, `[]`)
-	case path == repo+"/actions/runs":
+	case path == repo+"/actions/runs" && r.URL.Query().Get("event") != "":
 		fmt.Fprint(w, f.runs(r.URL.Query().Get("event")))
 	case path == repo+"/rules/branches/main":
 		fmt.Fprintf(w, `[{"type":"merge_queue","ruleset_id":%d,"parameters":%s}]`, fixtureRuleset, queueParameters)
@@ -874,14 +895,14 @@ func (f *fixture) serveOther(w http.ResponseWriter, path string) bool {
 		}
 		switch under {
 		case "":
-			fmt.Fprintf(w, `{"full_name":%q}`, name)
+			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, name)
 		case "/actions/runs":
 			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 		case fmt.Sprintf("/pulls/%d", fixtureOtherPull):
 			fmt.Fprintf(w, `{"number":%d,"state":"open","draft":false,"user":{"login":"person-3"},`+
-				`"head":{"ref":"legion/ACME-1-three","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},`+
+				`"head":{"ref":"legion/ACME-1-three","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},`+
 				`"created_at":"2001-03-05T12:20:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
-				fixtureOtherPull, fixtureOtherHead, fixtureOtherBase, name)
+				fixtureOtherPull, fixtureOtherHead, name, fixtureOtherBase, name)
 		case fmt.Sprintf("/issues/%d/timeline", fixtureOtherPull):
 			fmt.Fprint(w, `[]`)
 		case "/commits", "/rules/branches/main":
@@ -902,7 +923,7 @@ const queueParameters = `{"merge_method":"SQUASH","max_entries_to_build":5,"min_
 // the repository, as every pull request GitHub serves does, whichever of its names was read.
 func (f *fixture) pull10() string {
 	return fmt.Sprintf(`{"number":10,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1","sha":%q,"repo":{"full_name":"acme/repo-1"}},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T09:40:00Z","closed_at":"2001-03-05T12:30:00Z","merged_at":"2001-03-05T12:30:00Z",`+
 		`"merge_commit_sha":%q}`, f.head10, f.base1, f.base3)
 }
@@ -913,12 +934,12 @@ func (f *fixture) pull10() string {
 func (f *fixture) pull20() string {
 	if f.deletedBase != "" {
 		return fmt.Sprintf(`{"number":20,"state":"closed","draft":false,"user":{"login":"person-1"},`+
-			`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+			`"head":{"ref":"legion/ACME-1-two","sha":%q,"repo":{"full_name":"acme/repo-1"}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 			`"created_at":"2001-03-05T09:45:00Z","closed_at":"2001-03-05T12:50:00Z","merged_at":null,`+
 			`"merge_commit_sha":%q}`, f.head20, f.deletedBase, f.base2, f.merge20)
 	}
 	return fmt.Sprintf(`{"number":20,"state":"open","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1-two","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1-two","sha":%q,"repo":{"full_name":"acme/repo-1"}},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T09:45:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`, f.head20, f.base1)
 }
 
@@ -927,7 +948,7 @@ func (f *fixture) pull20() string {
 // fixture approves it (fixture.approved77).
 func (f *fixture) pull77() string {
 	return fmt.Sprintf(`{"number":77,"state":"closed","draft":false,"user":{"login":"person-2"},`+
-		`"head":{"ref":"other","sha":%q},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"other","sha":%q,"repo":{"full_name":"acme/repo-1"}},"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T10:50:00Z","closed_at":"2001-03-05T11:50:00Z","merged_at":null,`+
 		`"merge_commit_sha":null}`, f.head77(), f.base1)
 }
@@ -946,7 +967,7 @@ func (f *fixture) head77() string {
 // beside the main branch's.
 func (f *fixture) sharedPull() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","draft":false,"user":{"login":"person-1"},`+
-		`"head":{"ref":"legion/ACME-1-four","sha":%q},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
+		`"head":{"ref":"legion/ACME-1-four","sha":%q,"repo":{"full_name":"acme/repo-1"}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/repo-1"}},`+
 		`"created_at":"2001-03-05T11:40:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":null}`,
 		fixtureSharedPull, f.head20, f.sharedBranch, f.base1)
 }

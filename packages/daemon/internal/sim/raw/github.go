@@ -129,6 +129,8 @@ type PullRequest struct {
 	BaseRef     string
 	BaseSHA     string
 	BaseRepo    string
+	HeadRepo    string
+	Updated     time.Time
 	Created     time.Time
 	Closed      time.Time
 	Merged      time.Time
@@ -144,8 +146,11 @@ type pullFields struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	Head *struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 	Base *struct {
 		Ref  string `json:"ref"`
@@ -155,6 +160,7 @@ type pullFields struct {
 		} `json:"repo"`
 	} `json:"base"`
 	CreatedAt      *time.Time `json:"created_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
 	ClosedAt       *time.Time `json:"closed_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA *string    `json:"merge_commit_sha"`
@@ -179,6 +185,12 @@ func (f pullFields) pull() (PullRequest, error) {
 	}
 	if f.Base.Repo != nil {
 		pull.BaseRepo = f.Base.Repo.FullName
+	}
+	if f.Head.Repo != nil {
+		pull.HeadRepo = f.Head.Repo.FullName
+	}
+	if f.UpdatedAt != nil {
+		pull.Updated = *f.UpdatedAt
 	}
 	if f.ClosedAt != nil {
 		pull.Closed = *f.ClosedAt
@@ -205,6 +217,9 @@ func ParsePulls(page []byte) ([]PullRequest, error) {
 	var listed []pullFields
 	if err := json.Unmarshal(page, &listed); err != nil {
 		return nil, fmt.Errorf("GitHub's answer is no list of pull requests: %w", err)
+	}
+	if listed == nil {
+		return nil, errors.New("GitHub's answer is no array of pull requests")
 	}
 	pulls := make([]PullRequest, 0, len(listed))
 	for i, fields := range listed {
@@ -247,13 +262,19 @@ func ParseRepositoryName(body []byte) (string, error) {
 
 // The kinds of a pull request's timeline event the reader keeps (TimelineEvent).
 const (
-	EventAddedToQueue     = "added_to_merge_queue"
-	EventRemovedFromQueue = "removed_from_merge_queue"
-	EventMerged           = "merged"
-	EventCommitted        = "committed"
-	EventForcePushed      = "head_ref_force_pushed"
-	EventBaseChanged      = "base_ref_changed"
-	EventReviewed         = "reviewed"
+	EventAddedToQueue        = "added_to_merge_queue"
+	EventRemovedFromQueue    = "removed_from_merge_queue"
+	EventMerged              = "merged"
+	EventCommitted           = "committed"
+	EventForcePushed         = "head_ref_force_pushed"
+	EventBaseChanged         = "base_ref_changed"
+	EventReviewed            = "reviewed"
+	EventReadyForReview      = "ready_for_review"
+	EventConvertToDraft      = "convert_to_draft"
+	EventReviewDismissed     = "review_dismissed"
+	EventLabeled             = "labeled"
+	EventUnlabeled           = "unlabeled"
+	EventAutomaticBaseChange = "automatic_base_change_succeeded"
 )
 
 // TimelineEvent is one event of a pull request's timeline of a kind the reader keeps: its kind,
@@ -265,12 +286,15 @@ const (
 // and a merge or a force push whose commit GitHub does not name. A review's state is as REST
 // writes it: approved, changes_requested, commented or dismissed.
 type TimelineEvent struct {
-	Kind   string
-	ID     int64
-	At     time.Time
-	Actor  string
-	Commit string
-	State  string
+	Kind      string
+	ID        int64
+	At        time.Time
+	Actor     string
+	Commit    string
+	State     string
+	ActorType string
+	Label     string
+	ReviewID  int64
 }
 
 // ParseTimeline reads the pages of a pull request's timeline as GitHub's REST API serves them
@@ -308,6 +332,7 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		CreatedAt *time.Time `json:"created_at"`
 		Actor     *struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"actor"`
 		CommitID *string `json:"commit_id"`
 		// A commit event's own members.
@@ -318,25 +343,41 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		// A review's own members.
 		User *struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"user"`
 		State       *string    `json:"state"`
 		SubmittedAt *time.Time `json:"submitted_at"`
+		Label       *struct {
+			Name string `json:"name"`
+		} `json:"label"`
+		DismissedReview *struct {
+			ReviewID int64  `json:"review_id"`
+			State    string `json:"state"`
+		} `json:"dismissed_review"`
 	}
 	if err := json.Unmarshal(item, &fields); err != nil || fields.Event == nil {
 		return TimelineEvent{}, false, errors.New("it names no kind")
 	}
 	event := TimelineEvent{Kind: *fields.Event}
 	switch event.Kind {
-	case EventAddedToQueue, EventRemovedFromQueue, EventMerged, EventForcePushed, EventBaseChanged:
+	case EventAddedToQueue, EventRemovedFromQueue, EventMerged, EventForcePushed, EventBaseChanged,
+		EventReadyForReview, EventConvertToDraft, EventReviewDismissed, EventLabeled, EventUnlabeled, EventAutomaticBaseChange:
 		if fields.ID == nil || fields.CreatedAt == nil {
 			return TimelineEvent{}, false, fmt.Errorf("the %s event has no id or no created_at", event.Kind)
 		}
 		event.ID, event.At = *fields.ID, fields.CreatedAt.UTC()
 		if fields.Actor != nil {
 			event.Actor = fields.Actor.Login
+			event.ActorType = fields.Actor.Type
 		}
 		if event.Kind == EventMerged || event.Kind == EventForcePushed {
 			event.Commit = deref(fields.CommitID)
+		}
+		if fields.Label != nil {
+			event.Label = fields.Label.Name
+		}
+		if fields.DismissedReview != nil {
+			event.ReviewID, event.State = fields.DismissedReview.ReviewID, fields.DismissedReview.State
 		}
 	case EventCommitted:
 		if fields.SHA == nil || fields.Committer == nil || fields.Committer.Date == nil {
@@ -355,6 +396,7 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 		event.ID, event.At, event.State, event.Commit = *fields.ID, fields.SubmittedAt.UTC(), *fields.State, *fields.CommitID
 		if fields.User != nil {
 			event.Actor = fields.User.Login
+			event.ActorType = fields.User.Type
 		}
 	default:
 		return TimelineEvent{}, false, nil
@@ -372,19 +414,25 @@ func timelineEvent(item json.RawMessage) (TimelineEvent, bool, error) {
 // lists for a pull_request run. A merge group's run (event merge_group) names its group in its
 // head branch, `gh-readonly-queue/<base>/pr-<n>-<base commit>`: Group is that group.
 type Run struct {
-	ID           int64
-	Name         string
-	Event        string
-	HeadBranch   string
-	HeadSHA      string
-	Status       string
-	Conclusion   string
-	Attempt      int
-	Created      time.Time
-	Started      time.Time
-	Updated      time.Time
-	PullRequests []int
-	Group        *QueueGroup
+	ID                  int64
+	Name                string
+	Event               string
+	HeadBranch          string
+	HeadSHA             string
+	Status              string
+	Conclusion          string
+	Attempt             int
+	Created             time.Time
+	Started             time.Time
+	Updated             time.Time
+	PullRequests        []int
+	Group               *QueueGroup
+	Path                string
+	DisplayTitle        string
+	WorkflowID          int64
+	CheckSuiteID        int64
+	PullRequestRefs     []RunPullRequest
+	ReferencedWorkflows []ReferencedWorkflow
 }
 
 // QueueGroup is the merge queue group a merge_group run builds, as its head branch names it: the
@@ -407,23 +455,8 @@ var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-([0-9a
 // status, attempt or times, and a merge group's run whose head branch names no group.
 func ParseRuns(page []byte) (int, []Run, error) {
 	var listing struct {
-		TotalCount *int `json:"total_count"`
-		Runs       []struct {
-			ID           *int64     `json:"id"`
-			Name         *string    `json:"name"`
-			Event        *string    `json:"event"`
-			HeadBranch   *string    `json:"head_branch"`
-			HeadSHA      *string    `json:"head_sha"`
-			Status       *string    `json:"status"`
-			Conclusion   *string    `json:"conclusion"`
-			RunAttempt   *int       `json:"run_attempt"`
-			CreatedAt    *time.Time `json:"created_at"`
-			RunStartedAt *time.Time `json:"run_started_at"`
-			UpdatedAt    *time.Time `json:"updated_at"`
-			PullRequests []struct {
-				Number int `json:"number"`
-			} `json:"pull_requests"`
-		} `json:"workflow_runs"`
+		TotalCount *int        `json:"total_count"`
+		Runs       []runFields `json:"workflow_runs"`
 	}
 	if err := json.Unmarshal(page, &listing); err != nil {
 		return 0, nil, fmt.Errorf("a page of workflow runs is no listing of runs: %w", err)
@@ -432,27 +465,10 @@ func ParseRuns(page []byte) (int, []Run, error) {
 		return 0, nil, errors.New("a page of workflow runs lacks its total_count or its workflow_runs")
 	}
 	runs := make([]Run, 0, len(listing.Runs))
-	for i, r := range listing.Runs {
-		if r.ID == nil || r.Name == nil || r.Event == nil || r.HeadBranch == nil || r.HeadSHA == nil || r.Status == nil || r.RunAttempt == nil ||
-			r.CreatedAt == nil || r.RunStartedAt == nil || r.UpdatedAt == nil {
-			return 0, nil, fmt.Errorf("run %d of the page lacks its id, name, event, head branch, head commit, status, attempt or times", i+1)
-		}
-		run := Run{ID: *r.ID, Name: *r.Name, Event: *r.Event, HeadBranch: *r.HeadBranch, HeadSHA: *r.HeadSHA, Status: *r.Status,
-			Conclusion: deref(r.Conclusion), Attempt: *r.RunAttempt, Created: r.CreatedAt.UTC(), Started: r.RunStartedAt.UTC(),
-			Updated: r.UpdatedAt.UTC()}
-		for _, pull := range r.PullRequests {
-			run.PullRequests = append(run.PullRequests, pull.Number)
-		}
-		if run.Event == "merge_group" {
-			named := queueBranch.FindStringSubmatch(run.HeadBranch)
-			if named == nil {
-				return 0, nil, fmt.Errorf("the merge group's run %d has the head branch %q, which names no group", run.ID, run.HeadBranch)
-			}
-			number, err := strconv.Atoi(named[2])
-			if err != nil {
-				return 0, nil, fmt.Errorf("the merge group's run %d names the pull request %q: %w", run.ID, named[2], err)
-			}
-			run.Group = &QueueGroup{Base: named[1], PullRequest: number, BaseSHA: named[3]}
+	for i, fields := range listing.Runs {
+		run, err := fields.run()
+		if err != nil {
+			return 0, nil, fmt.Errorf("run %d of the page: %w", i+1, err)
 		}
 		runs = append(runs, run)
 	}

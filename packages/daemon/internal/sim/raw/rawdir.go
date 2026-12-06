@@ -49,13 +49,19 @@ func (r *rawRepoData) ensureMaps() {
 }
 
 type rawDirData struct {
-	manifest RawManifest
-	logLines []LogLine
-	launcher []LauncherLine
-	events   map[string][]readEvent
-	settings []SettingsEvent
-	provider []ProviderMinute
-	repos    map[string]*rawRepoData
+	manifest          RawManifest
+	manifestDigest    string
+	logLines          []LogLine
+	launcher          []LauncherLine
+	events            map[string][]readEvent
+	settings          []SettingsEvent
+	provider          []ProviderMinute
+	repos             map[string]*rawRepoData
+	capacity          map[string]*CapacityRepository
+	keepCapacity      bool
+	discoveryScope    *DiscoveryScope
+	discoveryPresent  bool
+	discoveryProblems []DiscoveryProblem
 }
 
 func (d *rawDirData) repo(name string) *rawRepoData {
@@ -241,6 +247,10 @@ func ParsePairLine(line []byte) (PairVerdictLine, error) {
 
 // readRawDir loads and verifies every input file in dir against raw.json's sha256 manifest.
 func readRawDir(dir string) (*rawDirData, error) {
+	return readRawDirectory(dir, false)
+}
+
+func readRawDirectory(dir string, keepCapacity bool) (*rawDirData, error) {
 	manifestBytes, err := os.ReadFile(filepath.Join(dir, RawManifestFile))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", filepath.Join(dir, RawManifestFile), err)
@@ -264,16 +274,25 @@ func readRawDir(dir string) (*rawDirData, error) {
 	if err != nil {
 		return nil, fmt.Errorf("walk %s: %w", dir, err)
 	}
+	manifestSum := sha256.Sum256(manifestBytes)
+	data := &rawDirData{
+		manifest:       manifest,
+		manifestDigest: hex.EncodeToString(manifestSum[:]),
+		events:         make(map[string][]readEvent),
+		repos:          make(map[string]*rawRepoData),
+		keepCapacity:   keepCapacity,
+	}
 	for _, name := range present {
+		if IsDiscoveryFile(name) {
+			data.discoveryPresent = true
+		}
 		if _, ok := manifest.Files[name]; !ok {
+			if IsDiscoveryFile(name) {
+				data.discoveryFailure(name, "discovery_source_unmanifested")
+				continue
+			}
 			return nil, fmt.Errorf("%s: %s is present on disk but not listed in raw.json files", dir, name)
 		}
-	}
-
-	data := &rawDirData{
-		manifest: manifest,
-		events:   make(map[string][]readEvent),
-		repos:    make(map[string]*rawRepoData),
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(manifest.Files)) {
@@ -282,7 +301,18 @@ func readRawDir(dir string) (*rawDirData, error) {
 		if !filepath.IsLocal(name) || path.Clean(name) != name || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("raw.json names invalid path %q", name)
 		}
+		if IsDiscoveryFile(name) {
+			data.discoveryPresent = true
+		}
 		if err := data.readFile(name, filepath.Join(dir, filepath.FromSlash(name)), manifest.Files[name]); err != nil {
+			if IsDiscoveryFile(name) {
+				code := "discovery_source_invalid"
+				if errors.Is(err, os.ErrNotExist) {
+					code = "discovery_source_missing"
+				}
+				data.discoveryFailure(name, code)
+				continue
+			}
 			return nil, err
 		}
 	}
@@ -427,6 +457,25 @@ func (k KeptStrings) GitLine(gl *GitLine) {
 }
 
 func (d *rawDirData) loadFile(name string, source *rawSource) error {
+	if lines, known := CapacityFileKind(name); known {
+		read := d.loadCapacityValue
+		if !d.keepCapacity {
+			read = ParseCapacityFileValue
+		}
+		if lines {
+			return scanJSONLines(source, func(lineNo int, line []byte) error {
+				if err := read(name, line); err != nil {
+					return fmt.Errorf("line %d: %w", lineNo, err)
+				}
+				return nil
+			})
+		}
+		body, err := source.whole()
+		if err != nil {
+			return err
+		}
+		return read(name, body)
+	}
 	switch name {
 	case RawLogFile:
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
@@ -694,6 +743,7 @@ func listRawInputFiles(dir string) ([]string, error) {
 		RawMergesDir:    true,
 		RawGitDir:       true,
 		RawGitPairsDir:  true,
+		RawCapacityDir:  true,
 		"launcher":      true,
 		"settings":      true,
 		"signals":       true,

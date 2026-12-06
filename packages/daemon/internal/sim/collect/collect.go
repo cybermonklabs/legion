@@ -58,6 +58,9 @@ type Config struct {
 	// are read from, and DispatchToken the token each read sends as its Authorization header, and
 	// which is written nowhere.
 	DispatchURL, DispatchToken string
+	// DispatchProxySocket uses dispatch proxy's credential-free Unix HTTP route.
+	// The proxy adds the server prefix and authentication; this process holds neither.
+	DispatchProxySocket string
 	// Concurrency bounds how many issues are read from Dispatch at once; 0 is DefaultConcurrency.
 	Concurrency int
 
@@ -111,6 +114,20 @@ type Config struct {
 	// SkipRepositories is each repository the collection reads nothing of, of GitHub or of git:
 	// the raw directory's manifest names it with the issues whose inputs name it.
 	SkipRepositories []string
+	// OccupancyRepositories are read for every event's runs and every attempt's jobs,
+	// and no repository metadata, pull requests, activity, checks or git, whether or not the
+	// collection names a census repository.
+	OccupancyRepositories []string
+	// CensusRepository is the one repository whose pull requests the collection discovers
+	// whole: its base-filtered census and its unfiltered inventory, read whether or not an input
+	// of the window names it. It may be any name GitHub answers for the repository: the
+	// collection resolves it to the canonical name GitHub gives it, as it resolves every name
+	// its inputs give, before it writes anything, and records, reads and holds a resume to that
+	// canonical name. It also selects the capacity reads: a collection that names it reads the
+	// capacity facts of each repository it reads, and one that names none sends only the reads
+	// a collection made before there were capacity facts, writes no capacity file of a
+	// repository its inputs name and holds no pull request population at all.
+	CensusRepository string
 
 	// TickInterval, GateSteps, DefaultAssignee and Parts are what the window records beside its
 	// inputs: the deployment's settings at collection, and which release, commit and rule ran each
@@ -239,7 +256,7 @@ type Want struct {
 // file under it, takes a clone given under either name for it, and records the rename in the
 // manifest, which the window names among its inputs.
 func Collect(ctx context.Context, cfg Config) (Collected, error) {
-	c, err := newCollection(cfg)
+	c, err := newCollection(ctx, cfg)
 	if err != nil {
 		return Collected{}, err
 	}
@@ -282,7 +299,7 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 // file of it that is whole is a read this command sends no request for.
 func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
 	cfg.Out = ""
-	c, err := newCollection(cfg)
+	c, err := newCollection(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -328,8 +345,15 @@ type collection struct {
 	retried      map[inputKey]bool
 	// renames is the canonical name of each repository GitHub renamed, by the name an input of
 	// the window gives it, and renamed is each of those renames as the manifest records it.
-	renames map[string]string
-	renamed []raw.RawRenamed
+	renames         map[string]string
+	renamed         []raw.RawRenamed
+	defaultBranches map[string]string
+	occupancy       []raw.OccupancyRepository
+	// census is the canonical name GitHub gives cfg.CensusRepository (resolveCensus), "" where
+	// the configuration names none, and scopes the census repository each record of the
+	// directory this collection reads names, which a resume is held to.
+	census string
+	scopes []heldCensus
 	// earlier is what the collection before this one left in the output directory, which a
 	// resume reuses (resume.go), and verdicts is git's verdict of each pair of commits this one
 	// has merged or took from the collections beside it, so a merge two readings share is made
@@ -387,9 +411,12 @@ func mergeCapOf(merges string) (int, bool) {
 	return int(n), true
 }
 
-// newCollection is the run of cfg, with its configuration checked and its output directory ready
-// to be written into.
-func newCollection(cfg Config) (*collection, error) {
+// newCollection is the run of cfg, with its configuration checked, its census repository
+// resolved and its output directory ready to be written into.
+func newCollection(ctx context.Context, cfg Config) (*collection, error) {
+	if cfg.DispatchProxySocket != "" {
+		cfg.DispatchToken = ""
+	}
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
@@ -408,15 +435,15 @@ func newCollection(cfg Config) (*collection, error) {
 		collectors: []string{cfg.Collector},
 	}
 	c.mergeCap, _ = mergeCapOf(cfg.Merges)
-	if err := c.openOut(); err != nil {
-		return nil, err
-	}
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)
 	reader, err := newGitHubReader(cfg, &c.counts.GitHubReads, &c.mu)
 	if err != nil {
 		return nil, err
 	}
 	c.github = reader
+	if err := c.openOut(ctx); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -455,8 +482,8 @@ func (cfg Config) check() error {
 			"the guard kills every command it runs", cfg.MemoryCap)
 	case len(cfg.Logs) == 0:
 		return errors.New("collect: no file of the daemon's lines is named")
-	case cfg.DispatchURL == "" || cfg.DispatchToken == "":
-		return errors.New("collect: no Dispatch URL or no Dispatch token is given")
+	case cfg.DispatchProxySocket == "" && (cfg.DispatchURL == "" || cfg.DispatchToken == ""):
+		return errors.New("collect: no Dispatch proxy socket, or no Dispatch URL and token, is given")
 	case len(cfg.GitHubTokens) == 0:
 		return errors.New("collect: no GitHub token is given")
 	case cfg.Collector == "":
@@ -494,6 +521,15 @@ func (cfg Config) check() error {
 		if !raw.IsRepositoryName(name) {
 			return fmt.Errorf("collect: %q is no owner/name of a repository", name)
 		}
+	}
+	for _, name := range cfg.OccupancyRepositories {
+		if !raw.IsRepositoryName(name) || slices.Contains(cfg.SkipRepositories, name) {
+			return fmt.Errorf("collect: occupancy repository %q is invalid or skipped", name)
+		}
+	}
+	if census := cfg.CensusRepository; census != "" &&
+		(!raw.IsRepositoryName(census) || slices.Contains(cfg.SkipRepositories, census) || slices.Contains(cfg.OccupancyRepositories, census)) {
+		return fmt.Errorf("collect: census repository %q is invalid, skipped or read for occupancy alone", census)
 	}
 	if cfg.Out == "" {
 		return nil
@@ -699,18 +735,20 @@ func (c *collection) unreadInputs() []window.UnreadableInput {
 // collection makes of its own inputs take it, the reader's own trace among them (raw.ReadWork).
 func (c *collection) manifest() raw.RawManifest {
 	return raw.RawManifest{
-		Format:          raw.RawFormat,
-		Project:         c.cfg.Project,
-		From:            c.cfg.From.UTC(),
-		To:              c.cfg.To.UTC(),
-		Before:          window.Duration(c.cfg.Before),
-		After:           window.Duration(c.cfg.After),
-		Parts:           slices.Clone(c.cfg.Parts),
-		TickInterval:    window.Duration(c.cfg.TickInterval),
-		GateSteps:       slices.Clone(c.cfg.GateSteps),
-		DefaultAssignee: c.cfg.DefaultAssignee,
-		Collector:       c.cfg.Collector,
-		Renamed:         c.renamed,
+		Format:                raw.RawFormat,
+		Project:               c.cfg.Project,
+		From:                  c.cfg.From.UTC(),
+		To:                    c.cfg.To.UTC(),
+		Before:                window.Duration(c.cfg.Before),
+		After:                 window.Duration(c.cfg.After),
+		Parts:                 slices.Clone(c.cfg.Parts),
+		TickInterval:          window.Duration(c.cfg.TickInterval),
+		GateSteps:             slices.Clone(c.cfg.GateSteps),
+		DefaultAssignee:       c.cfg.DefaultAssignee,
+		Collector:             c.cfg.Collector,
+		Renamed:               c.renamed,
+		OccupancyRepositories: c.occupancy,
+		CensusRepository:      c.census,
 	}
 }
 

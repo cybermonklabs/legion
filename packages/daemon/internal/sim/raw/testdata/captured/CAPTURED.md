@@ -37,6 +37,7 @@ Each new file was neutralized by a script kept off the repository, with its map,
 - Free text became `text <n>`: titles, questions, options, bodies, summaries, a pause's reason and a session title outside Legion; a commit message became its conventional prefix, `captured commit message` and its squash suffix; a commit's signature and signed payload became `neutralized`.
 - In a timeline, every string of an event of a kind the reader does not keep became `neutralized`, but its `event` and its times.
 - GitHub's merge queue App, Legion's own Apps (`legion-implementer[bot]`, `legion-reviewer[bot]`), the public repositories `cybermonklabs/legion` and `cybermonklabs/oh-my-pi`, and their commits, workflow paths, run/job IDs and pull request numbers keep their names.
+  The generic dismissed-review shape below also keeps its actual public source, `openssl/openssl`.
 
 ## New: the daemon's lines
 
@@ -141,8 +142,8 @@ The command finished at the time in the row above.
 It returned eight page objects, each with `total_count: 736`, holding 100, 100, 100, 100, 100, 100, 100 and 36 runs.
 The file stores those real page objects in order, one compact JSON object per line, without the `--slurp` outer array.
 No run was filtered, synthesized or deduplicated, and no page's keys, types or array lengths were changed.
-The capacity inventory reads every page with `raw.ParseRuns`, and reads its currently omitted `path` field beside that parser.
-The later collector task adds the all-events route and its reading to `captured_test.go`; this tests-first capture intentionally has no row there yet.
+The capacity inventory and the captured-route inventory read every page with `raw.ParseRuns`, including its workflow path and provenance fields.
+The all-events route and all eight pages have a parser reading in `captured_test.go` and `capacitycaptured_test.go`.
 
 The nine observed event counts are: `delete` 6, `merge_group` 5, `pull_request` 386, `pull_request_review` 141, `pull_request_target` 133, `push` 57, `schedule` 1, `workflow_dispatch` 6 and `workflow_run` 1.
 The 17 distinct (workflow, event) classes are inventoried from the captured paths, not from today's workflow files.
@@ -160,7 +161,7 @@ The timestamp records the completion of these two commands in sequence, not a pe
 Like the runs capture, these files retain every page in order, one compact object per line, without the `--slurp` outer array.
 No job was filtered or synthesized; every page's keys, types and array lengths are unchanged.
 Job and step names, timing, conclusions and runner labels are retained.
-The collector task adds their job route and parser readings to `captured_test.go`; these tests-first captures intentionally have no rows there yet.
+The job route and both complete listings have parser readings through `raw.ParseJobs`.
 `TestEveryRunnerLabelHasAPoolDecision` reads every captured job's labels, including jobs that never acquired a runner; actual occupancy selection belongs to the later job model.
 
 
@@ -171,6 +172,91 @@ Private repositories became `acme/repo-<n>`.
 Free-text titles, descriptions, bodies, commit messages and signatures became `neutralized`; empty and null values retained their shape.
 Public repository, workflow, commit, run, attempt and job identities, event names, timestamps, statuses, conclusions, runner labels and pagination counts were retained.
 Only the requested JSON response bodies were captured; no token, request header, job log or session transcript was read.
+
+### Capacity collection shapes
+
+These are further real response shapes, not a recorded workload assembled from these unrelated requests.
+Each list command used `gh api --method GET --paginate --slurp '<route>'`; each object command used `gh api --method GET '<route>'`.
+The two owner-supplied historical responses below used `--paginate` without `--slurp`.
+Files retain the chosen complete page objects or arrays in their original order, one compact JSON value per line.
+Values were neutralized with the rules above; page keys, types and array lengths were retained.
+Private placeholder identities are local to each capture batch, so `person-1` from different batches is not an identity join.
+These captures are parser examples, not approval or workload evidence across those batches.
+
+| File under `github/` | Actual route | Captured UTC |
+|---|---|---|
+| `pulls-census.json` | `repos/cybermonklabs/legion/pulls?state=all&base=main&sort=updated&direction=desc&per_page=100` | 2026-12-06T19:54:30Z |
+| `pulls-inventory.json` | `repos/cybermonklabs/legion/pulls?state=all&sort=created&direction=asc&per_page=100` | 2026-12-06T20:13:26Z |
+| `jobs-legion-47635160871.json` | `repos/cybermonklabs/legion/actions/runs/47635160871/jobs?filter=all&per_page=100` | 2026-12-06T19:54:46Z |
+| `run-46195915320.json` | `repos/cybermonklabs/legion/actions/runs/46195915320` | 2026-12-06T19:54:47Z |
+| `run-45595123202.json` | `repos/cybermonklabs/legion/actions/runs/45595123202` | 2026-12-06T19:54:48Z |
+| `checkout-139139044228.json` | `repos/cybermonklabs/legion/actions/jobs/139139044228/logs`, filtered as described below | 2026-12-06T19:54:50Z |
+| `check-runs-codeql.json` | `repos/cybermonklabs/legion/commits/e41b52a21a62ce07a409003b0b4d8b02d7ff5fdd/check-runs?per_page=100` | 2026-12-06T19:54:51Z |
+| `workflows.json` | `repos/cybermonklabs/legion/actions/workflows?per_page=100` | 2026-12-06T19:54:52Z |
+| `activity-main.json` | `repos/cybermonklabs/legion/activity?ref=refs/heads/main&per_page=100` | 2026-12-06T19:55:04Z |
+| `activity-pr-merge.json` | `repos/cybermonklabs/legion/activity?ref=refs/heads/main&direction=asc&activity_type=pr_merge&per_page=100` | 2026-12-06T19:55:11Z |
+| `runs-oh-my-pi.json` | `repos/cybermonklabs/oh-my-pi/actions/runs?created=2026-12-06T00:00:00Z..2026-12-06T00:10:00Z&per_page=100` | 2026-12-06T19:55:12Z |
+| `jobs-large-pr-47635886215.json` | `repos/cybermonklabs/legion/actions/runs/47635886215/jobs?filter=all&per_page=100` | 2026-12-06T19:55:31Z |
+| `large-pr-lanes.yaml` | `repos/cybermonklabs/legion/contents/.github/workflows/large-pr-lanes.yaml?ref=2c439512d765dd64a910bdf2e45408e6a3942a1b`, with `-H 'Accept: application/vnd.github.raw'` | 2026-12-06T19:55:32Z |
+| `run-oh-my-pi-47613889484.json` | `repos/cybermonklabs/oh-my-pi/actions/runs/47613889484` | 2026-12-06T19:56:59Z |
+| `runs-pending.json` | `repos/cybermonklabs/legion/actions/runs?status=pending&per_page=100` | 2026-12-06T19:57:01Z |
+| `jobs-rerun-47637618811.json` | `repos/cybermonklabs/legion/actions/runs/47637618811/jobs?filter=all&per_page=100` | 2026-12-06T19:57:11Z |
+| `jobs-provenance-46195915320.json` | `repos/cybermonklabs/legion/actions/runs/46195915320/jobs?filter=all&per_page=100` | 2026-12-06T19:57:12Z |
+| `jobs-checkout-45595123202.json` | `repos/cybermonklabs/legion/actions/runs/45595123202/jobs?filter=all&per_page=100` | 2026-12-06T19:57:13Z |
+| `commits-6097.json` | `repos/cybermonklabs/legion/pulls/6097/commits?per_page=100` | 2026-12-06T19:57:14Z |
+| `timeline-4910-capacity.json` | `repos/cybermonklabs/legion/issues/4910/timeline?per_page=100` | 2026-12-06T19:57:16Z |
+| `timeline-6097.json` | `repos/cybermonklabs/legion/issues/6097/timeline?per_page=100` | 2026-12-06T19:57:17Z |
+| `runs-oh-my-pi-active.json` | `repos/cybermonklabs/oh-my-pi/actions/runs?created=2026-12-06T05:36:00Z..2026-12-06T05:37:00Z&per_page=100` | 2026-12-06T19:58:30Z |
+| `permission.json` | `repos/cybermonklabs/legion/collaborators/<login>/permission` | 2026-12-06T20:00:14Z |
+| `jobs-large-hold-47679617585.json` | `repos/cybermonklabs/legion/actions/runs/47679617585/jobs?filter=all&per_page=100` | 2026-12-06T20:00:34Z |
+| `timeline-7443-capacity.json` | `repos/cybermonklabs/legion/issues/7443/timeline?per_page=100` | 2026-12-06T20:03:00Z |
+| `check-runs-early.json` | `repos/cybermonklabs/legion/commits/15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c/check-runs?filter=all&per_page=100`, an ordinary aggregate check after its hold, not an early-post example | 2026-12-06T20:03:12Z |
+| `commits-1230-unlinked.json` | `repos/cybermonklabs/legion/pulls/1230/commits?per_page=100` | 2026-12-06T20:11:08Z |
+| `timeline-openssl-8479-dismissed.json` | `repos/openssl/openssl/issues/8479/timeline?per_page=100` | 2026-12-06T20:15:38Z |
+| `check-runs-reported-44994579769.json` | `repos/cybermonklabs/legion/commits/58f30a673a598aa1a7f8be5d1e7c351cbb149335/check-runs?filter=all&per_page=100` | 2026-12-06T20:30:34Z |
+| `jobs-reported-44994579769.json` | `repos/cybermonklabs/legion/actions/runs/44994579769/attempts/1/jobs?per_page=100` | 2026-12-06T20:30:38Z |
+
+The base-filtered census command read 57 pages and 5,640 pull requests; its fixture retains the first complete page, containing open, closed-unmerged and merged pull requests.
+The unfiltered inventory command read all 72 pages and 7,182 pull requests; its fixture retains complete pages 1 and 72, containing 100 and 82 pull requests.
+That fixture is a two-page shape sample, not a claim that those two non-successive pages form an exhaustive inventory.
+The collector retains every page, with each actual request path, Link header, next path and read time, in its atomic `capacity/<repository>/inventory.jsonl`.
+GitHub's Link header can name a later page under `/repositories/<id>/pulls` instead of the owner and name (`githubrest.PathUnder` documents that shape); the collector requests that URL as GitHub gives it and keeps it as the page's actual path.
+The original unfiltered response digest before neutralization was `7d6e452bcd143c77710bede4829ab7059e7fbc2657429f587306b3b832263f23`.
+
+`activity-main.json` retains all 51 pages and 5,031 transitions, including the all-zero-before branch creation, both force pushes and tips no longer in today's ancestry.
+`activity-pr-merge.json` retains all 20 pages and 1,980 entries, including the 2026-02-01T15:17:46Z transition from `18d58c5b` to `b622be5b`.
+The base activity was read without `time_period`.
+`jobs-legion-47635160871.json` retains both pages and all 107 rows, including queued-cancelled job `146040129003`, whose `started_at` is present but whose runner is empty and steps are absent.
+`jobs-rerun-47637618811.json` retains both pages and all 176 rows of attempts 1 and 2.
+The pre-existing 111-job capture holds job `146055700627` and its timed merge-group hold from 11:05:02Z to 11:10:06Z.
+`jobs-large-hold-47679617585.json` holds job `146177368442` and its approval-time wait from 17:50:58Z to 19:19:18Z.
+
+The two historical run `44994579769` responses were captured by the integration owner and copied whole before neutralization.
+The check response's original digest is `09bac627ff375a0e64c3257d359d994c5105e5bfa7e724841b016fd977f31757`; the attempt-jobs response's is `68eb41226f5b64cf4bb96645884c69aec56062011fa41d11fafda248f4141de5`.
+Each has one complete page and 80 rows.
+The attempt-scoped jobs response is an additional example of the same jobs-list schema, not a claim that the collector sends that attempt route; collection uses one `filter=all` listing per run.
+Both listings contain the custom `ci-ok` posts as well as the actual aggregate job.
+Check `137122973497`, with `external_id` `ci-ok-post:44994579769`, completed failure at 2026-11-22T06:38:51Z.
+The distinct aggregate job `137127486246` ran from 07:00:39Z to 07:00:51Z.
+Custom posts have null runner identity and no steps, so they are retained as returned rows but do not count as runner work.
+No early aggregate end is inferred from a posted check.
+
+`check-runs-codeql.json` was read with GitHub's default `filter=latest`, as its command shows.
+The collector sends `filter=all`, which also returns a head's earlier check runs that have the same name as a later one.
+`check-runs-early.json` and `check-runs-reported-44994579769.json` were read with `filter=all`.
+All three files are pages of one response schema, and `raw.ParseCheckRuns` reads each of them.
+
+`commits-6097.json` holds linked authors; `commits-1230-unlinked.json` holds real commit `0691b2534ac14b7e969b613d83b1788c93589cb8` with `author: null` and verification reason `no_user`.
+The OpenSSL timeline is the actual complete 17-event page of public pull request `openssl/openssl#8479`, not a Legion event or a composite page.
+Its dismissed-review event `2203006110` names review `214425837`, state `approved`, at 2019-03-14T10:59:40Z.
+It proves the generic GitHub response shape only.
+The Legion timelines separately retain draft, label and base-change events, including `convert_to_draft` on #7443 and `base_ref_changed` on #6097.
+
+The one job-log command was `gh api --method GET repos/cybermonklabs/legion/actions/jobs/139139044228/logs`.
+Only its three checkout provenance lines, job ID, read time and original SHA-256 were written.
+The original log digest is `f0c44ff808ee61f863fbb6d13ced2931499946706d5d315b9b123fe9e7507a61`.
+No other log line or full log file was retained.
+The raw workflow contents have Git blob SHA `04b3427cad8a9e0a3a98addc52e9d2d84dcf39f3`; their response SHA-256 is `24f9e6d8cc6e66b7c70f61dac7925d4f9d5d35a3212ce66c2f1d3d3d23052e4a`.
 
 
 ## Kinds with no line in 30 days

@@ -27,6 +27,20 @@ const RawFormat = 1
 //	  git/<owner>__<repo>.jsonl                (optional) git head-against-base verdicts in ParseGitLine format
 //	  git-pairs/<owner>__<repo>.jsonl          (optional) git head-against-head pair verdicts (ParsePairLine)
 //	  signals/provider.jsonl                   (optional) model provider minutes, one per line (ParseProviderMinute)
+//	  capacity/discovery.json                 (optional) the census repository's discovery scope (CensusRepository alone)
+//	  capacity/<owner>__<repo>/inventory.jsonl (optional) the census repository's every unfiltered PR page with request and pagination evidence
+//	  capacity/<owner>__<repo>/census/*.jsonl   (optional) the census repository's base-filtered PR listing pages
+//	  capacity/<owner>__<repo>/runs.jsonl      (optional) all-event workflow run pages
+//	  capacity/<owner>__<repo>/jobs/*.jsonl    (optional) each run's filter=all jobs, including steps and attempts
+//	  capacity/<owner>__<repo>/checks-all/*.jsonl (optional) each head's filter=all check runs, every report with App identity and own times
+//	  capacity/<owner>__<repo>/checks/*.jsonl  (optional) an earlier collector's filter=latest check runs: verified and kept, never an input
+//	  capacity/<owner>__<repo>/commits/*.jsonl (optional) PR commits, linked/null authors and verification
+//	  capacity/<owner>__<repo>/activity/*.jsonl (optional) complete ref activity, source repository in the filename
+//	  capacity/<owner>__<repo>/permissions/*.json (optional) reviewer permission and read time
+//	  capacity/<owner>__<repo>/sources/*.json  (optional) immutable workflow/CODEOWNERS blobs or explicit unreadability
+//	  capacity/<owner>__<repo>/checkout/*.json (optional) checkout lines, original log digest and read time only
+//	  capacity/<owner>__<repo>/workflows.jsonl (optional) workflow ID/path listing pages
+//	  capacity/<owner>__<repo>/coverage.json   (optional) reach, read time, candidate revision and occupancy-only role
 const (
 	RawManifestFile = "raw.json"
 	RawLogFile      = "log.jsonl"
@@ -73,6 +87,12 @@ type RawManifest struct {
 	// input of the window gives it and the canonical name it was read under. The window names the
 	// canonical one everywhere and lists each rename among its inputs.
 	Renamed []RawRenamed `json:"renamed,omitempty"`
+	// OccupancyRepositories are read for runs and jobs only, over each stated reach.
+	OccupancyRepositories []OccupancyRepository `json:"occupancy_repositories,omitempty"`
+	// CensusRepository is the one repository whose pull requests the collection discovered
+	// (`--census-repository`), by its canonical name. Empty for a collection that named none,
+	// whose pull request population is not collected, however many repositories it read.
+	CensusRepository string `json:"census_repository,omitempty"`
 	// Files maps every raw input file's slash-separated path relative to the raw directory to its
 	// lower-case hex sha256 digest.
 	Files map[string]string `json:"files"`

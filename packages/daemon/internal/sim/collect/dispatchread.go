@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -44,7 +45,7 @@ type dispatchReader struct {
 
 // newDispatchReader is the reader of the Dispatch cfg names, counting its reads under mu.
 func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
-	return &dispatchReader{
+	reader := &dispatchReader{
 		base:   strings.TrimRight(cfg.DispatchURL, "/"),
 		token:  cfg.DispatchToken,
 		client: &http.Client{Timeout: time.Minute},
@@ -52,6 +53,17 @@ func newDispatchReader(cfg Config, reads *int, mu *sync.Mutex) *dispatchReader {
 		reads:  reads,
 		mu:     mu,
 	}
+	if cfg.DispatchProxySocket != "" {
+		reader.base, reader.token = "http://dispatch-proxy", ""
+		reader.client.Transport = &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", cfg.DispatchProxySocket)
+			},
+			DisableKeepAlives: true,
+		}
+	}
+	return reader
 }
 
 // get reads target, a path of Dispatch's API with its query, into into. A read Dispatch refuses
@@ -84,7 +96,9 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+r.token)
+	if r.token != "" {
+		request.Header.Set("Authorization", "Bearer "+r.token)
+	}
 	r.mu.Lock()
 	*r.reads++
 	r.mu.Unlock()

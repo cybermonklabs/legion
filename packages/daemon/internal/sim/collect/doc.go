@@ -14,4 +14,41 @@
 // clones given do not answer — each repository no clone holds, each commit none of them holds,
 // and, of a clone made without file contents, each merge the git phase will make in it — so
 // that gathering is one clone and one fetch.
+//
+// A collection that names a census repository (Config.CensusRepository, --census-repository)
+// also reads the capacity facts of each repository it reads: all-event runs, every attempt's
+// jobs and steps, check runs with filter=all, pull request commits, reviewer permissions at read
+// time, branch activity, the workflow list, checkout lines, immutable workflow files and
+// CODEOWNERS. Of that one repository alone it discovers every pull request: the base-filtered
+// census and an unfiltered created-order inventory through its last page, each inventory
+// response kept with its actual request, Link header, next path and read time in one atomic raw
+// JSONL file. A current base or an updated_at timestamp is not a historical-membership decision.
+// The census repository may be named by any name GitHub answers for it: the collection resolves
+// it as it resolves every repository name, before it writes anything, and its marker
+// (collect.json) and manifest (raw.json's census_repository) record the canonical name. A resume
+// is held to that name: one that names the same repository by any of its names carries the
+// directory on, and one that adds, drops or changes it is refused and leaves the directory as it
+// was.
+//
+// A collection that names no census repository sends only the reads a collection sent before
+// there were capacity facts, writes no capacity file of a repository its inputs name, and holds
+// no pull request population: its capacity input's pull_request_discovery is not_collected. A
+// repeatable --occupancy-repository reads another repository's runs and jobs, and nothing else,
+// with or without a census repository, and enables no capacity read of any other repository.
+// Optional capacity files leave raw format 1 and baseline window format 3 unchanged.
+// The capacity input's pull_request_discovery carries the census repository alone as its scope,
+// page provenance, candidate identities and a derived completion status. A complete empty
+// inventory remains known empty. Unknown historical base membership is not inferred from the
+// current base or an unlabelled base-change event.
+//
+// When DISPATCH_PROXY_SOCKET is configured, Dispatch reads use plain HTTP over that Unix
+// socket, with no bearer or DPoP header and no token-file read, whether or not the collection
+// names a census repository. dispatch proxy supplies authentication and the upstream URL
+// prefix. A configured socket failure does not fall back to direct HTTP. Without a socket, the
+// existing Dispatch URL and file token are used.
+//
+// `legion-sim capacity inputs --raw <dir> --window <file> --git-dir <clone> --out <file>`
+// binds the collected facts to that window, reads local immutable files without transport,
+// and writes a strict versioned gzip JSON input. It performs no network reads and makes
+// no workflow-selection or readiness decision. Unavailable evidence remains explicit.
 package collect

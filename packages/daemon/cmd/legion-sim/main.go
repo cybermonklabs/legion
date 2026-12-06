@@ -87,6 +87,7 @@ func newRoot(stdout, stderr io.Writer, rules *sim.Registry) *cobra.Command {
 		newRulesCommand(stdout, rules),
 		newCollectCommand(stdout),
 		newBuildCommand(stdout),
+		newCapacityCommand(stdout),
 		newRunCommand(stdout, rules),
 		newScoreCommand(stdout),
 		newExpectCommand(stdout, rules),

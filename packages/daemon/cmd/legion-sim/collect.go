@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -44,7 +45,9 @@ type collectFlags struct {
 	memoryCap    int64
 	verdictsFrom []string
 
-	skip []string
+	skip      []string
+	occupancy []string
+	census    string
 
 	tickInterval    time.Duration
 	gateSteps       []string
@@ -69,7 +72,7 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.DurationVar(&f.after, "after", 0, "how far past the window its inputs reach, the run-out")
 	set.StringVar(&f.dispatchURL, "dispatch-url", os.Getenv("DISPATCH_URL"), "the base URL of Dispatch (DISPATCH_URL)")
 	set.StringVar(&f.tokenFile, "dispatch-token-file", os.Getenv("DISPATCH_TOKEN_FILE"),
-		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
+		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE); not read when DISPATCH_PROXY_SOCKET is set")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
@@ -93,6 +96,14 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 			"(repeatable)")
 	set.StringArrayVar(&f.skip, "skip-repository", nil,
 		"a repository the collection reads nothing of, as <owner>/<repo> (repeatable)")
+	set.StringArrayVar(&f.occupancy, "occupancy-repository", nil,
+		"another repository to read for all-event runs and every attempt's jobs alone, as <owner>/<repo>, with or "+
+			"without --census-repository (repeatable)")
+	set.StringVar(&f.census, "census-repository", "",
+		"the one repository, as <owner>/<repo> by any name GitHub answers for it, whose every pull request is "+
+			"discovered for the capacity input, whether or not the window's issues name it; the collection records and "+
+			"resumes it by the canonical name GitHub gives it, and reads the capacity facts of each repository it reads. "+
+			"With none, the collection makes no capacity read and discovers no pull requests")
 	set.DurationVar(&f.tickInterval, "tick-interval", 0, "the deployment's controller wake interval")
 	set.StringArrayVar(&f.gateSteps, "gate-step", nil, "a step of the deployment's design gate (repeatable)")
 	set.StringVar(&f.defaultAssignee, "default-assignee", "", "the project's default assignee at the start of the inputs' reach")
@@ -109,9 +120,11 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
 		DispatchURL: f.dispatchURL, Concurrency: f.concurrency,
-		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
+		DispatchProxySocket: os.Getenv("DISPATCH_PROXY_SOCKET"),
+		GitHubAPI:           f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
+		OccupancyRepositories: f.occupancy, CensusRepository: f.census,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
 		Collector: f.collector, Out: f.out, Resume: f.resume, Merges: f.merges, Raw: f.raw, MergesLeft: f.mergesLeft,
 	}
@@ -123,8 +136,8 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	switch {
-	case f.tokenFile == "":
-		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in the environment")}
+	case f.tokenFile == "" && cfg.DispatchProxySocket == "":
+		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE or DISPATCH_PROXY_SOCKET in the environment")}
 	case len(f.githubTokenIn) == 0:
 		return collect.Config{}, usageError{errors.New(
 			"--github-token-env is required: the variable holding a GitHub token, as <owner>=<VARIABLE> or <VARIABLE>")}
@@ -139,12 +152,14 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	case f.collector == "":
 		return collect.Config{}, usageError{errors.New("--collector is required: the commit the collection runs from")}
 	}
-	token, err := os.ReadFile(f.tokenFile)
-	if err != nil {
-		return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
-	}
-	if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
-		return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+	if cfg.DispatchProxySocket == "" {
+		token, err := os.ReadFile(f.tokenFile)
+		if err != nil {
+			return collect.Config{}, fmt.Errorf("read the Dispatch token: %w", err)
+		}
+		if cfg.DispatchToken = strings.TrimSpace(string(token)); cfg.DispatchToken == "" {
+			return collect.Config{}, fmt.Errorf("the Dispatch token file %s is empty", f.tokenFile)
+		}
 	}
 	if cfg.GitHubTokens, err = readGitHubTokens(f.githubTokenIn); err != nil {
 		return collect.Config{}, err
@@ -180,6 +195,10 @@ func readGitDirs(values []string) (map[string]string, error) {
 		repo, dir, found := strings.Cut(value, "=")
 		if !found || repo == "" || dir == "" {
 			return nil, usageError{fmt.Errorf("--git-dir %q is no <owner>/<repo>=<path>", value)}
+		}
+		dir, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve --git-dir %q: %w", dir, err)
 		}
 		if held, taken := dirs[repo]; taken && held != dir {
 			return nil, usageError{fmt.Errorf("--git-dir names two clones of %s: %s and %s", repo, held, dir)}
@@ -258,7 +277,13 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 		Long: "Read a recorded window into a raw directory, which `legion-sim build` turns into a window file.\n" +
 			"Every request it sends Dispatch and GitHub is a GET, and every git command reads a clone the caller gives\n" +
 			"with no transport at all, so the collection only reads. The daemon's and the launcher's lines, the\n" +
-			"provider's minutes and git's objects are gathered outside it, which the simulator's page says how to do.",
+			"provider's minutes and git's objects are gathered outside it, which the simulator's page says how to do.\n" +
+			"When DISPATCH_PROXY_SOCKET is set, Dispatch reads use that Unix HTTP socket without a token file.\n" +
+			"The proxy supplies authentication and the server URL prefix; a socket failure never falls back to direct HTTP.\n" +
+			"With --census-repository the collection also reads the capacity facts of each repository it reads (all event\n" +
+			"classes, jobs, check runs, activity and workflow sources) and discovers every pull request of that one\n" +
+			"repository, which may be named by any name GitHub answers for it; without it, it makes none of those reads.\n" +
+			"--occupancy-repository reads another repository for runs and jobs alone, with or without it.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := flags.config(true)
 			if err != nil {

@@ -1,0 +1,10 @@
+{
+  "job_id": 139139044228,
+  "read_at": "2026-12-06T19:54:50Z",
+  "digest": "f0c44ff808ee61f863fbb6d13ced2931499946706d5d315b9b123fe9e7507a61",
+  "lines": [
+    "2026-11-25T10:27:39.9870575Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +521986c74361c6db9055e103aeb47d3740ff67fc:refs/remotes/pull/5496/merge",
+    "2026-11-25T10:27:52.9158411Z HEAD is now at 521986c7 Merge 401e2f65ae03bb8b81699780f76b0f67efc68834 into ac1c9a332ea27d81fe4d6d972f6268f1139941c0",
+    "2026-11-25T10:27:52.9236652Z 521986c74361c6db9055e103aeb47d3740ff67fc"
+  ]
+}

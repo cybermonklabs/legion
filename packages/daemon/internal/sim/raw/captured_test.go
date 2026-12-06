@@ -147,6 +147,10 @@ func capturedRows(t *testing.T) map[string]capturedRow {
 	for name, row := range capturedGitHubRows(t) {
 		rows["github/"+name] = row
 	}
+	for name, row := range capturedCapacityRows(t) {
+		rows["github/"+name] = row
+	}
+	extendCapturedTimelineFacts(t, rows)
 	rows["launcher/memory-guard.json"] = capturedRow{route: memoryGuardPrefix, read: readLauncherFile, want: launcherReadings(t)}
 	rows["provider/minutes.jsonl"] = capturedRow{read: readProviderFile, want: providerReadings(t)}
 	return rows
@@ -490,7 +494,11 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	t.Helper()
 	const agent, implementer, reviewer, queue = "person-agent[bot]", "legion-implementer[bot]", "legion-reviewer[bot]", MergeQueueApp
 	event := func(kind string, id int64, stamp, actor, commit, state string) TimelineEvent {
-		return TimelineEvent{Kind: kind, ID: id, At: at(t, stamp), Actor: actor, Commit: commit, State: state}
+		actorType := "Bot"
+		if actor == "person-1" {
+			actorType = "User"
+		}
+		return TimelineEvent{Kind: kind, ID: id, At: at(t, stamp), Actor: actor, ActorType: actorType, Commit: commit, State: state}
 	}
 	commit := func(sha, stamp string) TimelineEvent {
 		return TimelineEvent{Kind: EventCommitted, At: at(t, stamp), Commit: sha}
@@ -498,14 +506,15 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 	merge := func(sha, stamp string, pr int) Merge {
 		return Merge{SHA: sha, At: at(t, stamp), Branch: "main", PR: pr}
 	}
-	run := func(id int64, name, event, branch, head, conclusion, created, started, updated string, group *QueueGroup) Run {
-		return Run{ID: id, Name: name, Event: event, HeadBranch: branch, HeadSHA: head, Status: "completed", Conclusion: conclusion, Attempt: 1,
+	run := func(id int64, name, event, branch, head, conclusion, created, started, updated string, group *QueueGroup) capturedRun {
+		return capturedRun{ID: id, Name: name, Event: event, HeadBranch: branch, HeadSHA: head, Status: "completed", Conclusion: conclusion, Attempt: 1,
 			Created: at(t, created), Started: at(t, started), Updated: at(t, updated), Group: group}
 	}
 	pull := PullRequest{Number: 6366, State: "closed", Author: agent, HeadRef: "fix/search-timeout-fallback",
 		HeadSHA: "6f42a9a65dba5050eb19d746daaff2e3052dcaed", BaseRef: "main", BaseSHA: "8773a08a80d36dd85c6b00adf70fd9ef13771135",
 		BaseRepo: "cybermonklabs/legion", Created: at(t, "2026-11-30T01:23:35Z"), Closed: at(t, "2026-11-30T11:56:35Z"),
 		Merged: at(t, "2026-11-30T11:56:35Z"), MergeCommit: "29147baa110ec2af7cc33300446281efa97c303d"}
+	pull.HeadRepo, pull.Updated = "cybermonklabs/legion", at(t, "2026-11-30T11:56:38Z")
 	params := QueueParams{MergeMethod: "SQUASH", MaxEntriesToBuild: 5, MinEntriesToMerge: 1, MaxEntriesToMerge: 4, GroupingStrategy: "ALLGREEN",
 		CheckResponseTimeoutMinutes: 180}
 	const pullHead = "6f42a9a65dba5050eb19d746daaff2e3052dcaed"
@@ -588,7 +597,7 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 				event(EventMerged, 37731160655, "2026-11-30T17:48:31Z", "person-1", "1aa86112d7b1cc7bb2f93a987cda88cd490b9ab0", ""),
 				event(EventRemovedFromQueue, 37731161175, "2026-11-30T17:48:31Z", queue, "", ""),
 			}}},
-		"runs-merge-group.json": {route: mergeGroupRunsRoute, read: readRuns, want: runsReading{Total: 2, Runs: []Run{
+		"runs-merge-group.json": {route: mergeGroupRunsRoute, read: readRuns, want: runsReading{Total: 2, Runs: []capturedRun{
 			run(45202263114, "CI", "merge_group", "gh-readonly-queue/main/pr-5138-2d5812de99b232492a140828dd02214d425aec22",
 				"a723c682776ba807d5f468c212932e900b759a70", "success", "2026-11-23T15:10:40Z", "2026-11-23T15:10:40Z", "2026-11-23T15:22:06Z",
 				&QueueGroup{Base: "main", PullRequest: 5138, BaseSHA: "2d5812de99b232492a140828dd02214d425aec22"}),
@@ -596,7 +605,7 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 				"2d5812de99b232492a140828dd02214d425aec22", "failure", "2026-11-23T15:09:01Z", "2026-11-23T15:09:01Z", "2026-11-23T15:42:53Z",
 				&QueueGroup{Base: "main", PullRequest: 4956, BaseSHA: "5a5837c2008981b30d0cb062f21c7c1ffde894a5"}),
 		}}},
-		"runs-pull-request.json": {route: pullRunsRoute, read: readRuns, want: runsReading{Total: 5, Runs: []Run{
+		"runs-pull-request.json": {route: pullRunsRoute, read: readRuns, want: runsReading{Total: 5, Runs: []capturedRun{
 			run(46378149238, "Large PR label", "pull_request", "fix/search-timeout-fallback", pullHead, "skipped",
 				"2026-11-30T08:00:57Z", "2026-11-30T08:00:57Z", "2026-11-30T08:00:58Z", nil),
 			run(46378149429, "PR Title", "pull_request", "fix/search-timeout-fallback", pullHead, "success",
@@ -627,13 +636,31 @@ func capturedGitHubRows(t *testing.T) map[string]capturedRow {
 // runsReading is what a page of workflow runs reads as: the listing's count and its runs.
 type runsReading struct {
 	Total int
-	Runs  []Run
+	Runs  []capturedRun
+}
+
+// capturedRun holds the original window reader's assertions unchanged. The
+// additional provenance fields are held by capacityCapturedRuns and the
+// single-run/round-trip tests, without reinterpreting these older fixtures.
+type capturedRun struct {
+	ID                                                   int64
+	Name, Event, HeadBranch, HeadSHA, Status, Conclusion string
+	Attempt                                              int
+	Created, Started, Updated                            time.Time
+	PullRequests                                         []int
+	Group                                                *QueueGroup
 }
 
 // readRuns reads a page of workflow runs (ParseRuns).
 func readRuns(data []byte) (any, error) {
 	total, runs, err := ParseRuns(data)
-	return runsReading{Total: total, Runs: runs}, err
+	out := runsReading{Total: total}
+	for _, r := range runs {
+		out.Runs = append(out.Runs, capturedRun{ID: r.ID, Name: r.Name, Event: r.Event, HeadBranch: r.HeadBranch, HeadSHA: r.HeadSHA,
+			Status: r.Status, Conclusion: r.Conclusion, Attempt: r.Attempt, Created: r.Created, Started: r.Started, Updated: r.Updated,
+			PullRequests: r.PullRequests, Group: r.Group})
+	}
+	return out, err
 }
 
 // guardReading is what a launcher's entry reads as: the launcher's line, and the memory guard's

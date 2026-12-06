@@ -1,0 +1,545 @@
+package collect
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+)
+
+func capacityPath(repo string, parts ...string) string {
+	return rawPath(append([]string{raw.RawCapacityDir, raw.RepoDir(repo)}, parts...)...)
+}
+
+func capacityKey(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *collection) putCapacity(name string, value any) error {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return c.put(name, body)
+}
+
+// capacityPages takes whole files on resume and validates every page with the
+// same parser as raw.Build. Fresh pages are atomically published as one listing.
+func (c *collection) capacityPages(ctx context.Context, r *repoReads, name string, first *url.URL) ([]json.RawMessage, error) {
+	pages, held, err := c.reuseLines(name)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		before := c.counts.GitHubReads
+		pages, err = c.github.pages(ctx, r.owner, first)
+		fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, page := range pages {
+		if err := raw.ParseCapacityFileValue(name, page); err != nil {
+			return nil, fmt.Errorf("collect: %s page %d: %w", name, i+1, err)
+		}
+	}
+	if !held {
+		for i, page := range pages {
+			compact, err := raw.CompactPage(page)
+			if err != nil {
+				return nil, err
+			}
+			pages[i] = compact
+		}
+		if err := c.putLines(name, pages, true); err != nil {
+			return nil, err
+		}
+	}
+	return pages, nil
+}
+
+func paged(first *url.URL) *url.URL {
+	q := first.Query()
+	q.Set("per_page", strconv.Itoa(pageSize))
+	first.RawQuery = q.Encode()
+	return first
+}
+
+// readCensus keeps the named, base-filtered census and an exhaustive created-order
+// repository inventory. Current base and updated_at cannot prove historical membership.
+func (c *collection) readCensus(ctx context.Context, r *repoReads) error {
+	branches := map[string]bool{}
+	if r.defaultBranch != "" {
+		branches[r.defaultBranch] = true
+	}
+	for _, number := range r.numbers {
+		if branch := r.pulls[number].BaseRef; branch != "" {
+			branches[branch] = true
+		}
+	}
+	for _, run := range r.runs {
+		if run.Group != nil {
+			branches[run.Group.Base] = true
+		}
+	}
+	if len(branches) == 0 {
+		return fmt.Errorf("collect: %s names no default or recorded base branch for the census", r.name)
+	}
+	for _, branch := range sortedKeys(branches) {
+		name := capacityPath(r.name, "census", capacityKey(branch)+".jsonl")
+		pages, held, err := c.reuseLines(name)
+		if err != nil {
+			return err
+		}
+		if !held {
+			first := paged(c.repository(r.name).JoinPath("pulls"))
+			q := first.Query()
+			q.Set("state", "all")
+			q.Set("base", branch)
+			q.Set("sort", "updated")
+			q.Set("direction", "desc")
+			first.RawQuery = q.Encode()
+			before := c.counts.GitHubReads
+			for next := first; next != nil; {
+				if len(pages) == pageLimit {
+					return fmt.Errorf("collect: census of %s exceeds %d pages", r.name, pageLimit)
+				}
+				body, link, err := c.github.read(ctx, r.owner, next)
+				if err != nil {
+					return err
+				}
+				pulls, err := raw.ParsePulls(body)
+				if err != nil {
+					return err
+				}
+				compact, err := raw.CompactPage(body)
+				if err != nil {
+					return err
+				}
+				pages = append(pages, compact)
+				old := false
+				for _, pull := range pulls {
+					if pull.Updated.IsZero() {
+						return fmt.Errorf("collect: census pull request %s#%d lacks updated_at", r.name, pull.Number)
+					}
+					old = old || pull.Updated.Before(c.reach)
+				}
+				next = nil
+				if match := nextPage.FindStringSubmatch(link); match != nil && !old {
+					next, err = url.Parse(match[1])
+					if err != nil || next.Scheme != c.github.api.Scheme || next.Host != c.github.api.Host {
+						return fmt.Errorf("collect: census next page is not at the GitHub API")
+					}
+				}
+			}
+			fmt.Fprintf(c.stderr(), "collect: GET %s/pulls?base=%s: %d requests\n", c.repository(r.name).Path, url.QueryEscape(branch), c.counts.GitHubReads-before)
+			if err := c.putLines(name, pages, true); err != nil {
+				return err
+			}
+		}
+		if err := c.keepCensusPages(r, pages); err != nil {
+			return err
+		}
+	}
+	if err := c.readCensusInventory(ctx, r); err != nil {
+		return err
+	}
+	slices.Sort(r.numbers)
+	r.numbers = slices.Compact(r.numbers)
+	return c.readPullRequests(ctx, r)
+}
+
+func (c *collection) readCapacityRuns(ctx context.Context, r *repoReads) error {
+	name := capacityPath(r.name, "runs.jsonl")
+	pages, held, err := c.reuseLines(name)
+	if err != nil {
+		return err
+	}
+	if held {
+		for _, page := range pages {
+			_, runs, err := raw.ParseRuns(page)
+			if err != nil {
+				return err
+			}
+			r.capacityRuns = append(r.capacityRuns, runs...)
+		}
+	} else {
+		listing := &repoReads{name: r.name, owner: r.owner}
+		before := c.counts.GitHubReads
+		if err := c.readRunRange(ctx, listing, "", c.reach, c.end, &pages); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.stderr(), "collect: GET %s/actions/runs (all events): %d requests\n", c.repository(r.name).Path, c.counts.GitHubReads-before)
+		r.capacityRuns = listing.runs
+		for i, page := range pages {
+			compact, err := raw.CompactPage(page)
+			if err != nil {
+				return err
+			}
+			pages[i] = compact
+		}
+		if err := c.putLines(name, pages, true); err != nil {
+			return err
+		}
+	}
+	seen := map[int64]bool{}
+	for _, run := range r.capacityRuns {
+		if seen[run.ID] {
+			return fmt.Errorf("collect: all-events listing repeats run %d", run.ID)
+		}
+		seen[run.ID] = true
+	}
+	fmt.Fprintf(c.stderr(), "collect: %s: %d all-event runs; reading every attempt's jobs\n", r.name, len(r.capacityRuns))
+	return nil
+}
+
+func (c *collection) readCapacityJobs(ctx context.Context, r *repoReads) error {
+	r.capacityJobs = map[int64][]raw.Job{}
+	for _, run := range r.capacityRuns {
+		name := capacityPath(r.name, "jobs", strconv.FormatInt(run.ID, 10)+".jsonl")
+		first := paged(c.repository(r.name).JoinPath("actions", "runs", strconv.FormatInt(run.ID, 10), "jobs"))
+		q := first.Query()
+		q.Set("filter", "all")
+		first.RawQuery = q.Encode()
+		pages, err := c.capacityPages(ctx, r, name, first)
+		if err != nil {
+			return err
+		}
+		total := -1
+		seen := map[int64]bool{}
+		for _, page := range pages {
+			count, jobs, err := raw.ParseJobs(page)
+			if err != nil {
+				return err
+			}
+			if total >= 0 && count != total {
+				return fmt.Errorf("collect: job page totals disagree for run %d", run.ID)
+			}
+			total = count
+			for _, job := range jobs {
+				if job.RunID != run.ID || seen[job.ID] {
+					return fmt.Errorf("collect: job %d is repeated or belongs to another run", job.ID)
+				}
+				seen[job.ID] = true
+			}
+			r.capacityJobs[run.ID] = append(r.capacityJobs[run.ID], jobs...)
+		}
+		if len(seen) != total {
+			return fmt.Errorf("collect: run %d returned %d of %d jobs", run.ID, len(seen), total)
+		}
+	}
+	return nil
+}
+
+// readCapacity reads the capacity facts of one repository the window's inputs name: its runs of
+// every event, every attempt's jobs, its activity, each pull request's commits, each head's
+// check runs, each reviewer's permission, its workflow list, checkout lines and source files.
+// Only a collection that names a census repository reads them, of every repository it reads;
+// one that names none reads no capacity fact of any repository its inputs name and writes no
+// capacity file, and an occupancy repository is read for its runs and jobs either way
+// (readOccupancy).
+func (c *collection) readCapacity(ctx context.Context, r *repoReads) error {
+	// GitWants reads the census and git dependencies, not capacity-only data.
+	if c.out == "" || c.cfg.CensusRepository == "" {
+		return nil
+	}
+	if err := c.readCapacityRuns(ctx, r); err != nil {
+		return err
+	}
+	if err := c.readCapacityJobs(ctx, r); err != nil {
+		return err
+	}
+	if err := c.readActivity(ctx, r); err != nil {
+		return err
+	}
+	heads := map[string]bool{}
+	// A User's approval submitted before the reach can still stand inside it, so the
+	// permission of each User who reviewed before the inputs' end is read once for the
+	// repository, as it stands at the read. A Bot's review reads no permission.
+	reviewers := map[string]bool{}
+	for _, number := range r.numbers {
+		pull := r.pulls[number]
+		heads[pull.HeadSHA] = true
+		for _, event := range r.timelines[number] {
+			if event.Commit != "" {
+				heads[event.Commit] = true
+			}
+			if event.Kind == raw.EventReviewed && event.At.Before(c.end) && event.ActorType == "User" {
+				reviewers[event.Actor] = true
+			}
+		}
+		first := paged(c.repository(r.name).JoinPath("pulls", strconv.Itoa(number), "commits"))
+		if _, err := c.capacityPages(ctx, r, capacityPath(r.name, "commits", strconv.Itoa(number)+".jsonl"), first); err != nil {
+			return err
+		}
+	}
+	for _, run := range r.capacityRuns {
+		if run.Group != nil {
+			heads[run.HeadSHA] = true
+		}
+		for _, pull := range run.PullRequestRefs {
+			heads[pull.Head.SHA] = true
+		}
+	}
+	// A filter=latest listing an earlier collector left under raw.LatestCheckRunsDir stays as it
+	// is: it holds only the newest report of each name, so the head is read again with
+	// filter=all into raw.CheckRunsDir, where a later resume takes it whole.
+	if err := c.reuseUnder(capacityPath(r.name, raw.LatestCheckRunsDir)); err != nil {
+		return err
+	}
+	for _, head := range sortedKeys(heads) {
+		if !raw.IsCommitSHA(head) {
+			continue
+		}
+		// GitHub's default filter=latest serves only the newest check run of each name;
+		// filter=all keeps the earlier reports of that name with their own ids and times.
+		first := paged(c.repository(r.name).JoinPath("commits", head, "check-runs"))
+		q := first.Query()
+		q.Set("filter", "all")
+		first.RawQuery = q.Encode()
+		pages, err := c.capacityPages(ctx, r, capacityPath(r.name, raw.CheckRunsDir, head+".jsonl"), first)
+		if err != nil {
+			return err
+		}
+		total, read := -1, 0
+		for _, page := range pages {
+			count, checks, err := raw.ParseCheckRuns(page)
+			if err != nil {
+				return err
+			}
+			if total >= 0 && count != total {
+				return fmt.Errorf("collect: check-run page totals disagree on %s", head)
+			}
+			total, read = count, read+len(checks)
+		}
+		if read != total {
+			return fmt.Errorf("collect: %s returned %d of %d check runs", head, read, total)
+		}
+	}
+	for _, login := range sortedKeys(reviewers) {
+		name := capacityPath(r.name, "permissions", capacityKey(login)+".json")
+		if _, held, err := c.reuse(name); err != nil {
+			return err
+		} else if held {
+			continue
+		}
+		first := c.repository(r.name).JoinPath("collaborators", login, "permission")
+		before := c.counts.GitHubReads
+		body, _, err := c.github.read(ctx, r.owner, first)
+		fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
+		if err != nil {
+			return err
+		}
+		permission, err := raw.ParsePermission(body)
+		if err != nil {
+			return err
+		}
+		if permission.User.Login != login {
+			return fmt.Errorf("collect: permission response names another user than %s", login)
+		}
+		if err := c.putCapacity(name, raw.PermissionRead{ReadAt: c.github.clock().UTC(), Permission: permission}); err != nil {
+			return err
+		}
+	}
+	pages, err := c.capacityPages(ctx, r, capacityPath(r.name, "workflows.jsonl"), paged(c.repository(r.name).JoinPath("actions", "workflows")))
+	if err != nil {
+		return err
+	}
+	total, read := -1, 0
+	for _, page := range pages {
+		count, workflows, err := raw.ParseWorkflows(page)
+		if err != nil {
+			return err
+		}
+		if total >= 0 && total != count {
+			return errors.New("collect: workflow page totals disagree")
+		}
+		total, read = count, read+len(workflows)
+		for _, w := range workflows {
+			r.workflowPaths = append(r.workflowPaths, w.Path)
+		}
+	}
+	if total != read {
+		return fmt.Errorf("collect: %s returned %d of %d workflows", r.name, read, total)
+	}
+	logs, err := c.readCheckoutLogs(ctx, r)
+	if err != nil {
+		return err
+	}
+	candidate, err := c.readSources(ctx, r, logs)
+	if err != nil {
+		return err
+	}
+	return c.capacityCoverage(r, false, candidate)
+}
+
+// readActivity retains every page, including tips no ancestor walk can find and
+// the page that establishes the tip at the opening bound. No time_period filter.
+func (c *collection) readActivity(ctx context.Context, r *repoReads) error {
+	type branch struct{ repository, ref string }
+	refs := map[string]branch{}
+	add := func(repo, ref string) {
+		if repo != "" && ref != "" {
+			refs[repo+"\x00"+ref] = branch{repo, "refs/heads/" + ref}
+		}
+	}
+	add(r.name, r.defaultBranch)
+	for _, n := range r.numbers {
+		pull := r.pulls[n]
+		add(r.name, pull.BaseRef)
+		if pull.HeadRepo == "" {
+			c.cannotRead("activity", fmt.Sprintf("%s#%d head", r.name, n), "unknown-repository", "GitHub names no head repository")
+		} else {
+			add(pull.HeadRepo, pull.HeadRef)
+		}
+	}
+	for _, key := range sortedKeys(refs) {
+		ref := refs[key]
+		if _, held := c.github.tokenFor(ownerOf(ref.repository)); !held {
+			c.cannotRead("activity", ref.repository+":"+ref.ref, ReasonNoToken, "no GitHub token of the head repository's owner was given")
+			continue
+		}
+		first := paged(c.repository(ref.repository).JoinPath("activity"))
+		q := first.Query()
+		q.Set("ref", ref.ref)
+		first.RawQuery = q.Encode()
+		source := &repoReads{name: ref.repository, owner: ownerOf(ref.repository)}
+		name := capacityPath(r.name, "activity", raw.RepoDir(ref.repository)+"@"+capacityKey(ref.ref)+".jsonl")
+		pages, err := c.capacityPages(ctx, source, name, first)
+		if err != nil {
+			return err
+		}
+		for _, page := range pages {
+			entries, err := raw.ParseActivity(page)
+			if err != nil {
+				return err
+			}
+			for i := range entries {
+				entries[i].SourceRepository = ref.repository
+			}
+			r.activity = append(r.activity, entries...)
+		}
+	}
+	return nil
+}
+
+func needsCheckout(run raw.Run, repository string) bool {
+	if run.Event != "pull_request" && run.Event != "pull_request_review" && run.Event != "pull_request_target" {
+		return false
+	}
+	for _, w := range run.ReferencedWorkflows {
+		source, valid := referencedSource(repository, w)
+		if valid && source.repository == repository && (w.Ref == "refs/heads/"+run.HeadBranch || strings.HasPrefix(w.Ref, "refs/pull/") || w.Ref == run.HeadBranch) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *collection) readCheckoutLogs(ctx context.Context, r *repoReads) (map[int64]raw.CheckoutLog, error) {
+	logs := map[int64]raw.CheckoutLog{}
+	for _, run := range r.capacityRuns {
+		if !needsCheckout(run, r.name) {
+			continue
+		}
+		var job *raw.Job
+		for i := range r.capacityJobs[run.ID] {
+			j := &r.capacityJobs[run.ID][i]
+			if j.Ran() && j.Attempt == run.Attempt {
+				job = j
+				break
+			}
+		}
+		if job == nil {
+			continue
+		}
+		name := capacityPath(r.name, "checkout", strconv.FormatInt(run.ID, 10)+".json")
+		if body, held, err := c.reuse(name); err != nil {
+			return nil, err
+		} else if held {
+			log, err := raw.ParseCheckoutLog(body)
+			if err != nil {
+				return nil, err
+			}
+			logs[run.ID] = log
+			continue
+		}
+		before := c.counts.GitHubReads
+		first := c.repository(r.name).JoinPath("actions", "jobs", strconv.FormatInt(job.ID, 10), "logs")
+		body, _, err := c.github.read(ctx, r.owner, first)
+		fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
+		log := raw.CheckoutLog{JobID: job.ID, ReadAt: c.github.clock().UTC(), Lines: []string{}}
+		var refused *serverRefusal
+		switch {
+		case errors.Is(err, errNotFound):
+			log.Unavailable = "http-404"
+		case errors.As(err, &refused) && refused.status == http.StatusGone:
+			log.Unavailable = "http-410"
+		case err != nil:
+			return nil, err
+		default:
+			log, err = raw.FilterCheckoutLog(job.ID, log.ReadAt, bytes.NewReader(body))
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := c.putCapacity(name, log); err != nil {
+			return nil, err
+		}
+		logs[run.ID] = log
+	}
+	return logs, nil
+}
+
+func (c *collection) readOccupancy(ctx context.Context) error {
+	if c.out == "" {
+		return nil
+	}
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(c.cfg.OccupancyRepositories))) {
+		// A name GitHub renamed a project repository from, which an input gives it, is that
+		// repository's, however the configuration spells it.
+		if canonical := c.canonicalRepo(name); slices.ContainsFunc(c.repos, func(r *repoReads) bool { return r.name == canonical }) {
+			return fmt.Errorf("collect: occupancy-only repository %s is also a project repository (%s)", name, canonical)
+		}
+		r := &repoReads{name: name, owner: ownerOf(name)}
+		if err := c.readCapacityRuns(ctx, r); err != nil {
+			return err
+		}
+		if err := c.readCapacityJobs(ctx, r); err != nil {
+			return err
+		}
+		if err := c.capacityCoverage(r, true, ""); err != nil {
+			return err
+		}
+		c.occupancy = append(c.occupancy, raw.OccupancyRepository{Repository: name, From: c.reach, End: c.end})
+	}
+	return nil
+}
+
+func (c *collection) capacityCoverage(r *repoReads, occupancy bool, candidate string) error {
+	name := capacityPath(r.name, "coverage.json")
+	if _, held, err := c.reuse(name); err != nil || held {
+		return err
+	}
+	return c.putCapacity(name, raw.CapacityCoverage{Repository: r.name, From: c.reach, End: c.end,
+		ReadAt: c.github.clock().UTC(), OccupancyOnly: occupancy, CandidateRevision: candidate})
+}
+
+// sourcePath rejects references that could make git show or a contents request
+// read anything other than a repository-relative workflow or CODEOWNERS file.
+func sourcePath(p string) bool {
+	return path.Clean(p) == p && !strings.ContainsAny(p, "\\:\x00") &&
+		(p == ".github/CODEOWNERS" || strings.HasPrefix(p, ".github/workflows/"))
+}

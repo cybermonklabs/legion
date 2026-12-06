@@ -648,30 +648,18 @@ func TestEveryRecordedWorkflowEventClassHasASource(t *testing.T) {
 			t.Errorf("%s: page totals disagree: %d != %d", path, total, count)
 		}
 		total = count
-		// ParseRuns already validates identities, events and times. Workflow path
-		// is a field cr-collect will retain; read that one currently-omitted field
-		// alongside its real parser, without replacing the parser's checks.
-		var paths struct {
-			Runs []struct {
-				ID   int64  `json:"id"`
-				Path string `json:"path"`
-			} `json:"workflow_runs"`
-		}
-		if err := json.Unmarshal(page, &paths); err != nil {
-			t.Fatal(err)
-		}
-		for i, run := range runs {
-			if paths.Runs[i].ID != run.ID || paths.Runs[i].Path == "" {
-				t.Fatalf("%s run %d has no matching workflow path", path, run.ID)
+		for _, run := range runs {
+			if run.Path == "" {
+				t.Fatalf("%s run %d has no workflow path", path, run.ID)
 			}
 			if seen[run.ID] {
 				t.Errorf("%s repeats run %d across pages", path, run.ID)
 				continue
 			}
 			seen[run.ID] = true
-			key := paths.Runs[i].Path + "#" + run.Event
+			key := run.Path + "#" + run.Event
 			if classes[key] == nil {
-				classes[key] = &recordedClass{Workflow: paths.Runs[i].Path, Event: run.Event}
+				classes[key] = &recordedClass{Workflow: run.Path, Event: run.Event}
 			}
 			classes[key].Runs = append(classes[key].Runs, run)
 		}

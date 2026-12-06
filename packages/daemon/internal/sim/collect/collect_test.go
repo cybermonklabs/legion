@@ -93,6 +93,9 @@ func routed(system raw.System, sent request) bool {
 // in braces standing for any one part of the path.
 func matchingPath(route, path string) bool {
 	named, took := strings.Split(route, "/"), strings.Split(path, "/")
+	if strings.HasSuffix(route, "/{path}") && len(took) >= len(named) {
+		took = append(took[:len(named)-1], strings.Join(took[len(named)-1:], "/"))
+	}
 	if len(named) != len(took) {
 		return false
 	}
