@@ -127,6 +127,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
+		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
 	t.Run("the store census reads no difference and every comment its author", func(t *testing.T) {
@@ -1538,11 +1539,11 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
 // 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate graph_edges,
 // keeps that list, with 20261120122700's filter of the tuple arm and 20261125163553's test of the
-// asks arms. Seven arms answer only the rows of their table that name no node: the four over
-// comments, document blocks and block references (armEmptyHere), which answer nothing here, since
-// the seed names the node of every such row it writes, and the asks arms of anchored_to and
-// owned_by and the ask_followers arm of followed_by, which answer the seed's rows, since the seed
-// leaves those rows for a server's first boot to mark (the decisions step's first phase).
+// asks arms. Seven arms answer only the rows of their table that name no node, and the seed names
+// the node of every row it writes to those tables (writeAsks for the asks and their followers):
+// the four over comments, document blocks and block references (armEmptyHere) answer nothing
+// here, and the asks arms of anchored_to and owned_by and the ask_followers arm of followed_by
+// answer the rows leaveAsksUnmarked clears, as a process of the release before wrote them.
 const graphArmCount = 28
 
 var (
@@ -1553,8 +1554,9 @@ var (
 // armEmptyHere matches an arm of graph_edges over comments, document_blocks or block_refs that
 // answers only the rows of its table that name no node. The seed names the node of every row it
 // writes to those tables, so such an arm answers nothing here. It leaves out, by their tables, the
-// asks and ask_followers arms, which test node_kind the same way: the seed writes their rows
-// naming no node, so each of them must answer a row.
+// asks and ask_followers arms, which test node_kind the same way: the seed names the node of their
+// rows too, but leaveAsksUnmarked clears it on a few of them before the arms are read, so each of
+// those arms must answer a row.
 var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
@@ -1565,9 +1567,11 @@ var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|bloc
 // (armEmptyHere) holds no row of its own, since every row the seed writes to those tables names
 // its node; where its literals state a pair, that pair is still held to a count in the view,
 // which is where the store's arm answers those rows. The asks arms of anchored_to and owned_by and
-// the ask_followers arm of followed_by test node_kind the same way, but the seed writes their rows
-// naming no node, so each is held to a row of its own like any other arm: the store's arm answers
-// their pairs too, so a count of a pair could pass with such an arm empty.
+// the ask_followers arm of followed_by test node_kind the same way, and the seed names the node of
+// their rows too, so its caller first clears it on a few asks and their followers
+// (leaveAsksUnmarked), as a process of the release before wrote them, and each of the three is
+// held to a row of its own like any other arm: the store's arm answers their pairs too, so a count
+// of a pair could pass with such an arm empty.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1625,6 +1629,108 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}
 	}
+}
+
+// leaveAsksUnmarked clears the node columns (node_kind and node_address) of a few seeded asks and
+// of every ask_followers row of those asks until t ends, as a process of the release before
+// 20261125163550 wrote every such row, and then puts them back, whether t passed or failed, so the
+// test's later subtests read the rows the seed wrote. It is the input of graph_edges' asks arms of
+// anchored_to and owned_by and its ask_followers arm of followed_by, which answer only the rows
+// that name no node (20261125163553): the seed names the node of every asks and ask_followers row
+// it writes (writeAsks, as the server's create and follow do), so over the seed's rows alone those
+// arms answer nothing, while a database a release before wrote holds such rows until the decisions
+// step's first phase marks them (graphcensus.BackfillAsks). The asks are the first by id of each
+// shape the three arms join on: anchored on a document, owned by one, and followed by a session;
+// one ask can be all three. Over a cleared ask the store's own arm answers none of its edges, since
+// its probes of asks and ask_followers find no row that names the ask's node, so the view answers
+// each edge once, from an old arm.
+//
+// It clears only rows that name their own node, node_kind ask and node_address the ask's id, as
+// each seeded row does (assertAsksNameTheirNodes), so writing those values back restores each row
+// as it was. The clearing and the putting back are a transaction each, and the cleanup fails t
+// where it puts back fewer rows than were cleared.
+//
+// kept for one release: asks-arms
+func leaveAsksUnmarked(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	var cleared, followerAsks, followerSessions []string
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with legacy as (
+				(select k.id from asks k
+				   join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
+				  where k.node_kind = $1 and k.node_address = k.id::text
+				  order by k.id limit 1)
+				union
+				(select k.id from asks k
+				   join artifacts a on a.id = k.artifact_id
+				  where k.node_kind = $1 and k.node_address = k.id::text
+				  order by k.id limit 1)
+				union
+				(select k.id from asks k
+				  where k.node_kind = $1 and k.node_address = k.id::text
+				    and exists (select 1 from ask_followers f
+				                where f.ask_id = k.id and f.node_kind = $1 and f.node_address = f.ask_id::text)
+				  order by k.id limit 1)
+			)
+			update asks k set node_kind = null, node_address = null
+			from legacy where k.id = legacy.id
+			returning k.id::text`, graphstore.KindAsk)
+		if err != nil {
+			return err
+		}
+		if cleared, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `
+			update ask_followers set node_kind = null, node_address = null
+			where ask_id = any($1::uuid[]) and node_kind = $2 and node_address = ask_id::text
+			returning ask_id::text, session_id`, cleared, graphstore.KindAsk)
+		if err != nil {
+			return err
+		}
+		var askID, session string
+		_, err = pgx.ForEachRow(rows, []any{&askID, &session}, func() error {
+			followerAsks = append(followerAsks, askID)
+			followerSessions = append(followerSessions, session)
+			return nil
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("clear the node columns of the asks graph_edges' old arms read, and of their followers: %v", err)
+	}
+	t.Cleanup(func() {
+		var asksBack, followersBack int64
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `
+				update asks set node_kind = $2, node_address = id::text
+				where id = any($1::uuid[]) and node_kind is null`, cleared, graphstore.KindAsk)
+			if err != nil {
+				return err
+			}
+			asksBack = tag.RowsAffected()
+			tag, err = tx.Exec(ctx, `
+				update ask_followers f set node_kind = $3, node_address = p.ask_id
+				from unnest($1::text[], $2::text[]) as p (ask_id, session_id)
+				where f.ask_id = p.ask_id::uuid and f.session_id = p.session_id and f.node_kind is null`,
+				followerAsks, followerSessions, graphstore.KindAsk)
+			if err != nil {
+				return err
+			}
+			followersBack = tag.RowsAffected()
+			return nil
+		}); err != nil {
+			t.Errorf("put back the node columns of asks %v and of their followers: %v", cleared, err)
+			return
+		}
+		if asksBack != int64(len(cleared)) || followersBack != int64(len(followerAsks)) {
+			t.Errorf("put back the node columns of %d of the %d asks and %d of the %d follower rows cleared",
+				asksBack, len(cleared), followersBack, len(followerAsks))
+		}
+	})
+	t.Logf("cleared the node columns of asks %v and of their %d follower rows until this subtest ends",
+		cleared, len(followerAsks))
 }
 
 // assertRareWordFindsItsDocuments is the draft's A3, run as SQL rather than through a server: a
