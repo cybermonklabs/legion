@@ -61,8 +61,16 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
-				if got := recordedPR(t, pool, "LEGION-208"); got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
-					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and none", got.HeadSHA, got.Base, got.MergeForward)
+				gotPR := recordedPR(t, pool, "LEGION-208")
+				if gotPR.HeadSHA != "rebased" || gotPR.Base != "main" {
+					t.Fatalf("after the rebase the pull request is at %q on %q, want rebased on main", gotPR.HeadSHA, gotPR.Base)
+				}
+				if at.phase == phase.Merging {
+					if m := gotPR.MergeForward; m == nil || m.Read == nil || m.Read.State != "" || m.Head != "head" || m.Landed != "rebased" {
+						t.Fatalf("the new merging head has no pending Git decision: %+v", m)
+					}
+				} else if gotPR.MergeForward != nil {
+					t.Fatalf("the earlier phase gained a forward read: %+v", gotPR.MergeForward)
 				}
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
@@ -73,10 +81,15 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := phaseRowOf(t, pool, claim.RoleImplementer); got.Pass != 0 {
 					t.Fatalf("after the rebase the implementer's row counts %d passes, want none", got.Pass)
 				}
-				// The rebase and the read queue nothing at all: no message to a role or to the
-				// architect, no worker start, no write to Dispatch.
-				if got := outboxKinds(t, pool); len(got) != 0 {
-					t.Fatalf("after the rebase the outbox holds %v, want nothing", got)
+				// In merging the new head needs an external Git decision even when
+				// GitHub calls it clean. Earlier phases keep their existing policy.
+				kinds := outboxKinds(t, pool)
+				if at.phase == phase.Merging {
+					if len(kinds) != 1 || kinds[0] != string(record.OutboxKindForwardMergeRead) {
+						t.Fatalf("the new head queued %v, want its Git read alone", kinds)
+					}
+				} else if len(kinds) != 0 {
+					t.Fatalf("after the rebase the outbox holds %v, want nothing", kinds)
 				}
 				if at.phase != phase.Merging {
 					return

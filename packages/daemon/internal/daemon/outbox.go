@@ -212,6 +212,11 @@ type outbox struct {
 	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
 	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
 	provisionReview func(context.Context, workspace.ReviewRequest) error
+	// forwardOrigin is a local Git fixture's origin. Production always mints its
+	// current serving owner's read lease through OriginWithToken.
+	forwardOrigin func(context.Context, ghrepo.Repository) workspace.ReviewOrigin
+	// forwardGit runs evidence reads with the binaries resolved at daemon boot.
+	forwardGit workspace.Runner
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -380,6 +385,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
 			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 		},
+		forwardGit: workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools),
 	}
 }
 
@@ -1263,6 +1269,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.conflictConfirm(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
+	case record.ForwardMergeRead:
+		return r.forwardMergeRead(ctx, row, value)
 	case record.CloseRead:
 		return r.closeRead(ctx, row, value)
 	case record.CloseWaitPublish:
@@ -3542,6 +3550,26 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", current, "op", payload.Op, "role", payload.Role)
 			return nil
+		}
+		if payload.ForwardRead != nil {
+			p := payload.ForwardRead
+			var current bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				prs, err := r.records.TaskPullRequestRows(ctx, tx, issue.Key)
+				for _, pr := range prs {
+					if pr.Number == p.Number && pr.State == record.PullRequestOpen && pr.HeadSHA == p.Head &&
+						pr.MergeForward != nil && pr.MergeForward.Head == p.OldHead && pr.MergeForward.Read != nil &&
+						pr.MergeForward.Read.State == record.ForwardNeedsReview {
+						current = true
+					}
+				}
+				return err
+			}); err != nil {
+				return err
+			}
+			if !current || !record.StandsIn(issue, phase.Merging) {
+				return nil
+			}
 		}
 		// A task's retirement names the phase that was stopped, which the issue has left by
 		// design — it waits in awaiting_children, or has come back to that phase on an entry of

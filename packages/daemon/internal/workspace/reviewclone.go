@@ -741,7 +741,13 @@ func reviewHead(ctx context.Context, run Runner, request ReviewRequest, dir stri
 // pack settings are on its command line (isolatedGit), since its credential carries GIT_CONFIG
 // pairs of its own.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir string) string {
-	url := request.Origin.URL
+	return fetchFromOriginInto(ctx, run, request.Origin, request.Head, filepath.Join(dir, ".git"), dir)
+}
+
+// fetchFromOriginInto also serves a fresh daemon-owned bare repository.
+// Callers must not pass a repository whose configuration another role can write.
+func fetchFromOriginInto(ctx context.Context, run Runner, origin ReviewOrigin, head, gitDir, dir string) string {
+	url := origin.URL
 	protocols := ""
 	switch {
 	case strings.HasPrefix(url, "https://"):
@@ -751,13 +757,13 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 	default:
 		return fmt.Sprintf("origin %q is neither GitHub over https nor a local repository, so nothing was fetched from it", url)
 	}
-	credential, err := request.Origin.credential()
+	credential, err := origin.credential()
 	if err != nil {
 		return fmt.Sprintf("no credential to fetch it from origin %s: %v", url, err)
 	}
 	defer func() { _ = credential.remove() }()
-	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no", url, request.Head})
+	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + gitDir, "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no", url, head})
 	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocols}, credential.env)
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)

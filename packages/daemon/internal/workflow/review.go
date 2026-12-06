@@ -1031,6 +1031,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	issue := &s.issue
+	if record.StandsIn(*issue, phase.Merging) && pr.MergeForward != nil && pr.MergeForward.Read != nil {
+		return intake.Result{}, e.approveForwardMerge(ctx, tx, s, pr, fact)
+	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err

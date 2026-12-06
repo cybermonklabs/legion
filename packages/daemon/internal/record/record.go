@@ -2249,6 +2249,8 @@ type MergeForward struct {
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
 	Withdrawn  bool                 `json:"withdrawn,omitempty"`
 	SentLaunch uint64               `json:"sentLaunch,omitempty"`
+	// Read is the head-specific Git decision in merging. Older rows have none.
+	Read *ForwardRead `json:"read,omitempty"`
 }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a

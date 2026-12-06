@@ -15,6 +15,12 @@ Environment or secret-scrub evidence (for example "`LEGION_*`/`DISPATCH_*`/`ENVO
 
 A check that the change since its pass cannot affect is not run again: record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` and `--negative-control` carrying the earlier pass's `negative_control` from `dispatch results --issue <issue> --json` (*What a result is* in `skill://legion-worker/references/results.md`).
 
+In `merging`, the reviewer can request another run of a check whose inputs changed at a new head.
+Run only the affected checks at that exact head, record their results, and keep the other passes.
+Tell the reviewer each result.
+Report a fault to the merger, which returns the task to implementation.
+This work restarts no testing step and counts no review round.
+
 ## Workspace restrictions
 
 Before your turn's first commit, run `jj -R "$LEGION_WORKSPACE" log -r @ --no-graph -T 'empty'`.

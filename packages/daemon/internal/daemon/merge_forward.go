@@ -16,18 +16,9 @@ import (
 
 // mergeForwardMessage publishes one message of a merge forward (record.MergeForwardMessage,
 // dispatch://INFRA-4374 R1) to the Envoy topic of the role it names on the row's issue, and to
-// nothing else: the ask that the implementer, or in merging the merger, merge the base forward and
-// push, the hold that tells the worker of the phase the issue stays in to stop writing the
-// workspace while it does, and, once the merge lands, the landed to that worker, and a queued
-// review, which nothing writes, to the reviewer (payload.Message, with the repository of the pull
-// request as this attempt reads it). It stops nothing it reaches.
-//
-// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
-// message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released role that is not told never merges, and the
-// conflicting head stands with no CI and nobody at work on it. So the row is delivered as
-// deliverHeld delivers a held message: a released role is woken, and the row waits until a session
-// holds the role.
+// nothing else. A head-specific reviewer read uses kept delivery and the reviewer's
+// clone gate (publishKeptToRole). Other steps use deliverHeld: a released role must
+// be woken because no phase start carries an outstanding merge request.
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
@@ -37,8 +28,7 @@ import (
 // longer defines is no longer delivered, since a wake would resume a claim whose launch then
 // fails. Role-message rows run in no order of the issue's, so a hold still queued behind its
 // landed would otherwise tell the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
-// deliverHeld's, as it is a merge-queue removal's.
+// A message stops no role it reaches.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of
@@ -73,12 +63,18 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issue, pr, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.deployment, row.Issue, payload.PullRequest, payload.Role, payload.Step, payload.Head)
+		if err == nil && pr != nil && pr.MergeForward != nil && pr.MergeForward.Read != nil {
+			token, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, row.Issue, payload.Role)
+		}
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the issue and the pull request of %s: %w", row.Issue, err)
 	}
 	if issue == nil {
 		left = "the issue is not recorded"
+	}
+	if left == "" && payload.Landed != "" && pr != nil && pr.HeadSHA != payload.Landed {
+		left = "the message names an earlier landed head"
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "step", payload.Step, "head", payload.Head}
 	var end func(context.Context, bool, uint64) error
@@ -94,6 +90,18 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
+	}
+	if payload.Step == record.MergeForwardReview {
+		ended, err := r.publishKeptToRole(ctx, row, token, keptRoleMessage{
+			what: "the forward-merge read", subject: "the forward-merge read of " + row.Issue,
+			who: "the reviewer", after: "the head changed", took: "the read", role: payload.Role,
+			message: payload.Message(row.Issue, pr.Repo), kept: "outbox forward-merge read kept for the reviewer", fields: attributes,
+			atReviewHead: true,
+		})
+		if ended != nil {
+			r.log.Warn("outbox forward-merge read not delivered", append(attributes, "reason", ended.why)...)
+		}
+		return err
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: payload.Message(row.Issue, pr.Repo),

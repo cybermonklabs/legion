@@ -39,6 +39,19 @@ For a reviewer, this lists your session's reviews, oldest first; no line, or `no
 gh api --paginate repos/<o>/<r>/pulls/<n>/reviews --jq '.[] | {id, state, submitted_at, footer: ([.body // "" | scan("<!-- legion: (\\{.*?\\}) -->")] | last | .[0]? // "" | try fromjson catch {})} | select(.footer.phase == "review" and .footer.session == "<your session id>") | [.id, .state, .submitted_at, (.footer.head // "no head")] | @tsv'
 ```
 
+In `merging`, wait for the daemon's head-specific Git decision after every push.
+A clean forward merge needs no new read only when Git's computed merge tree equals the commit's tree.
+Every other head needs the task reviewer's independent read and exact-head approval.
+That read changes no phase, counts no review round and restarts no task step.
+The reviewer compares behavior and each check's inputs before and after the merge.
+It asks each affected check's deciding agent to run it again at the new head and keeps the other passes.
+For a single-parent head, it reads the commits since the old head.
+A behavioral conflict resolution can pass after the changed part and affected checks pass.
+A single-parent behavioral change or a fault goes through the merger back to implementation.
+A report alone is not approval.
+The reviewer may make a nonbehavioral commit in `merging` only after its own subagent reads that commit before approval.
+The repository's required approvals stay required.
+
 ## The daemon's ask
 
 A head that conflicts with its base keeps the issue in its phase.

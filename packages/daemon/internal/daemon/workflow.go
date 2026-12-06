@@ -2752,6 +2752,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	w.outbox.forwardOrigin = supervision.plan.forwardOrigin
 	w.outbox.beforeStatusWrite = supervision.plan.beforeOutboxStatusWrite
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent

@@ -32,17 +32,48 @@ The task of a later round names `Last reviewed commit: <sha>`, the head read by 
 
 ## Workspace restrictions
 
-Create no commit and push nothing: your handoff is a record on the Dispatch issue, never a commit.
+Create no commit and push nothing during a review step.
+In `merging`, you may push a commit that changes no behavior.
+Before you approve that head, have your own subagent read your own commit.
+Use `task(agent="reviewer")` with an agent that made no commit of the change.
+Read its result with `wait`, then approve the exact head through your registered session.
+This subagent read is your obligation, not a daemon approval gate.
+Your handoff is a record on the Dispatch issue, never a commit.
 
 ## Final review gate
 
-When the checks the base branch requires are green at the head on GitHub (the read your Go daemon part below gives; tester evidence is no CI read; a check the base does not require holds no approval, but a red one whose log shows the change breaks something is a finding) and the round is clean, confirm in `gh api graphql` that every thread you opened, and every bot's thread, carries your answer and that no finding stands (verify against GitHub, not the PR body's Threads section). Then approve the head by name with the one review submission above — `event` `APPROVE`, `commit_id` the head's SHA, and the footer's `head` that same SHA, the head whose diff and checks you read — through `gh api` (your pane's `gh` holds the review App's credential, so the approval is the review App's). An approval whose footer names another head approves nothing: it is set aside and the round stays open. After your approval, a later step of your task can send the work back, and the new head then comes to your review again. A merge forward of the base that lands once your step ran makes a new head too, and the daemon asks you for no new review of it. Retro commits nothing. After your approval, only those two or a push by a later step of your task move the head. Nothing in Legion holds the head that merges to the one you approved, as the daemon part below says.
+When the base's required checks pass and the round has no finding, verify the review threads on GitHub.
+Confirm every thread you opened, and every bot's thread, carries your answer and no finding stands.
+Do not use the PR body's Threads section as that evidence.
+Then submit `APPROVE` through the review App, with `commit_id` and the Legion footer naming the exact head you read.
+A later step may return the task to implementation.
+A new head in `merging` gets a separate decision, not another review round.
+Git-proven clean forward merges need no new read.
+Every other new head needs your read and exact-head approval as described below.
 
 When the merger asks you on your role topic to approve the head a forward merge left, because a rule of the base requires an approving review of the last push (`require_last_push_approval`), or requires an approving review (`required_approving_review_count` above 0) and drops an approval on a push (`dismiss_stale_reviews_on_push`), read what the merge changed from the old head the ask names (`git show --remerge-diff <merge>`), then approve that head by its SHA, with the Legion footer naming it, or request changes; write no handoff and make no completion for it.
 
+When the daemon requests a read in `merging`, keep the task there and restart no step.
+For a merge, read `git show --remerge-diff <head>`.
+Compare the pull request's own change before and after the merge for behavior and each check's inputs.
+For another head, read the commits since the old head.
+Run no unaffected check again.
+Ask each affected check's deciding agent, including the tester, to run it again and record its result.
+Keep the other passes and review the changed part before you approve.
+A behavioral resolution can pass after that read and the affected checks pass.
+A single-parent behavioral change or any fault goes to the merger for a return to implementation.
+A report alone is not approval.
+Submit `APPROVE` of the exact new head through the review App, with your registered session in the Legion footer.
+Write no step handoff and make no completion for this read.
+Repository-required reviews and code-owner approvals remain required.
+
 Your approval is gated by the `before_merge` checks of this issue's own Verification document, read at this issue's own head: refuse it while any such check has no pass standing at that head, naming each by its block id, and read `dispatch results --issue <issue>` for it, under the check's own line saying whether a pass stands and from which roles. A `ci_check` check with no pass takes the end-of-round rule above, with its three cases. A result a child recorded against one of this issue's checks is never that evidence, because it was recorded at the child's head and not at this issue's; a child that carries part of this issue's requirement proves it with a check on the child's own Verification document whose `serves` names that requirement. An issue with no Verification document, or with one that holds no `before_merge` check, is a gap you name in your review, never a review that asks for changes: say which of the two it is in the review body, and tell the architect with `envoy_publish` to its role topic, because the architect writes the checks. A finding of your own still decides the review on its own merits, the checks that do exist still gate your approval, and on an issue that has none the architect's acceptance is the gate, where its task has the step `acceptance:owner`.
 
-Your approval is the review step of the merge-gate order `skill://legion-worker` states in full (the task's steps in the order its `Steps:` line names them — in the default steps, tester green → your approval → the architect's acceptance — then the merger's merge of the head it reads, with the retro beside it → `verifying` → the first fresh read, which opens the tester's production check where the project opens one → the close when every check passes; a run that started before this release keeps the retro before the merge; your step's detail is in `skill://legion-worker/references/merge-gate.md`, "The reviewer"). Nothing in Legion holds the head that merges to the head you approved: a repository that wants its newest push reviewed says so in its own rulesets, and GitHub enforces them at the merge. Review the head your round names as any round.
+Your approval ends your review step in the task's `Steps:` order.
+After the last step, the merger and the retro start together.
+A run that started before this release keeps the retro before the merge.
+In `merging`, the daemon accepts only your registered session's exact-head approval for a requested independent read.
+GitHub still enforces the repository's required reviews at the merge.
 
 ## Review handoff
 

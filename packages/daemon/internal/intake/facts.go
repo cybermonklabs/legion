@@ -1483,6 +1483,18 @@ type ConflictConfirmDone struct {
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
+// ForwardMergeComputed is the outbox's Git evidence, computed outside the fact
+// transaction. Unknown or failed evidence has Clean false.
+type ForwardMergeComputed struct {
+	Issue   string
+	Number  int
+	OldHead string
+	Head    string
+	Clean   bool
+}
+
+func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
 // is in implementing with no open or merged pull request recorded: never decoded from an event.

@@ -75,10 +75,15 @@ In `accepting` when no task step follows, or in `retro` on a run that started be
 The requested role merges the base and pushes without completing a phase for the merge itself.
 If the daemon holds a worker's workspace writes while the merge runs, the worker keeps its session and turn.
 When the merge lands, the worker reads the new head.
-A forward merge after approval requires no new review from Legion.
 In `accepting`, read the head that the merge left and sign it off without waiting for a new approval.
 A reviewer step that has not run reviews the head when its turn comes.
-In `merging`, the merger follows the repository's required checks and reviews.
+In `merging`, every new head waits for the daemon's decision, including in runs already in flight.
+Only a Git-proven clean two-parent forward merge needs no new read.
+Every other head waits for the registered reviewer's exact-head approval.
+The reviewer compares behavior and check inputs, requests only affected checks again, and keeps the other passes.
+A fault returns through the merger to implementation.
+This read changes no phase, restarts no step and counts no review round.
+The repository's required checks, reviews and code-owner approvals still apply.
 You do not start any role for the merge.
 
 A CI settlement names every check and its conclusion.

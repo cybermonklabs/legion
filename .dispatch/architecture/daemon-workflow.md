@@ -17,6 +17,16 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
+Every new pull-request head in `merging` gets a durable head-specific decision in `merge_forward.read`.
+The `forward_merge_read` outbox row fetches into a fresh daemon-owned bare repository through `workspace.OriginWithToken`.
+It computes Git evidence outside the fact transaction and returns `ForwardMergeComputed`.
+Exactly two parents, the previous head and a commit held by the default branch, must produce the commit's own tree.
+All other answers request the reviewer's independent read through kept role delivery.
+A task with no reviewer step starts that role without a phase.
+Only the review App's exact-head approval from the reviewer's registered session releases the merger.
+The decision survives restart, fences stale heads and counts no review round.
+A reported fault returns through the merger to implementation.
+
 The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
 Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).

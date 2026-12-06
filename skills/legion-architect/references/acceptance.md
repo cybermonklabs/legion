@@ -93,8 +93,9 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-A forward merge after the reviewer's approval asks no new review: in `accepting`, read the head it left and sign it off, and the merger merges that head once the checks the repository requires pass.
+In `accepting`, read the head a forward merge left before you sign it off.
 A reviewer step after yours reviews the new head when it runs.
+In `merging`, every new head but a Git-proven clean forward merge waits for the reviewer's exact-head approval.
 
 ## A review thread GitHub will not resolve
 

@@ -79,14 +79,17 @@ type conflictLive struct {
 // stand-in refuses a publish to a role no session holds, as the real listener does
 // (noticeListener's refuseUnheldRoles), and records each such refusal (refusalsOn): a held message
 // waits until a session holds its role (the daemon's deliverHeld), and the holder the stand-in
-// names is the session liveIssueProof.register registered.
-func (r *conflictLive) bootLogged() {
+// names is the session liveIssueProof.register registered. Optional tuning affects only this boot.
+func (r *conflictLive) bootLogged(tune ...func(*overrides)) {
 	r.t.Helper()
 	r.rt.InPod = true
 	r.notices.refuseUnheldRoles()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	for _, apply := range tune {
+		apply(&o)
+	}
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }

@@ -1640,8 +1640,8 @@ const (
 // report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
-// A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
-// this head is the one it merges once the checks the repository requires pass, with no new review.
+// A merger task reflects the landed head's durable Git/read decision. A landing
+// recorded before merging, or by an earlier release, has no such decision.
 // The merger's task is built at the one move into merging, retro's completion, or the pass of the
 // task's last step on the line of the retro beside the merge, at that line's release of a parent
 // held before its merge and its retro (StartHeldRetro), and at the retry of a held merging
@@ -1714,8 +1714,19 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 		}
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
-			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
+		switch read := pr.MergeForward.Read; {
+		case read == nil:
+			text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
+				pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
+		case read.State == "":
+			text += " The new head waits for the daemon's Git decision. Do not merge or enqueue it yet."
+		case read.State == record.ForwardNeedsReview:
+			text += " The new head waits for the reviewer's approval of this exact head and the checks that the repository requires."
+		case read.State == record.ForwardApproved:
+			text += fmt.Sprintf(" The reviewer's approval stands on head %s. Merge it once the checks that the repository requires pass.", pr.HeadSHA)
+		case read.State == record.ForwardClean:
+			text += fmt.Sprintf(" Git established a clean forward merge at head %s. It needs no new review: merge head %s once the checks that the repository requires pass.", pr.HeadSHA, pr.HeadSHA)
+		}
 	}
 	return text
 }

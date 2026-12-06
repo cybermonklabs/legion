@@ -258,9 +258,8 @@ func TestAnAskRowsEndRecordsItsLaunchOnlyWhereItWasDeliveredToTheAskItsOwn(t *te
 	}
 }
 
-// A reopen at a head pushed while closed records the merge forward landing, as a synchronize
-// would. It keeps the rest of the ask and sends the merger the landing. No new review is due
-// after approval. A reopen that drops the ask loses the landing and the merger's message.
+// A reopen at a head pushed while closed keeps the ask and queues Git evidence.
+// The merger receives its clean landing only after that external fact arrives.
 func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -275,9 +274,15 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 
 	applyRefusingNothing(t, pool, readsAfter(10*time.Minute), closedAt(conflictHead, firstConflictRead.Add(10*time.Minute)))
 	applyRefusingNothing(t, pool, readsAfter(20*time.Minute), reopensAt(forwardHead, 20*time.Minute))
+	if got := mergeForwardMessages(t, pool); len(got) != before {
+		t.Fatalf("the reopen sent an uncomputed landing: %+v", got[before:])
+	}
+	applyRefusingNothing(t, pool, readsAfter(20*time.Minute), intake.ForwardMergeComputed{
+		Issue: "LEGION-208", Number: 42, OldHead: conflictHead, Head: forwardHead, Clean: true})
 
 	wantAsk := asked
 	wantAsk.Landed = forwardHead
+	wantAsk.Read = &record.ForwardRead{State: record.ForwardClean}
 	if got := recordedPR(t, pool, "LEGION-208").MergeForward; got == nil || !reflect.DeepEqual(*got, wantAsk) {
 		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
 	}

@@ -2,7 +2,22 @@
 
 This Go daemon advances phases and starts every phase worker itself. It submits no merge and changes no merge setting of any pull request. It makes none of your reads of the head you merge: its checks, and any review the repository's rules require. The merge is yours, as the part above says, and so is every read the part above gives you. Do not choose or start the next phase.
 
-When two reads at least a minute apart find the head conflicting with its base, the daemon sends you a merge-forward message on your role topic, and tells the architect once; it starts no other role for the conflict, and the issue stays in `merging`. When your push lands, it tells you the old head and the new one, and it asks no new review of the new head: merge it once the checks that the repository requires pass, as step 4 of *A head that conflicts with its base* says. When CI settles on the head, it tells you and the architect, and not the implementer: the merge and what breaks it are yours.
+When two reads at least a minute apart find the head conflicting with its base, the daemon asks you to merge the base.
+The request goes to your role topic, and the architect receives one notice.
+The issue stays in `merging`.
+
+After every new head in `merging`, wait for the daemon's head-specific Git decision.
+Only a Git-proven clean two-parent forward merge needs no new read.
+Every other head waits for the registered reviewer's exact-head approval and the repository's required checks.
+A report does not approve the head.
+The reviewer compares behavior and each check's inputs, and requests another run only for affected checks.
+A fault returns through you to implementation.
+
+This read changes no phase, restarts no step and counts no review round.
+The rule also applies to new heads in runs already in flight.
+Repository-required reviews and code-owner approvals remain required.
+When CI settles, the daemon tells you and the architect, not the implementer.
+The merge and what breaks it remain yours.
 
 The root's design gate holds the merge. While it is closed the daemon starts no merger, and when it closes over a merger already running it sends that merger a message naming the tree, the gated step whose document moved and that document's version; the message moves no phase and ends nothing, so the phase stays yours and so does the decision the part above gives you: merge nothing, take a queued pull request back out of the merge queue, and wait for the opening. End each turn of that wait with a `WAITING` line, because the daemon sends a task only between turns.
 

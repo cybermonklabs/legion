@@ -322,7 +322,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// Record it first so the reopen only requeues an ask and hold for a merge still owed. Both
 		// are read on the scope of the task whose branch the pull request is on
 		// (pullRequestScopeIn), as every fact of a pull request is.
-		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
+		if err := e.mergeForwardLanded(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
@@ -404,7 +404,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	issue := &s.issue
 	if moved {
-		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
+		if err := e.mergeForwardLanded(ctx, tx, s, pr, prior.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}

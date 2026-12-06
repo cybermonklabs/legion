@@ -84,6 +84,8 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
+	// tune changes this rig's boot dependencies before the daemon starts.
+	tune func(*overrides)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -334,6 +336,9 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -621,8 +626,8 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 }
 
 // publishReviewBy is author submitting state on pull request number at head, the body naming the
-// review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) {
+// review's number and ending with footer, as Envoy relays GitHub's review. It returns the published event ID.
+func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
@@ -635,7 +640,7 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 		t.Fatal(err)
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", r.subjectRepo(), number)
-	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -1867,6 +1872,9 @@ type stepRecordsGitHub struct {
 	mu  sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
+	// The forward-merge walk opts into a required exact-head CI check.
+	requireCI bool
+	ciHead    string
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
@@ -1877,6 +1885,9 @@ type stepRecordsPull struct {
 	branch  string
 	merged  bool
 	updated time.Time
+	// head and conflict are the optional Git-backed forward-merge fixture's read.
+	head     string
+	conflict bool
 }
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
@@ -1899,6 +1910,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+		case r.Method == http.MethodGet && isRepository && rest == "/rules/branches/main":
+			g.mu.Lock()
+			required := g.requireCI
+			g.mu.Unlock()
+			if !required {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
@@ -1954,6 +1975,9 @@ func (g *stepRecordsGitHub) merged(number int) {
 		}
 		g.t.Fatalf("GitHub merged pull request #%d, which the walk never opened; it opened %v", number, opened)
 	}
+	if g.requireCI && g.ciHead != pull.head {
+		g.t.Fatalf("GitHub refuses head %s: required ci passed only at %s", pull.head, g.ciHead)
+	}
 	pull.merged = true
 }
 
@@ -1995,10 +2019,17 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 // answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
 // until it merges, closed and merged from then on.
 func (p stepRecordsPull) answer() string {
+	head := p.head
+	if head == "" {
+		head = stepRecordsHead
+	}
 	state, merged, mergeable := "open", false, "clean"
 	if p.merged {
 		state, merged, mergeable = "closed", true, "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo, p.updated.UTC().Format(time.RFC3339))
+	if p.conflict {
+		mergeable = "dirty"
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":%t,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+head, !p.conflict, mergeable, p.branch, head, liveRepo, liveRepo, p.updated.UTC().Format(time.RFC3339))
 }

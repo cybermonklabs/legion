@@ -1,10 +1,8 @@
 package workflow
 
-// A merge forward that lands asks the reviewer for no new review, whatever the issue's task's steps
-// and wherever its reviewer step stands (mergeForwardLanded): the
-// merger is told to merge the new head once the checks the repository requires pass, with no wait
-// for an approval, both by the landed message that reaches it in merging and by the task it is
-// started with when it enters merging after the landing.
+// A Git-proven clean forward merge asks the reviewer for no new read, whatever
+// the task's steps. The merger's message and restart task both preserve that
+// decision. Unknown or non-clean heads are covered by forward_merge_test.go.
 
 import (
 	"reflect"
@@ -132,12 +130,9 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 	return told
 }
 
-// A landed merge forward asks the reviewer for no new review, whatever the task's steps: on a plan
-// with a reviewer step as on one with none, the landing in
-// merging tells the merger alone, and tells it to merge the new head once the checks the repository
-// requires pass, with no wait for an approval; and a merger that enters merging at the head a
-// merge forward left is told the same in its task.
-func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
+// A clean forward merge asks no review whatever the task's steps. A merge that
+// arrived in retro on the earlier line keeps that line's completion policy.
+func TestACleanMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {

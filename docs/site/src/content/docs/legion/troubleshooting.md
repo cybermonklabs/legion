@@ -1982,8 +1982,13 @@ These arrive as messages on the Dispatch issue:
   holds.
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
-  while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  while the issue stays in `merging`.
+  After every new head, the merger waits for the daemon's Git decision.
+  Only a Git-proven clean two-parent forward merge needs no new read.
+  Every other head waits for the registered reviewer's exact-head approval.
+  A report does not release that wait.
+  Required repository checks, reviews and code-owner approvals still apply.
+  On a merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
@@ -2085,15 +2090,26 @@ so an answer that waited behind a newer one never releases a first read or clear
 forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
 the issue workspace and pushes with no handoff and no completion, the reviewer, where the merge
 follows its technical review, is told to stop writing the workspace and not to complete its phase at
-the old head, and is then told the new head, and `workflow: the merge forward landed`
-names both heads. A completion of the phase the issue stands in that names a head a merge
+the old head, and is then told the new head.
+Before `merging`, `workflow: the merge forward landed` names both heads.
+In `merging`, the daemon instead computes the head-specific decision.
+A completion of the phase the issue stands in that names a head a merge
 forward replaced, the head an earlier merge forward replaced included, or that names no head once
 a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+([Concepts](/legion/legion/concepts/#review-signalling)).
+For each new head in `merging`, including in runs already in flight, the daemon computes Git evidence.
+A clean two-parent forward merge needs no read only if Git's computed merge tree equals the head's tree.
+Its parents must be the previous head and a commit held by the default branch.
+Every other head waits for the registered reviewer's exact-head approval.
+The reviewer compares behavior and each check's inputs and requests another run only for affected checks.
+The other passes carry.
+A behavioral conflict resolution can pass after the read and affected checks pass.
+A fault or a single-parent behavioral change returns through the merger to implementation.
+The read changes no phase, restarts no step and counts no review round.
+A red check by itself sends nothing back.
 
 The pull request's state as the daemon sees it:
 

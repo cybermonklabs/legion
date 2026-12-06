@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Every new pull-request head in merging gets a durable decision. Git establishes a clean
+  forward merge only when it has exactly two parents, the old head and a commit held by the
+  default branch, and the daemon's computed merge tree equals the commit's tree. The daemon
+  fetches and computes this evidence outside the database transaction, in a fresh bare
+  repository, through the existing isolated one-shot read-credential boundary.
+  Every other head needs the task reviewer's independent read and exact-head approval from
+  the review App and that reviewer's registered session. Reports, other sessions and other
+  Apps do not release the merger. A task with no review step starts the issue's reviewer as a
+  phase-independent task. No review round is counted and no task step restarts. A fault goes
+  through the merger back to implementation. The reviewer requests only checks whose inputs
+  changed and keeps unaffected passes. Its own subagent must read its nonbehavioral commit
+  before it approves, as a role instruction rather than a daemon gate. Repository-required
+  reviews and code-owner approvals remain required.
+  Contract entry 20261206120022 changes no HTTP shape. Migration 20261206120022 registers
+  forward_merge_read. Its header gives the project-scoped rollback of queued new effects.
+time: 2026-12-06T12:00:22Z
+custom:
+    Issue: forward-head-read

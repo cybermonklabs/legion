@@ -1,0 +1,16 @@
+-- Registers the external Git computation. The head-specific decision is an optional
+-- member of pull_requests.merge_forward JSONB. Earlier clients ignore that member.
+-- A rollback must stop this project's daemon before these statements. It discards
+-- only this project's queued reads, so no earlier image retries an unknown kind.
+-- Keep the kind registered while another project's daemon can still write it.
+--
+-- begin;
+-- delete from outbox where issue in (select key from issues where project = '<PROJECT>')
+--   and (kind = 'forward_merge_read'
+--     or (kind = 'merge_forward' and payload->>'step' in ('wait', 'approved'))
+--     or (kind = 'supervise' and payload ? 'forwardRead'));
+-- update pull_requests set merge_forward = merge_forward - 'read'
+--   where issue in (select key from issues where project = '<PROJECT>');
+-- delete from schema_version where version = 20261206120022;
+-- commit;
+insert into outbox_kinds (kind) values ('forward_merge_read') on conflict do nothing;

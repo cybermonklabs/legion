@@ -1079,12 +1079,16 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
-// landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read.
+// landsMergeForward supplies a synchronize and, in merging, the outbox's clean
+// Git evidence as a separate fact. Other tests supply non-clean evidence explicitly.
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+	if issuePhase(t, pool) == phase.Merging {
+		applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.ForwardMergeComputed{
+			Issue: "LEGION-208", Number: 42, OldHead: conflictHead, Head: forwardHead, Clean: true})
+	}
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds
@@ -1322,15 +1326,9 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// After the reviewer's approval a forward merge asks no new review. A merge forward that lands
-// while the issue stands in accepting, retro or merging of the default steps, where the reviewer
-// step already ran, queues no review for the reviewer. The architect in accepting and the
-// implementer in retro are told nothing, since the one asked for the merge and the other made it.
-// In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
-// told the merge landed and to merge the new head once the checks the repository requires pass,
-// with no wait for an approval. A merger that enters merging at the head a forward merge left is
-// told the same in its task, with no wait for a review or for the retro.
-func TestNoGateAfterTheSignOff(t *testing.T) {
+// A Git-proven clean merge after the sign-off needs no independent read.
+// A landing before merging keeps the earlier line's existing completion policy.
+func TestACleanForwardMergeAfterTheSignOffNeedsNoRead(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {

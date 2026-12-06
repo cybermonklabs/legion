@@ -2,7 +2,14 @@
 
 ## The merge is yours
 
-You read the pull request, merge it at the head you read, and follow it until GitHub reports it merged. You merge as the implement App, naming that head as the head GitHub must match, so a push that lands under you is refused instead of merged unseen: merging at a named head is how bors and Prow's Tide merge only what they tested. Never turn auto-merge on, and never bypass a rule. The repository's own required reviews and checks decide what may merge, Legion bypasses none, and a review only a person can give is waited for. Nothing holds the head you merge to the one a reviewer step approved: a repository that wants its newest push reviewed says so in its own rulesets, and Legion re-implements none of them. A head that merges the base forward is no exception: it needs no new review, and it merges once the checks that the repository requires pass (*A head that conflicts with its base*, below).
+Read the pull request and merge only the head you read.
+Name that head in every merge or enqueue request.
+Never enable auto-merge or bypass a repository rule.
+After every new head in `merging`, wait for the daemon's head-specific decision.
+Git-proven clean forward merges need no new read.
+Every other head waits for the reviewer's exact-head approval and the repository's required checks.
+A report alone is not approval.
+Repository-required reviews and code-owner approvals remain required.
 
 ## Workspace restrictions
 
@@ -42,7 +49,7 @@ A run that started before this release keeps the retro before the merge: its `St
 
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
-   - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
+   - A `failure` whose title starts with `Held by` or `Not judged:`, each followed by a space, is a wait.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
      End the turn with a line starting `WAITING` that names the holder or unread fact from the title.
      For `Held by #123`, write `WAITING merge-window: Held by #123`.
@@ -172,7 +179,19 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
 1. Merge the base forward in the issue workspace as `skill://legion-worker/references/conflicts-and-rewrites.md` says (*Reintegrating the base*). Merge; do not rebase. A merge keeps its resolution readable with `git show --remerge-diff <merge>`, which a rebase leaves nowhere to read; and a rebase rewrites commits that reviews and CI runs name.
 2. Resolve each conflict so that both sides keep their intent: the change does what it did, on top of what the base does now. Where the base changed code the change uses, adapt the change in the same merge commit, so `git show --remerge-diff` shows that too. Before you adapt the change, ask the `codegraph` tool what calls the symbol the base changed and what a change to it reaches, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"callers","symbol":"<name>"}`, and the same with `"action":"impact"`. The paragraph after these steps says how to read its answers. Send the issue back with `request_backward_move` (`to: "implementing"`) only for a conflict that you cannot resolve so, and say in its reason which conflict and why.
 3. Run again what the merge can reach: the build and the tests of the paths both sides changed. Then push the issue branch and post the forward-merge comment that reference gives. The results at the new head are the implementer's, and the tester's where your task has a tester step, to record: ask each of them, on their role topics, to record their results at the new head as `skill://legion-worker/references/results.md` says for a forward merge.
-4. Ask no new review of the new head: a forward merge after the reviewer's approval needs none. Merge or enqueue the new head once the checks that the repository requires pass at it, as the steps above say. The base's `pull_request` rule (the rules read of step 2, with `--jq '.[] | {type, parameters}'`) can still hold the new head for an approval, and that is the repository's rule. It holds the new head where it requires an approving review of the last push (`require_last_push_approval`), and where it requires an approving review (`required_approving_review_count` above 0) and drops an approval on a push (`dismiss_stale_reviews_on_push`). Then ask the reviewer for that approval with `envoy_publish` to its role topic, naming the old head, the new head, the merge and the rule, and merge or enqueue once `gh pr view <n> --json reviewDecision` reads `APPROVED` and the required checks pass.
+4. After the push, wait for the daemon's Git decision before you merge or enqueue the new head.
+   A clean forward merge needs no new read only when the daemon computed the merge and matched its tree.
+   Every other new head waits for the reviewer's exact-head approval and required repository checks.
+   The reviewer reads behavior and check inputs, and requests only the checks whose inputs changed.
+   A behavioral conflict resolution can pass after that read and the affected checks pass.
+   A fault or a single-parent behavioral change comes back through you.
+   Return it with `request_backward_move` (`to: "implementing"`) and name the fault in the reason.
+   This read counts no review round and restarts no step.
+   Keep the base's required approvals intact.
+   A `require_last_push_approval` rule still needs an approval of the last push.
+   A required approval with `dismiss_stale_reviews_on_push` still needs another approval after the push.
+   Ask the reviewer for any such approval, naming the old head, new head, merge and rule.
+   Merge or enqueue only after the exact-head decision, those approvals and required checks all pass.
 
 The `codegraph` index is built in the background when the workspace starts. It does not see an edit made since the build, by you, by another role or by the base: `status` counts each changed file as a pending change, and a symbol added or renamed since the build is `not found`. A `status` call while the warm-up builds the index can make that build fail. So before your first query, and before each `status`, check for that build with no `codegraph` call: run `find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up holds that file while it builds and keeps its time fresh, so the command prints the path only while a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check again before your next query. While a build runs, `status` says the index is truncated or that an index rebuild is running in another process, and a query answers from the part built so far. Ask `{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not initialized. The answer is empty (`not found`, no result or an error). An empty answer never means "none". The answer may be stale or partial: read from source each file that `status` counts as a pending change, whoever changed it, and each symbol added or renamed since the build. While a build runs, also read from source what the query should cover. `impact` and `callers` match by name, and give one block for each definition of a name: read the path in each block's header for the symbol you mean. When `status` says the workspace is not initialized or that a build runs, read the source this time and ask again at your next query. Run no index action, whatever `status` or the tool's own guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 

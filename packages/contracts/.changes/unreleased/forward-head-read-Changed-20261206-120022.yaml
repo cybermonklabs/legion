@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Record daemon contract entry 20261206120022 for the independent read of a new head in
+  merging. The entry changes no HTTP request or answer shape. Its fixture preserves
+  the existing client contract while the daemon requires an exact-head reviewer approval
+  for every head it cannot prove is an automatic clean forward merge.
+time: 2026-12-06T12:00:22Z
+custom:
+    Issue: forward-head-read

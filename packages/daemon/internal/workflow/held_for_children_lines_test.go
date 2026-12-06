@@ -623,7 +623,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForwardLanded(ctx, tx, s, pr)
+					return h.r.engine.mergeForwardLanded(ctx, tx, s, pr, ask.Head)
 				}))
 			}
 			return answers

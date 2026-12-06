@@ -48,9 +48,8 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// The merger's ask tells it that the merge and its conflict are its own and that, once its merge
-// lands, the new head needs no new review and merges once the checks the repository requires pass.
-// The implementer's ask in merging says none of that.
+// The merger's ask keeps the merge its own and requires the daemon's Git decision
+// after the push. The implementer's ask in merging says none of that.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
@@ -60,7 +59,7 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 		"The issue stays in merging.",
 		"Merge main forward in the issue workspace",
 		"The merge and its conflict are yours to resolve, as your role says.",
-		"When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.",
+		"After you push, wait for the daemon's head-specific Git decision before you merge the pull request.",
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the merger's ask reads %q, want it to say %q", said, want)
