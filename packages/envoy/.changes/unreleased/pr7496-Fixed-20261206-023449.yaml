@@ -9,4 +9,4 @@ body: |-
   are unchanged.
 time: 2026-12-06T02:34:49Z
 custom:
-  Issue: window-reapproval
+  Issue: pr7496

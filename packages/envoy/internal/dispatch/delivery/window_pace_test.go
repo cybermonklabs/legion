@@ -1,8 +1,8 @@
 package delivery
 
 // The merge window reconcile's pace: each GraphQL query is followed by a wait that holds the
-// reconcile to its share of GitHub's processing time, and a heavy complete pass stays within the
-// 4 minutes a pass must stay within.
+// reconcile to its share of GitHub's processing time. The heavy complete pass uses a historical
+// fake-clock calibration, not a latency guarantee for current GitHub reads.
 
 import (
 	"context"
@@ -15,8 +15,9 @@ import (
 	"time"
 )
 
-// windowHeavyTook is how long each query of windowHeavyPass takes: 11.1 s per 9 queries, from
-// GitHub's earlier search-page measurement of cybermonklabs/legion, standing in for list pages.
+// windowHeavyTook is the fake-clock duration of each query in windowHeavyPass: 11.1 s per 9 queries.
+// This historical calibration uses GitHub's earlier search-page measurement of
+// cybermonklabs/legion, standing in for list pages, not their current measured latency.
 const windowHeavyTook = 11100 * time.Millisecond / 9
 
 // At the window's share of 20 s a minute (WindowGraphQLTimePerMinute), each query of a pass is
@@ -34,8 +35,8 @@ func TestEachWindowQueryWaitsTwiceItsDuration(t *testing.T) {
 	}
 }
 
-// A heavy complete pass at the window's share takes no more than 204 s. Negative control: the
-// same pass at a share of 5 s a minute runs past the 4 minutes a complete pass must stay within.
+// The historically calibrated heavy pass takes no more than 204 s on the fake clock.
+// Negative control: the same pass at a share of 5 s a minute runs past the 4-minute pass deadline.
 func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
 	t.Parallel()
 	if _, pass := windowHeavyPass(t, WindowGraphQLTimePerMinute); pass > 204*time.Second {

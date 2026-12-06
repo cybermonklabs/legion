@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window reconcile reads GitHub's own list of open pull requests, 100 a page, and
-  records each that holds an approval at any commit. An approved pull request no longer misses
-  its merge-window verdict while GitHub's search index trails its review. Retained approvals,
-  queue places and unread reviews still get a direct read when the list did not record them.

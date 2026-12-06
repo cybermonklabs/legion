@@ -340,7 +340,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
 				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
 				array(select distinct r.number from pull_request_reviews r
-					where r.repo = $1 and r.state = 'APPROVED' and not r.write_access
+					where r.repo = $1 and `+unconfirmedReview+`
 						and not exists (select from pull_request_window_facts f
 							where f.repo = r.repo and f.number = r.number and $2 = any(f.unread))
 						and not exists (select from pull_request_heads h
@@ -818,9 +818,9 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 }
 
 // readOpen reads every page of GitHub's list of the repository's open pull requests, 100 a page,
-// the most GitHub answers on one page of its list, records each that holds an approval at any
-// commit, and answers the numbers it recorded. A pull request with further reviews is read to
-// their end by readPull. No query asks for statusCheckRollup.
+// the most GitHub answers on one page of its list. It records each with an approval at any commit
+// or reviews beyond the first page, so readPull can finish their reviews within windowReviewPages.
+// It answers the numbers it recorded. No query asks for statusCheckRollup.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (map[int]bool, error) {
 	const query = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowPullSelection + `}}}rateLimit{cost}}`
 	seen := map[int]bool{}
@@ -1438,7 +1438,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
 	_, err := tx.Exec(ctx, `
 		select pg_notify($3, $1)
-		where exists (select from pull_request_reviews where repo = $1 and number = $2 and state = 'APPROVED' and not write_access)
+		where exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
 			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
 		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
 	return err

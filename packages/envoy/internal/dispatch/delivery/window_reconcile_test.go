@@ -51,7 +51,7 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
-// open pull request list, which answers pulls, and the direct read, which answers direct by number
+// the open pull request list, which answers pulls, and the direct read, which answers direct by number
 // and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
 // refuses, or refuses as a whole while directRefused. The queue, list and direct reads answer the
 // repository's nameWithOwner as spelling, the setting's spelling where it is empty. A REST read of

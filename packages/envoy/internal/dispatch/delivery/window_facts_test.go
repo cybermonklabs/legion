@@ -476,21 +476,21 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 }
 
 // ReadWindow reads the head rows and the reviews in two statements, each with a snapshot of its
-// own, and alice's approval of #7 is replaced between them by her later one, whose review event
-// proves no write access: the head rows' statement reads her approval a writers-only read
-// returned, and the reviews' statement reads the replacement, which counts for nothing until such
-// a read returns it. ReadWindow answers #7 with her approval counted or with its reviews unread,
-// never with neither, which would leave #7 out of the window. Where the head rows' statement found
-// no facts row, which the event writes beside its review, #7 is answered with its reviews unread
-// too. Each row first checks that the replacement came between the two statements.
+// own. Before the hook, #7 has either alice's confirmed approval and a facts row, or neither.
+// Between the statements, a review event records her later approval, which proves no write
+// access. The head-row statement reads no reviews and can miss the facts row the event writes.
+// The review statement classifies the approval from its own snapshot. ReadWindow answers #7 with
+// her approval counted or with its reviews unread, never with neither, which would leave #7 out of
+// the window. Each row first checks the stored state before the hook and that the replacement
+// came between the two statements.
 // Negative control: a ReadWindow that marks an unconfirmed approval in the head rows' statement
 // alone, and leaves it out of the reviews' statement, answers no #7.
 func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		facts  bool   // whether #7 has a facts row and alice's counted approval in the first read
-		before string // #7's review rows in the first read
+		facts  bool   // whether #7 has a facts row and alice's counted approval before the hook
+		before string // #7's stored review rows before the hook
 	}{
 		{"over an approval a writers-only read returned", true, "review alice 7 APPROVED head-7 writer"},
 		{"with no facts row in the first read", false, ""},
@@ -517,7 +517,7 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			if q.queries < 2 || factsBefore != row.facts || reviewsBefore != row.before || reviewsAfter != "review alice 99 APPROVED head-7" {
-				t.Fatalf("the replacement did not come between ReadWindow's reads as planned: %d queries, a facts row in the first read %t, reviews %q before and %q after",
+				t.Fatalf("the replacement did not come between ReadWindow's reads as planned: %d queries, a stored facts row before the hook %t, reviews %q before and %q after",
 					q.queries, factsBefore, reviewsBefore, reviewsAfter)
 			}
 			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })

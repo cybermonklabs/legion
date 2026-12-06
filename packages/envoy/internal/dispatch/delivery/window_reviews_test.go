@@ -89,34 +89,35 @@ func recordWindowApproval(t *testing.T, r *WindowReconcile, author string, numbe
 func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		setup func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		name        string
+		setup       func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		wantNoFacts bool
 	}{
 		{"the list's first page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{windowReviewNode("alice", 7, 7), windowReviewNode("mallory", 7, 71)}}
 			fake.pulls = []map[string]any{seven}
-		}},
+		}, false},
 		{"a further page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
 			fake.pulls, fake.nextReviews = []map[string]any{seven}, map[int][]any{7: {windowReviewNode("mallory", 7, 71)}}
-		}},
+		}, false},
 		{"the list without a writer's approval", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			eight := windowTestPull(8, "main")
 			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{windowReviewNode("mallory", 8, 81)}}
 			fake.pulls = append(fake.pulls, eight)
-		}},
+		}, true},
 		{"the direct read", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			recordWindowApproval(t, r, "mallory", 8, 81)
 			eight := windowTestPull(8, "main")
 			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{windowReviewNode("mallory", 8, 81)}}
 			fake.direct[8] = eight
-		}},
+		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,7 +136,7 @@ func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 			if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory'`).Scan(&kept); err != nil || kept != 0 {
 				t.Fatalf("%d rows keep mallory's approval (%v), want none", kept, err)
 			}
-			if row.name == "the list without a writer's approval" {
+			if row.wantNoFacts {
 				if got := factsRow(t, r, 8); got != "" {
 					t.Fatalf("#8's facts = %q, want no row: its only approving reviewer cannot write here", got)
 				}

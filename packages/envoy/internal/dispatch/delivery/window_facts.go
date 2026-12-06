@@ -636,15 +636,15 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // found none, and the queue place unread while a queue move waits for a read of the queue. The
 // reviews leave out every approval no writers-only read returned (pull_request_reviews.write_access),
 // which counts for nothing until one does. The head rows and the reviews are two statements, each
-// with a snapshot of its own, so a review of a pull request that opened between them is left out
-// with that pull request, never filed under another: the next read finds both. Each approval no
-// writers-only read returned is seen in the reviews' own statement (unconfirmedReview), which marks
-// that pull request's reviews unread (mergewindow.UnreadReviews), so a reviewer's approval is a
-// counted review or reviews unread in the one snapshot, never neither: an event that replaces an
-// approval a writers-only read returned between the two statements leaves the head rows' snapshot
-// with the approval counted, and the reviews' snapshot with the replacement. A pull request whose
-// head row the first statement read with no facts row is then answered with facts that read
-// nothing but that, its state and its reviews unread, never as one no writer approved.
+// with a snapshot of its own. The head-row statement reads no reviews. A review of a pull request
+// that opened between them is left out with that pull request, never filed under another: the
+// next read finds both. The review statement classifies approvals from its own snapshot
+// (unconfirmedReview). It includes approvals a writers-only read returned and leaves out
+// unconfirmed approvals, marking that pull request's reviews unread (mergewindow.UnreadReviews)
+// instead. An event that replaces a confirmed approval between the statements therefore cannot
+// leave the pull request with neither a counted approval nor reviews unread. The head-row
+// statement can miss the facts row that the event writes. In that case the answer supplies facts
+// with only state and reviews unread, never evidence that no writer approved.
 func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([]WindowPullRequest, error) {
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,

@@ -57,7 +57,9 @@ A queue move, a submitted approval or a review read interrupted by a newer event
 The refresh reads repositories with a queue move due and pull requests with reviews that need confirmation.
 The same loop attempts a complete read every five minutes to recover missed events.
 Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
-It records each pull request with an approval at any commit and reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
+From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
+`readPull` reads further review pages, subject to the existing ten-page bound.
+It reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
 The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
 A failed queue read marks queue membership unread.

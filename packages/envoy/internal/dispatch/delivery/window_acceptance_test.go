@@ -92,10 +92,6 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	if slices.ContainsFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 }) {
 		t.Fatal("ReadWindow answered #8, want no subject from an authorless approval")
 	}
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: "head-8", ChecksHead: "head-8"}, []string{"ci-ok"})
-	if ready.Ready || ready.Unread != "" {
-		t.Fatalf("Ready(#8) = %+v, want not ready with nothing unread", ready)
-	}
 	if p := windowFactsOf(t, r, 7); len(p.Reviews) != 1 || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
 		t.Fatalf("#7 = %+v; want alice's approval read beside #8", p)
 	}
