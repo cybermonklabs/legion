@@ -283,8 +283,8 @@ or none, to `testing` (`implementing` where no tester step comes before acceptan
 code fix goes to the parent's own team, as any issue's code fix does: back into the parent's pull
 request with `request_backward_move` while that pull request is unmerged, or into a separate pull
 request of the same team from the default branch once it has merged, since a merged change never
-moves back (the daemon refuses that move), and into a new child only in the two cases of this
-prompt's rule for found work.
+moves back (the daemon refuses that move), and into a new child only when it needs a change in
+another repository, the one case of this prompt's rule for found work.
 Your acceptance comment names each check with its result.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
