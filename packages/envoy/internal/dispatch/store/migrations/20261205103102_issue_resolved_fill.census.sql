@@ -1,0 +1,4 @@
+-- 20261205103102 creates issue_resolved_fill and inserts its single progress row: it touches no
+-- existing table, reads no existing row and rewrites none. The fill whose progress that row records
+-- runs at boot in committed batches outside every migration transaction (store.FillIssueResolved).
+select 0;
