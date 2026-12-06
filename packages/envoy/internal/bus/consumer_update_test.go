@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -46,7 +45,9 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 
 // An update the connection's grant refuses ends at once with ErrPublishDenied, naming the refusal
 // of the consumer's create subject, rather than at the end of the request's own wait: the server
-// answers a refused request with nothing. Dispatch's take-over gives up a step the grant refuses
+// answers a refused request with nothing. The refusal is read from the publish's confirmation, so
+// the request never begins its wait for a reply (the client's replyWaitBegins seam), and nothing
+// here bounds the call by the wall clock. Dispatch's take-over gives up a step the grant refuses
 // as soon as it reads ErrPublishDenied (retryHeld), so the durable's consumer lease is released
 // then, rather than held while each try waits out its bound.
 func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
@@ -70,18 +71,19 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 		FilterSubject:  filter,
 	}
 
-	started := time.Now()
+	waited := false
+	replyWait := func() { waited = true }
+	client.replyWaitBegins.Store(&replyWait)
 	_, err = client.UpdateExistingConsumer(ctx, stream, config)
-	took := time.Since(started)
 	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("an update the grant refuses = %v (after %s), want ErrPublishDenied", err, took)
+		t.Fatalf("an update the grant refuses = %v, want ErrPublishDenied", err)
 	}
 	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", stream, durable, filter) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)
 	}
-	if took > refusalAnswerBound {
-		t.Fatalf("the refused update ended after %s, want within %s: the refusal answers the request as it arrives, not at the end of its own %s wait",
-			took, refusalAnswerBound, RequestTimeout)
+	if waited {
+		t.Fatalf("the refused update = %v only after it began its wait for a reply: the refusal answers the request as it arrives, not at the end of its own %s wait",
+			err, RequestTimeout)
 	}
 }
 
