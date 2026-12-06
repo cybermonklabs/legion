@@ -8,7 +8,7 @@
 # from git archive, which fetches that commit's files only when it reads them: a restored build
 # reads none. The jobs that build it check out their own commit alone, since a checkout of every
 # branch and tag of the repository ran out its budget, and fetch the rest here; the numbers are at
-# .github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut.
+# .github/ci-notes/ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut.
 # The repository is public, so the fetch needs no token, and the checkout keeps none.
 #
 # The fetch goes through gh-read.sh's gh_read, beside this script: a fault of the network is

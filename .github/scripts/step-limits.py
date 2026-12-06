@@ -648,7 +648,7 @@ BOUNDS: dict[str, dict[str, Any]] = {
 
 # The B of each frozen install's attempt, which `limits` reads from each site's own installs (frozen_bun_b), but at
 # these two sites, whose B stays whatever the reading gives: 90 s at claude-envoy, the B its throttled controls
-# proved, and 105 s at the dashboard build (`.github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget`).
+# proved, and 105 s at the dashboard build (.github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone).
 FROZEN_BUN_KEPT: dict[tuple[str, str], int] = {
     ("ci-job-claude-envoy.yaml", "claude-envoy"): 90,
     ("dispatch-browser.yaml", "dashboard"): 105,

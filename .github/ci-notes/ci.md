@@ -401,15 +401,6 @@ At this head the Zsh step's own limit is 7 minutes, two whole `ci_tools_curl` la
 With the remainder they come to 1,105 s, above the job's 720 s, which did not rise for them, since no job's limit rises for a step: the job's limit no longer holds the remainder with those two steps at their limits.
 The job's other install and download steps carry limits of their own too, and its seven such steps' limits come to 36 minutes.
 
-Every other frozen `bun install` runs the same wrapper, `.github/scripts/install-frozen-bun.sh`, since dispatch://INFRA-7846, each attempt bounded at its site's B.
-The B of each workflow step that runs it is in .github/ci-notes/step-limits.md#the-steps-that-run-their-bounded-command-alone.
-The sites are each workflow step that ran a bare `bun install --frozen-lockfile`, which keeps the display name it had (`Run bun install --frozen-lockfile` where it had none of its own), and three scripts that run this checkout's wrapper in a tree that may predate it.
-`.github/scripts/ci-filters-generate.sh` runs it in the base tree, with a B cut below 90 s where two attempts would leave the base tree's generation less than 15 s of the 300 s the script gives both trees.
-`packages/envoy/scripts/build-dispatch-build.sh` runs it in the archive of the commit it builds, and `scripts/e2e/lib/live-rig.sh` in the pinned listener's tree, with that install's own arguments after the seconds.
-The dashboard job of `.github/workflows/dispatch-browser.yaml` keeps #6900's B = 105 s.
-A step that runs the wrapper alone is bounded by 2 × (B + 5) + 10 s, 200 s for B = 90.
-`bun install --lockfile-only`, which installs nothing, runs bare, and `python3 .github/scripts/step-limits.py bun-installs` fails on a frozen install that does not run the wrapper.
-
 ## contracts: The Go copies its tests hold the TypeScript to
 
 The Go copies its tests hold the TypeScript to: src/dispatch-href.test.ts's "the Go
@@ -2754,17 +2745,6 @@ non-zero makes xargs exit 123, as does a `docker run` that cannot start its cont
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
-Between the list step and the check, "Pull the actionlint image the ShellCheck gate runs" pulls
-that image through .github/actions/pull-test-images only where the list step's `count` is neither
-empty nor 0. A change with no `shell` file pulls nothing, and the check's xargs starts no
-container; a list that failed wrote no count, so nothing is pulled, the check does not run, and
-the list step fails the job. The check's `IMAGE` is a YAML alias of the pull step's `images:`
-value, so the job writes the reference once. The action pulls again after a fault of the network
-for up to 120 s and stops at once on a permanent answer; its 2-minute limit is that bound alone
-(.github/ci-notes/step-limits.md#the-reading). Each `docker run` here passes `--pull=never`, so a
-fault of ghcr.io fails the pull step, and a container then refuses to start (status 125) rather
-than pull the image a second time with no retry.
-
 ## The quality report in the lint job
 
 The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
@@ -4109,8 +4089,8 @@ their files" runs .github/scripts/fetch-main-history.sh, which fetches main and 
 with their history but none of their files (`--filter=blob:none`), which `git archive` fetches
 for a commit when it builds it: the whole repository, 3,242 branches and 3,710 tags on
 2026-11-23, took the checkout to its 2-minute budget in three merge groups that day
-(#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut has the
-numbers).
+(.github/ci-notes/ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
+has the numbers).
 The first-rollout row runs the first-rollout build instead, the newest release before the first
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
@@ -4141,61 +4121,6 @@ build's server. Playwright installs as it does for dispatch-browser-multiprocess
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
-
-## Why the two-builds jobs check out one commit, and check out again only after a cut
-
-Both jobs of .github/workflows/ci-job-dispatch-two-builds.yaml, dispatch-two-builds and
-dispatch-two-builds-same, check out this commit alone, then fetch the history the build script
-reads. With fetch-depth 0, actions/checkout fetched every branch head and every tag of the
-repository (`+refs/heads/*` and `+refs/tags/*`): on 2026-11-23, 3,242 branches and 3,710 tags,
-908,848 objects in a 1.12 GiB pack. These two jobs' checkouts took p50 75 s, p90 90 s and p99
-120 s in the 745 ci.yaml runs created that day, against p50 7 s and p99 17 s for the 62,144
-checkouts of every other job, and they grew with the repository's refs: a median of 44 s on
-2026-11-16 to 18, 69 s on 2026-11-22. On 2026-11-23 ten first attempts ran out their 2-minute
-budget and six more took 111 to 118 s; of the eleven second attempts, which fetched the same
-from nothing, three ran out too and failed the job, in merge-group runs 45174478128,
-45247545394 and 45265727164. No checkout of another job ran out its budget on 2026-11-22 or 23:
-the 23 that failed did so in 1 to 15 s, on a runner shutdown or a ref that was gone.
-
-The jobs read none of those branches. build-dispatch-build.sh reads origin/main, the
-legion-envoy-v* tags, the history that joins them to HEAD, and the files of each commit it
-builds (git archive). So the checkout takes this commit alone (fetch-depth 1, as every other job
-of ci.yaml does), and the step after it fetches main and the release tags with their history but
-no file contents (`--filter=blob:none`). git archive fetches a release's files when it reads
-them, and a cached build reads none. The repository is public, so those fetches need no token,
-and the checkout keeps none (persist-credentials: false). Measured on a developer machine on
-2026-11-23: the old fetch took 161 s; the checkout of one commit 12.6 s and the history 9 to
-12 s. The script's three resolves named the same commits as a full clone's, its archive of each
-release wrote the same bytes, and without the history step each of the three refused.
-
-Each attempt still carries 2 minutes, and a second attempt follows a first that its 2 minutes
-cut, and no other: two of the 755 checkouts of 2026-11-16 to 18 hung, for 44 and 25 minutes, and
-a hang is not a matter of size, while a first attempt that ended on an answer (a ref that is
-gone, a refusal) would get the same answer again. So the step after the first attempt reads the
-runner's own record of the job, its trace `<runner directory>/_diag/Worker_*.log`, the directory
-being that of the running Runner.Worker, and writes cut=true only where the trace holds, as a
-whole JSON string, the line the runner writes when it cuts a step at its limit:
-`The action '<the first attempt's display name>' has timed out after <its timeout-minutes> minutes.`
-It builds that line from its env, since the trace holds every step's own text too, and it fails
-the job on any other end of the first attempt and on a trace it cannot find. The first attempt
-carries a display name no other step of the job has, which the match needs. This is the rule of
-.github/scripts/first-try-cut.sh, written in the step because no checkout has run yet; why the
-trace and not GitHub's annotations, which GitHub publishes only when the job ends:
-.github/ci-notes/dispatch-browser.md#why-a-second-read-runs-only-after-its-limit-cut-the-first-read
-
-A step cut at its budget can leave its git running: the runner signals the action's own process,
-not the git processes it started (actions/runner, ProcessInvoker.cs). A git killed while it
-wrote refs or config can also leave a lock (.git/config.lock, packed-refs.lock, a ref's .lock)
-that actions/checkout does not delete before it reuses a directory: it deletes index.lock and
-shallow.lock alone (src/git-directory-helper.ts). So the step before the second attempt ends
-every git process on the runner, which runs this one job, and then empties the workspace, and
-the second attempt is a fresh clone; both run on the cut alone. The history step runs
-.github/scripts/fetch-main-history.sh, whose fetch goes through gh-read.sh's gh_read and each of
-whose attempts does the same first, asks for --unshallow only while .git/shallow is there (an
-attempt cut after git deepened the tree leaves none), and is bounded at 30 s; it stops at once
-on a permanent answer. With the checkout this small, the job's last step finds
-./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing merge group
-is reported at once.
 
 ## Why the two-builds jobs restore go-envoy-test
 

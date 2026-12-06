@@ -392,8 +392,7 @@ jobs:
           git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"
           count=$(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c); echo "ShellCheck reads $count shell-class files"; echo "count=$count" >> "$GITHUB_OUTPUT"
 
-      # The image the ShellCheck step below runs, pulled only when the list above holds a file, by the
-      # action that pulls again after a network fault; then `docker run --pull=never` asks no registry.
+      # why: .github/ci-notes/ci-job-lint.md#why-the-shellcheck-gate-pulls-its-image-first
       - name: Pull the actionlint image the ShellCheck gate runs
         if: ${{ !cancelled() && steps.shell-files.outputs.count != '' && steps.shell-files.outputs.count != '0' }}
         uses: ./.github/actions/pull-test-images

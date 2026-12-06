@@ -91,7 +91,7 @@ jobs:
       # commit.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
     steps:
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
+      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
       - id: checkout
         name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -423,7 +423,7 @@ jobs:
       # its tag. Bounded, and checked out again only after its limit cut the first attempt, as
       # the job above's checkout is, by the same step; the history is fetched as the job above
       # fetches it.
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
+      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
       - id: checkout
         name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

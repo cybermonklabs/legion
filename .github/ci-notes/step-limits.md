@@ -163,6 +163,12 @@ The least room is in the `merge` job of `.github/workflows/dispatch-browser.yaml
 In `.github/workflows/ci.yaml`, the `changes` job's "Install dependencies" runs `install-frozen-bun.sh 90`, so its limit is 4 minutes.
 Its limit was 3 minutes, 180 s, which cut its second attempt before that attempt's 95 s could end.
 
+Each of those sites is a workflow step that ran a bare `bun install --frozen-lockfile`, and it keeps the display name it had (`Run bun install --frozen-lockfile` where it had none of its own).
+Three scripts run this checkout's wrapper in a tree that may predate it.
+`.github/scripts/ci-filters-generate.sh` runs it in the base tree, with a B cut below 90 s where two attempts would leave the base tree's generation less than 15 s of the 300 s the script gives both trees.
+`packages/envoy/scripts/build-dispatch-build.sh` runs it in the archive of the commit it builds, and `scripts/e2e/lib/live-rig.sh` in the pinned listener's tree, with that install's own arguments after the seconds.
+`bun install --lockfile-only`, which installs nothing, runs bare, and `python3 .github/scripts/step-limits.py bun-installs` fails on a frozen install that does not run the wrapper.
+
 ### The job limits set before their steps' own
 
 The `.github/workflows/dispatch-browser-nightly.yaml#re-record` job keeps the 30 minutes it took when its Chromium install had the 4 minutes the `multiprocess` job's install then had: the recording step's 22 + 4 = 26, and 200 s of steps with no budget rounded it up to 30.
