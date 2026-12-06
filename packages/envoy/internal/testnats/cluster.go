@@ -195,10 +195,10 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // with it and holds every running member's JetStream statistics (statisticsHeld), JetStream
 // answers an account info request on every running member, and every running member's routes hold
 // the reply wildcard that request made on every other running member (replyRoutesReady), each
-// until the end of a wait on a server's own fact (testDeadline): a
-// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
-// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
-// for anything that needs the meta group.
+// until the end of a wait on a server's own fact (testDeadline): a cluster's JetStream start on a
+// loaded machine can take longer than any fixed wait allows. A test calls it after it starts a
+// stopped member again, or after it stops one, before it asks JetStream for anything that needs
+// the meta group.
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,

@@ -326,12 +326,13 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	t.Parallel()
 	const copies = 60
 	rig, _ := newLateForwardRig(t)
-	// The routes this row calls arm their budgets on the rig's clock (listenerDeps.clock), here a
-	// held fake that nothing moves, so each waits for the bus's answer however late it comes. On
-	// the wall clock a bus that a loaded node slowed past the claim route's 3.5 s budget ended the
-	// late phase's claim with a 503, which says nothing of what a duplicate reads. A bus that never
-	// answers holds the row until go test's -timeout, whose panic names the call. The clock is set
-	// before the row's first request, so no route reads it while it is written.
+	// The routes this row calls arm their own budgets on the deps' clock (listenerDeps.clock, not
+	// rig.clock, which the phases move), here a held fake that nothing moves, so the claim route's
+	// 3.5 s budget no longer ends a claim while the bus is slow. On the wall clock a bus that a
+	// loaded node slowed past that budget ended the late phase's claim with a 503, which says
+	// nothing of what a duplicate reads. The session consumers' calls and nats.go's request wait
+	// keep their own bounds. The clock is set before the row's first request, so no route reads it
+	// while it is written.
 	rig.deps.clock = clocktest.Held()
 	const a, role = "ses_lateretry_cost_a", "lateretry-cost"
 	const message = "a message whose retry meets its forward as a duplicate"

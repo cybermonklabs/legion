@@ -188,7 +188,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
   await withAlice(browser, async (page) => {
     // Install the guard before navigation so it sees the page's first requests and socket frames.
     const writes = await guardSharedCorpus(page, seed.readMarks);
-    // The page's clock, held a minute after the corpus was written. Every relative label
+    // The page's clock, pinned a minute after the corpus was written. Every relative label
     // these pages draw - "just now", "2 minutes ago", "0m", "Updated just now" - is that
     // label's own time against `Date.now()`, so without this a row read "just now" in a run
     // that reached it inside a minute of the seed and "2 minutes ago" in a slower one. That

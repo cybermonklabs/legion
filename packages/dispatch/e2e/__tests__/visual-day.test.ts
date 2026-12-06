@@ -3,15 +3,12 @@ import { expect, test } from "bun:test";
 import { calendarDay, dayCrossing, nextDayStart, PAGE_CLOCK_LEAD_MS } from "../visual-day";
 
 // The day arithmetic e2e/visual-seed.ts decides with: whether the span from a write's start to the
-// end of the last row's page leaves one day of the zone the pages are drawn in, and if it does,
+// date the rows' pages hold leaves one day of the zone the pages are drawn in, and if it does,
 // the instant the seed waits for before it writes the corpus again. The zone the visual review
 // draws in is UTC, and the same arithmetic is held in a zone that changes its clocks and in one
 // whose offset is a half hour, where a day's edge is no UTC midnight.
 
 const at = (iso: string): Date => new Date(iso);
-
-/** How far past the write's end each visual row holds its page's date (e2e/visual.e2e.ts). */
-const drawnPastSeedMs = PAGE_CLOCK_LEAD_MS;
 
 test("the calendar day of an instant is the day its zone's clock reads", () => {
   // The time of day the seed ended at in the merge-group run whose rows were drawn under
@@ -28,7 +25,7 @@ test("the calendar day of an instant is the day its zone's clock reads", () => {
 test("a window inside one UTC day does not cross", () => {
   const start = at("2026-12-06T12:00:00Z");
   const end = at("2026-12-06T12:00:09Z");
-  expect(dayCrossing(start, new Date(end.getTime() + drawnPastSeedMs), "UTC")).toBeUndefined();
+  expect(dayCrossing(start, new Date(end.getTime() + PAGE_CLOCK_LEAD_MS), "UTC")).toBeUndefined();
   // The last millisecond of the day is still the day.
   expect(dayCrossing(start, at("2026-12-06T23:59:59.999Z"), "UTC")).toBeUndefined();
 });
@@ -39,7 +36,7 @@ test("a window that ends past UTC midnight crosses, and the next day starts at t
   const start = at("2026-12-06T23:59:30Z");
   const end = at("2026-12-06T23:59:37Z");
   const midnight = at("2026-12-07T00:00:00.000Z");
-  expect(dayCrossing(start, new Date(end.getTime() + drawnPastSeedMs), "UTC")).toEqual(midnight);
+  expect(dayCrossing(start, new Date(end.getTime() + PAGE_CLOCK_LEAD_MS), "UTC")).toEqual(midnight);
   // A window that ends on midnight itself has reached the next day.
   expect(dayCrossing(start, midnight, "UTC")).toEqual(midnight);
   expect(nextDayStart(start, "UTC")).toEqual(midnight);
