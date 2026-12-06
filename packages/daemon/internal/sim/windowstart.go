@@ -91,8 +91,11 @@ func (r *run) passStage(iss *issueRun) {
 // where the start falls inside it, and ended, with the next piece due at its offset, where the
 // start falls after its end. The facts of that work from the start on are placed where the record
 // gives them (run.placeMarks), and a piece running at the start stands in a turn where its own
-// turns stand there (run.readTurn). A run that takes its lengths from the models takes no
-// recorded end of a piece: the work it ended comes back to the line at the start.
+// turns stand there (run.readTurn). A piece that ends at the start itself ends in the run's first
+// instant, as any piece ends (run.endPiece): the reads the record shows at its end are its own,
+// which it decides there, and the send-back at its end opens its round there. A run that takes
+// its lengths from the models takes no recorded end of a piece: the work it ended comes back to
+// the line at the start.
 func (r *run) enterStage(iss *issueRun) {
 	stage := iss.current()
 	last := 0
@@ -110,15 +113,23 @@ func (r *run) enterStage(iss *issueRun) {
 	iss.ready = started.phase == phase.Merging && slices.ContainsFunc(iss.in.Timeline.Ready, func(ready time.Time) bool {
 		return !ready.Before(started.recStart) && ready.Before(r.now)
 	})
-	if r.now.Before(started.recEnd) {
+	ends := started.recEnd.Equal(r.now)
+	switch {
+	case r.now.Before(started.recEnd):
 		iss.piece, iss.ran = last, r.now.Sub(started.recStart)
 		iss.left = max(started.length-iss.ran, 0)
 		iss.running, iss.since = true, r.now
 		iss.gen++
-		r.placeMarks(iss, r.now, started.recEnd, r.now, iss.gen, false)
+		r.placeMarks(iss, r.now, started.recEnd, r.now, iss.gen, false, pace{})
 		r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
 		r.readTurn(iss)
-	} else {
+	case ends:
+		// Nothing of the piece is left to run: it ends below, once the issue stands where the
+		// record shows it at the start.
+		iss.piece, iss.ran, iss.left = last, r.now.Sub(started.recStart), 0
+		iss.running, iss.since = true, r.now
+		iss.gen++
+	default:
 		iss.piece, iss.ran, iss.ended = last+1, 0, started.recEnd
 		if r.lengths != nil {
 			iss.ended = r.now
@@ -129,11 +140,14 @@ func (r *run) enterStage(iss *issueRun) {
 			until, iss.left, iss.dueAt = next.recStart, next.length, iss.base.Add(next.due)
 			r.schedule(event{at: iss.dueAt, kind: PassDue, issue: iss.key})
 		}
-		r.placeMarks(iss, r.now, until, r.now, 0, false)
+		r.placeMarks(iss, r.now, until, r.now, 0, false, pace{})
 	}
 	r.bindEntered(iss, stage.pieces[:iss.piece])
 	r.enterSlot(iss)
 	r.touch(iss)
+	if ends {
+		r.endPiece(iss)
+	}
 	// Assumption 6's fallback is confined to initialization: all observed work ended
 	// before the window and the record gives no exit or remaining place in it. Work
 	// exhausted after entry, including a censored segment moved earlier, gets no fallback.

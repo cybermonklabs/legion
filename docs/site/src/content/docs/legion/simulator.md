@@ -518,6 +518,7 @@ In every band the line offers the work that came back before new work.
   A segment that starts with `n` issues in flight in the run and `m` in the record takes its recorded time times `f` to the power `(n − m) / 42`, so `f` is the slowdown for 42 more issues in flight, and a segment at the recorded number keeps its time.
   It stands at 1, which charges every rule the record's own lengths (assumption 1).
   A value that is not a finite number above 0, such as `0`, `-1`, `NaN` or `+Inf`, is no factor, and `run` refuses it as a usage error that names it.
+  A segment the factor stretches or shrinks keeps the turns of its workers and the facts of its work that the record shows inside it, such as a read of its pull request's merge state or the filing of a child, at their share of its length, so they stay inside it.
 
 ## Fit and forecast
 

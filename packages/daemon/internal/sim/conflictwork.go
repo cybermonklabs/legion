@@ -409,9 +409,11 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 // which the read is of, whether it falls inside the piece or at its end, with the rework that
 // send-back caused and the segment the issue returned in. The piece is the forward visit again
 // and ends in what that return ended in: its approval, its merge, or a send-back of its own,
-// whose round so stands. The reads and the filings of the work taken out are facts of no work the
-// issue runs, and go with it. A read the issue runs nothing at follows the end of the piece
-// before it, and takes back no send-back that end already made.
+// whose round so stands. A read the issue runs nothing at follows the end of the piece before it,
+// and takes back no send-back that end already made.
+//
+// The facts the record shows in the work taken out are facts of no work the issue runs, and go
+// with it (dropLoopFacts).
 func (r *run) dropConflictLoop(iss *issueRun) bool {
 	stage := iss.current()
 	if stage == nil || !iss.running {
@@ -438,17 +440,61 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 		sent.approved, sent.merged = returned.approved, returned.merged
 		sent.back, sent.backFrom, sent.backTo = returned.back, returned.backFrom, returned.backTo
 	}
-	from, until := sent.recEnd, returned.recEnd
+	dropLoopFacts(iss, stage, sent.recEnd, returned.recEnd)
+	stage.pieces = slices.Delete(stage.pieces, place+1, last)
+	r.touch(iss)
+	return true
+}
+
+// dropLoopFacts takes out of the stage the facts the record shows in the stretch of a conflict
+// loop a decision took out, after the send-back at from up to the end of the return at until: its
+// reads, the read at the return's end among them, its filings, its merger's ready marks, the
+// openings of its pull requests, which would end a binding of the issue's slot, and its queue
+// stays, each an obligation of the stage no more.
+//
+// A stay of the loop that is a later stay of a pull request whose earlier stay the run still
+// plays stands: it is that pull request entering the queue again, and the merge or the removal
+// the record shows for it is what the piece the decision leaves standing ends in. It is placed
+// after that piece at its recorded offset from the piece's end, as every fact of the stretch
+// after a piece is (run.finishPiece).
+func dropLoopFacts(iss *issueRun, stage *stage, from, until time.Time) {
+	inside := func(fact mark) bool { return fact.rec.After(from) && fact.rec.Before(until) }
+	var looped []*queueEntry
+	for _, fact := range stage.marks {
+		if fact.entry != nil && inside(fact) {
+			looped = append(looped, fact.entry)
+		}
+	}
+	var gone []*queueEntry
+	for _, stay := range looped {
+		if !playedBefore(iss, stay, looped) {
+			gone = append(gone, stay)
+		}
+	}
 	stage.marks = slices.DeleteFunc(stage.marks, func(fact mark) bool {
 		switch {
 		case fact.read != nil:
 			return fact.rec.After(from) && !fact.rec.After(until)
-		case fact.child != "":
-			return fact.rec.After(from) && fact.rec.Before(until)
+		case fact.entry != nil:
+			return slices.Contains(gone, fact.entry)
 		}
-		return false
+		return inside(fact)
 	})
-	stage.pieces = slices.Delete(stage.pieces, place+1, last)
-	r.touch(iss)
-	return true
+	if len(gone) > 0 {
+		stage.stays = slices.DeleteFunc(stage.stays, func(stay *queueEntry) bool { return slices.Contains(gone, stay) })
+	}
+}
+
+// playedBefore says whether a stay of the issue's work that stands outside looped, the stays of a
+// conflict loop taken out, is an earlier stay of the same pull request as stay.
+func playedBefore(iss *issueRun, stay *queueEntry, looped []*queueEntry) bool {
+	for _, each := range iss.stages {
+		for _, earlier := range each.stays {
+			if earlier.repo == stay.repo && earlier.pullRequest == stay.pullRequest &&
+				earlier.recEntered.Before(stay.recEntered) && !slices.Contains(looped, earlier) {
+				return true
+			}
+		}
+	}
+	return false
 }

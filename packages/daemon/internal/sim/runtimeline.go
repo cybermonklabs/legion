@@ -228,20 +228,38 @@ func (r *run) recordStand(iss *issueRun) {
 	iss.course.add(r.now, stand)
 }
 
+// pace is how the run's work takes a stretch of the record: recorded is the stretch's own length
+// and runs how long the run's work takes over it, the zero value a stretch the run takes at the
+// record's own pace. A piece the slowdown factor of R3 stretches or shrinks keeps each turn
+// (assumption 29) and each fact the record shows inside it at the same share of its length, so
+// they stay inside it.
+type pace struct{ recorded, runs time.Duration }
+
+// of is the time the run's work takes over offset, a stretch of the record inside the paced one.
+func (p pace) of(offset time.Duration) time.Duration {
+	if p.recorded == p.runs || p.recorded <= 0 {
+		return offset
+	}
+	return time.Duration(math.Round(float64(offset) * float64(p.runs) / float64(p.recorded)))
+}
+
+// covered is the stretch of the record the run's work has covered in ran of its own time.
+func (p pace) covered(ran time.Duration) time.Duration {
+	if p.recorded == p.runs || p.runs <= 0 {
+		return ran
+	}
+	return time.Duration(math.Round(float64(ran) * float64(p.recorded) / float64(p.runs)))
+}
+
 // readTurn reads whether a worker of the issue is in a turn where its running piece stands,
 // from the piece's own turns, and puts the next start or end of one of them before the loop
 // (passTurn), so that the course takes each at the moment the run's work reaches it. A piece
 // the slowdown factor stretched or shrank keeps each turn at the same share of its length
-// (assumption 29); a turn that ends with the piece ends at the piece's own end.
+// (pace, assumption 29); a turn that ends with the piece ends at the piece's own end.
 func (r *run) readTurn(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	at, whole := iss.ran+r.now.Sub(iss.since), iss.ran+iss.left
-	scaled := func(offset time.Duration) time.Duration {
-		if whole == current.length || current.length <= 0 {
-			return offset
-		}
-		return time.Duration(math.Round(float64(offset) * float64(whole) / float64(current.length)))
-	}
+	scaled := pace{recorded: current.length, runs: whole}.of
 	turns := current.turns
 	place := sort.Search(len(turns), func(i int) bool { return scaled(turns[i].end()) > at })
 	iss.turn = false

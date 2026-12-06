@@ -764,10 +764,10 @@ func (r *run) readReady() {
 // the issue whose read it is: a rule that moves that work moves the read with it, and the run
 // answers the read where the work puts it (decideRead). A read at the recorded end of a piece of
 // that work is the read the move that ended the piece answered (mark.ends), which the run
-// answers as that piece ends; one at the end of a piece that ended at the window's start itself
-// stands in the stretch after it, where the run enters the issue (run.enter). A read of an issue
-// the run runs no work of falls at the moment the record shows. A read before the window's start
-// is the record's past, which the state the run enters there holds, and no run answers it.
+// answers as that piece ends, a piece that ends at the window's start itself included, which
+// ends in the run's first instant (run.enterStage). A read of an issue the run runs no work of
+// falls at the moment the record shows. A read before the window's start is the record's past,
+// which the state the run enters there holds (run.enter), and no run answers it.
 func (r *run) readReads() {
 	for _, key := range r.keys {
 		iss := r.issues[key]
@@ -781,12 +781,9 @@ func (r *run) readReads() {
 				continue
 			}
 			stage := markStage(iss, read.At)
-			ended := -1
-			if read.At.After(r.w.From) {
-				ended = slices.IndexFunc(stage.pieces, func(each piece) bool {
-					return each.spans() && each.recEnd.Equal(read.At)
-				})
-			}
+			ended := slices.IndexFunc(stage.pieces, func(each piece) bool {
+				return each.spans() && each.recEnd.Equal(read.At)
+			})
 			if ended >= 0 {
 				stage.pieces[ended].readAtEnd = true
 			}
@@ -1014,6 +1011,11 @@ func (r *run) apply(ev event) bool {
 	case PassMergeState:
 		iss := r.issues[ev.issue]
 		if iss == nil || !r.placed(ev) {
+			return false
+		}
+		// A read of the stretch after a piece that the start of the next piece decided already
+		// is decided no second time (decideGapReads).
+		if ev.source != "" && ev.gen == 0 && !iss.takeGapRead(ev.read) {
 			return false
 		}
 		// The answer moves nothing an admission rule reads, so a pass follows it only where
@@ -1568,6 +1570,12 @@ func (r *run) startIssue(key string, slot bool) {
 	if !r.startable(iss) {
 		return
 	}
+	// The reads of the stretch before this start are of that stretch: where the run shortened it
+	// they come before the piece starts, and a loop one of them adds leaves the start to the pass
+	// that loop asks for.
+	if r.decideGapReads(iss) {
+		return
+	}
 	if slot && !iss.slot {
 		r.takeSlot(iss)
 	}
@@ -1585,10 +1593,10 @@ func (r *run) startIssue(key string, slot bool) {
 }
 
 // startPiece runs what is left of the piece the issue stands at, places the facts of its work
-// that fall in that stretch, reads its turns from where it stands (readTurn), and ends it when
-// its length runs out. A piece that starts here for the first time takes its recorded length
-// times the slowdown factor of R3, which the issues in flight in the run and in the record at
-// the piece's recorded start decide (slowed).
+// that fall in that stretch, each at its share of the piece's run (pace), reads its turns from
+// where it stands (readTurn), and ends it when its length runs out. A piece that starts here for
+// the first time takes its recorded length times the slowdown factor of R3, which the issues in
+// flight in the run and in the record at the piece's recorded start decide (slowed).
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
@@ -1611,7 +1619,8 @@ func (r *run) startPiece(iss *issueRun) {
 	iss.since = r.now
 	iss.gen++
 	first := iss.piece == 0 && iss.ran == 0
-	r.placeMarks(iss, current.recStart.Add(iss.ran), current.recEnd, r.now, iss.gen, first)
+	paced := pace{recorded: current.recEnd.Sub(current.recStart), runs: iss.ran + iss.left}
+	r.placeMarks(iss, current.recStart.Add(paced.covered(iss.ran)), current.recEnd, r.now, iss.gen, first, paced)
 	r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
 	r.readTurn(iss)
 	r.touch(iss)
@@ -1679,6 +1688,32 @@ func (r *run) decideEndReads(iss *issueRun) bool {
 	return !iss.running
 }
 
+// decideGapReads decides, before the issue starts the piece it stands at, each read of the stretch
+// before that piece that the stage's work placed and the run has not reached (issueRun.gapReads):
+// where the run shortened the stretch, its reads fall after the piece's start, but they are reads
+// of the stretch, which follows the end of the piece before it, and not of the piece's own work.
+// It answers whether a decision moved the work, a loop added after the piece before the stretch,
+// which leaves the start to the pass that move asks for. A read of the stretch after an earlier
+// stage's last piece stands for its own moment.
+func (r *run) decideGapReads(iss *issueRun) bool {
+	if len(iss.gapReads) == 0 {
+		return false
+	}
+	stage, pending := iss.current(), iss.gapReads
+	iss.gapReads = nil
+	moved := false
+	for _, each := range pending {
+		if each.stage != stage {
+			iss.gapReads = append(iss.gapReads, each)
+			continue
+		}
+		if r.decideRead(iss, each.read, false) {
+			moved = true
+		}
+	}
+	return moved
+}
+
 // finishPiece ends the piece under way at the run's moment: the round of the send-back loop the
 // record shows at its end is opened, the facts of its work that fall after it and before the
 // next piece are placed from its end, but by a piece that places none (piece.quiet), and the
@@ -1697,7 +1732,7 @@ func (r *run) finishPiece(iss *issueRun) {
 		if iss.piece < len(stage.pieces) {
 			until = stage.pieces[iss.piece].recStart
 		}
-		r.placeMarks(iss, current.recEnd, until, r.now, 0, false)
+		r.placeMarks(iss, current.recEnd, until, r.now, 0, false, pace{})
 	}
 	if iss.piece >= len(stage.pieces) {
 		r.leaveIfOver(iss)
@@ -1772,11 +1807,14 @@ func (r *run) cutPiece(iss *issueRun) {
 }
 
 // placeMarks puts the facts of an issue's work that the record shows between two of its moments
-// where the run's work puts them: at is the run's moment of from, and a fact before from is of
-// the stretch too where lowest says so, which the start of an issue's work reads the facts
+// where the run's work puts them: at is the run's moment of from, each fact falls at its share of
+// the stretch from there as paced says the run's work takes it (pace), and a fact before from is
+// of the stretch too where lowest says so, which the start of an issue's work reads the facts
 // before it by. A zero until is the stretch that runs on past the work's last piece. A read at
 // the end of a piece is that piece's, which decides it as it ends (run.decideEndReads), and no
-// stretch places it.
+// stretch places it. A read placed from the end of a piece (generation 0) is of the stretch
+// after that piece, which the start of the next piece decides where the run reaches it no sooner
+// (run.decideGapReads).
 //
 // A filing is placed at the moment the work reaches it, generation and all, so that a wait that
 // stops the piece before it puts it off with the piece; the child's arrival, at its recorded
@@ -1785,7 +1823,7 @@ func (r *run) cutPiece(iss *issueRun) {
 // A run that takes its lengths from the models puts each fact at the start of the work that
 // holds it: how far into that work the record put it is a length of the window the forecast
 // is about, which R5 takes nothing of.
-func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, lowest bool) {
+func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, lowest bool, paced pace) {
 	stage := iss.current()
 	if stage == nil {
 		return
@@ -1801,7 +1839,7 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 		}
 		when := at
 		if r.lengths == nil {
-			when = at.Add(each.rec.Sub(from))
+			when = at.Add(paced.of(each.rec.Sub(from)))
 		}
 		if when.Before(at) {
 			when = at
@@ -1822,6 +1860,9 @@ func (r *run) placeMarks(iss *issueRun, from, until, at time.Time, gen uint64, l
 		case each.entry != nil:
 			r.schedule(event{at: when, kind: PassMerge, repo: each.entry.repo, enter: each.entry, source: iss.key, gen: gen})
 		case each.read != nil:
+			if gen == 0 {
+				iss.gapReads = append(iss.gapReads, gapRead{stage: stage, read: each.read})
+			}
 			r.schedule(event{at: when, kind: PassMergeState, issue: iss.key, read: each.read, source: iss.key, gen: gen})
 		case each.ready:
 			r.schedule(event{at: when, kind: PassReady, issue: iss.key, source: iss.key, gen: gen})

@@ -156,6 +156,14 @@ type stage struct {
 	worked   time.Time
 }
 
+// gapRead is a read of a merge state the record shows in the stretch after a piece of an issue's
+// work, which that piece's end placed (run.placeMarks): the stage the stretch stands in, and the
+// read.
+type gapRead struct {
+	stage *stage
+	read  *window.MergeStateRead
+}
+
 // issueRun is one issue of a window as a run runs it.
 type issueRun struct {
 	key string
@@ -173,6 +181,10 @@ type issueRun struct {
 	// is an issue with no work left.
 	stages []*stage
 	stage  int
+	// gapReads is each read of the stretch after a piece of the issue's work that the piece's end
+	// placed and that neither its own moment nor the start of the next piece has reached yet
+	// (run.decideGapReads).
+	gapReads []gapRead
 	// piece is the piece of the stage that runs or runs next, running whether it is under way,
 	// since the moment it started running, ended the moment the last work it ran ended, ran
 	// how much of the piece has run and left how much is left of it. turn says a worker of
@@ -759,6 +771,18 @@ func (iss *issueRun) exists(at time.Time) bool {
 		first = iss.filedAt
 	}
 	return !first.IsZero() && !at.Before(first)
+}
+
+// takeGapRead takes read out of the reads of the stretches after the issue's pieces that the run
+// has still to reach (gapReads), and answers whether it stood there: a read the start of the next
+// piece decided already stands there no more.
+func (iss *issueRun) takeGapRead(read *window.MergeStateRead) bool {
+	at := slices.IndexFunc(iss.gapReads, func(each gapRead) bool { return each.read == read })
+	if at < 0 {
+		return false
+	}
+	iss.gapReads = slices.Delete(iss.gapReads, at, at+1)
+	return true
 }
 
 // standing says whether a span of the record [from, to) holds at, where a zero to is a span the
