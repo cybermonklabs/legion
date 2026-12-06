@@ -990,12 +990,12 @@ Where the digest is published:
 - the job summary of every run that builds the image:
   `release.yaml`'s run on `main`, `ci.yaml`'s run on a pull request (its `worker-image` job), or a dispatched `Worker Image` run (Actions → the run → Summary);
 
-- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run (`gh release view legion-v<version> --json body -q .body`);
+- the body of the `legion-v<version>` GitHub release, under "Worker image", when `release.yaml` released `legion` in the same run, written only after that digest's attestation verifies (`gh release view legion-v<version> --json body -q .body`);
 
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for a `sha-` or `<legion version>` worker-image tag.
 
 Worker-image tags: `sha-<12 hex of the built commit>` on every run that builds (on a pull request that is the PR head, never the ephemeral merge commit);
-`<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed.
+`<legion version>` only on `main` when the `publish` job released that version in the same run, added after it by `release.yaml`'s `worker_image_release` job on the digest that run's `worker_image` pushed, and only after that digest's attestation verifies against the policy of the command below.
 Runs from any other ref publish the `sha-` worker-image tag only and never touch a release.
 The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs;
 each holds an attestation, not a worker image, so inspecting one does not print a worker-image digest.

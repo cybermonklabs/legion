@@ -1172,16 +1172,25 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-workflow_step_run() {
-  awk -v job="  $1:" -v name="      - name: $2" '
+# workflow_job <job>: the job's lines in $workflow, from its key to the next job's.
+workflow_job() {
+  awk -v job="  $1:" '
     $0 == job { in_job = 1; next }
-    in_job && /^  [A-Za-z_]+:/ { in_job = 0 }
-    in_job && $0 == name { step = 1; next }
+    in_job && /^  [A-Za-z_]+:/ { exit }
+    in_job { print }
+  ' "$workflow"
+}
+# workflow_step_run <job> <step name>: that step's `run: |` body, unindented. The job's lines come
+# in on a here-string, not a pipe: this awk exits at the body's end, and under pipefail the
+# writing side of a pipe it left could fail with SIGPIPE.
+workflow_step_run() {
+  awk -v name="      - name: $2" '
+    $0 == name { step = 1; next }
     step && /^      - / { exit }
     step && $0 == "        run: |" { body = 1; next }
     body && $0 != "" && $0 !~ /^          / { exit }
     body { sub(/^          /, ""); print }
-  ' "$workflow"
+  ' <<<"$(workflow_job "$1")"
 }
 name_step=$(workflow_step_run worker_image_release "Name the worker image on the legion release")
 check "that job's last step runs the checkout's release-push.sh release-section over the worker image reference" \
@@ -1221,32 +1230,26 @@ check "with the checkout: the body keeps its notes and gets the digest under ## 
 
 echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
-# The release names the worker image's version reference only once the digest worker_image pushed
-# has an attestation that verifies. The job ran beside worker_image_attest, needing worker_image
-# and publish alone, so a run whose attestation failed or skipped still tagged that digest with
-# the legion version and named it on the release. Now it needs worker_image_attest and runs only
-# when that call succeeded, and its verify step, before the two steps that tag and name the image,
-# runs the consumers' `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag")
-# over that digest, which refuses a digest with no attestation whatever result the call reports.
-# The job's needs, if: and step order are read out of the workflow as text, and the verify step is
-# read by name and run against a stub gh that passes, or exits 1 as gh does on a digest with no
-# attestation that verifies. Without the gate the needs entry, the if: conjunct and the step are
-# all missing, so every check below fails but the one that no step runs past a failed verify,
-# which holds the gate against a later edit.
-# workflow_job <job>: the job's lines in release.yaml, from its key to the next job's.
-workflow_job() {
-  awk -v job="  $1:" '
-    $0 == job { in_job = 1; next }
-    in_job && /^  [A-Za-z_]+:/ { exit }
-    in_job { print }
-  ' "$workflow"
-}
+# worker_image_release names the worker image's version reference only once the digest
+# worker_image pushed has an attestation that verifies. It needs worker_image_attest and runs only
+# when that call succeeded. Its verify step, before the two steps that tag and name the image, runs
+# the consumers' `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over
+# that digest, and refuses a digest with no attestation whatever result the call reports, as when
+# the call's own attest job skipped. This case reads the job's needs, if: and step order out of the
+# workflow as text, and reads the verify step by name and runs it against a stub gh that passes,
+# or exits 1 as gh does on a digest with no attestation that verifies. A job without the needs
+# entry, the if: conjunct or the step fails the checks below; the check that no step runs past a
+# failed verify holds the gate against a later edit of the steps after it.
 release_job=$(workflow_job worker_image_release)
 check "that job needs worker_image_attest" \
-  "$(grep -qE '^    needs: \[([a-z_]+, )*worker_image_attest(, [a-z_]+)*\]$' <<<"$release_job" && echo true || echo false)"
+  "$(contains "$release_job" '^    needs: \[\([a-z_][a-z_]*, \)*worker_image_attest\(, [a-z_][a-z_]*\)*]$')"
 release_if=$(awk '$0 == "    if: >-" { on = 1; next } on && !/^      / { exit } on { print }' <<<"$release_job")
+# The lines of the if: but its last that do not end in &&, and the lines that test
+# worker_image_attest's success as a conjunct of their own.
+unjoined_lines=$(sed '$d' <<<"$release_if" | grep -vc ' &&$' || true)
+attest_conjuncts=$(grep -cFx "      needs.worker_image_attest.result == 'success' &&" <<<"$release_if" || true)
 check "its if: is one conjunct a line, each line but the last ending in &&, and worker_image_attest's success is one" \
-  "$(is "$(sed '$d' <<<"$release_if" | grep -vc ' &&$' || true)|$(grep -cFx "      needs.worker_image_attest.result == 'success' &&" <<<"$release_if" || true)" "0|1")"
+  "$(is "$unjoined_lines|$attest_conjuncts" "0|1")"
 # step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
 step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
 verify_at=$(step_at "Verify the image's attestation")
@@ -1254,8 +1257,10 @@ tag_at=$(step_at "Tag the worker image with the legion version")
 name_at=$(step_at "Name the worker image on the legion release")
 check "the verify step comes before the step that tags the image with the version and the one that names it on the release" \
   "$([ -n "$verify_at" ] && [ -n "$tag_at" ] && [ -n "$name_at" ] && [ "$verify_at" -lt "$tag_at" ] && [ "$verify_at" -lt "$name_at" ] && echo true || echo false)"
+step_ifs=$(contains "$release_job" '^      [- ] if:')
+tolerated_errors=$(contains "$release_job" '^  *\(- \)\{0,1\}continue-on-error:')
 check "no step of that job carries an if:, and nothing in it a continue-on-error:, so a failed verify skips every step after it" \
-  "$(grep -qE '^      (- |  )if:|^ +(- )?continue-on-error:' <<<"$release_job" && echo false || echo true)"
+  "$(is "$step_ifs|$tolerated_errors" "false|false")"
 verify_step=$(workflow_step_run worker_image_release "Verify the image's attestation")
 # The stub gh: logs each call to $GH_TEST_DIR/calls as one line, each argument in brackets, and
 # answers `gh attestation verify` with success when $GH_TEST_VERIFY is ok, and otherwise as gh does
