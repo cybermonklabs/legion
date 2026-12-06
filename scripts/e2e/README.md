@@ -4634,7 +4634,8 @@ The Send cases also watch live row insertions for a replaced Send element, lost 
 The driver scrolls the reader up as soon as the pending Send is drawn, and again after Dispatch accepts the Send and the page takes the reader back to the live end.
 Each case reports how many rows arrived above its pending Send, how many of those arrived while the reader was scrolled up and so were checked against the reader's place, and whether the view could scroll.
 A row that arrives before a scroll-up settles, or between Dispatch accepting the Send and the second scroll-up, is not checked.
-A view that could scroll fails when rows arrived above the Send but none arrived while the reader was scrolled up.
+The head run fails when no Send case checked any row drawn above its pending Send while the reader was scrolled up.
+One quick Send can check none: its rows can arrive in that unchecked gap.
 The pinned baseline's viewer draws no pending Send row, so only the head run checks this watch.
 A live Send is matched by its `data-dispatch-turn`, and after a reload it must keep its rendered place.
 The Oh My Pi busy Send case sets the interrupt mode `wait` and the steering mode `one-at-a-time`, holds a foreground Bash call on a private FIFO, queues an RPC steer that asks for a second held call, and then presses Send.

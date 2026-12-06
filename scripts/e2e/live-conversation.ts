@@ -277,6 +277,17 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   ) {
     failures.push("No baseline omission, misattribution or ordering defect was proved");
   }
+  // A row can arrive above a quick Send in the gap between Dispatch's answer and the reader's
+  // second scroll-up, so each case may check none. The held-turn Send draws its rows long after
+  // that gap, so a run with no checked row has proved nothing about the reader's place.
+  const sendWatches = cases.flatMap(({ sendWatch }) => (sendWatch ? [sendWatch] : []));
+  if (
+    !values.baseline &&
+    sendWatches.length > 0 &&
+    !sendWatches.some((watch) => watch.rowsAboveSendWhileScrolled > 0)
+  ) {
+    failures.push("No row was drawn above a pending Send while the reader was scrolled up");
+  }
   const valid =
     cases.length > 0 &&
     cases.every((item) => item.failures.length === 0) &&

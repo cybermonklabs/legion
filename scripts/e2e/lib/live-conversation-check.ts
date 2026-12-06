@@ -891,9 +891,6 @@ export async function checkPhase({
       ) {
         failures.push("a row drawn above the pending Send moved the reader's place");
       }
-      if (watch.canScroll && aboveSend.length > 0 && whileScrolled.length === 0) {
-        failures.push("no row was drawn above the pending Send while the reader was scrolled up");
-      }
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
