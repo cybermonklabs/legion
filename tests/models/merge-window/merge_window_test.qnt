@@ -1098,29 +1098,28 @@ module merge_window_test {
     }
   }
   // B (2) lends A (1) a rank of another project's issue at A's priority and board place, which ties with A's own (R1,
-  // version 37: one board order across projects). R17 gives A at least B's rank while B waits for it, and the rank is
-  // equal, so A ranks at P0 board `U` whether ACME-1's completion is pending, done or unread. C (3, P0 board `B`) ranks
-  // above that rank in every case, and A's change conflicts with C's head, so R3 holds A by C in every case, and R6
-  // names C. The unread completion can change no comparison, so, as with a dominated lender
-  // (orderUnreadDominatedRankKeepsKnownConflictTest), it gives no Not judged: the verdict is Held by C, which is no
-  // new success (R8). The equal rank stays in A's effective ranks beside A's own (contract step 4), and a holder at
-  // A's board place holds nothing. A lender that ranks higher still leaves Not judged
-  // (orderUnreadHigherRankStillNotJudgedTest).
-  run orderUnreadEqualRankKeepsKnownConflictTest = {
+  // version 37: one board order across projects). With ACME-1's completion read as not done, R17 gives A at least B's
+  // rank, equal to its own, and C (3, P0 board `B`) ranks above both, so R3 holds A by C; with it done, A keeps its own
+  // rank and C holds A too. With the completion not read, the lent rank is one no read rank covers: none is above it,
+  // and none is of its project, priority and board place, as INFRA-7889's `covers` reads it (mergewindow/rank.go:96-102).
+  // So the unread order rank joins A's ranks and C, which may rank above A, leaves A Not judged on "order", the code's
+  // verdict (dispatch://INFRA-6540/comment/b08666b6-19ec-41a5-88db-4f9e34255870). A holder at A's board place ranks
+  // above no read rank of A's, so it is not asked and A is free, read or not. The equal rank stays in A's effective
+  // ranks beside A's own (contract step 4).
+  run orderUnreadEqualRankStillNotJudgedTest = {
     val f = { ...dominatedOrderRankFacts,
       prs: dominatedOrderRankFacts.prs.setBy(2, p => { ...p, rank: { ...p.rank, project: "B", priority: 0 } }) }
     val pending = { ...f, completionUnread: Set() }
     val tied = { ...f, prs: f.prs.setBy(3, p => { ...p, rank: { ...p.rank, boardRank: "U" } }) }
     all {
       assert(compareRank(f.prs.get(2).rank, f.prs.get(1).rank) == 0 and f.prs.get(2).rank != f.prs.get(1).rank),
-      assert(evaluateHead(f, 1).members.get(1) == verdict(1, "held", Set(3), Set())),
+      assert(evaluateHead(f, 1).members.get(1) == verdict(1, "not-judged", Set(), Set("order"))),
       assert(not(evaluateHead(f, 1).passes)),
-      assert(effectiveRanks(f, chainsOf(f)).get(1) == Set(f.prs.get(1).rank)),
+      assert(judge(tied, 1) == verdict(1, "free", Set(), Set())),
       assert(effectiveRanks(pending, chainsOf(pending)).get(1) == Set(f.prs.get(1).rank, f.prs.get(2).rank)),
       assert(judge(pending, 1) == verdict(1, "held", Set(3), Set())),
       assert(judge({ ...pending, complete: Set("ACME-1") }, 1) == verdict(1, "held", Set(3), Set())),
       assert(judge({ ...tied, completionUnread: Set() }, 1) == verdict(1, "free", Set(), Set())),
-      assert(judge(tied, 1) == verdict(1, "free", Set(), Set())),
     }
   }
 

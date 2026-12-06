@@ -339,26 +339,14 @@ module merge_window {
   // recv, contract step 4, as (issue, rank) pairs: the least fixpoint of orderRound, which ORDER_ROUNDS rounds reach.
   pure def orderRecv(f: Facts, cs: int -> Chain, lenders: int -> Set[int], pess: bool): Set[(str, DeliveryRank)] =
     ORDER_ROUNDS.fold(Set(), (r, _) => orderRound(f, cs, lenders, pess, r))
-  // Ranks a and b are known and order alike against every rank under the setting order: they rank equal, and under
-  // PER_PROJECT, whose equal ranks of two projects' issues order apart against a third, they are of one project.
-  pure def interchangeable(order: str, a: DeliveryRank, b: DeliveryRank): bool = and {
-    a.known, b.known, compareRankIn(order, a, b) == 0,
-    order != PER_PROJECT or a.project == b.project or not(a.hasIssue),
-  }
-  // Rank sets xs and ys order alike: the same unread ranks, and each known rank of one is interchangeable with a known
-  // rank of the other, so no comparison of the rule tells them apart.
-  pure def orderAlike(order: str, xs: Set[DeliveryRank], ys: Set[DeliveryRank]): bool = and {
-    xs.filter(r => not(r.known)) == ys.filter(r => not(r.known)),
-    xs.forall(r => not(r.known) or ys.exists(q => interchangeable(order, r, q))),
-    ys.forall(q => not(q.known) or xs.exists(r => interchangeable(order, q, r))),
-  }
   // Each pull request's effective ranks (contract steps 4 to 6): its native effective rank and the ranks its issue and
   // its lending upper layers' issues receive, normalized before the optimistic/pessimistic comparison.
   // Only a difference in these maximal sets adds an unread "order" rank; a lower dominated lender does not
-  // invent uncertainty, and neither does a lender of an equal rank: under one board order (R1 of the window's spec at
-  // version 37) the two sets are compared by how they order (orderAlike), so a lent rank equal to the request's own
-  // changes no comparison and leaves no fact unread. Equal ranks of separate issues stay separate. ownOnly reads
-  // no native inheritance (perLayerRank, noInheritance); noOrder reads no order inheritance (noOrderInheritance).
+  // invent uncertainty. A lent rank no read rank is above, of another issue at one priority and board place, is no
+  // dominated lender: as INFRA-7889's `covers` reads it (mergewindow/rank.go:96-102), it leaves the unread rank
+  // (dispatch://INFRA-6540/comment/b08666b6-19ec-41a5-88db-4f9e34255870). Equal ranks of separate issues stay separate.
+  // ownOnly reads no native inheritance (perLayerRank, noInheritance); noOrder reads no order inheritance
+  // (noOrderInheritance).
   pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, noOrder: bool): int -> Set[DeliveryRank] = {
     val lenders = PRS.mapBy(x => if (ownOnly) Set() else lendersOf(f, cs, x))
     if (noOrder or f.mergeAfter == Set()) PRS.mapBy(x => effFrom(f, lenders, Set(), x))
@@ -367,7 +355,7 @@ module merge_window {
       val high = orderRecv(f, cs, lenders, true)
       PRS.mapBy(x => {
         val ranks = effFrom(f, lenders, low, x)
-        if (orderAlike(f.rankOrder, ranks, effFrom(f, lenders, high, x))) ranks
+        if (ranks == effFrom(f, lenders, high, x)) ranks
         else ranks.union(Set({ ...f.prs.get(x).rank, known: false, unread: "order" }))
       })
     }
