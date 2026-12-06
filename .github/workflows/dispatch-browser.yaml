@@ -136,7 +136,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
     # 1,080 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,409 s, 40 min 9 s, 9 s more than the
-    # 40 minutes below, which no change raises unless a person approves it; legs take up to 1,048 s.
+    # 40 minutes below, which no change raises; legs take up to 1,048 s.
     timeout-minutes: 40
     # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
@@ -397,8 +397,8 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
     # 180 + 120 + 120 + 120 + 120 + 408 + 5 + 62 = 1,135 s, 18 min 55 s: 55 s above the 18 minutes
-    # below, which no change raises until a person approves a raise to 19 (the Bazel steps' 5 and
-    # 62 s are what the sum gains); the slowest leg took 3.88 min.
+    # below, which no change raises (the Bazel steps' 5 and 62 s are what the sum
+    # gains); the slowest leg took 3.88 min.
     timeout-minutes: 18
     # why: .github/ci-notes/dispatch-browser.md#the-browser-jobs-units
     env:
@@ -544,7 +544,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
     # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
     # 2 + 2 + 2 + 3 + 4 + 2 + 10 min plus 280 s, 120 s, 2 s and 43 s = 32 min 25 s -> 33 min, a
-    # ceiling no change raises unless a person approves it.
+    # ceiling no change raises.
     timeout-minutes: 33
     env:
       BAZEL_UNIT: dispatch-browser/multiprocess
@@ -712,7 +712,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
   # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
   # 4 + 3 + 2 + 2 + 2 min plus 136 s, 120 s, 3 s and 47 s = 18 min 6 s -> 19 min, a ceiling no
-  # change raises unless a person approves it; the job took 4.00 min.
+  # change raises; the job took 4.00 min.
   embedder:
     needs: dashboard
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
@@ -844,8 +844,7 @@ jobs:
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
   # 240 + 120 + 120 + 297 + 120 + 2 + 45 = 944 s, 15 min 44 s: 44 s above the 15 minutes below, which
-  # no change raises until a person approves a raise to 16 (the Bazel steps' 2 and 45 s are what
-  # the sum gains); the job took 4.52 min.
+  # no change raises (the Bazel steps' 2 and 45 s are what the sum gains); the job took 4.52 min.
   visual:
     needs: dashboard
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)

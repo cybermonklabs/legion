@@ -89,7 +89,7 @@ two: its call passes no `ci-ok-changes`, so the report step skips there and no c
 Each job that runs rows runs them as a Bazel target.
 Two steps come before its browser step, "Set up Bazel" (.github/actions/setup-bazel) and "Build the legs' data with Bazel" (`bazel build //packages/dispatch:e2e_data`), and the browser step is a .github/actions/bazel-test step that runs the leg's target.
 "Set up Bazel" restores the shared repository cache and the job's disk cache at `/tmp/legion-bazel`, one path outside the runner's work directory: the shard and alone jobs run in a `container:`, whose steps the runner gives `runner.temp` as a path under `/__w`, so a restore under it hashed another path than the bare fill's save and found no entry ([Why the caches are at /tmp/legion-bazel](ci-caches.md#why-the-caches-are-at-tmplegion-bazel) cites the runner's and the toolkit's lines).
-Each job's `timeout-minutes` is a ceiling no change raises unless a person approves it.
+Each job's `timeout-minutes` is a ceiling that no change raises.
 So the rule above stays true through the browser step's bound and not the job's, where the browser step's own longest run allows it.
 The two Bazel steps carry no budget of their own, and the job counts each at its maximum over a run that restored no Bazel cache, so it built cold; until the caches moved to `/tmp/legion-bazel`, no shard or alone job restored one.
 A budget on each would cost the rule's two-minute floor twice, where the steps took 2 to 5 s and 43 to 62 s.
@@ -111,14 +111,14 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 18 minutes, the least its legs' longest runs allow: a 17-minute bound cut a leg at 1,020 s, the legs run up to 1,048 s, and 21 minutes (the longest plus 15 per cent) is more than the hang guard its own section derives.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 40, 18 and 15 minutes, 9 s, 55 s and 44 s below their sums, until a person approves the raises to 41, 19 and 16.
+So their ceilings stay 40, 18 and 15 minutes, 9 s, 55 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has an 18-minute hang guard; under it the legs run 670 to 1,048 s.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, which the job's 40 leave beside that step's 3; only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
 Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 40; the full lane's sum is 2,409 s.
-A step cut at its bound fails by its name, which is this file's signal to derive it again, and a ceiling that must then rise is a person's to approve.
+A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 
 ## The browser jobs' units
 
