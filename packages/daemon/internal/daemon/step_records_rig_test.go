@@ -516,19 +516,19 @@ func (r *stepRecordsRig) lastStepInto() phase.Phase {
 // merge (keepTodaysLine), and the walk's steps take that line from then on (onTodaysLine).
 func (r *stepRecordsRig) walkTodaysLine() {
 	r.t.Helper()
-	keepTodaysLine(r.t, r.st, r.key)
+	keepTodaysLine(r.t, r.st.Pool(), r.key)
 	r.onTodaysLine(true)
 }
 
-// keepTodaysLine makes the run of issue, at the generation st holds it at, one of the release
+// keepTodaysLine makes the run of issue, at the generation pool holds it at, one of the release
 // before the retro beside the merge, as the migration that keeps the line on the run's record makes
 // each run it finds: once the run's start has written its row of run_retros, the row says the run
 // walks that release's line (record.RunRetro.RetroBesideMerge false), whose last step moves the
 // issue into its retro.
-func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
+func keepTodaysLine(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
-		tag, err := st.Pool().Exec(context.Background(), `update run_retros set retro_beside_merge = false
+		tag, err := pool.Exec(context.Background(), `update run_retros set retro_beside_merge = false
 			where issue = $1 and generation = (select generation from issues where key = $1)`, issue)
 		if err != nil {
 			t.Fatalf("mark the run of %s as one of the release before: %v", issue, err)

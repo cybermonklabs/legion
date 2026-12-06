@@ -1407,6 +1407,11 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		}},
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {
 			implementer := r.roleToken(run.parent.Key, claim.RoleImplementer)
+			// The move while R waits under P is the completion of P's retro on the line of the
+			// release before the retro beside the merge (keepTodaysLine), which moves P into
+			// merging: on this release's line P walks no retro phase, and the pass of its last step
+			// into merging is held for R.
+			keepTodaysLine(t, r.pool, run.parent.Key)
 			r.moveRecord(run.parent.Key, phase.Retro)
 			if err := store.Transact(t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
 				return record.NewStore().PutPhase(t.Context(), tx, record.PhaseRow{Issue: run.parent.Key, Role: claim.RoleImplementer, Claim: implementer})

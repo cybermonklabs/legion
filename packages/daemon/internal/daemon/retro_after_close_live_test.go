@@ -1640,7 +1640,7 @@ func (r *retroLive) todoChild(parent string) string {
 	key := r.newKey()
 	r.person(key, "todo", parent, false)
 	r.startsPlanning(key)
-	keepTodaysLine(r.t, r.st, key)
+	keepTodaysLine(r.t, r.st.Pool(), key)
 	return key
 }
 
