@@ -646,11 +646,11 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 	t.Run("the removal closes the document's room", func(t *testing.T) {
 		// A server of its own, whose settlements run on roomClock, a fake clock the case moves, at
-		// production's settle delay, and whose document service writes to a log of its own (logs),
-		// the one the case reads.
+		// production's settle delay, whose document service writes to a log of its own (logs), the
+		// one the case reads, and which admits a browser peer to its rooms (documentSocket).
 		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
 		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
-			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
+			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)), documentSocket: true,
 		})
 		documents, ok := deps.Docs.(*docs.Service)
 		if !ok {
@@ -658,9 +658,14 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		issue := createInteractionIssue(t, roomHandler, "ROOM", "A room of its own", "# Spec\n")
 		document := emptyDocument(t, roomHandler, issue.Key, "Room notes")
+		// Alice has the document open in her browser through the removal and every check after it.
+		// Her peer is what loads the document's room on this process.
+		peer := connectBrowserPeer(t, documents, document.ID)
+		t.Cleanup(peer.close)
 
-		// The room loads, and a version pass over it writes nothing, because the document reads
-		// as it did: the settlement a typed document gets, over one nobody typed in.
+		// The room reads as the empty document it was made as, and a version pass over it writes
+		// nothing, because the document reads as it did: the settlement a typed document gets, over
+		// one nobody typed in.
 		if text, err := documents.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("read the live document = %q, %v; want the empty document it was made as", text, err)
 		}
@@ -668,8 +673,9 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err != nil || version.Wrote {
 			t.Fatalf("the settlement pass over the untouched document wrote %#v (%v); want nothing written", version, err)
 		}
-		// The room is read live before the removal, so what is said of it after is said of a room
-		// that existed.
+		// The room is resident before the removal, so what is said of it after is said of a room
+		// that existed. The browser peer loaded it: the read and the version pass above load none
+		// (docs.Service.readDocument reads a document without loading its room).
 		if rooms := documents.ResidentRooms(); !slices.Contains(rooms, document.ID) {
 			t.Fatalf("this process holds the rooms %v, and not %s, whose room the removal must close", rooms, document.ID)
 		}
