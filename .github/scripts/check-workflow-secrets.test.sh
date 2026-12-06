@@ -407,7 +407,7 @@ refuses "G-shape: the repair runs where Go was not set up" pr-title \
   "step 7, the repair of the head.s newest pr-title.yaml row carries .if: .{{ always() }}., not .if: .{{ !cancelled() && steps.setup-go.outcome == .success. }}." \
   $'        if: ${{ !cancelled() && steps.setup-go.outcome == \'success\' }}\n' $'        if: ${{ always() }}\n'
 refuses "G-shape: a container on the edit job" pr-title "the job carries container, which can change what its steps run" \
-  $'    timeout-minutes: 21\n' $'    timeout-minutes: 21\n    container: golang:1\n'
+  $'    runs-on: ubuntu-24.04\n' $'    runs-on: ubuntu-24.04\n    container: golang:1\n'
 refuses "G-shape: the edit job's if: that runs it on every event" pr-title \
   "its if: is not .(github.event.changes.title || github.event.changes.body)." \
   $'    if: (github.event.changes.title || github.event.changes.body)\n' $'    if: always()\n'
@@ -461,12 +461,12 @@ refuses "the edit job's step 5 with timeout-minutes: 9" pr-title \
 refuses "the edit job's step 4 without STEP_TIMEOUT_MINUTES" pr-title \
   "step 4, the check of the pull request.s text with the list carries another env: than its fixed one: STEP_TIMEOUT_MINUTES is missing" \
   "$edit_text_keys$step_wait" "$edit_text_keys"
-from_repo "$trusted_file" edit-job-limit pr-title $'    timeout-minutes: 21\n' $'    timeout-minutes: 10\n' \
+from_repo "$trusted_file" edit-job-limit pr-title $'    timeout-minutes: 21' $'    timeout-minutes: 10' \
   pr-title $'      JOB_TIMEOUT_MINUTES: 21 #' $'      JOB_TIMEOUT_MINUTES: 10 #'
 check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: 10: exits 1" "$(is "$status" 1)"
 check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: 10: says why" \
   "$(contains "$out" "job pr-title: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but its timeout-minutes is not the integer 21, which leaves steps 6 and 7 their 6 minutes after the preceding steps. 13, plus 2 minutes for setup and post steps")"
-from_repo "$trusted_file" edit-job-limit-string pr-title $'    timeout-minutes: 21\n' $'    timeout-minutes: "21"\n' \
+from_repo "$trusted_file" edit-job-limit-string pr-title $'    timeout-minutes: 21' $'    timeout-minutes: "21"' \
   pr-title $'      JOB_TIMEOUT_MINUTES: 21 #' $'      JOB_TIMEOUT_MINUTES: "21" #'
 check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: \"21\": exits 1" "$(is "$status" 1)"
 check "the edit job with timeout-minutes and JOB_TIMEOUT_MINUTES: \"21\": says why" \

@@ -381,7 +381,7 @@ func TestRepairLateCompletion(t *testing.T) {
 		stale4843(f)
 		second := loadObject(t, "pull-4843.include.txt")
 		second["number"] = json.Number("4844")
-		second["base"].(object)["ref"] = "legion/INFRA-3904-base"
+		second["base"].(object)["ref"] = "legion/ACME-1-base"
 		f.pulls[4844] = second
 		got := f.repairer(true, -1).Completion(t.Context(), run4843)
 		expect(t, got, want{result: Ambiguous})

@@ -76,7 +76,7 @@ jobs:
     name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    timeout-minutes: 21 # 2 + 2 + 2 + 7 + 3 + 3 = 19 min of step limits, + 2 for set-up and post steps.
     # why: .github/ci-notes/private-names.md#where-the-list-comes-from
     environment:
       name: private-names

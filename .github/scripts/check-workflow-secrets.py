@@ -118,7 +118,7 @@ def setup_go(what, fixed):
     return what, fixed, "uses", re.compile(re.escape(SETUP_GO)), SETUP_GO, "with", SETUP_GO_WITH
 
 
-# Step 1 of the scan job, the edit job and the handler alike.
+# Step 1 of the scan job and the handler.
 MAIN_CHECKOUT = checkout("step 1, the checkout of main's commit at trusted/", {}, MAIN_CHECKOUT_WITH)
 
 
