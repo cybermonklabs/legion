@@ -1,0 +1,23 @@
+# Written by hand for bazel/services-inventory.test.sh: the NATS service of
+# .github/workflows/ci-job-pi-envoy.yaml (../../head/workflows/ci-job-pi-envoy.yaml), which its Bun
+# suite keeps, named by a `# service for:` line.
+name: pi-envoy
+on:
+  workflow_call:
+jobs:
+  pi-envoy:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      BAZEL_UNIT: pi-envoy/pi-envoy
+    services:
+      nats:
+        # service for: //packages/pi-envoy:bun_test
+        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
+        ports: ["4222:4222"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false

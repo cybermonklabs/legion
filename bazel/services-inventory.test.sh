@@ -1,0 +1,479 @@
+#!/usr/bin/env bash
+# Tests for bazel/services-inventory.sh: one row for each rule it holds, each planting one fault
+# and checking that the run fails and names the target or the line; the rows that pass; and the
+# tree at #6877's head, where nothing is wrapped yet, so rules 1, 4 and 6 break.
+#
+# Each row builds a checkout of its own under $work from a fixture of
+# bazel/testdata/services-inventory/: its .bazelrc, its .github/workflows/ci-job-*.yaml, and its
+# bazel/go/services-kept.txt and bazel/go/services-r10-exceptions.txt where the fixture holds them
+# (the program reads a missing one as empty). Bazel is a stand-in that answers each query from the
+# fixture's queries/ file whose first line is that very command, and logs each query.
+#
+# head/ is the tree at 4ba204e8 (#6877's branch legion/INFRA-6699): bazelrc and the two workflows
+# are copies of .bazelrc, ci-job-daemon-go.yaml and ci-job-pi-envoy.yaml there; queries/ holds what
+# bazel/services-inventory.sh asked the pod's Bazel there, captured through bazelisk v1.31.0
+# (Bazel 8.9.0) with each command in its header:
+#   bazel query --output=label 'kind(rule, //bazel/...)'
+#   bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testpg/testdb:testdb //packages/envoy/internal/testpg/testdb:testdb)))'
+#   bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testnats:testnats //packages/envoy/internal/testnats:testnats)))'
+#   bazel query --output=label 'attr(generator_function, harness_test, //packages/envoy/scripts:all) intersect attr(args, "forced-order", //packages/envoy/scripts:all)'
+#   bazel query --output=streamed_jsonproto --proto:output_rule_attrs=tags,env,services,test,so_reuseport_aware --noproto:rule_inputs_and_outputs --noproto:locations '<the four above> + kind("service_test rule", //...) + kind("itest_service rule", //bazel/...)'
+# The pinned server binaries are not in that tree, so the program asks no runfiles-binary query
+# there. Once plan task pg-binary lands, that class's answer is captured with
+#   bazel query --output=label 'kind(test, rdeps(//..., set(//bazel/postgres:postgres //bazel/postgres:postgres16 //bazel/postgres:pgbouncer //bazel/seaweedfs:weed)))'
+# (the labels of PINNED in bazel/services-inventory.sh, those that the tree holds).
+#
+# moved/ is the shape after plan tasks pg-binary, pg-macro, servers, nats-versions and move, which
+# no tree has yet, so it is written by hand from head/'s labels: three wrapped Postgres targets
+# (<name>_inner, <name>_run and the service_test <name>), two kept ones, two excepted ones, a NATS
+# target, two version harnesses, tests3_test and the macro's own test, and the itest_services. Its
+# .bazelrc is head/'s without its two NATS lines; its kept file is not empty, so the three Postgres
+# lines stay. A row edits a copy of it to plant its fault.
+#
+# No case reaches the network or runs Bazel.
+#
+# Run from anywhere: bazel/services-inventory.test.sh
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+inventory="$script_dir/services-inventory.sh"
+fixtures="$script_dir/testdata/services-inventory"
+# shellcheck source=.github/scripts/test-lib.sh
+source "$script_dir/../.github/scripts/test-lib.sh"
+
+work=$(mktemp -d)
+# One removal, of this harness's own root by its exact path.
+trap 'rm -rf "$work"' EXIT
+
+# The stand-in Bazel: `query <flag>... <expression>`, answered from the file of STUB_QUERIES whose
+# first line is `# bazel query <flag>... '<expression>'`, less its # lines. It logs each command
+# to STUB_LOG. STUB_FAIL makes every query fail; a command no file answers fails too.
+cat > "$work/bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
+command="# bazel"
+for arg in "${@:1:$#-1}"; do command+=" $arg"; done
+command+=" '${!#}'"
+printf '%s\n' "$command" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then
+  echo "ERROR: the stand-in fails every query" >&2
+  exit 7
+fi
+for answer in "$STUB_QUERIES"/*; do
+  if [ "$(head -n 1 "$answer")" = "$command" ]; then
+    sed '/^#/d' "$answer"
+    exit 0
+  fi
+done
+echo "stand-in bazel: no file of $STUB_QUERIES answers $command" >&2
+exit 2
+STUB
+chmod +x "$work/bazel"
+
+tab=$'\t'
+kept_line() { printf '%s\t%s\t%s\n' "$@"; }
+
+# checkout <fixture> <name>: a checkout at $work/<name> from bazel/testdata/services-inventory/
+# <fixture>, with its queries at $work/<name>.queries; sets root.
+checkout() {
+  local from="$fixtures/$1" file
+  root="$work/$2"
+  mkdir -p "$root/.github/workflows" "$root/bazel/go"
+  if [ -f "$from/bazelrc" ]; then
+    cp "$from/bazelrc" "$root/.bazelrc"
+  else
+    grep -v LEGION_TEST_NATS "$fixtures/head/bazelrc" > "$root/.bazelrc"
+  fi
+  cp "$from"/workflows/*.yaml "$root/.github/workflows/"
+  for file in services-kept.txt services-r10-exceptions.txt; do
+    [ ! -f "$from/$file" ] || cp "$from/$file" "$root/bazel/go/$file"
+  done
+  cp -R "$from/queries" "$root.queries"
+}
+
+# run [<argument>...]: the program over $root with the stand-in. Sets out (its stdout and stderr),
+# status, and asked (the commands the stand-in answered, one a line).
+run() {
+  : > "$root.log"
+  status=0
+  out=$(BAZEL="$work/bazel" STUB_QUERIES="$root.queries" STUB_LOG="$root.log" SERVICES_INVENTORY_ROOT="$root" \
+    "$inventory" "$@" 2>&1) || status=$?
+  asked=$(cat "$root.log")
+}
+
+# has <text> <string>...: true when the text holds each string as it is (no pattern).
+has() {
+  local text=$1 string
+  shift
+  for string; do
+    grep -qF -- "$string" <<<"$text" || { echo false; return; }
+  done
+  echo true
+}
+errors() { grep -c '^::error' <<<"$out" || true; }
+
+# rules <jq argument>...: applies a jq filter to each target of $root's rules.jsonl, keeping its
+# header.
+rules() {
+  local file="$root.queries/rules.jsonl"
+  { grep '^#' "$file"; grep -v '^#' "$file" | jq -c "$@"; } > "$file.new"
+  mv "$file.new" "$file"
+}
+# tags <label> <JSON list>: the target's tags.
+tags() {
+  # shellcheck disable=SC2016 # a jq program: $label and $tags are jq's
+  rules --arg label "$1" --argjson tags "$2" '
+    if .rule.name == $label then
+      .rule.attribute |= map(select(.name != "tags")) + [{name: "tags", type: "STRING_LIST", stringListValue: $tags, explicitlySpecified: true, nodep: false}]
+    else . end'
+}
+# data <label> <label>: the target's data holds the second label.
+data() {
+  # shellcheck disable=SC2016 # a jq program: $label and $file are jq's
+  rules --arg label "$1" --arg file "$2" '
+    if .rule.name == $label then
+      .rule.attribute += [{name: "data", type: "LABEL_LIST", stringListValue: [$file], explicitlySpecified: true, nodep: false}]
+    else . end'
+}
+# drop <queries file> <label>: the query's answer without the label.
+drop() {
+  local file="$root.queries/$1"
+  grep -vxF -- "$2" "$file" > "$file.new"
+  mv "$file.new" "$file"
+}
+kept_file() { printf '%s\n' "$root/bazel/go/services-kept.txt"; }
+exceptions_file() { printf '%s\n' "$root/bazel/go/services-r10-exceptions.txt"; }
+
+echo "case: the tree at #6877's head breaks rules 1, 4 and 6, naming each target and line"
+checkout head head
+run
+check "exits 1" "$(is "$status" 1)"
+check "rule 1 names a Postgres target that no service_test wraps and no file names" \
+  "$(has "$out" "::error:://packages/daemon/internal/store:store_test reaches testdb, but no service_test of //bazel/postgres:server wraps it and it is no line of bazel/go/services-kept.txt or bazel/go/services-r10-exceptions.txt")"
+check "rule 1 names each of the 135 Postgres members" "$(is "$(grep -c '(rule 1)$' <<<"$out")" 135)"
+check "rule 4 names a NATS member without block-network" \
+  "$(has "$out" "::error:://packages/daemon/internal/natsauth:natsauth_test carries no block-network tag, but it owns its servers (itself, in the nats class): tag it block-network (rule 4)")"
+check "and its no-sandbox" "$(has "$out" "::error:://packages/daemon/internal/natsauth:natsauth_test carries no-sandbox, but it owns its servers")"
+check "rule 4 names a version harness without block-network" \
+  "$(has "$out" "::error:://packages/envoy/scripts:forced_order_daemon_test carries no block-network tag, but it owns its servers (itself, in the version-harness class)")"
+check "rule 4 leaves out a Postgres member that rule 1 names: an unwrapped target owns nothing yet" \
+  "$(is "$(has "$out" "::error:://packages/daemon/internal/store:store_test carries")" false)"
+check "rule 6 names .bazelrc's NATS lines" \
+  "$(has "$out" "::error file=.bazelrc,line=63::.bazelrc:63 passes LEGION_TEST_NATS_URL to the tests" "::error file=.bazelrc,line=64::.bazelrc:64 passes LEGION_TEST_NATS_MONITOR_URL to the tests")"
+check "and, with no kept file, its three Postgres lines" \
+  "$(has "$out" "::error file=.bazelrc,line=60::.bazelrc:60 passes LEGION_TEST_PG_DSN to the tests, but bazel/go/services-kept.txt names no target" ".bazelrc:61 passes DISPATCH_TEST_DATABASE_URL" ".bazelrc:62 passes BROKER_TEST_DATABASE_URL")"
+check "rule 6 names each job service that names no target: daemon-go's three Postgres services and pi-envoy's NATS" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-daemon-go.yaml,line=120::job daemon-go-legs of .github/workflows/ci-job-daemon-go.yaml starts the postgres service for no target it names" "line=298::job daemon-go-race-legs" "line=472::job daemon-go-race-rest" "::error file=.github/workflows/ci-job-pi-envoy.yaml,line=59::job pi-envoy of .github/workflows/ci-job-pi-envoy.yaml starts the nats service for no target it names")"
+check "a notice names each pinned binary the tree lacks" \
+  "$(is "$(grep -c '^::notice:://bazel/.*is no target of this tree yet' <<<"$out")" 4)"
+check "so it asks no runfiles-binary query, and no kinds when no service names a target: five queries in all" \
+  "$(is "$(wc -l <<<"$asked")/$(has "$asked" "kind(test, ")" "5/false")"
+check "it ends with the count" "$(has "$out" "::error::the services class breaks its rules $(($(errors) - 1)) times")"
+
+echo "case: --members at the head lists each member once with its classes, and checks nothing"
+run --members
+check "exits 0" "$(is "$status" 0)"
+check "176 members: 135 Postgres and 73 NATS (170 targets) and 6 version harnesses" "$(is "$(grep -vc '^::notice' <<<"$out")" 176)"
+check "a target of both classes" "$(has "$out" "//packages/envoy/internal/dispatch/api:api_test${tab}postgres,nats")"
+check "a version harness" "$(has "$out" "//packages/envoy/scripts:forced_order_test${tab}version-harness")"
+check "no error" "$(is "$(errors)" 0)"
+
+echo "case: the moved tree holds every rule"
+checkout moved moved
+run
+check "exits 0" "$(is "$status" 0)"
+check "says so, with each class" \
+  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 6 Postgres members (3 wrapped), 5 NATS members, 2 version-harness members, 7 runfiles-binary members; 2 kept, 2 excepted")"
+check "asks the runfiles-binary query over the two pinned targets the tree holds" \
+  "$(has "$asked" "# bazel query --output=label 'kind(test, rdeps(//..., set(//bazel/postgres:postgres //bazel/seaweedfs:weed)))'")"
+check "and names the two it lacks" \
+  "$(has "$out" "::notice:://bazel/postgres:postgres16, a pinned server binary" "::notice:://bazel/postgres:pgbouncer, a pinned server binary")"
+check "a NATS member on the exceptions file (smoke_test) keeps no-sandbox, and a kept one (api_pg_stat_test) too" \
+  "$(is "$(has "$out" "smoke_test carries")/$(has "$out" "api_pg_stat_test carries")" false/false)"
+
+echo "case: --members lists a wrapped target by its go_test, its run and its service_test"
+run --members
+check "the go_test is in the Postgres and runfiles-binary classes" \
+  "$(has "$out" "//packages/daemon/internal/launcher:launcher_test_inner${tab}postgres,runfiles-binary")"
+check "its service_test in the runfiles-binary class" "$(has "$out" "//packages/daemon/internal/launcher:launcher_test${tab}runfiles-binary")"
+
+echo "case: rule 1, a Postgres member that is neither wrapped nor kept"
+checkout moved r1-unwrapped
+rules 'select(.rule.name != "//packages/daemon/internal/store:store_test")'
+drop runfiles-binary.txt //packages/daemon/internal/store:store_test
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the member" \
+  "$(has "$out" "::error:://packages/daemon/internal/store:store_test_inner reaches testdb, but no service_test of //bazel/postgres:server wraps it")"
+check "and nothing else" "$(is "$(errors)" 2)"
+
+echo "case: rule 1, a service_test that starts no Postgres wraps no Postgres member"
+checkout moved r1-other-service
+rules '(select(.rule.name == "//packages/daemon/internal/store:store_test") | .rule.attribute[] | select(.name == "services") | .stringListValue) = ["//bazel/seaweedfs:server"]'
+run
+check "names the member" "$(has "$out" "::error:://packages/daemon/internal/store:store_test_inner reaches testdb, but no service_test")"
+
+echo "case: rule 1, an excepted go_test_part that is a Postgres member passes, and fails off the exceptions file"
+checkout moved r1-excepted
+grep -v core_health_test "$fixtures/moved/services-r10-exceptions.txt" > "$(exceptions_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the part" "$(has "$out" "::error:://packages/envoy/infra/core:core_health_test reaches testdb, but no service_test")"
+
+echo "case: rule 4, a wrapped member's service_test without block-network"
+checkout moved r4-wrapped
+tags //packages/daemon/internal/store:store_test '[]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the service_test, and the member it runs" \
+  "$(has "$out" "::error:://packages/daemon/internal/store:store_test carries no block-network tag, but it owns its servers (itself, in the runfiles-binary class; the service_test of //packages/daemon/internal/store:store_test_inner, in the postgres class): tag it block-network (rule 4)")"
+
+for tag in no-sandbox local requires-network; do
+  echo "case: rule 4, an owner that carries $tag"
+  checkout moved "r4-$tag"
+  tags //packages/envoy/internal/kvwatch:kvwatch_test "[\"block-network\", \"$tag\"]"
+  run
+  check "exits 1" "$(is "$status" 1)"
+  check "names it" "$(has "$out" "::error:://packages/envoy/internal/kvwatch:kvwatch_test carries $tag, but it owns its servers (itself, in the nats class)")"
+done
+
+echo "case: rule 4, a NATS member without block-network"
+checkout moved r4-nats
+tags //packages/envoy/internal/kvwatch:kvwatch_test '[]'
+run
+check "names it" "$(has "$out" "::error:://packages/envoy/internal/kvwatch:kvwatch_test carries no block-network tag")"
+
+echo "case: rule 4, a kept member that is also a NATS member and carries block-network"
+checkout moved r4-kept
+tags //packages/envoy/internal/dispatch/api:api_pg_stat_test '["block-network"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(has "$out" "::error:://packages/envoy/internal/dispatch/api:api_pg_stat_test is a line of bazel/go/services-kept.txt, but it carries block-network")"
+
+echo "case: rule 3, a version harness without block-network"
+checkout moved r3-harness
+tags //packages/envoy/scripts:forced_order_daemon_test '["no-sandbox", "requires-network"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(has "$out" "::error:://packages/envoy/scripts:forced_order_daemon_test carries no block-network tag, but it owns its servers (itself, in the version-harness class)")"
+
+echo "case: rule 3, tests3_test (a runfiles-binary target) without block-network"
+checkout moved r3-tests3
+tags //packages/envoy/internal/tests3:tests3_test '["no-sandbox", "requires-network"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(has "$out" "::error:://packages/envoy/internal/tests3:tests3_test carries no block-network tag, but it owns its servers (itself, in the runfiles-binary class)")"
+
+echo "case: rule 3, a wrapped target's sh_test in the runfiles-binary class is held through its service_test"
+checkout moved r3-run
+tags //packages/daemon/internal/launcher:launcher_test '[]'
+run
+check "names the service_test once" "$(is "$(grep -c 'launcher:launcher_test carries no block-network' <<<"$out")" 1)"
+check "and not its manual _run or _inner" "$(is "$(has "$out" "launcher_test_run carries")/$(has "$out" "launcher_test_inner carries")" false/false)"
+
+echo "case: rule 5, an itest_service with so_reuseport_aware True"
+checkout moved r5
+rules '(select(.rule.name == "//bazel/postgres:server") | .rule.attribute[] | select(.name == "so_reuseport_aware")) |= (.intValue = 1 | .booleanValue = true)'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" "$(has "$out" "::error::the itest_service //bazel/postgres:server has so_reuseport_aware True")"
+
+for variable in LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL; do
+  echo "case: rule 6, .bazelrc passes $variable"
+  checkout moved "r6-$variable"
+  echo "test:ci --test_env=$variable" >> "$root/.bazelrc"
+  run
+  lines=$(wc -l < "$root/.bazelrc")
+  check "exits 1" "$(is "$status" 1)"
+  check "names the line" "$(has "$out" "::error file=.bazelrc,line=$lines::.bazelrc:$lines passes $variable to the tests")"
+done
+
+echo "case: rule 6, .bazelrc passes the Postgres URLs while the kept file names no target"
+checkout moved r6-postgres
+grep '^#' "$fixtures/moved/services-kept.txt" > "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names each line" \
+  "$(has "$out" "::error file=.bazelrc,line=60::.bazelrc:60 passes LEGION_TEST_PG_DSN to the tests, but bazel/go/services-kept.txt names no target" "line=61::.bazelrc:61 passes DISPATCH_TEST_DATABASE_URL" "line=62::.bazelrc:62 passes BROKER_TEST_DATABASE_URL")"
+
+echo "case: rule 6, a job's Postgres service with no '# service for:' line"
+checkout moved r6-unnamed
+sed -i '/# service for: \/\/scripts:stage1_skeleton_test/d' "$root/.github/workflows/ci-job-daemon-go.yaml"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the job, its file and the service's line" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-daemon-go.yaml,line=13::job daemon-go-legs of .github/workflows/ci-job-daemon-go.yaml starts the postgres service for no target it names")"
+
+echo "case: rule 6, a job's service for a target that moved"
+checkout moved r6-moved
+sed -i 's#service for: //scripts:stage1_skeleton_test#service for: //packages/daemon/internal/store:store_test#' "$root/.github/workflows/ci-job-daemon-go.yaml"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the label and its line" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-daemon-go.yaml,line=14::job daemon-go-legs of .github/workflows/ci-job-daemon-go.yaml starts the postgres service for //packages/daemon/internal/store:store_test, a Go test that is no line of bazel/go/services-kept.txt")"
+
+echo "case: rule 6, a job's service for a go_test that is no line of the kept file"
+checkout moved r6-go-test
+sed -i 's#service for: //scripts:stage1_skeleton_test#service for: //packages/envoy/internal/kvwatch:kvwatch_test#' "$root/.github/workflows/ci-job-daemon-go.yaml"
+run
+check "names the label" "$(has "$out" "starts the postgres service for //packages/envoy/internal/kvwatch:kvwatch_test, a Go test that is no line of")"
+
+echo "case: rule 6, a job's service for a label that is no test target"
+checkout moved r6-unknown
+sed -i 's#service for: //scripts:stage1_skeleton_test#service for: //scripts:stage1_skeleton#' "$root/.github/workflows/ci-job-daemon-go.yaml"
+run
+check "names the label" "$(has "$out" "starts the postgres service for //scripts:stage1_skeleton, which is no test target of this tree")"
+
+echo "case: rule 6, a job's NATS service for a kept target"
+checkout moved r6-nats-kept
+sed -i 's#service for: //packages/pi-envoy:bun_test#service for: //packages/envoy/internal/dispatch/api:api_pg_stat_test#' "$root/.github/workflows/ci-job-pi-envoy.yaml"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the label" \
+  "$(has "$out" "::error file=.github/workflows/ci-job-pi-envoy.yaml,line=16::job pi-envoy of .github/workflows/ci-job-pi-envoy.yaml starts the nats service for //packages/envoy/internal/dispatch/api:api_pg_stat_test, a line of bazel/go/services-kept.txt")"
+
+echo "case: rule 7, a kept line that names a wrapped target"
+for label in //packages/daemon/internal/store:store_test //packages/daemon/internal/store:store_test_inner; do
+  checkout moved "r7-wrapped-${label##*:}"
+  kept_line "$label" postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+  run
+  check "$label: exits 1" "$(is "$status" 1)"
+  check "$label: names the line" \
+    "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names $label, which a service_test of its own server wraps")"
+done
+
+echo "case: rule 7, a kept line with a space in place of a tab"
+checkout moved r7-space
+sed -i "3s#$tab# #" "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=3::bazel/go/services-kept.txt:3 \"//packages/envoy/internal/dispatch/legionfacts:legionfacts_test postgres${tab}half-limit plain 843s/300s\" is not three fields separated by tabs")"
+check "and only it: its label still counts as kept for rule 1" "$(is "$(errors)" 2)"
+
+echo "case: rule 7, a kept line whose service is neither postgres nor postgres-5433"
+checkout moved r7-service
+sed -i "3s#${tab}postgres${tab}#${tab}postgres-5434${tab}#" "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=3::bazel/go/services-kept.txt:3 gives //packages/envoy/internal/dispatch/legionfacts:legionfacts_test the service postgres-5434, which is neither postgres nor postgres-5433")"
+
+echo "case: rule 7, postgres for api_pg_stat_test, whose env names the second server"
+checkout moved r7-pg-stat
+sed -i "2s#postgres-5433#postgres#" "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=2::bazel/go/services-kept.txt:2 gives //packages/envoy/internal/dispatch/api:api_pg_stat_test the service postgres, but its env names DISPATCH_PG_STAT_DATABASE_URL")"
+
+echo "case: rule 7, postgres-5433 for a target whose env names no second server"
+checkout moved r7-5433
+sed -i "3s#${tab}postgres${tab}#${tab}postgres-5433${tab}#" "$(kept_file)"
+run
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=3::bazel/go/services-kept.txt:3 gives //packages/envoy/internal/dispatch/legionfacts:legionfacts_test the service postgres-5433, but its env names no DISPATCH_PG_STAT_DATABASE_URL")"
+
+echo "case: rule 7, a kept line whose bar is neither form"
+checkout moved r7-bar
+sed -i "3s#half-limit plain 843s/300s#over the limit#" "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=3::bazel/go/services-kept.txt:3 gives //packages/envoy/internal/dispatch/legionfacts:legionfacts_test the bar \"over the limit\"")"
+checkout moved r7-suite-bar
+sed -i "3s#half-limit plain 843s/300s#suite dispatch-multiprocess 419s#" "$(kept_file)"
+run
+check "a suite bar passes" "$(is "$status" 0)"
+
+echo "case: rule 7, a kept line that names a target that is no Postgres member"
+checkout moved r7-nats
+kept_line //packages/envoy/internal/kvwatch:kvwatch_test postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names //packages/envoy/internal/kvwatch:kvwatch_test, which is no Postgres member")"
+
+echo "case: rule 7, a # line of the kept file passes"
+checkout moved r7-comment
+kept_line "# //packages/daemon/internal/pause:pause_test" postgres "a bar of no form" >> "$(kept_file)"
+run
+check "exits 0" "$(is "$status" 0)"
+check "and counts no kept target for it" "$(has "$out" "; 2 kept, 2 excepted")"
+
+echo "case: rule 7, an exception line that names no approved version"
+checkout moved r7-version
+sed -i '3s#spec@v22#spec@v20#' "$(exceptions_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test docker-subject dispatch://INFRA-7799/spec@v20\" is not '<label> docker-subject dispatch://INFRA-7799/spec@v22'")"
+checkout moved r7-no-version
+sed -i '3s# dispatch://INFRA-7799/spec@v22##' "$(exceptions_file)"
+run
+check "a line with no version at all fails too" "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::")"
+
+echo "case: rule 7, an exception line whose route is not docker-subject"
+checkout moved r7-route
+sed -i '3s#docker-subject#nats-process#' "$(exceptions_file)"
+run
+check "names the line" "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test nats-process")"
+
+echo "case: rule 7, an excepted target on the kept file takes a service URL from the job"
+checkout moved r7-excepted-kept
+kept_line //packages/envoy/infra/core:core_health_test postgres "half-limit plain 40s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names //packages/envoy/infra/core:core_health_test, a line of bazel/go/services-r10-exceptions.txt: such a target takes no service URL from the job")"
+
+echo "case: rule 7, the declaration file in the tree: a kept target without it, then an owner with it"
+checkout moved r7-declaration
+mkdir -p "$root/.github/ci"
+echo "# INFRA-7803's service declaration file, as this row plants it" > "$root/.github/ci/service-containers.yaml"
+sed -i '1s#so_reuseport_aware --noproto#so_reuseport_aware,data --noproto#' "$root.queries/rules.jsonl"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names each kept target" \
+  "$(has "$out" "::error:://packages/envoy/internal/dispatch/api:api_pg_stat_test is a line of bazel/go/services-kept.txt, but it holds no .github/ci/service-containers.yaml in its data" "::error:://packages/envoy/internal/dispatch/legionfacts:legionfacts_test is a line of bazel/go/services-kept.txt, but it holds no")"
+data //packages/envoy/internal/dispatch/api:api_pg_stat_test //:.github/ci/service-containers.yaml
+data //packages/envoy/internal/dispatch/legionfacts:legionfacts_test //:.github/ci/service-containers.yaml
+run
+check "with the file in their data, it passes" "$(is "$status" 0)"
+data //packages/envoy/internal/kvwatch:kvwatch_test //:.github/ci/service-containers.yaml
+data //packages/daemon/internal/store:store_test_inner //:.github/ci/service-containers.yaml
+run
+check "an owner that holds it fails" "$(is "$status" 1)"
+check "naming it" \
+  "$(has "$out" "::error:://packages/envoy/internal/kvwatch:kvwatch_test holds .github/ci/service-containers.yaml in its data, but //packages/envoy/internal/kvwatch:kvwatch_test owns its servers")"
+check "and a wrapped member's go_test that holds it" \
+  "$(has "$out" "::error:://packages/daemon/internal/store:store_test_inner holds .github/ci/service-containers.yaml in its data, but //packages/daemon/internal/store:store_test owns its servers")"
+
+echo "case: a missing kept file and exceptions file read as empty"
+checkout moved missing-files
+rm "$(kept_file)" "$(exceptions_file)"
+run
+check "exits 1, not 2" "$(is "$status" 1)"
+check "rule 1 names the targets they held" \
+  "$(has "$out" "::error:://packages/envoy/internal/dispatch/legionfacts:legionfacts_test reaches testdb" "::error:://packages/envoy/infra/core:core_health_test reaches testdb")"
+check "and rule 6 the Postgres lines of .bazelrc" "$(has "$out" ".bazelrc:60 passes LEGION_TEST_PG_DSN")"
+
+echo "case: a query that fails stops the check"
+checkout moved query-fails
+status=0
+out=$(BAZEL="$work/bazel" STUB_QUERIES="$root.queries" STUB_LOG="$root.log" STUB_FAIL=1 SERVICES_INVENTORY_ROOT="$root" \
+  "$inventory" 2>&1) || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "names the query and Bazel's error" \
+  "$(has "$out" "::error::bazel query 'kind(rule, //bazel/...)' failed" "ERROR: the stand-in fails every query")"
+
+echo "case: an argument it does not know"
+run --list
+check "exits 2 with its usage" "$(is "$status/$out" "2/usage: bazel/services-inventory.sh [--members]")"
+
+summary "bazel/services-inventory.sh holds each rule and names what breaks it"

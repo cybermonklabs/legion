@@ -1,0 +1,23 @@
+# bazel query --output=label_kind 'kind(test, //...)'
+# Written by hand: the test targets of this fixture's tree that its workflows' `# service for:` lines and the rows of bazel/services-inventory.test.sh name, with the kinds that Bazel gives them.
+service_test rule //bazel/postgres:server_test
+service_test rule //packages/daemon/internal/launcher:launcher_test
+go_test rule //packages/daemon/internal/launcher:launcher_test_inner
+sh_test rule //packages/daemon/internal/launcher:launcher_test_run
+service_test rule //packages/daemon/internal/store:store_test
+go_test rule //packages/daemon/internal/store:store_test_inner
+sh_test rule //packages/daemon/internal/store:store_test_run
+go_test rule //packages/envoy/infra/core:core_health_test
+service_test rule //packages/envoy/infra/core:core_test
+go_test rule //packages/envoy/infra/core:core_test_inner
+sh_test rule //packages/envoy/infra/core:core_test_run
+go_test rule //packages/envoy/internal/dispatch/api:api_pg_stat_test
+go_test rule //packages/envoy/internal/dispatch/legionfacts:legionfacts_test
+go_test rule //packages/envoy/internal/kvwatch:kvwatch_test
+go_test rule //packages/envoy/internal/smoke:smoke_test
+go_test rule //packages/envoy/internal/tests3:tests3_test
+sh_test rule //packages/envoy/scripts:forced_order_daemon_test
+sh_test rule //packages/envoy/scripts:forced_order_v2_15_3_test
+sh_test rule //packages/pi-envoy:bun_test
+sh_test rule //scripts:stage1_skeleton_test
+go_test rule //tools/testservices:testservices_test

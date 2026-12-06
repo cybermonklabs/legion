@@ -1,0 +1,7 @@
+# bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testnats:testnats //packages/envoy/internal/testnats:testnats)))'
+# Written by hand from the head's answer (../../head/queries/nats.txt): five of its members, core_test wrapped (core_test_inner) and its health checks split into core_health_test, as postgres.txt says.
+//packages/envoy/infra/core:core_health_test
+//packages/envoy/infra/core:core_test_inner
+//packages/envoy/internal/dispatch/api:api_pg_stat_test
+//packages/envoy/internal/kvwatch:kvwatch_test
+//packages/envoy/internal/smoke:smoke_test

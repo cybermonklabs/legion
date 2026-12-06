@@ -1,0 +1,3 @@
+# Written by hand for bazel/services-inventory.test.sh: the Postgres targets that wait for a cut on the job's Postgres, one a line, <label>\t<service>\t<bar>.
+//packages/envoy/internal/dispatch/api:api_pg_stat_test	postgres-5433	half-limit race 212s/300s
+//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	postgres	half-limit plain 843s/300s

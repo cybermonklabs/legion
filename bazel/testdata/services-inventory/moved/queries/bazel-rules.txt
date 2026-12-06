@@ -1,0 +1,22 @@
+# bazel query --output=label 'kind(rule, //bazel/...)'
+# Written by hand: the head's answer (../../head/queries/bazel-rules.txt) with the targets that plan tasks pg-binary and servers add: //bazel/postgres's PostgreSQL 18 tree, its launcher, its health check, its two itest_services and its own test, and //bazel/seaweedfs's server and weed. PostgreSQL 16 and PgBouncer are not here, so the runfiles-binary query names only the two pinned targets this tree holds.
+//bazel:all_files
+//bazel:bazel_select_test
+//bazel:cache_fill_test
+//bazel:coverage_list_test
+//bazel/bun:all_files
+//bazel/go:all_files
+//bazel/postgres:all_files
+//bazel/postgres:pg_ready
+//bazel/postgres:pg_server
+//bazel/postgres:postgres
+//bazel/postgres:server
+//bazel/postgres:server.port
+//bazel/postgres:server_pg_stat
+//bazel/postgres:server_pg_stat.port
+//bazel/postgres:server_test
+//bazel/seaweedfs:all_files
+//bazel/seaweedfs:server
+//bazel/seaweedfs:server.port
+//bazel/seaweedfs:weed
+//bazel/sh:all_files

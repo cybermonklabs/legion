@@ -1,0 +1,3 @@
+# Written by hand for bazel/services-inventory.test.sh: the image-subject targets that INFRA-7799 spec v22 excepts, <label> <route> <approved version>.
+//packages/envoy/infra/core:core_health_test docker-subject dispatch://INFRA-7799/spec@v22
+//packages/envoy/internal/smoke:smoke_test docker-subject dispatch://INFRA-7799/spec@v22

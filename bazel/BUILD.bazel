@@ -66,6 +66,19 @@ harness_test(
     ],
 )
 
+# Job test: services-inventory.sh, the rules of INFRA-8065's services class (its header), with a
+# row for each rule broken, naming the target or line, and the rows that pass. A stand-in Bazel
+# answers each query from testdata/services-inventory/<tree>/queries: the queries captured at
+# #6877's head, and a tree in the shape after the moves, written by hand from those labels.
+harness_test(
+    name = "services_inventory_test",
+    src = "services-inventory.test.sh",
+    data = [
+        "services-inventory.sh",
+        "//.github/scripts:test-lib.sh",
+    ] + glob(["testdata/services-inventory/**"]),
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
