@@ -18,10 +18,9 @@
  *    directory; or the file reads the item's directory, imports its entries and keeps the item's
  *    name. This kind is applied until no item gets a new place.
  * 3. A test that CI runs imports it or names its path in a string.
- * 4. A guide of its package (README.md, AGENTS.md or docs/*.md), or the testing guide
- *    (docs/testing.md and each rule of it under docs/testing/), names its
- *    command: `bun run <name>`, a runner with the file's path, or `bun run` of a package script
- *    whose command runs the file.
+ * 4. A guide of its package (README.md, AGENTS.md or docs/*.md), or a rule of the testing guide
+ *    (each docs/testing/*.md file), names its command: `bun run <name>`, a runner with the
+ *    file's path, or `bun run` of a package script whose command runs the file.
  *
  * Every command the group reads is split into the program it starts and that program's
  * arguments by the shell's rules, through the wrappers `exec`, `env`, `timeout`, `nice` and
@@ -46,8 +45,7 @@ const TEST_DIRECTORIES = [
 const TEST_FILE = /\.test\.tsx?$/;
 /** A guide's path below its package. */
 const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
-/** The guide of both packages' tests: its index, and the file of each of its rules. */
-const SHARED_GUIDE = "docs/testing.md";
+/** The rules of the testing guide, which both packages follow: each docs/testing/*.md file. */
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
@@ -714,7 +712,7 @@ const group: CensusGroup = {
     }
 
     // Kind 4: a guide of the item's package names its command.
-    const sharedGuides = [SHARED_GUIDE, ...tracked.filter((path) => SHARED_GUIDE_RULES.test(path))];
+    const sharedGuides = tracked.filter((path) => SHARED_GUIDE_RULES.test(path));
     for (const pkg of PACKAGES) {
       const guides = tracked.filter(
         (path) => path.startsWith(`${pkg}/`) && GUIDE.test(path.slice(pkg.length + 1))
