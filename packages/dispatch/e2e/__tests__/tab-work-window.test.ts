@@ -6,6 +6,7 @@ import { LIVE_SOCKET_SILENT_MS } from "../../web/src/api/live-socket";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../../web/src/features/refs/agent-registry";
 import { SILENCE_WAITS } from "../tab-work/bounds";
+import { eventsBefore } from "../tab-work/observer";
 import type { TabWorkPage } from "../tab-work/pages";
 import { answersDiffer, doubleRead, type TabAnswer } from "../tab-work/reads";
 import {
@@ -21,6 +22,7 @@ import {
   MAX_FLUSH_STEPS,
   nextMove,
   nextQuietMove,
+  observedFromHead,
   QUIET_STEPS,
   receivesEvents,
   SETTLE_MS,
@@ -34,7 +36,9 @@ import {
   type TimerRead,
   tabWroteSince,
   WINDOW_GUARD_STEPS,
+  type WindowOpen,
   type WindowState,
+  windowOpen,
   withoutOwnWrites,
 } from "../tab-work/window";
 
@@ -900,5 +904,132 @@ describe("a tab that is busy, not silent", () => {
     expect(opened(counted).unknowns.map((item) => item.why)).toEqual([
       "the window holds a second event: event 41 (user_state.updated on SHAPE-1)",
     ]);
+  });
+});
+
+describe("the open of a window over the head read just before it", () => {
+  const event = (
+    eventId: string,
+    eventType: string,
+    actorId: string,
+    issueKey = "SHAPE-1",
+    projectKey = "SHAPE"
+  ): EventReading => ({
+    actorId,
+    artifactId: null,
+    eventId,
+    eventType,
+    issueKey,
+    payload: {},
+    projectKey,
+  });
+  // The ci-shape run at d39cc7c5: the block.repaired window's class event (71) and marker (72),
+  // which the observer received before that window's flush ended, then the issue page's own
+  // read-marker write answering 71 (73), committed before the child.added window opened and
+  // received by the observer only after the open.
+  const held = [
+    event("71", "block.repaired", "hook"),
+    event("72", "handoff.recorded", "hook", "MARK-1", "MARK"),
+  ];
+  const readMarker = event("73", "user_state.updated", "alice");
+
+  /** Opens a `child.added` window as the measure does, over the head `head`: the observer holds
+   *  `held`, each received before the clock last flushed, and receives each event of `late`,
+   *  committed before the open, only while the measure waits for it. `windowOpen` decides each
+   *  move: on `wait` the observer receives the next late event, on `flush` the clock flushes what
+   *  it holds, and on `ready` the window opens. The observer then receives `beforeOpen`, committed
+   *  after the head was read, before the clock step that opens the window, and the window begins
+   *  where `observedFromHead` puts it. After that step it receives what is left of `late`, then
+   *  `afterOpen`, whose last event is the window's marker. Answers each move and the window once
+   *  the observer saw its marker; no tab wrote in the window, as none did in the run. */
+  const openOver = (
+    head: bigint,
+    late: readonly EventReading[],
+    beforeOpen: readonly EventReading[],
+    afterOpen: readonly EventReading[]
+  ): { moves: WindowOpen[]; state: WindowState } => {
+    const events = [...held];
+    const owed = [...late];
+    let flushedThrough = events.length;
+    const moves: WindowOpen[] = [];
+    for (;;) {
+      const move = windowOpen(head, { events, flushedThrough, startedAfter: 23n });
+      moves.push(move);
+      if (move.open === "ready") break;
+      if (moves.length > 10) throw new Error(`the window never opened: ${JSON.stringify(moves)}`);
+      if (move.open === "flush") flushedThrough = events.length;
+      else events.push(...owed.splice(0, 1));
+    }
+    events.push(...beforeOpen);
+    const observedFrom = observedFromHead(events, head);
+    events.push(...owed, ...afterOpen);
+    const markerId = afterOpen.at(-1)?.eventId ?? "";
+    let state = settledWindow("child.added", "MARK");
+    state = stepWindow(state, { input: "open", seq: 0 });
+    state = stepWindow(state, { call: "publishTestEvent", input: "write-returned" });
+    state = stepWindow(state, { eventId: markerId, input: "marker-written" });
+    const between = eventsBefore({ events }, observedFrom, markerId) ?? [];
+    state = stepWindow(state, {
+      between: withoutOwnWrites(between, "child.added", "alice", false),
+      input: "observer-saw-marker",
+    });
+    return { moves, state };
+  };
+
+  test("an event committed before the open and received late: the window waits for it, flushes for it, opens after it and does not count it", () => {
+    const { moves, state } = openOver(
+      73n,
+      [readMarker],
+      [],
+      [
+        event("74", "child.added", "hook"),
+        event("75", "handoff.recorded", "hook", "MARK-1", "MARK"),
+      ]
+    );
+    expect(state).toMatchObject({
+      classEvent: { eventId: "74" },
+      phase: "class-seen",
+      unknowns: [],
+    });
+    expect(moves).toEqual([
+      { eventId: "73", open: "wait" },
+      { late: [readMarker], open: "flush" },
+      { open: "ready" },
+    ]);
+  });
+
+  test("an event committed after the open still makes the window UNKNOWN: the open waits for no event above the head", () => {
+    const { moves, state } = openOver(
+      73n,
+      [readMarker],
+      [],
+      [
+        event("74", "comment.created", "bob"),
+        event("75", "child.added", "hook"),
+        event("76", "handoff.recorded", "hook", "MARK-1", "MARK"),
+      ]
+    );
+    expect(state.unknowns.map((item) => item.why)).toEqual([
+      "the window holds a second event: event 74 (comment.created on SHAPE-1)",
+    ]);
+    expect(moves.map((move) => move.open)).toEqual(["wait", "flush", "ready"]);
+  });
+
+  test("an event committed after the head read and received before the open's clock step is in the window: a second event", () => {
+    // The issue page's read-marker write, committed after the head was read, reaches the observer
+    // before the clock step that opens the window.
+    const { moves, state } = openOver(
+      72n,
+      [],
+      [readMarker],
+      [
+        event("74", "child.added", "hook"),
+        event("75", "handoff.recorded", "hook", "MARK-1", "MARK"),
+      ]
+    );
+    expect(state.unknowns.map((item) => item.why)).toEqual([
+      "the window holds a second event: event 73 (user_state.updated on SHAPE-1)",
+    ]);
+    expect(moves).toEqual([{ open: "ready" }]);
   });
 });

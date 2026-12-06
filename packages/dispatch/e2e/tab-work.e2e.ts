@@ -148,6 +148,7 @@ import {
   afterStep,
   calibrationUnknowns,
   clientFrame,
+  describeEvent,
   type EventReading,
   gridTime,
   heldCounts,
@@ -155,8 +156,10 @@ import {
   isLiveSocketAddress,
   learnTimers,
   MAX_FLUSH_STEPS,
+  MAX_OPEN_FLUSHES,
   nextMove,
   nextQuietMove,
+  observedFromHead,
   QUIET_STEPS,
   type QuietRequest,
   receivesEvents,
@@ -170,7 +173,9 @@ import {
   type TabLogEntry,
   type TimerRead,
   tabWroteSince,
+  type WindowOpen,
   type WindowState,
+  windowOpen,
   withoutOwnWrites,
 } from "./tab-work/window";
 import { asUser } from "./users";
@@ -406,6 +411,13 @@ interface WindowOutcome {
   readonly shownBefore: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>;
   readonly before: ReadonlyMap<string, string>;
   readonly after: ReadonlyMap<string, string>;
+}
+
+/** What the wait before a window's open ended on: the head it read just before, and what
+ *  `windowOpen` said once it no longer had the window wait for the observer. */
+interface OpenCheck {
+  readonly head: bigint;
+  readonly move: Exclude<WindowOpen, { readonly open: "wait" }>;
 }
 
 function writeVerdict(out: string, verdict: TabWorkVerdict): void {
@@ -1155,6 +1167,16 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     throw new Error("the observer's events view sent no events_start in 60 s");
   });
   await Promise.race([observer.started, noEventsStart]);
+  // The id the events view first started after: no event at or below it is the observer's to
+  // receive, so a head at or below it needs no wait (`windowOpen`).
+  const observerStart = observer.frames
+    .map((text) => serverFrame(text))
+    .find((frame) => frame.type === "events_start");
+  const observerSince =
+    observerStart?.type === "events_start" ? BigInt(observerStart.since) : undefined;
+  if (observerSince === undefined) {
+    throw new Error("the observer's events view started with no events_start frame");
+  }
   const context: BrowserContext = await asUser(browser, subjects.reader, {
     viewport: { height: 900, width: TAB_WORK_WIDTH },
   });
@@ -1468,11 +1490,16 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     clockIndex += 1;
     await settle(what);
   };
+  /** How many of the observer's events it had received as the last step of the last `flush` began:
+   *  an event it received after may have reached a tab once that step's clock had run, and the
+   *  refreshes its frame asks for start only when the clock runs again (`windowOpen`). */
+  let flushedThrough = 0;
   const flush = async (what: string): Promise<number> => {
     await stepOn(`${what}'s settle`);
     let flushSteps = 0;
     for (;;) {
       const from = log.length;
+      const received = observer.events.length;
       await stepOn(`${what}'s flush`);
       flushSteps += 1;
       const started = startedSince(from);
@@ -1482,22 +1509,147 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           `${what}: flush step ${flushSteps} started ${started.map((item) => `${item.page} ${item.key}`).join(", ")}`
         );
       }
+      if (started.length === 0 || flushSteps === MAX_FLUSH_STEPS) flushedThrough = received;
       if (started.length === 0) return flushSteps;
       if (flushSteps === MAX_FLUSH_STEPS) return flushSteps + 1;
     }
+  };
+  /** The `event_head` that `GET /auth/whoami` answers the reader: the id at or below which every
+   *  event is final (`authWhoami`, packages/envoy/internal/dispatch/routes/router.go). It asks
+   *  again while the answer is `EVENT_HEAD_UNAVAILABLE`, which ends on its own and which the
+   *  server answers only once it has waited for a head itself, until `deadline`; any other answer
+   *  that holds no head, or one still unavailable at the deadline, answers why the head could not
+   *  be read. */
+  const readHead = async (deadline: number): Promise<bigint | string> => {
+    for (;;) {
+      const answered = await api.readAsTheTab("/auth/whoami", subjects.reader, {});
+      const head = field(answered.body, "event_head");
+      if (answered.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
+        return BigInt(head);
+      }
+      const code = field(answered.body, "code");
+      const unavailable = answered.status === 503 && code === "EVENT_HEAD_UNAVAILABLE";
+      if (!unavailable || Date.now() >= deadline) {
+        return `the head could not be read before the open: GET /auth/whoami answered ${answered.status}${typeof code === "string" ? ` ${code}` : ""}`;
+      }
+    }
+  };
+  /** Reads the head, then waits, the clock paused and at most until `deadline`, until
+   *  `windowOpen` no longer has the window `what` wait for the observer: answers the head and what
+   *  `windowOpen` says then, or why the wait passed its bound. */
+  const caughtUp = async (what: string, deadline: number): Promise<OpenCheck | string> => {
+    const head = await readHead(deadline);
+    if (typeof head === "string") return head;
+    const held = () =>
+      windowOpen(head, { events: observer.events, flushedThrough, startedAfter: observerSince });
+    const first = held();
+    if (first.open !== "wait") return { head, move: first };
+    diagnose(
+      `${what}: the head is event ${head}, and the observer has not received event ${first.eventId}; the open waits for it`
+    );
+    const waitFrom = Date.now();
+    if (deadline > waitFrom) {
+      await expect
+        .poll(() => held().open, {
+          message: `the observer receives every event at or below ${head}`,
+          timeout: deadline - waitFrom,
+        })
+        .not.toBe("wait")
+        .catch(() => undefined);
+    }
+    // Read once more after the wait, whether it ended in time or not.
+    const after = held();
+    if (after.open === "wait") {
+      return `the observer did not receive event ${after.eventId}, at or below the head ${head} read before the open, in the open's ${SILENCE_WAITS.marker.ms / 1000} s`;
+    }
+    diagnose(
+      `${what}: the observer received every event through ${head} after ${((Date.now() - waitFrom) / 1000).toFixed(1)} s`
+    );
+    return { head, move: after };
   };
 
   const runWindow = async (
     classType: EventType | null,
     round: number
   ): Promise<WindowOutcome | string> => {
-    enter(classType ?? "the calibration");
-    const refusal = await placeWindow();
-    if (refusal !== null) return refusal;
-    let state = settledWindow(classType, subjects.markerProject);
+    const what = classType ?? "the calibration";
+    enter(what);
     const extra: string[] = [];
-    const shownBefore = snapshot();
-    const before = await digests(shownBefore);
+    // The shown reads of each tab, read by the server before the window: once nothing is left to
+    // flush, since a flush can start a tab's write.
+    const readBefore = async (): Promise<Pick<WindowOutcome, "before" | "shownBefore">> => {
+      const shownBefore = snapshot();
+      return { before: await digests(shownBefore), shownBefore };
+    };
+    let readsBefore: Pick<WindowOutcome, "before" | "shownBefore"> | null = null;
+    // The window opens only once the observer has received every event at or below the head and
+    // the tabs have flushed the work of each that came after the clock last flushed (`windowOpen`).
+    // Its waits, on the head and on the observer, share the marker's bound; the reads, flushes and
+    // moves of the clock between them spend none of it.
+    let waitLeftMs = SILENCE_WAITS.marker.ms;
+    const waitToOpen = async (): Promise<OpenCheck | string> => {
+      const from = Date.now();
+      const check = await caughtUp(what, from + waitLeftMs);
+      waitLeftMs -= Date.now() - from;
+      return check;
+    };
+    /** The head the window opens over, once `windowOpen` says it may open: null where the head
+     *  could not be read or a bound passed, which leaves the window UNKNOWN. */
+    let openHead: bigint | null = null;
+    for (let flushes = 0; ; flushes += 1) {
+      const refusal = await placeWindow();
+      if (refusal !== null) return refusal;
+      let check = await waitToOpen();
+      if (typeof check !== "string" && check.move.open === "ready") {
+        // The reads before the window take time: the head is read again after them, just before
+        // the open.
+        readsBefore = await readBefore();
+        check = await waitToOpen();
+      }
+      if (typeof check === "string") {
+        extra.push(check);
+        break;
+      }
+      const { move } = check;
+      if (move.open === "ready") {
+        openHead = check.head;
+        break;
+      }
+      readsBefore = null;
+      for (const event of move.late) {
+        diagnose(
+          `${what}: ${describeEvent(event)}, at or below the head, reached the observer after the clock last flushed`
+        );
+      }
+      const late = move.late.map((event) => describeEvent(event)).join(", ");
+      if (flushes === MAX_OPEN_FLUSHES) {
+        extra.push(
+          `the window did not open in ${MAX_OPEN_FLUSHES} flushes: ${late} reached the observer after the last`
+        );
+        break;
+      }
+      const flushFrom = log.length;
+      const flushFromIndex = clockIndex;
+      const flushSteps = await flush(`the open of ${what}'s window`);
+      diagnose(
+        `${what}: flush ${flushes + 1} before the open, for ${late}, took ${flushSteps} flush steps`
+      );
+      timers = afterStep(timers, {
+        fromIndex: flushFromIndex,
+        jump: false,
+        requests: startedSince(flushFrom),
+        toIndex: clockIndex,
+      });
+      // A flush that did not settle leaves the window UNKNOWN; the loop still places the window
+      // again, since the flush moved the clock.
+      if (flushSteps > MAX_FLUSH_STEPS) {
+        extra.push(
+          `flush ${flushes + 1} before the open did not settle in ${MAX_FLUSH_STEPS} flush steps`
+        );
+      }
+    }
+    const { before, shownBefore } = readsBefore ?? (await readBefore());
+    let state = settledWindow(classType, subjects.markerProject);
     const fromIndex = clockIndex;
     const openedSeq = log.length;
     const openAt = gridTime(grid, clockIndex + 1);
@@ -1507,7 +1659,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     );
     clockIndex += 1;
     state = stepWindow(state, { input: "open", seq: openedSeq });
-    const observedFrom = observer.events.length;
+    // A window that opened over a head begins at the observer's first event above it, which was
+    // committed after the head was read, wherever the observer received it (`observedFromHead`).
+    const observedFrom =
+      openHead === null ? observer.events.length : observedFromHead(observer.events, openHead);
     const gapsFrom = observer.gaps.length;
     if (classType === null) {
       state = stepWindow(state, { call: "the marker alone", input: "write-returned" });
