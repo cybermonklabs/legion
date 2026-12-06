@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"maps"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The sweep's own readings, by the harness's series names for the listener's
@@ -25,14 +29,21 @@ const (
 
 func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) uint64 {
 	t.Helper()
+	return writeCursor(t, client, role, bus.KeptRoleCursor{Kept: keepUnended(t, client, role)}, expected)
+}
+
+// keepUnended stores a copy on role's kept lane as a listener's keep stores one, and returns its
+// sequence: no cursor passes it until a walk ends it (keepEnded writes the cursor past it too).
+func keepUnended(t *testing.T, client *bus.Client, role string) uint64 {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	item := listenerCopy(role, "", "a copy a walk has ended")
+	item := listenerCopy(role, "", "a copy kept on the role's lane")
 	ack, err := client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
-	return writeCursor(t, client, role, bus.KeptRoleCursor{Kept: ack.Sequence}, expected)
+	return ack.Sequence
 }
 
 func writeCursor(t *testing.T, client *bus.Client, role string, cursor bus.KeptRoleCursor, expected uint64) uint64 {
@@ -640,5 +651,192 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 	}
 	if lines := heldBack(); len(lines) != 2 {
 		t.Fatalf("the passes logged %d lines naming role %s, want two: the second pass's, and the third's, whose head read found the copy still past the cursor", len(lines), role)
+	}
+}
+
+// ageOutAfterTheWalk is harness's configuration on a clock 72 hours and one minute ahead of the
+// stream's, so every copy is as old as the stream's age limit (bus.streamCfg's MaxAge) and a minute
+// more by the clock a pass reads a copy's age by (cfg.now), and whose first pass removes every
+// message below sequence below from the stream, oldest first as age removes them, between its walk
+// and its lane-head reads: at the pass's read of the takeover records (takenRoles, passRecords,
+// holdsConsumerGrant), which comes after walkKeptCopies and before the lane loop. The answer it
+// gives that read is no, so the pass reads no takeover record and hands no role over for one. It
+// returns the configuration and the flag that says the removal ran, so a pass that never read the
+// records cannot pass for one in which the copy left.
+func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uint64) (listenerDeliveryHandlerConfig, *atomic.Bool) {
+	t.Helper()
+	cfg := harness.config
+	cfg.now = func() time.Time { return time.Now().Add(72*time.Hour + time.Minute) }
+	aged := &atomic.Bool{}
+	cfg.consumerGrant = answeredBy(func(context.Context) bool {
+		if aged.CompareAndSwap(false, true) {
+			t.Logf("the pass reads the takeover records after its walk and before its lane-head reads: the messages below %d leave the stream, as age removes them", below)
+			if err := harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: below}); err != nil {
+				t.Errorf("remove the messages below %d from the stream, as age removes them: %v", below, err)
+			}
+		}
+		return false
+	})
+	return cfg, aged
+}
+
+// keptCopiesAt is every kept copy the stream holds, in stream order, each logged with its role, its
+// sequence and its age at now, by the clock a pass reads a copy's age by.
+func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredMessage {
+	t.Helper()
+	copies, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(">"))
+	if err != nil {
+		t.Fatalf("read the kept copies: %v", err)
+	}
+	for _, stored := range copies {
+		t.Logf("role %s's copy at %d is %s old by the pass's clock", strings.TrimPrefix(stored.Subject, bus.KeptRoleSubjectPrefix), stored.Sequence, now.Sub(stored.Time).Round(time.Second))
+	}
+	return copies
+}
+
+// A kept copy at the stream's age limit (72 hours, bus.streamCfg's MaxAge, under which messages
+// leave only by age, oldest first) can be read by a pass's walk (walkKeptCopies) and leave the
+// stream before the pass reads its lane's head (laneHasCopiesLeft, readKeptLaneHead). The lane then
+// reads the zero cursor - a lane whose every copy left reads as no lane at all, and a lane whose
+// cursor left with the copy reads no cursor - so every walked copy of it reads as past its cursor.
+// A copy the stream no longer holds holds no walk, since no handover can end it. Each copy here is
+// 72 hours and one minute old by the pass's clock, as the copy a production listener held its walk
+// at was. The pass walks every copy first; it then reads the takeover records (takenRoles), where
+// the row removes the oldest messages from the stream as age removes them (ageOutAfterTheWalk); and
+// it then reads each walked lane's head. A listener that judges the copy that left by the zero
+// cursor holds the next walk at it, names its role at WARN as a copy about 259,260 seconds old, and
+// starts the next walk again at the stream's oldest kept copies, which it walks again: in
+// production a walk of 72 hours of copies, minutes long, during which more copies age out and hold
+// the walk again.
+//
+// In the first subtest the lane's cursor, stored after the copy, stays: the pass holds its walk
+// nowhere, and the next pass walks no copy, as nothing was stored after the first pass's bound. In
+// the second the lane's cursor left with the copy, and a newer copy no cursor passes stays on the
+// lane: the walk is held at that newer copy, which the stream holds, and not at the copy that left.
+func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.T) {
+	t.Parallel()
+	t.Run("the lane's cursor still stored", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		const role = "sweep-aged-out"
+		gone := keepUnended(t, harness.client, role)
+		cursor := writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: gone}, 0)
+		for i := range 3 {
+			keepEnded(t, harness.client, role+"-later-"+strconv.Itoa(i), 0)
+		}
+		cfg, aged := ageOutAfterTheWalk(t, harness, gone+1)
+		copies := keptCopiesAt(t, harness.client, cfg.now())
+		last := copies[len(copies)-1].Sequence
+		t.Logf("role %s's cursor at %d passes its copy at %d, which leaves the stream after the walk; the cursor stays", role, cursor, gone)
+		walked := func() int64 {
+			t.Helper()
+			return counterValue(t, metricsBody(t, harness), sweepWalkedSeries)
+		}
+
+		sweep := newKeptRoleSweep()
+		sweepAgain(t, cfg, sweep)
+		if !aged.Load() {
+			t.Fatalf("the pass never read the takeover records between its walk and its lane-head reads, so role %s's copy at %d never left the stream", role, gone)
+		}
+		firstWalked := walked()
+		holdAge := counterValue(t, metricsBody(t, harness), sweepHoldAgeSeries)
+		t.Logf("the first pass walked %d copies; the next walk starts at %d, and %s reads %d", firstWalked, sweep.from, sweepHoldAgeSeries, holdAge)
+		switch {
+		case sweep.from == gone:
+			t.Errorf("the next walk starts at %d, role %s's copy that left the stream by age before its lane head read; want past %d, the last copy the walk read", sweep.from, role, last)
+		case sweep.from <= last:
+			t.Errorf("the next walk starts at %d, want past %d, the last copy the walk read", sweep.from, last)
+		}
+		if holdAge != 0 {
+			t.Errorf("%s is %d after the pass, want 0: no copy the stream holds holds the walk, and role %s's copy at %d, 72 hours and a minute old, left it", sweepHoldAgeSeries, holdAge, role, gone)
+		}
+		if lines := linesIn(harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role}); len(lines) != 0 {
+			t.Errorf("the pass logged %v, want no line naming role %s: the copy at %d left the stream before its lane head read", lines, role, gone)
+		}
+
+		from := sweep.from
+		sweepAgain(t, cfg, sweep)
+		if again := walked() - firstWalked; again != 0 {
+			t.Errorf("the next pass walked %d copies again from %d, want none: nothing was stored after the first pass's bound at %d, and a walk held at the copy that left starts again at the stream's oldest kept copies", again, from, last)
+		}
+	})
+	t.Run("the lane's cursor left with it, a newer copy on the lane", func(t *testing.T) {
+		t.Parallel()
+		harness := newListenerDeliveryHarness(t)
+		const role = "sweep-aged-out-cursor"
+		gone := keepUnended(t, harness.client, role)
+		cursor := writeCursor(t, harness.client, role, bus.KeptRoleCursor{Kept: gone}, 0)
+		newer := keepUnended(t, harness.client, role)
+		keepEnded(t, harness.client, role+"-later", 0)
+		cfg, aged := ageOutAfterTheWalk(t, harness, cursor+1)
+		keptCopiesAt(t, harness.client, cfg.now())
+		t.Logf("role %s's cursor at %d passes its copy at %d, and both leave the stream after the walk; no cursor passes its copy at %d, which stays", role, cursor, gone, newer)
+
+		sweep := newKeptRoleSweep()
+		sweepAgain(t, cfg, sweep)
+		if !aged.Load() {
+			t.Fatalf("the pass never read the takeover records between its walk and its lane-head reads, so role %s's copy at %d and its cursor never left the stream", role, gone)
+		}
+		t.Logf("the next walk starts at %d", sweep.from)
+		switch {
+		case sweep.from == gone:
+			t.Errorf("the next walk starts at %d, role %s's copy that left the stream with its cursor before its lane head read; want %d, its copy no cursor passes, which the stream holds", sweep.from, role, newer)
+		case sweep.from != newer:
+			t.Errorf("the next walk starts at %d, want %d, role %s's copy no cursor passes, which the stream holds", sweep.from, newer, role)
+		}
+		for _, line := range linesIn(harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role}) {
+			if line["sequence"] != float64(newer) {
+				t.Errorf("the pass logged %v, want every line naming role %s to name its copy at %d, which the stream holds, and none its copy at %d, which left it", line, role, newer, gone)
+			}
+		}
+	})
+}
+
+// The sweep names the role whose lane holds its walk at WARN once the copy it is held at is two
+// hours old, and not before. The lane's cursor is one no read can decode (unreadableLaneHead), so
+// each pass holds the walk at the lane's one copy (keptSweepHoldUnread). The listener's clock is
+// held at the copy's stored time and one hour 59 minutes for the first pass, which logs no line and
+// sets envoy_role_kept_sweep_hold_age_seconds to the copy's age, 7140 seconds; and at its stored
+// time and two hours exactly for the next, which logs one WARN naming the role and the copy and
+// sets the gauge to 7200.
+func TestTheSweepWarnsOfTheCopyHoldingItsWalkOnceThatCopyIsTwoHoursOld(t *testing.T) {
+	t.Parallel()
+	const (
+		role    = "sweep-held-two-hours"
+		younger = time.Hour + 59*time.Minute
+		warned  = 2 * time.Hour
+	)
+	rig := newHourRig(t)
+	first := rig.listeners[0]
+	held := rig.keep(role, listenerCopy(role, "", "a copy whose lane's cursor no read can decode"))
+	unreadableLaneHead(t, rig.client(), role)
+	sweep := newKeptRoleSweep()
+	holdAge := func() int64 {
+		t.Helper()
+		return counterValue(t, metricsBody(t, first.harness), sweepHoldAgeSeries)
+	}
+	heldBack := func() []map[string]any {
+		return linesIn(first.harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role})
+	}
+
+	rig.holdClock(held.stored.Add(younger))
+	t.Logf("the first pass reads role %s's copy at %d as %s old", role, held.sequence, younger)
+	sweepAgain(t, first.cfg, sweep)
+	if lines := heldBack(); len(lines) != 0 {
+		t.Fatalf("the pass over a copy %s old logged %v, want no line: the copy is not two hours old", younger, lines)
+	}
+	if age := holdAge(); age != int64(younger/time.Second) {
+		t.Fatalf("%s is %d after the first pass, want %d, the held copy's age", sweepHoldAgeSeries, age, int64(younger/time.Second))
+	}
+
+	rig.holdClock(held.stored.Add(warned))
+	t.Logf("the next pass reads role %s's copy at %d as %s old", role, held.sequence, warned)
+	sweepAgain(t, first.cfg, sweep)
+	lines := heldBack()
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["sequence"] != float64(held.sequence) {
+		t.Fatalf("the pass over a copy %s old logged %v, want one WARN naming role %s and the copy at %d", warned, lines, role, held.sequence)
+	}
+	if age := holdAge(); age != int64(warned/time.Second) {
+		t.Fatalf("%s is %d after the next pass, want %d, the held copy's age", sweepHoldAgeSeries, age, int64(warned/time.Second))
 	}
 }
