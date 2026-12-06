@@ -52,8 +52,8 @@ func refusedBy(err error, code, constraint string) bool {
 // release before worked on it.
 //
 // The outbox refuses a task_branch row before the migration and queues it after. Every kind the
-// check admitted before, read off the schema by queueing each kind the lanes run and the three of
-// the close wait that no lane runs (verifyingOutboxKinds), is still queued after, since the
+// check admitted before, read off the schema by queueing each kind the lanes run, the three of the
+// close among them, is still queued after, since the
 // migration writes the list whole: a list that leaves out one kind of the list it stands above
 // (20261201223438_merged_new_work) refuses that kind's rows from the migration on. A kind that is
 // none is still refused. A name given twice in one generation is refused by the table's own key.
@@ -95,17 +95,17 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
-	// the lanes run (except task_branch, added here, and queue_timeline_read, inserted later into
-	// outbox_kinds by 20261203151000_outbox_kind_queue_timeline_read) and each kind of the close
-	// wait, which no lane runs.
+	// the lanes run that a kind check at or below migrations.OutboxKinds can name
+	// (laneKindsThroughOutboxKinds), the three of the close among them.
+	kinds := laneKindsThroughOutboxKinds()
 	var before []string
-	for _, kind := range append(laneKinds(), verifyingOutboxKinds...) {
+	for _, kind := range kinds {
 		if err := queue(string(kind)); err == nil {
 			before = append(before, string(kind))
 		}
 	}
-	for _, kind := range append(laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead), verifyingOutboxKinds...) {
-		if !slices.Contains(before, string(kind)) {
+	for _, kind := range kinds {
+		if kind != record.OutboxKindTaskBranch && !slices.Contains(before, string(kind)) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
@@ -174,8 +174,8 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 // database at this version that holds a queued task_branch row and an issue_branch row, a task
 // with its branch and the needs whose join conflicted, and the names its generation gave, the way
 // back deletes the task_branch row and keeps the other, writes the kind check again so that it
-// refuses task_branch and admits every other kind the lanes run and the three of the close wait
-// that no lane runs (verifyingOutboxKinds), drops plan_tasks.branch, plan_tasks.join_conflicts and
+// refuses task_branch and admits every other kind of laneKindsThroughOutboxKinds, the three of
+// the close among them, drops plan_tasks.branch, plan_tasks.join_conflicts and
 // plan_branches and keeps the task, and deletes the version row. The roll forward's Migrate then
 // applies the file again over the rows queued meanwhile: the task reads no branch and no
 // conflicted join, the generation that holds it has given the issue's branch alone, as to the one
@@ -248,10 +248,13 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and
-	// queue_timeline_read (inserted later by 20261203151000_outbox_kind_queue_timeline_read), and
-	// the three of the close wait.
-	for _, kind := range append(laneKinds(record.OutboxKindTaskBranch, record.OutboxKindQueueTimelineRead), verifyingOutboxKinds...) {
+	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and those no kind
+	// check names (laneKindsThroughOutboxKinds), the three of the close among them.
+	kinds := laneKindsThroughOutboxKinds()
+	for _, kind := range kinds {
+		if kind == record.OutboxKindTaskBranch {
+			continue
+		}
 		if err := queue(string(kind)); err != nil {
 			t.Errorf("queue a %s row after the way back: %v, want every kind of 20261201223438's list admitted", kind, err)
 		}

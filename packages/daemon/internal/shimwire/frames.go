@@ -735,8 +735,8 @@ type LauncherStart struct {
 	Files         map[string]string `json:"files,omitempty"`
 	ResumeFile    string            `json:"resumeFile,omitempty"`
 	ResumeSession string            `json:"resumeSession,omitempty"`
-	// AgentExecutable is the agent's executable as /proc/<pid>/exe reads it once any start
-	// wrapper has exec'd it: an absolute path, such as the image's /opt/omp/bin/omp. Argv cannot
+	// AgentExecutable is the absolute path of the agent's command, such as the image's
+	// /opt/omp/bin/omp. The launcher resolves it to the executable the process runs. Argv cannot
 	// say it, because a deployment's setup wraps the agent in `/bin/sh -c <script> legion-start`.
 	// The daemon fills it for an Oh My Pi launch, and a launcher with a session writer token
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
@@ -961,7 +961,7 @@ type PromptResult struct {
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
 // PromptResult event. The daemon distinguishes failures by Code, not Message:
 // CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure holds the issue whatever its status, and a
+// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
 // `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
 // survives this package whole, the way every other frame does. A decode that kept only what
 // today's reader wants would quietly drop the class, the provider, the model and the status

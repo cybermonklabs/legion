@@ -82,8 +82,11 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 // through 20261203030347_outbox_kinds', in the order of that file's line for this release among
 // its order lines, the one that begins "A rollback of a store that the release that admits by
 // signals migrated" and names this test. After each chain 1 to k and the roll forward (Migrate),
-// the outbox must take a row of every lane kind (laneKinds) and every verifying kind
-// (verifyingOutboxKinds), with a row of every one of them queued before the chain.
+// the outbox must take a row of every lane kind (laneKinds), the three of the close among them,
+// with a row of every one of them queued before the chain. The ways back
+// of 20261201135504_slot_binding and 20261201090000_run_retro_beside_merge stand below
+// 20261203030347_outbox_kinds and run after it, at their own places, and neither writes a kind
+// list or outbox_kinds, so no chain here holds them.
 //
 // The two controls check what happens when 20261203151000's way back omits either statement:
 // without its delete of the queued queue_timeline_read rows, the foreign key outbox_kind_fkey
@@ -107,7 +110,11 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{memoryKillsVersion, memoryKillsRelease},
 		// Going on past this release's seven ways back: the releases below them, newest first, as
 		// docs/kubernetes.md's line for this release orders them.
-		{deliveryBranchVersion, "the delivery branch's release"},
+		{releaseHoldsVersion, releaseHoldsRelease},
+		{capPromptVersion, capPromptRelease},
+		{stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease},
+		{treeRunVersion, treeRunRelease},
+		{deliveryBranchVersion, deliveryBranchRelease},
 		{waitedStartsVersion, waitedStartsRelease},
 		{stepWaitVersion, stepWaitRelease},
 		{taskHeldVersion, taskHeldRelease},
@@ -115,7 +122,7 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
 	}
-	kinds := append(laneKinds(), verifyingOutboxKinds...)
+	kinds := laneKinds()
 	if !slices.Contains(kinds, record.OutboxKindQueueTimelineRead) {
 		t.Fatalf("no lane runs %s, so no chain here holds the kind 20261203151000 inserts", record.OutboxKindQueueTimelineRead)
 	}

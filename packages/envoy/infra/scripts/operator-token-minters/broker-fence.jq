@@ -97,7 +97,7 @@ def fence_pods($prefix; $account; $secrets):
 # from broker-fence.json's contract; $direct is broker-fence.sh's FENCE_DIRECT.
 def fence_of($direct): {namespace, account, direct: $direct};
 # fence_refuses($fence; $r): the policy that refuses $r's use on the broker's pods, $r a right as
-# rights_json writes it, while $fence ({namespace, account, direct}) is credited; nothing for any
+# RIGHTS_DB holds it, while $fence ({namespace, account, direct}) is credited; nothing for any
 # other right. Only entry into a pod (exec, attach and port forward, by create or get, which the API
 # server admits as CONNECT) in the fence's namespace, which broker-pod-connect refuses on every pod
 # named $prefix* with no exception. A change of a pod (patch or update) is never credited:
