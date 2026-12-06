@@ -9,8 +9,8 @@
 | ask-card-08-define-ask-from-record | 52792 | 4.07% |  |
 | ask-card-09-define-ask-with-agent | 53980 | 4.17% |  |
 | ask-card-10-define-document-read-view | 74149 | 5.72% |  |
-| ask-card-11-define-document-edit-bar | 63647 | 4.91% |  |
-| ask-card-12-define-document-edit-view | 57116 | 4.41% |  |
+| ask-card-11-define-document-edit-bar | 60190 | 4.64% |  |
+| ask-card-12-define-document-edit-view | 56022 | 4.32% |  |
 | ask-card-13-shortcut-help | 26083 | 2.01% |  |
 | ask-card-14-phone-card | 19343 | 5.88% |  |
 | ask-card-15-phone-menu | 22023 | 6.69% |  |
@@ -19,7 +19,7 @@
 | ask-card-18-block-rewritten | 66321 | 5.12% |  |
 | ask-card-19-block-original | 55416 | 4.28% |  |
 | ask-card-20-handed-on | 48878 | 3.77% |  |
-| ask-card-24-quote-select | 125327 | 9.67% |  |
+| ask-card-24-quote-select | 125324 | 9.67% |  |
 | ask-card-25-quote-ask | 64861 | 5.00% |  |
 | ask-card-26-quote-comment | 51293 | 3.96% |  |
 | ask-card-27-quote-append | 46525 | 3.59% |  |
