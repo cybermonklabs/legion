@@ -2,9 +2,9 @@ package answer
 
 import "testing"
 
-func parsedFallbackChains(t testing.TB, raw string) FallbackChains {
+func parsedFallbackChains(t testing.TB, raw string, modelRoles map[string]string) FallbackChains {
 	t.Helper()
-	chains, err := ParseFallbackChains([]byte(raw))
+	chains, err := ParseFallbackChains([]byte(raw), modelRoles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -12,11 +12,14 @@ func parsedFallbackChains(t testing.TB, raw string) FallbackChains {
 }
 
 // TestParseFallbackChainsRefusesInvalidObjects checks the complete JSON object's boundary, not
-// just the first chain it could read. No refused input returns a partially parsed set of chains.
+// just the first chain it could read, and refuses an empty or whitespace-only assignment of a role
+// a chain key names, even after a chain it read whole. No refused input returns a partially parsed
+// set of chains.
 func TestParseFallbackChainsRefusesInvalidObjects(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		raw  string
+		name  string
+		raw   string
+		roles map[string]string
 	}{
 		{name: "empty input", raw: ""},
 		{name: "whitespace only", raw: " \n\t"},
@@ -51,14 +54,18 @@ func TestParseFallbackChainsRefusesInvalidObjects(t *testing.T) {
 		{name: "trailing object", raw: `{} {}`},
 		{name: "trailing null", raw: `{} null`},
 		{name: "trailing malformed JSON", raw: `{} !`},
+		{name: "empty assignment", raw: `{"vision":["anthropic/model"]}`, roles: map[string]string{"vision": ""}},
+		{name: "whitespace-only assignment", raw: `{"default":[]}`, roles: map[string]string{"default": " \t\n"}},
+		{name: "empty assignment after an assigned chain", raw: `{"vision":["anthropic/model"],"plan":[]}`,
+			roles: map[string]string{"vision": "openai/model", "plan": " "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chains, err := ParseFallbackChains([]byte(tc.raw))
+			chains, err := ParseFallbackChains([]byte(tc.raw), tc.roles)
 			if err == nil {
-				t.Fatalf("ParseFallbackChains(%q) accepted an invalid object", tc.raw)
+				t.Fatalf("ParseFallbackChains(%q, %q) accepted an invalid object", tc.raw, tc.roles)
 			}
 			if len(chains.entries) != 0 {
-				t.Errorf("ParseFallbackChains(%q) returned partial chains: %+v", tc.raw, chains.entries)
+				t.Errorf("ParseFallbackChains(%q, %q) returned partial chains: %+v", tc.raw, tc.roles, chains.entries)
 			}
 		})
 	}
