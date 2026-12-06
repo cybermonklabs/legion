@@ -254,11 +254,11 @@ func (r *rangeRig) decides(task, state, head string) {
 //
 // The faults it catches are the commit of the last review read and written for the issue, not for
 // the task (its control: stepRunRow's
-// `row.ReviewedHead = record.PhaseRowOf(rowsOfTask(rows, w.Task), role).ReviewedHead` with
-// `rows` in place of `rowsOfTask(rows, w.Task)`, under which the second review of a in (a) names
-// Xb); and the commit read for the place of the step, not for the task (its control: that line's
-// right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first run of
-// the review of a at place 4 in (b) names none).
+// `row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead` with
+// `rows` in place of `record.RowsOfTask(rows, w.Task)`, under which the second review of a in (a)
+// names Xb); and the commit read for the place of the step, not for the task (its control: that
+// line's right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first
+// run of the review of a at place 4 in (b) names none).
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

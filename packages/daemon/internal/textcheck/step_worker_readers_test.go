@@ -44,6 +44,10 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/record/record.go", fn: "StepWorkerOfRunning"}: {calls: 1,
 		how:  "StepWorkerAt's rule for a running step: its own row (RunningStep.RowOf, the role's row now only for a run with no plan rows), else the claim it runs as (RunsAsAgent)",
 		test: "TestStepWorkerOfRunningMatchesTheClaimOfItsPlace"},
+	// The entry fence's other steps of the worker of the row a completion reports.
+	{file: "internal/record/completion_rows.go", fn: "OtherStepsEntry"}: {calls: 2,
+		how:  "the stored claim of the completing row and of each other row of the role (WorkerClaimOfRow), both spellings of the role's own claim, counting only rows of the completing row's worker",
+		test: "TestOtherStepsEntryCountsOnlyTheSameWorkersOtherSteps"},
 	// Readers of a running step outside the workflow.
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, how: "the worker of the member's running step its agent runs as (StepWorkerOfRunning)",
 		test: "TestPhaseHolderAnswersEachTasksStepsAgentClaim"},

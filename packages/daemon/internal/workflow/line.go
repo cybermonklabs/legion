@@ -114,20 +114,6 @@ func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: todaysSteps, Line: phase.Order, Merges: true}
 }
 
-// LineOf is the line of phases of the task of issue's run that stands where issue stands
-// (Walk.Line, standingScopeOn), as store holds it in tx, and today's line for a run with no plan
-// rows. It is the one order a reader outside the engine names the task's steps in, such as the news
-// of an approved design, whose answer for an issue in accepting names the phases a move back
-// reaches (acceptingAnswer).
-func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
-	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return todaysWalk().Line, err
-	}
-	s, err := standingScopeOn(issue, stored)
-	return s.walk.Line, err
-}
-
 // MoveBackTargetsOf reads the acceptance's task and names the phases its backward moves reach.
 // A task may accept before its first step of work and then has no backward target.
 func MoveBackTargetsOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {

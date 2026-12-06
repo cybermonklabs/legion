@@ -25,12 +25,12 @@ import (
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
 // opened, and the record of its newest run that holds a retro Legion opened after the issue's
-// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
-// reads a role's row where the task stands from these (roleRow), and holds the asking claim to
-// stepClaim as the completion route holds a completion to it (workflow's
-// HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent that works the role's step
-// while the role's row where the task stands runs a step of the plan (record.StepWorkerAt), "" for
-// a row that runs no step.
+// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. The owed route
+// reads a role's row where the task stands from these (roleRow), and the completion route the row
+// of the run a completion reports (run); each holds the asking claim to stepClaim as the
+// completion route holds a completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER): stepClaim
+// is the claim of the agent that works the role's step while the role's row where the task stands
+// runs a step of the plan (record.StepWorkerAt), "" for a row that runs no step.
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -75,34 +75,37 @@ type completionPosition struct {
 	agentRole claim.Role
 }
 
-// roleRow is role's row where the task stands (roleRowFound). The routes read from it the phase
-// entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has stamped)
-// and whether the start that raised it moved the issue back (record.PhaseRow.EntryMovedBack),
-// whether the row records its completion of that phase (record.PhaseRow.Completed, which the owed
-// route reads and the completion route does not), and, of the implementer's row, the handoff
-// record it last named for a file-backed phase (record.PhaseRow.LastHandoff). p holds an issue.
+// roleRow is role's row where the task stands (roleRowFound), from which the owed route reads the
+// phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
+// stamped) and whether the row records its completion of that phase (record.PhaseRow.Completed).
+// p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	row, _, _ := p.roleRowFound(role)
 	return row
 }
 
-// completingRun is the row of the run a completion reports, the highest entry of its role's
-// other steps, and its place where the task names the role at two steps.
+// completingRun is the row of the run a completion reports (record.CompletionRow), the highest
+// entry of another step or retro that row's worker ran (record.OtherStepsEntry), and the run's
+// place where the task names the role at two steps (record.RunPlace).
 type completingRun struct {
 	row             record.PhaseRow
 	otherStepsEntry int64
 	place           int
 }
 
+// run is the run that role's completion serving entry reports (completingRun), which the
+// completion route's entry fence and key read. The route reads from its row the phase entry the
+// row stands on (record.PhaseRow.Entry), whether the start that raised it moved the issue back
+// (record.PhaseRow.EntryMovedBack), and, of the implementer's row, the handoff record it last
+// named for a file-backed phase (record.PhaseRow.LastHandoff). Its other steps' entry is 0 for a
+// completion of no entry. p holds an issue.
 func (p completionPosition) run(role claim.Role, entry int64) (completingRun, error) {
 	row := record.CompletionRow(p.rows, *p.issue, role, entry, p.task, p.at, p.steps, p.merges)
-	run := completingRun{row: row}
-	if entry > 0 {
-		var err error
-		if run.otherStepsEntry, err = record.OtherStepsEntry(p.rows, row, *p.issue); err != nil {
-			return completingRun{}, err
-		}
+	otherStepsEntry, err := record.OtherStepsEntry(p.rows, row, *p.issue, entry)
+	if err != nil {
+		return completingRun{}, err
 	}
+	run := completingRun{row: row, otherStepsEntry: otherStepsEntry}
 	if record.StandsTwice(role, p.steps) {
 		run.place = record.RunPlace(row, p.at, p.steps, p.merges)
 	}

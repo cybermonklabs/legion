@@ -48,8 +48,8 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 // phases in every case.
 //
 // The fault the acceptance-first row catches is that task's news refused at its send (its
-// control: workflow.MoveBackTargets's `if at < 0 {` read as `if at < 1 {`, under which moveBackOf
-// answers an error for it).
+// control: workflow.MoveBackTargetsOf's `if at.Position > 1 && len(back) == 0 {` read as
+// `if at.Position > 0 && len(back) == 0 {`, under which moveBackOf answers an error for it).
 func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

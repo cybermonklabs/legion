@@ -686,7 +686,9 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 // of its news names. It is the one reader of them for the holder form and the root architect's
 // line for a member it answers itself. A task whose first step is acceptance:owner has no target,
 // and its answer is the sign-off alone. A line that holds no accepting at the task's place is an
-// error, so no news names an answer for a phase the task is not in.
+// error, and so is an acceptance after the task's first step from which no move back reaches a
+// phase before it, so no news names an answer for a phase the task is not in, nor tells a task
+// with steps before its acceptance that it has none to move back to.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
 	back, err := workflow.MoveBackTargetsOf(ctx, records, tx, issue)
 	if err != nil {

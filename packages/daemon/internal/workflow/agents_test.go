@@ -291,29 +291,27 @@ func TestAReviewerReadsTheLatestImplementersRowBeforeIt(t *testing.T) {
 }
 
 // Two steps of one role keep a row of it each, and a step's start raises its entry above every row
-// of its role: in `implementer:a tester:b implementer:b reviewer`, the failed review returns the
+// of its role: in `implementer:a tester implementer:a reviewer`, the failed review returns the
 // task to step 1, whose row rises above step 3's. A completion at the entry step 3 was handed is
 // then behind step 1's and refused HANDOFF_STALE_ENTRY, unspent, step 1's row keeping its claim and
 // no report. The move back marks step 1's row (EntryMovedBack), so that refusal names the move
-// back, not the other step alone; what this holds is step 1's entry above step 3's.
-// This stored-row fixture also names key b on two roles. On the one-task claim rule,
-// both implementer steps run on the implementer's claim, while the tester runs on the tester's;
-// the plan's key does not select the completing claim (PlanStep.RunsAsAgent).
+// back, not the other step alone; what this holds is step 1's entry above step 3's. Both
+// implementer steps run on the implementer's claim, which sends that completion.
 func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "tester:b", "implementer:b", "reviewer")
-	keyA, keyB := agentToken(t, "implementer"), agentToken(t, "tester")
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "tester", "implementer:a", "reviewer")
+	implementer, tester := agentToken(t, "implementer"), agentToken(t, "tester")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	completesAs(t, pool, engine, claim.RoleImplementer, keyA, "implement", 1, "head")
-	completesAs(t, pool, engine, claim.RoleTester, keyB, "test", 1, "head")
-	completesAs(t, pool, engine, claim.RoleImplementer, keyA, "implement", 2, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleTester, tester, "test", 1, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 2, "head")
 	served := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 3}].Entry
 	move(t, pool, engine, root.Key, TriggerReviewRejected, stepPlace(1), record.PhaseRow{})
-	result := applyFacts(t, pool, engine)("implementer-late-key-b", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
-		Claim: keyA, Entry: served, Summary: "done", Commit: "head", HandoffRecord: "implement-3", HandoffVersion: 3})
+	result := applyFacts(t, pool, engine)("implementer-late-step-3", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
+		Claim: implementer, Entry: served, Summary: "done", Commit: "head", HandoffRecord: "implement-3", HandoffVersion: 3})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
 	first, third := rows[rowStep{"a", 1}], rows[rowStep{"a", 3}]
 	if result.Refusal == nil || result.Refusal.Code != intake.StaleEntryCode || !result.Unspent {
@@ -324,9 +322,9 @@ func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if firstWorker != keyA || first.HandoffRecord != "" || first.Entry <= third.Entry {
+	if firstWorker != implementer || first.HandoffRecord != "" || first.Entry <= third.Entry {
 		t.Fatalf("step 1's row after the refusal names worker %q with the record %q at entry %d, want %q with none, above step 3's entry %d",
-			firstWorker, first.HandoffRecord, first.Entry, keyA, third.Entry)
+			firstWorker, first.HandoffRecord, first.Entry, implementer, third.Entry)
 	}
 }
 

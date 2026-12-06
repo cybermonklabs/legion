@@ -204,17 +204,6 @@ func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, iss
 	return row.CompletedAt.IsZero(), nil
 }
 
-// rowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
-// a step's row until its entry moves them to the step (record.RowOfNoStep), so the role's row now
-// among them is the row of task's step and not the row of another task's step entered later; every
-// row where task is "", a run with no plan rows or a copy read for no task.
-func rowsOfTask(rows []record.PhaseRow, task string) []record.PhaseRow {
-	if task == "" {
-		return rows
-	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row record.PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
-}
-
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
 	return e.enqueueAt(ctx, tx, issue, payload, e.now())
 }
@@ -1747,15 +1736,15 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 // Where claims go by task (Walk.ClaimsByTask: a plan of several tasks), the reviewer's row it
 // raises, for the step's first run or a later one, holds the commit the newest deciding review of
 // the task read (record.PhaseRow.ReviewedHead), at whichever place of the task: the commit of the
-// task's reviewer row raised last (record.PhaseRowOf over the task's rows, rowsOfTask). Each such
-// raise writes it, and the reviewer's own review of the entry that stands moves it on the row
-// raised (Engine.review), so that row always holds it, and every reader of the round reads it
+// task's reviewer row raised last (record.PhaseRowOf over the task's rows, record.RowsOfTask).
+// Each such raise writes it, and the reviewer's own review of the entry that stands moves it on the
+// row raised (Engine.review), so that row always holds it, and every reader of the round reads it
 // there, on the reviewer's row where the task stands (namingTheReviewRound). A review of another
 // task never changes it, though now, which a step's first run takes the rest of its row from, can
 // be another task's row. A row of no step moved to the step keeps what it holds, none after a new
 // generation's clear (record.Store.ClearGeneration). A plan of one task and a run with no plan
-// rows keep it as before: a step's first run takes now's, the row of their one task's reviewer
-// raised last, and a later run keeps its own.
+// rows take now's for a step's first run and a later one alike: the commit of the row of their one
+// task's reviewer raised last.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role,
 ) (record.PhaseRow, error) {
@@ -1773,7 +1762,7 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return row, nil
 	}
 	if role == claim.RoleReviewer && w.ClaimsByTask {
-		row.ReviewedHead = record.PhaseRowOf(rowsOfTask(rows, w.Task), role).ReviewedHead
+		row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead
 	}
 	return row, nil
 }

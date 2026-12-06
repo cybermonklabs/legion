@@ -3005,11 +3005,11 @@ func StepWorkerFence(issue string, role claim.Role, token, worker claim.Token) *
 //
 // row is the role's phases row of the run the completion is of (record.CompletionRow), whose entry
 // is current and whose move-back mark the rule reads (record.PhaseRow.EntryMovedBack). otherSteps
-// is the highest entry another row of the role holds, another of its steps or the implementer's
-// retro row (record.OtherStepsEntry), 0 where it has none: a served entry at or below it is of
-// another of the role's steps or its retro, or of an earlier run of this step the task has left
-// for one of them, which BehindEntryClause refuses for the reason a move back's entry is, since the
-// work it asks for is not the work the task stands at now.
+// is the highest entry of another of the role's steps, or of the implementer's retro, that row's
+// worker ran (record.OtherStepsEntry), 0 where it ran none and for a completion of no entry: a
+// served entry at or below it is of another step or retro that worker ran, or of an earlier run of
+// this step the task has left for one of them, which BehindEntryClause refuses for the reason a
+// move back's entry is, since the work it asks for is not the work the task stands at now.
 func EntryFence(issue record.Issue, role claim.Role, entry int64, row record.PhaseRow, otherSteps int64, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
 	current := row.Entry
 	if !record.EntriesDiffer(entry, current) {
@@ -3131,14 +3131,14 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 
 // behindReason is why a completion behind its row's entry is refused whatever the heads read: the
 // entry that stands was raised to have the work done again by a move back (behindMovedBack), or the
-// entry served is of another of the role's steps or its retro, or of a run of this step the task
+// entry served is of another step or retro the row's worker ran, or of a run of this step the task
 // left for one of them (behindOtherStep). A completion carries the reasons that hold of it, and
 // BehindEntryClause adds the clause of each.
 type behindReason string
 
 const (
 	behindMovedBack behindReason = ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
-	behindOtherStep behindReason = ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
+	behindOtherStep behindReason = ", and the entry this completion serves is of another step or retro this claim ran, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
 )
 
 // StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's

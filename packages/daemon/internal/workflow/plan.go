@@ -486,7 +486,7 @@ const (
 // of the run the completion reports on s's walk, as the caller read it.
 func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
 	issue := s.issue
-	left, err := e.leftItsPhase(ctx, tx, issue, s.walk, row, fact.Role, fact.Claim, reported)
+	left, err := e.leftItsPhase(ctx, tx, s, row, fact.Role, fact.Claim, reported)
 	if err != nil {
 		return noRunReported, err
 	}

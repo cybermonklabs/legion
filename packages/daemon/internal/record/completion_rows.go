@@ -1,34 +1,52 @@
 package record
 
 import (
+	"slices"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // CompletionRow is the row of the run a completion of role serving entry reports, among rows, the
 // issue's phases rows: where role works the issue's phase (Issue.Works), its row where the task
 // stands (RoleRowAt), so a role that stands at two steps is held to the step it works; otherwise
-// the row whose entry is the one served, since a step's start raises its entry above every row of
-// its role (workflow's enter), so no two rows of a role stand on one entry, and the served entry
-// names the run whichever of the role's places the task stands at since, before, between or after
-// its steps. Where no row stands on that entry (a completion of no entry, or of one a later run of
-// its step raised past), it is the role's row now (PhaseRowOf), the run the role ran last, and
-// where the role has no row at all, the row RoleRowAt stamps for it. issue is the completion's,
-// read for whether role works its phase and the phase it stands in (StandsAt); task is "" for an
-// issue with no plan rows, and at is where the task stands, on steps.
+// the task's row whose entry is the one served, since a step's start raises its entry above every
+// row of its role (workflow's enter), so no two rows of a role stand on one entry, and the served
+// entry names the run whichever of the role's places the task stands at since, before, between or
+// after its steps. Where no row of the task stands on that entry (a completion of no entry, or of
+// one a later run of its step raised past), it is the role's row now among the task's rows
+// (PhaseRowOf), the run the role ran last there, and where the role has no row there at all, the
+// row RoleRowAt stamps for it. The task's rows are the rows of its steps and the rows of no step
+// (RowsOfTask): in a plan of several tasks the role's row with the highest entry can be another
+// task's, whose claim, record and verdict a completion of this task must not overwrite. issue is
+// the completion's, read for whether role works its phase and the phase it stands in (StandsAt);
+// task is "" for an issue with no plan rows, every row of which is the task's, and at is where the
+// task stands, on steps.
 func CompletionRow(rows []PhaseRow, issue Issue, role claim.Role, entry int64, task string, at TaskPlace, steps []PlanStep, merges bool) PhaseRow {
 	standsIn := StandsAt(issue)
 	if issue.Works(role) {
 		row, _, _ := RoleRowAt(rows, role, task, at, steps, merges, standsIn)
 		return row
 	}
-	if row, ok := rowOnEntry(rows, role, entry); ok {
+	ofTask := RowsOfTask(rows, task)
+	if row, ok := rowOnEntry(ofTask, role, entry); ok {
 		return row
 	}
-	if now := PhaseRowOf(rows, role); now.Role == role {
+	if now := PhaseRowOf(ofTask, role); now.Role == role {
 		return now
 	}
 	row, _, _ := RoleRowAt(rows, role, task, at, steps, merges, standsIn)
 	return row
+}
+
+// RowsOfTask is the phases rows among rows of task's steps and the rows of no step, which stand for
+// a step's row until its entry moves them to the step (RowOfNoStep), so the role's row now among
+// them is the row of task's step and not the row of another task's step entered later; every row
+// where task is "", a run with no plan rows or a copy read for no task.
+func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
+	if task == "" {
+		return rows
+	}
+	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
 // rowOnEntry is role's row among rows that stands on entry, and whether one does: none for entry 0,
@@ -45,15 +63,20 @@ func rowOnEntry(rows []PhaseRow, role claim.Role, entry int64) (PhaseRow, bool) 
 	return PhaseRow{}, false
 }
 
-// OtherStepsEntry is the highest entry of another step or retro run by row's worker. Rows of
-// another agent of the same role do not make this worker's turn stale. WorkerClaimOfRow reads
-// the stored claim, including the empty spelling of the role's own claim.
-func OtherStepsEntry(rows []PhaseRow, row PhaseRow, issue Issue) (int64, error) {
-	var entry int64
+// OtherStepsEntry is the highest entry of another step or retro run by row's worker, for a
+// completion serving entry, and 0 for entry 0: a completion of no entry, which the entry fence
+// does not compare (EntriesDiffer). Rows of another agent of the same role do not make this
+// worker's turn stale. WorkerClaimOfRow reads the stored claim, including the empty spelling of
+// the role's own claim.
+func OtherStepsEntry(rows []PhaseRow, row PhaseRow, issue Issue, entry int64) (int64, error) {
+	if entry <= 0 {
+		return 0, nil
+	}
+	var highest int64
 	var project string
 	var worker claim.Token
 	for _, other := range rows {
-		if other.Role != row.Role || other.StepTask == row.StepTask && other.StepPlace == row.StepPlace || other.Entry <= entry {
+		if other.Role != row.Role || other.StepTask == row.StepTask && other.StepPlace == row.StepPlace || other.Entry <= highest {
 			continue
 		}
 		if worker == "" {
@@ -70,10 +93,10 @@ func OtherStepsEntry(rows []PhaseRow, row PhaseRow, issue Issue) (int64, error) 
 			return 0, err
 		}
 		if otherWorker == worker {
-			entry = other.Entry
+			highest = other.Entry
 		}
 	}
-	return entry, nil
+	return highest, nil
 }
 
 // RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing

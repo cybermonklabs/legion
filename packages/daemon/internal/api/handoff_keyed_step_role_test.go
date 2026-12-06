@@ -107,7 +107,8 @@ func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
 	}
 }
 
-// This database-free control exercises the same entry fence and owed decision as the routes.
+// This database-free control exercises the same entry fence and owed decision as the routes, on
+// the run the completion route reads (completionPosition.run), so a fault in that read fails it.
 // It also holds the idle reminder and daemon backstop's serving reader to that role-local rule.
 func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 	const key = "LEGION-212"
@@ -124,16 +125,15 @@ func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
 		steps: []record.PlanStep{{Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "tester"}},
 		rows:  []record.PhaseRow{{Issue: key, Role: claim.RoleReviewer, Claim: token, StepTask: "b", StepPlace: 2, Entry: 2}}}
 	role := position.stepRole(c.Role)
-	run, entry, _ := claimServes(c, issue, role)
-	if run != 1 || entry != 2 {
-		t.Errorf("the completion serves run %d entry %d, want run 1 entry 2", run, entry)
+	serving, entry, _ := claimServes(c, issue, role)
+	if serving != 1 || entry != 2 {
+		t.Errorf("the completion serves run %d entry %d, want run 1 entry 2", serving, entry)
 	}
-	row := position.roleRow(role)
-	otherStepsEntry, err := record.OtherStepsEntry(position.rows, row, issue)
+	run, err := position.run(role, entry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refusal := intake.EntryFence(issue, role, entry, row, otherStepsEntry, "", nil, c.Pending); refusal != nil {
+	if refusal := intake.EntryFence(issue, role, entry, run.row, run.otherStepsEntry, "", nil, c.Pending); refusal != nil {
 		t.Errorf("completion refused %d %s: %s", refusal.Status, refusal.Code, refusal.Message)
 	}
 	if owed := owedBy(c, position, ""); !owed.Owes || owed.Work != "the reviewing phase of "+key {

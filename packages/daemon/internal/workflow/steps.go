@@ -113,11 +113,11 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
-// task whose copy stands where issue stands, as store holds it in tx (standingScopeOn, as LineOf
-// reads it, then standingStep): the role that works the step the issue stands at
-// (record.StandsAt) and the identity of the agent that does it (stepAgent as started names it), ""
-// where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
-// the merge. ok is false where the issue stands in no step at all.
+// task whose copy stands where issue stands, as store holds it in tx (standingScopeOn, then
+// standingStep): the role that works the step the issue stands at (record.StandsAt) and the
+// identity of the agent that does it (stepAgent as started names it), "" where the step names no
+// agent of the issue — a walk with no plan rows, a step of the key owner, the merge. ok is false
+// where the issue stands in no step at all.
 func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
