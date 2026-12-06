@@ -27,8 +27,9 @@ import (
 // the parent after the sign-off. Such a parent is held before its retro instead (transition), from
 // the phase it moved into for its children (record.HoldForChildren), until none of the three holds
 // it (StartHeldRetro): on the line of the retro beside the merge it is held before its merge and
-// its retro, from merging. The hold keeps no slot (record.HoldForChildren), so the parent holds
-// none of the slots its children may need. An issue with no plan rows walks today's line
+// its retro, from merging. The hold releases the parent's slot even with a live binding
+// (record.SlotRule.KeepsSlotAt, which reads such a parent at its retro on either line), leaving
+// that slot free for a child. An issue with no plan rows walks today's line
 // (todaysWalk), whose last step is the owner's sign-off, so it is never held so.
 func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, to phase.Phase) (acceptanceHold, error) {
 	steps := w.steps()
@@ -319,6 +320,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	s.issue.Phase, s.issue.Hold, s.issue.Status = into, nil, status
 	if err := e.readRunning(ctx, tx, &s.issue); err != nil {
 		return false, err
+	}
+	if binding := s.issue.LiveSlotBinding(); binding != nil && binding.Task == w.Task && e.cfg.SlotRule.KeepsSlotAt(s.issue, into) {
+		if err := e.oweSlot(ctx, tx, &s.issue, *binding); err != nil {
+			return false, err
+		}
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return false, err
