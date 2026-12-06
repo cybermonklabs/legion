@@ -10,7 +10,12 @@ import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
+import {
+  ATTACH_BATCH,
+  inlineDisplayFormula,
+  type PaintMarkdown,
+  useRenderedMarkdown,
+} from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** The first textblock keeps its marks. Later blocks keep plain words and math. */
@@ -75,15 +80,11 @@ const paintInline: PaintMarkdown = (element, parsed, serializer) => {
   element.replaceChildren();
   if (flattened !== undefined) {
     const append = (node: ProseMirrorNode): void => {
-      if (node.type.name === "math_block") {
-        const block = serializer.serializeNode(node);
-        const inline = document.createElement("span");
-        inline.dataset.math = "inline";
-        inline.append(...Array.from(block.childNodes));
-        element.appendChild(inline);
-      } else {
-        element.appendChild(serializer.serializeFragment(node.content));
-      }
+      element.appendChild(
+        node.type.name === "math_block"
+          ? inlineDisplayFormula(node, serializer)
+          : serializer.serializeFragment(node.content)
+      );
     };
     append(flattened.head);
     for (const part of flattened.extra) {

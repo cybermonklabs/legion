@@ -38,7 +38,8 @@ An ordinary dashboard always reads native math nodes, but never offers to create
 No browser runtime setting enables math.
 An ordinary build keeps the earlier Markdown grammar, including fenced `math` code blocks, and loads no KaTeX for that content.
 A stored math node still draws and can be edited, without changing its formula source.
-KaTeX and its stylesheet load only when a math node draws.
+KaTeX and its stylesheets load only when a math node draws.
+Each formula draws only inside its own boxes: each piece KaTeX lays out for an inline formula clips, keeping its baseline on the line's, while the formula still breaks across lines as words do, and a display formula scrolls sideways and clips above and below; a size a formula sets itself is at most 20em.
 Native display math serializes with dollar fences longer than any dollar run in its source.
 An empty display formula uses two fence lines with no blank body line, including in tight lists.
 An erased inline formula has no Markdown spelling: writers omit it, and the editor removes it when the caret leaves.
@@ -48,7 +49,7 @@ CLI replacements inside a display formula write literal source, not Markdown.
 Links, strong, emphasis and strikethrough applied to an editor selection cover its inline formulas too; raw formula text stays unmarked.
 The collaborative binding stores surrounding marks only on `math_inline` elements, leaving existing inline leaves unchanged.
 Indented display fences and tight list items follow the browser parser's fenced-block rules.
-The test settings that turn math creation on are in `e2e/README.md`, and the release's acceptance checks in `e2e/acceptance/README.md` ("Read-only math release").
+The test settings that turn math creation on are in `e2e/README.md`, and the acceptance checks, with how to run them, in the head comment of `e2e/math-acceptance.ts`.
 
 ## Development
 

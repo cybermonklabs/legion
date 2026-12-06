@@ -10,6 +10,7 @@ import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-hi
 import type { TextSource } from "./text-references";
 import {
   type DecorateMarkdown,
+  inlineDisplayFormula,
   type PaintMarkdown,
   useRenderedMarkdown,
 } from "./useRenderedMarkdown";
@@ -81,11 +82,7 @@ const paintOneLine: PaintMarkdown = (element, parsed, serializer) => {
     first = false;
     if (node.type.name === "math_block") {
       putThePlainWordsIn();
-      const block = serializer.serializeNode(node);
-      const inline = document.createElement("span");
-      inline.dataset.math = "inline";
-      inline.append(...Array.from(block.childNodes));
-      element.appendChild(inline);
+      element.appendChild(inlineDisplayFormula(node, serializer));
       return false;
     }
     const isCode = node.type.spec.code === true;

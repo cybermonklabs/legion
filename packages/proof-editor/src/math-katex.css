@@ -1,0 +1,38 @@
+/*
+ * Each formula draws inside its own boxes, in the preview that `./math-dom.ts` and
+ * `./math-view.ts` fill: KaTeX lays out negative sizes and laps (`\kern{-20em}`, `\llap`), which
+ * `maxSize` does not cap, so an author could otherwise draw over the words around a formula.
+ *
+ * An inline formula's preview stays an inline element, so the formula breaks across lines and
+ * sits under a preview's ellipsis as words do. Each piece KaTeX lays out, a `.base`, is an
+ * inline block that holds every part it draws, and each clips with `overflow: clip`, which keeps
+ * an inline block's baseline on its last line, where `hidden` would move it to the block's
+ * bottom edge. A piece is the containing block of every absolutely positioned part inside it, so
+ * its clip reaches each. Its one pixel of padding, which its negative margin cancels, keeps the
+ * anti-aliased edge of its ink (a tall delimiter, an italic letter's overhang), which Chromium's
+ * clip, snapped to whole pixels, would cut where the box ends inside a pixel.
+ *
+ * A display formula scrolls sideways and clips above and below. KaTeX's 1em above and below it
+ * stands outside the clip, on the preview, so it collapses with the margins around the formula
+ * as it did before the formula had a box of its own; one pixel of it is padding inside the clip,
+ * for the same anti-aliased edge. A preview the editor hides (`hidden`) keeps that attribute's
+ * `display: none`, which a `display` here would override.
+ */
+[data-math="inline"] > [data-math-preview] .base {
+  position: relative;
+  overflow: clip;
+  padding: 1px;
+  margin: -1px;
+}
+
+[data-math="block"] > [data-math-preview]:not([hidden]) {
+  display: block;
+  position: relative;
+  overflow: auto hidden;
+  padding-block: 1px;
+  margin-block: calc(1em - 1px);
+}
+
+[data-math="block"] > [data-math-preview]:not([hidden]) > .katex-display {
+  margin-block: 0;
+}

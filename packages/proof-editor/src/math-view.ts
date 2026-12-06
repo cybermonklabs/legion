@@ -10,28 +10,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { emptyInlineFormula } from "./math";
 import { drawFormula } from "./math-dom";
 
-export class MathView implements NodeView {
-  static create(
-    views: Set<MathView>,
-    node: ProseMirrorNode,
-    view: EditorView,
-    getPos: () => number | undefined
-  ): NodeView {
-    const math = new MathView(node, view, getPos);
-    views.add(math);
-    return {
-      dom: math.dom,
-      contentDOM: math.contentDOM,
-      update: (node) => math.update(node),
-      ignoreMutation: (mutation) => math.ignoreMutation(mutation),
-      stopEvent: (event) => math.stopEvent(event),
-      destroy: () => {
-        views.delete(math);
-        math.destroy();
-      },
-    };
-  }
-
+class MathView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
   private readonly preview: HTMLElement;
@@ -126,6 +105,42 @@ export class MathView implements NodeView {
   }
 }
 
+/**
+ * Each editor's formula views, which that editor's `mathViewPlugin` shows or hides after each of
+ * its updates. Keyed by the editor's view, so two editors on one page never sync each other's
+ * formulas.
+ */
+const editorFormulas = new WeakMap<EditorView, Set<MathView>>();
+
+/**
+ * A formula's node view, held in its editor's formulas until ProseMirror destroys it: the view of
+ * a math node, and of a stored `math` code fence where the editor may create math.
+ */
+export function mathNodeView(
+  node: ProseMirrorNode,
+  view: EditorView,
+  getPos: () => number | undefined
+): NodeView {
+  let formulas = editorFormulas.get(view);
+  if (formulas === undefined) {
+    formulas = new Set();
+    editorFormulas.set(view, formulas);
+  }
+  const math = new MathView(node, view, getPos);
+  formulas.add(math);
+  return {
+    dom: math.dom,
+    contentDOM: math.contentDOM,
+    update: (node) => math.update(node),
+    ignoreMutation: (mutation) => math.ignoreMutation(mutation),
+    stopEvent: (event) => math.stopEvent(event),
+    destroy: () => {
+      formulas.delete(math);
+      math.destroy();
+    },
+  };
+}
+
 /** Removes the inline formula the caret has just left with an empty canonical source. */
 function removeLeftEmptyFormula(
   transactions: readonly Transaction[],
@@ -195,12 +210,6 @@ function holdWholeFormulas(
 }
 
 export const mathViewPlugin = $prose(() => {
-  const views = new Set<MathView>();
-  const create = (
-    node: ProseMirrorNode,
-    view: EditorView,
-    getPos: () => number | undefined
-  ): NodeView => MathView.create(views, node, view, getPos);
   return new Plugin({
     // ProseMirror runs this again after a transaction it returns, so each runs in turn.
     appendTransaction: (transactions, oldState, state) =>
@@ -267,11 +276,12 @@ export const mathViewPlugin = $prose(() => {
         );
         return true;
       },
-      nodeViews: { math_inline: create, math_block: create },
+      nodeViews: { math_inline: mathNodeView, math_block: mathNodeView },
     },
-    view: () => ({
+    // The one pass that shows or hides this editor's formulas, its code-block view's among them.
+    view: (editorView) => ({
       update: () => {
-        for (const math of views) math.syncSelection();
+        for (const math of editorFormulas.get(editorView) ?? []) math.syncSelection();
       },
     }),
   });

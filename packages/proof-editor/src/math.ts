@@ -106,6 +106,19 @@ function trimInlineSource(source: string): string {
   }
 }
 
+/**
+ * A table cell's canonical inline source (`canonicalInlineSource(source, true)`) with each `|`
+ * written `\|`, as GFM writes one in code; the cell's reader takes that one backslash off again.
+ * The escape is whole: the canonical form has already written each `|` that ends an odd run of
+ * backslashes as `\Vert`, so every `|` left follows an even run, or none, and takes exactly one
+ * backslash, and no other character needs one.
+ */
+function escapeCellPipes(canonical: string): string {
+  let escaped = "";
+  for (const char of canonical) escaped += char === "|" ? "\\|" : char;
+  return escaped;
+}
+
 /** Whether `node` is an inline formula whose canonical source is empty, which no writer writes. */
 export function emptyInlineFormula(node: ProseMirrorNode): boolean {
   return node.type.name === "math_inline" && trimInlineSource(node.textContent) === "";
@@ -278,11 +291,9 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
     handlers: {
       math_inline: (node, _parent, state) => {
         // The canonical source reads back as itself; the live editor keeps the source as typed.
-        // In a table cell each `|` left in it is written `\|`, as GFM writes one in code, which
-        // the cell's reader takes off again.
         const cell = state.stack.includes("tableCell");
         const value = canonicalInlineSource((node as MathLiteral).value ?? "", cell);
-        return value === "" ? "" : `$${cell ? value.replace(/\|/g, "\\|") : value}$`;
+        return value === "" ? "" : `$${cell ? escapeCellPipes(value) : value}$`;
       },
       math_block: (node) => {
         const value = (node as MathLiteral).value ?? "";

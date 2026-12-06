@@ -90,7 +90,7 @@ switch). It also starts
 The test server advertises its staged creation version, so the staged dashboard can edit through ordinary document admission.
 The same pair at **build time** produces a test-only dashboard that enables math imports and typing, and draws legacy stored `code_block(language=math)` nodes as formulas.
 `DISPATCH_E2E_TEST_HOOKS=0` starts the harness server with no `DISPATCH_TEST_*` setting at all; the ordinary check confirms its test routes are absent.
-`e2e/acceptance/README.md` ("Read-only math release") has the release checks that run with and without them.
+The head comment of `e2e/math-acceptance.ts` has the math acceptance checks that run with and without them, and how to run them.
 
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
@@ -438,7 +438,7 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
 The optional `e2e/math-speed.e2e.ts` driver runs only in an isolated clock project such as `--project=chromium-alone`, with an explicit `DISPATCH_MATH_TIMING_VARIANT=base` or `math`.
-It is not part of the ordinary browser lane or the read-only math release's acceptance timing requirements.
+It is not part of the ordinary browser lane or of the math acceptance checks (`e2e/math-acceptance.ts`).
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.

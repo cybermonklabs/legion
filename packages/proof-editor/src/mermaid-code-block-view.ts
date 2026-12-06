@@ -14,7 +14,7 @@ import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/pro
 import { $prose } from "@milkdown/kit/utils";
 import type { BlockSchema } from "./block-schema";
 import { mathCreatable } from "./math";
-import { MathView } from "./math-view";
+import { mathNodeView } from "./math-view";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
@@ -215,26 +215,21 @@ export function mermaidCodeBlockPlugin(
   drawMermaid: MermaidDrawer | undefined,
   schema?: BlockSchema
 ) {
+  // A stored `math` fence stays code where this build may not create math.
+  const mathFences = mathCreatable(schema);
   return $prose(() => {
-    const mathViews = new Set<MathView>();
     return new Plugin({
       key: mermaidCodeBlockKey,
       props: {
         nodeViews: {
           code_block: (node, view, getPos) => {
-            // A stored legacy fence stays code throughout the read-only release.
-            if (!mathCreatable(schema) || node.attrs.language !== "math") {
+            if (!mathFences || node.attrs.language !== "math") {
               return new MermaidCodeBlockView(node, view, drawMermaid);
             }
-            return MathView.create(mathViews, node, view, getPos);
+            return mathNodeView(node, view, getPos);
           },
         },
       },
-      view: () => ({
-        update: () => {
-          for (const math of mathViews) math.syncSelection();
-        },
-      }),
     });
   });
 }

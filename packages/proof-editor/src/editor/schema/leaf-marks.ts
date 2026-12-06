@@ -30,9 +30,10 @@ import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/mode
  * allocating nothing - when it carries none, which is almost every document.
  */
 export function withoutLeafMarks(doc: ProseMirrorNode): ProseMirrorNode {
-  const unmarked =
-    doc.isInline && doc.isLeaf && !doc.isText && doc.marks.length > 0 ? doc.mark([]) : doc;
-  if (doc.isLeaf) return unmarked;
+  // A node that may hold no mark: inline, with no content of its own, and not text.
+  if (doc.isLeaf) {
+    return doc.isInline && !doc.isText && doc.marks.length > 0 ? doc.mark([]) : doc;
+  }
   // Children are copied only once a child below has changed: up to that point the walk holds no
   // array at all, and a node whose descendants are all unchanged is returned as it came in.
   let children: ProseMirrorNode[] | null = null;
@@ -49,5 +50,5 @@ export function withoutLeafMarks(doc: ProseMirrorNode): ProseMirrorNode {
     }
     children.push(next);
   }
-  return children === null ? unmarked : unmarked.copy(Fragment.fromArray(children));
+  return children === null ? doc : doc.copy(Fragment.fromArray(children));
 }

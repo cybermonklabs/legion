@@ -95,7 +95,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
-31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
+31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it before `commonmark`, with only `mathInputPlugin` (65) between them, and a comment saying why, and `src/lib-headless.ts` gets the same `linkSchema`-first order and `new Set(plugins)` deduplication loop through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
@@ -198,7 +198,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts` registers the math schemas from `./math` (`mathSchemas`) after the code-block schemas, and `src/lib-headless.ts` reads them through `createProofSchema` (`./proof-schema.ts`, 62), which registers them at the same place.
     The schema always reads math nodes; the parse list's math step (59), `remarkMath` from `./math`, parses new math only where the manifest allows creation: `src/lib.ts` gives `milkdownRemarkPlugins` and `setMarkdown`'s parse, and `src/lib-headless.ts` its parse and `applySerializerRemarkPlugins`, the `math` policy `mathCreatable` answers.
     The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
-    Its code-block view receives the manifest too, so a legacy `math` code fence draws as math only after creation is enabled.
+    Its code-block view receives the manifest too, so a stored `math` code fence draws as a formula, through `./math-view`'s `mathNodeView`, only where the manifest lets the editor create math.
     The tokenizers, source serializers and formula views stay in those modules.
     Both entry points import `withoutEmptyInlineMath` from `./math` before Markdown serialization, so an erased inline formula, or one whose canonical source (`canonicalInlineSource`) is empty, writes no text or empty mark wrapper.
     The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.

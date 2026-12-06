@@ -214,8 +214,9 @@ export default defineConfig({
     rollupOptions: { output: sourceMapOutput },
   },
   define: {
-    // A test-only dashboard proves the next release's math creation paths. Ordinary
-    // builds fold this to false; there is no product or browser runtime setting.
+    // With both test settings, this builds a test-only dashboard that creates the math nodes
+    // (`features/doc/schema.ts`). An ordinary build folds it to false, and no product or browser
+    // runtime setting turns it on.
     __DISPATCH_TEST_CREATE_STAGED__: JSON.stringify(
       process.env.DISPATCH_TEST_HOOKS === "1" && process.env.DISPATCH_TEST_CREATE_STAGED === "1"
     ),

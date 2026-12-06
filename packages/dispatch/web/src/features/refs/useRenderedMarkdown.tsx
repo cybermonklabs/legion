@@ -111,6 +111,20 @@ export type PaintMarkdown = (
   serializer: DOMSerializer
 ) => void;
 
+/** A display formula in a line of inline content, as a paint of one line writes it: the
+ *  children of the serializer's `math_block` shell in a `span` marked as an inline formula, which
+ *  `drawMath` draws inline. */
+export function inlineDisplayFormula(
+  node: ProseMirrorNode,
+  serializer: DOMSerializer
+): HTMLElement {
+  const block = serializer.serializeNode(node);
+  const inline = document.createElement("span");
+  inline.dataset.math = "inline";
+  inline.append(...Array.from(block.childNodes));
+  return inline;
+}
+
 export interface RenderedMarkdown {
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
