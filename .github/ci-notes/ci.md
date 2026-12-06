@@ -4376,8 +4376,9 @@ Its binaries and source live until `cmdtest.Main` ends, not until the first call
 The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
 each release's actual bootstrap in a test executable on `postgres` under a fresh login.
 The maintenance rows run two actual `migrate` commands and keep a real concurrent build
-active for more than 300 seconds while the merge-base broker boots and serves authenticated
-requests within its unchanged startup bound.
+active for more than 300 seconds while the previous serving broker boots and serves authenticated
+requests within its unchanged startup bound. That broker is the one production runs during the
+roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
 These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.

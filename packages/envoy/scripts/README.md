@@ -11,7 +11,8 @@ bash packages/envoy/scripts/audit-check.sh build \
   --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
 bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
-  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance"
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
 ```
 
 Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
@@ -22,13 +23,18 @@ The full build, cross-release rows, two-command proof, long build and control ru
 `build --broker-only` builds the broker and agent-secrets without a driver or controls.
 
 `maintenance` proves preserved migration history and bigint/timestamp order, a real concurrent
-build active beyond 300 seconds while the prior broker serves within its unchanged startup bound,
-interruption/INVALID-index repair, real grant-log work-pool saturation and connection hooks,
-two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+build active beyond 300 seconds while the previous serving broker serves within its unchanged
+startup bound, interruption/INVALID-index repair, real grant-log work-pool saturation and
+connection hooks, two explicit runners with idle context-aware retries, and uncertain-unlock
+backend disposal.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
 Every mutant gets its own compiled target from its retained source, never the head driver's Store.
+The previous serving broker is the one production runs during the roll: `build` extracts it from
+the image `testdata/audit-previous-broker-image` pins, records the image and digest in
+`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
+Without it, `old-boot-during-index` is UNKNOWN, never a pass.
 
 `locks` drives each release's actual flow for all eight legacy advisory classes and proves
 `TryHold` is nonblocking on real PostgreSQL.

@@ -33,6 +33,7 @@ const (
 	auditLabelEnv        = "AUDIT_LABEL"
 	auditScriptsEnv      = "AUDIT_SCRIPTS"
 	auditSourceRootEnv   = "AUDIT_SOURCE_ROOT"
+	auditPreviousEnv     = "AUDIT_PREVIOUS_BROKER"
 	auditBinariesEnv     = "AUDIT_BINARIES"
 	auditDriverEnv       = "AUDIT_DRIVER"
 	auditControlsEnv     = "AUDIT_CONTROLS"
@@ -60,15 +61,20 @@ type auditRecord struct {
 	At       string        `json:"at"`
 }
 
-type auditInputs struct{ broker, agentSecrets, evidence, label, scripts, source string }
+// previous is the broker extracted from the pinned production image, or "" when the build
+// could not extract it.
+type auditInputs struct{ broker, agentSecrets, evidence, label, scripts, source, previous string }
 
 func childInputs(t *testing.T) auditInputs {
 	t.Helper()
-	in := auditInputs{broker: os.Getenv(auditBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv)}
+	in := auditInputs{broker: os.Getenv(auditBrokerEnv), agentSecrets: os.Getenv(auditAgentSecretsEnv), evidence: os.Getenv(auditEvidenceFileEnv), label: os.Getenv(auditLabelEnv), scripts: os.Getenv(auditScriptsEnv), source: os.Getenv(auditSourceRootEnv), previous: os.Getenv(auditPreviousEnv)}
 	for name, value := range map[string]string{auditBrokerEnv: in.broker, auditAgentSecretsEnv: in.agentSecrets, auditEvidenceFileEnv: in.evidence, auditScriptsEnv: in.scripts, auditSourceRootEnv: in.source} {
 		if !filepath.IsAbs(value) {
 			t.Fatalf("the audit child needs %s, an absolute path, and has %q", name, value)
 		}
+	}
+	if in.previous != "" && !filepath.IsAbs(in.previous) {
+		t.Fatalf("the audit child needs %s absolute when given, and has %q", auditPreviousEnv, in.previous)
 	}
 	if in.label == "" {
 		t.Fatalf("the audit child needs %s, the label its evidence records carry", auditLabelEnv)
@@ -136,11 +142,11 @@ func runAuditScenario(t *testing.T, mode string) {
 	}
 	scripts := auditScriptsDir(t)
 	script := filepath.Join(scripts, "audit-check.sh")
-	binaries, driver, controls := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv)
+	binaries, driver, controls, previous := os.Getenv(auditBinariesEnv), os.Getenv(auditDriverEnv), os.Getenv(auditControlsEnv), os.Getenv(auditPreviousEnv)
 	switch {
 	case binaries == "" && driver == "":
 		built := runAuditBuild(t, script, filepath.Dir(filepath.Dir(filepath.Dir(scripts))))
-		binaries, driver, controls = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv]
+		binaries, driver, controls, previous = built[auditBinariesEnv], built[auditDriverEnv], built[auditControlsEnv], built[auditPreviousEnv]
 	case binaries == "" || driver == "":
 		t.Fatalf("%s and %s must be given together", auditBinariesEnv, auditDriverEnv)
 	}
@@ -156,6 +162,9 @@ func runAuditScenario(t *testing.T, mode string) {
 	args := []string{script, mode, "--binaries", binaries, "--driver", driver, "--out", filepath.Join(evidence, mode)}
 	if controls != "" {
 		args = append(args, "--control-manifest", controls)
+	}
+	if previous != "" {
+		args = append(args, "--previous-broker", previous)
 	}
 	out, code := runAuditScript(t, args)
 	if code != 0 {
