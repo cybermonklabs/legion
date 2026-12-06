@@ -499,14 +499,11 @@ RUN set -eu; \
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
 # binary of its release, fetched from the address GitHub serves a release asset at,
 # https://github.com/<owner>/<repo>/releases/download/<tag>/<name>, and checked against its ARG
-# *_SHA256 before it is unpacked or installed. That address makes no GitHub API call.
-# Until 2026-11-21 mise resolved the three through the API (the release by its tag, cli/cli's release
-# list, the artifact attestations) with the run's GITHUB_TOKEN, whose hourly budget of 15,000 calls
-# every job of this repository's CI shares. That day the budget ran out before its hour reset at
-# 17:24:15Z (mise: `github rate limit: 0/15000 (core)`), mise skipped the install it could not
-# resolve, and `mise x <pin> -- omp --version` failed every pull request's build in that hour with
-# `"omp" couldn't exec process: No such file or directory` (runs 44928923080, 44929049036 and
-# 44929265240). The pins are `github:<owner>/<repo>@<version>` (ARG OMP_TOOL, ARG JJ_TOOL, ARG
+# *_SHA256 before it is unpacked or installed. That address makes no GitHub API call. The build
+# installs none of them with mise, because mise reads a release through the API (the release by its
+# tag, cli/cli's release list, the artifact attestations) with the run's GITHUB_TOKEN, whose hourly
+# budget every job of this repository's CI shares: once that budget is spent, such an install fails
+# in every job. The pins are `github:<owner>/<repo>@<version>` (ARG OMP_TOOL, ARG JJ_TOOL, ARG
 # GH_STACK_TOOL) and `gh@<version>` (ARG GH_TOOL), each release's tag is `v` and that version, as
 # the notices stage reads them too. Each part of a pin — owner, repository, version — is one or
 # more of [A-Za-z0-9._-] and holds no `..`, so no part can be a path of its own or climb out of the one

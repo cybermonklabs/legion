@@ -2077,4 +2077,47 @@ check "fails" "$(is "$status" 1)"
 check "names both readings of the version" \
   "$(contains "$out" "the leak-check row's version is \`1.1\` to YAML and \`1.10\` to the line reader")"
 
+echo "case: rule 6 — its line reader reads tools/bazelci/pins's golden rows as the golden does"
+# Rule 6 holds YAML's reading of each row to line_rows', which stands for ParseRows and
+# _tool_row. TestRowsGolden and //bazel/bun:tool_row_test hold those two readers to
+# tools/bazelci/pins/testdata/rows.yaml and rows.golden.json, and this case holds line_rows to
+# the same two files, so a change to how a row is read that line_rows does not follow fails here
+# rather than leave rule 6 comparing YAML with a reading no build makes. The case takes the gate's
+# ROW_LINE and line_rows out of its text by name and runs them alone, so the reader it holds is
+# the one CI runs.
+pins_testdata="$script_dir/../../tools/bazelci/pins/testdata"
+set +e
+python3 - "$check_script" "$pins_testdata/rows.yaml" "$pins_testdata/rows.golden.json" <<'PYEOF'
+import ast
+import json
+import sys
+
+script, rows, golden = sys.argv[1:4]
+gate = open(script, encoding="utf-8").read().split("<<'PY'\n", 1)[-1].rsplit("\nPY\n", 1)[0]
+reader = [
+    node
+    for node in ast.parse(gate).body
+    if (isinstance(node, ast.FunctionDef) and node.name == "line_rows")
+    or (isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["ROW_LINE"])
+]
+if len(reader) != 2:
+    sys.exit(f"    {script} holds no ROW_LINE and line_rows of its own")
+names = {}
+exec(compile(ast.Module(body=reader, type_ignores=[]), script, "exec"), names)
+read = names["line_rows"](open(rows, encoding="utf-8").read())
+want = json.load(open(golden, encoding="utf-8"))
+if not want:
+    sys.exit("    rows.golden.json names no row")
+wrong = 0
+for name, fields in sorted(want.items()):
+    got = read[name][1] if name in read else None
+    if got != fields:
+        print(f"    row {name}: line_rows reads {got}, and the golden reads {fields}")
+        wrong += 1
+sys.exit(1 if wrong else 0)
+PYEOF
+status=$?
+set -e
+check "reads each row rows.golden.json names as the golden does" "$(is "$status" 0)"
+
 summary "check-ci-tools.sh"

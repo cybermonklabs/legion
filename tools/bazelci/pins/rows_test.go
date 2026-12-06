@@ -11,7 +11,8 @@ import (
 
 // ParseRows reads testdata/rows.yaml as rows.golden.json says, which is what
 // //bazel/bun:tool_row_test holds bazel/bun/repositories.bzl's _tool_row to over the same two
-// files: the repository rules and bazel-pins read one row the same way.
+// files, and a case of .github/scripts/check-ci-tools.test.sh holds that gate's line_rows to: the
+// repository rules, bazel-pins and the gate's rule 6 read one row the same way.
 func TestRowsGolden(t *testing.T) {
 	rows, err := os.ReadFile(filepath.Join("testdata", "rows.yaml"))
 	if err != nil {

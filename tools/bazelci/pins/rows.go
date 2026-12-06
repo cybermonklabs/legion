@@ -10,11 +10,13 @@ import "strings"
 // Row is one row of .github/ci-tools.yaml: a `  - name: <name>` line and the indented
 // `key: value` lines under it.
 //
-// ParseRows reads the rows line by line, as bazel/bun/repositories.bzl's _tool_row does, so
-// bun_toolchain, the repository rule that reads the bun rows with _tool_row, and bazel-pins take a
-// row the same way.
-// testdata/rows.yaml and testdata/rows.golden.json are the one golden both readers are held to:
-// TestRowsGolden here and //bazel/bun:tool_row_test there.
+// ParseRows reads the rows line by line, as bazel/bun/repositories.bzl's _tool_row and
+// .github/scripts/check-ci-tools.sh's line_rows do, so bun_toolchain, the repository rule that
+// reads the bun rows with _tool_row, bazel-pins, and that gate's rule 6, which holds each row's
+// YAML reading to line_rows', take a row the same way.
+// testdata/rows.yaml and testdata/rows.golden.json are the one golden the three readers are held
+// to: TestRowsGolden here, //bazel/bun:tool_row_test, and a case of
+// .github/scripts/check-ci-tools.test.sh.
 type Row struct {
 	// Name is the text after `- name:`.
 	Name string

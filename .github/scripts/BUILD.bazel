@@ -281,7 +281,8 @@ harness_test(
     ],
 )
 
-# Job test: the tool manifest check. Cases link the model tools' installer into their trees.
+# Job test: the tool manifest check. Cases link the model tools' installer into their trees, and
+# one holds rule 6's line reader to tools/bazelci/pins's golden rows.
 harness_test(
     name = "check_ci_tools_test",
     src = "check-ci-tools.test.sh",
@@ -291,6 +292,8 @@ harness_test(
         "repo-paths.sh",
         "test-lib.sh",
         "//.github/actions/install-model-tools:install.sh",
+        "//tools/bazelci/pins:testdata/rows.golden.json",
+        "//tools/bazelci/pins:testdata/rows.yaml",
     ],
 )
 

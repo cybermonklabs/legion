@@ -210,6 +210,10 @@
 #      written in a shape the line reader keeps (1.10 is 1.1 to YAML, true is True) — is
 #      refused, as is a field one reader reads and the other does not. Write it bare, or in
 #      double quotes where YAML would read it as anything but that text.
+#      The gate reads the line side with line_rows, a third line reader, and
+#      .github/scripts/check-ci-tools.test.sh holds it to the golden that holds ParseRows and
+#      _tool_row, tools/bazelci/pins/testdata/rows.yaml and rows.golden.json, so this rule
+#      compares YAML with the reading those two make.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
@@ -862,7 +866,11 @@ ROW_LINE = "  - name: "
 
 
 def line_rows(text: str) -> dict[str, tuple[int, dict[str, str]]]:
-    """Each row as ParseRows and _tool_row read it, the first of each name, with its name's line."""
+    """Each row as ParseRows and _tool_row read it, the first of each name, with its name's line.
+
+    The third line reader: .github/scripts/check-ci-tools.test.sh holds it to the golden those two
+    are held to, tools/bazelci/pins/testdata/rows.yaml and rows.golden.json.
+    """
     read: dict[str, tuple[int, dict[str, str]]] = {}
     current: dict[str, str] | None = None
     for number, line in enumerate(text.split("\n"), 1):

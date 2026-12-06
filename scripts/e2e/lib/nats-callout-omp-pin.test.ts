@@ -7,8 +7,7 @@ import { scriptFunctions } from "./script-functions";
 // pinned tool is held to the build by its directory (omp_install_refusal). mise names that
 // directory for the tool, `:` and `/` turned into `-` (measured: github:cybermonklabs/oh-my-pi
 // installs under ~/.mise/installs/github-cybermonklabs-oh-my-pi/<build>), so the check reads it
-// from the pin. The check it replaces matched */github-sjawhar-oh-my-pi/*/bin/omp, and once the pin
-// named github:cybermonklabs/oh-my-pi it held no mise install to any build.
+// from the pin.
 const e2e = join(import.meta.dir, "..");
 const fn = scriptFunctions(join(e2e, "nats-callout-sessions.sh"));
 // The pin as the script reads it: ci_tools_github_pin of the omp row, through the checkout's own
@@ -41,15 +40,18 @@ function refusal(pinned: string, omp: string): string {
 
 const installs = "/home/someone/.mise/installs";
 
-test("a mise install of today's pinned fork at another build is refused, naming both builds", () => {
-  // The fork as the pin named it on the day this was written, spelled as mise spelled it then.
-  const today = "github:cybermonklabs/oh-my-pi@18.18.6-sami.20261117-013345";
+test("a mise install of a pinned fork at another build is refused, naming both builds", () => {
+  // A pin of the fork at one build, and a mise install of it at another, spelled as mise spells it.
+  const pinned = "github:cybermonklabs/oh-my-pi@18.18.6-sami.20261117-013345";
   const other = `${installs}/github-cybermonklabs-oh-my-pi/18.18.6-sami.20261101-000000/bin/omp`;
-  expect(refusal(today, other)).toBe(
+  expect(refusal(pinned, other)).toBe(
     `${other} is the mise install of github:cybermonklabs/oh-my-pi at 18.18.6-sami.20261101-000000; the omp row names 18.18.6-sami.20261117-013345\n`
   );
   expect(
-    refusal(today, `${installs}/github-cybermonklabs-oh-my-pi/18.18.6-sami.20261117-013345/bin/omp`)
+    refusal(
+      pinned,
+      `${installs}/github-cybermonklabs-oh-my-pi/18.18.6-sami.20261117-013345/bin/omp`
+    )
   ).toBe("");
 });
 
