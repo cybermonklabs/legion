@@ -12,13 +12,7 @@ import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
 import { expectTimeout } from "./expect-timeout";
-import {
-  control,
-  listOf,
-  listTrigger,
-  openDisplayMenu,
-  openFilterPanel,
-} from "./filters";
+import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";

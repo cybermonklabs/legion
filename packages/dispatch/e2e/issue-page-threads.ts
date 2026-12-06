@@ -544,12 +544,15 @@ const SPEC_TEXT = [
   "",
 ].join("\n");
 
-/** The first line of the second message thread's root: longer than a row at every width, so the
- *  row cuts it at a word with an ellipsis (R7). */
+/** The first line of the second message thread's root: longer than the two lines a row draws at
+ *  every width, so the row cuts it at a word with an ellipsis (R7, the design's ROW-6). A row at
+ *  1440 px draws a 277-character line whole in two lines, so the line holds two such sentences. */
 export const LONG_FIRST_LINE =
   "This first line runs well past the width of any row the list can draw, because a row shows " +
   "the first line of its root and cuts it at a word with an ellipsis where the line is longer " +
-  "than the row, so a reader sees where the words stop and that more of them follow in the thread.";
+  "than the row, so a reader sees where the words stop and that more of them follow in the thread. " +
+  "It goes on past the second line of the widest row too, since a row draws at most two lines of " +
+  "its first line and cuts the rest at a word, so this line is cut at every width the rows read.";
 
 /** What one filler of the seed is: a comment the reader writes, a comment the planner writes on
  *  the spec's text, a question the planner asks and the reader answers, or a message the reader
