@@ -385,6 +385,24 @@ check "the base's read was answered with gh's 404" "$(contains "$out" '^gh: Not 
 check "the log counts no line at the base" "$(contains "$out" "its head $head holds 1 and its base $base holds 0\.$")"
 check "and gives no warning" "$(is "$(contains "$out" '::warning::')" false)"
 
+echo "case: probe: a 404 at the base that is no Not Found of the file sends nothing and warns"
+# GitHub answers 404 for a ref it cannot find as well as for a file that is not there: the contents
+# read of .github/ci-probe at a commit GitHub does not hold answered `gh: No commit found for the ref
+# <sha> (HTTP 404)` (gh api repos/cybermonklabs/legion/contents/.github/ci-probe?ref=0123456789abcdef0123456789abcdef01234567,
+# read 2026-12-06). Once the probe line is on main, every later group's head holds it, so the base's
+# read alone decides; a 404 that does not say the file is missing cannot show that the base lacks the
+# line, so the step ends no runner, as for any read it cannot make.
+fresh
+serve "$head" .github/ci-probe "$with_line"
+refuse "$base" "gh: No commit found for the ref $base (HTTP 404)"
+stand_in Runner.Listener
+listener=$pid
+run_probe
+check "a missing commit at the base: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
+check "a missing commit at the base: the script exits 0" "$(is "$status" 0)"
+check "a missing commit at the base: it warns that it cannot read the base" \
+  "$(contains "$out" "^::warning::GitHub refused the read of .github/ci-probe at the group's base $base ")"
+
 echo "case: probe: a read refused at every attempt sends nothing and warns"
 # gh's words for an HTTP 500 at every attempt: at the head, which is read first; then at the base,
 # read once the head holds the line.
