@@ -798,26 +798,28 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 
 // A delivery exception is published under no Nats-Msg-Id (publishDeliveryException). A stream
 // dedupes a publish, and refuses one as still in process (bus.ErrDuplicateInProcess), only by its
-// Nats-Msg-Id, so a publish that carries none is never refused as in process: whether a publish
-// is in process is nats-server's state, not the listener's. Two listeners that raise an
-// exception for one message each store a copy, and neither logs a line. A failure of the same
-// publish, an exception past the server's max payload, is still logged once at ERROR as
+// Nats-Msg-Id, so a publish that carries none is never refused as in process. Two listeners that
+// raise an exception for one message each store a copy, and neither logs a line. A failure of the
+// same publish, an exception past the server's max payload, is still logged once at ERROR as
 // exceptionPublishFailedLine, which the deployed publish-failure filter counts:
 // `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
 // (packages/envoy/infra/aws/rendering/metricfilters.go).
 //
-// The first row has the two listeners publish their exceptions for one original event at once,
-// on the rig's three-copy stream: one through a client of the row's own, whose publish bound and
-// acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock), and one through
-// applyDeliveryOutcome on that client. It does not set up a publish in process: it freezes no
-// route and stops no member, since a leader cut off from its quorum steps down for lost quorum
-// (nats-server's lostQuorumInterval) and drops a publish it has not proposed by then, which
-// nothing would answer. The row waits until both publishes have returned, which is the fact that
-// the server answered each; then it reads the stream's copies once, since an answered publish is
-// stored when it is answered, so a lost copy fails the count. The headers it checks are those of
-// the two publishes the leader's server was handed (heard). The rig's two bus clients wait for
-// each request the test needs answered, their stream ensure at each connect among them, until the
-// test's give-up (answeredClient), so no loaded machine ends the rig's setup.
+// The first row proves the absence of a message id by the two copies: the two listeners publish
+// their exceptions for one original event at once, on the rig's three-copy stream, one through a
+// client of the row's own, whose publish bound and acknowledgement wait are held (heldClient,
+// bus.WithPublishAcknowledgementClock), and one through applyDeliveryOutcome on that client, and
+// the stream stores both. A window in which a publish is in process is the companion row's,
+// TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored. The row waits
+// until both publishes have returned, which is the fact that the server answered each; then it
+// reads the stream's copies once, since an answered publish is stored when it is answered, so a
+// lost copy fails the count. The headers it checks are those of the two publishes the leader's
+// server was handed (heard). A leader change between the stream receiving a publish and putting
+// it in its log drops that publish, which nothing answers, so the row notes the length of each
+// member's log when it starts, and on a failure logs what each member logged after that mark,
+// where nats-server's "JetStream cluster new stream leader" line names that cause. The rig's two
+// bus clients wait for each request the test needs answered, their stream ensure at each connect
+// among them, until the test's give-up (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)
@@ -859,6 +861,18 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				}
 				return
 			}
+			marks := make([]int, len(rig.cluster.Servers))
+			for i, server := range rig.cluster.Servers {
+				marks[i] = len(server.Log())
+			}
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				for i, server := range rig.cluster.Servers {
+					t.Logf("member %s logged after the row began:\n%s", server.Name(), server.Log()[marks[i]:])
+				}
+			})
 			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
 				heldClient(t, bus.WithReplicas(3), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
 			if err != nil {
