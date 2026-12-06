@@ -1,6 +1,6 @@
 package store
 
-//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
+//ci:reads docs/site/src/content/docs/dispatch/running-dispatch.md internal/dispatch/store/counts_in_documents_test.go reads it: the connection counts it states of this package's pools must equal the constants that decide them: store.LeasePoolSize, store.ConnectionsPerProcess and every pool of the sum (sharedPoolSize, RoomsPoolSize, roomAppendsPoolSize, compactionPoolSize, textTreePoolSize, healthPoolSize, outboxPoolSize, horizonPoolSize, registryPoolSize, listenerConnections)
 //ci:reads .dispatch/architecture/dispatch-store.md internal/dispatch/store/counts_in_documents_test.go reads it, for the lease pool's own count, which that document states in words
 //ci:reads packages/envoy/cmd/dispatch/README.md TestTheDocumentsStateTheCountsThisPackageHolds docnumbers.Check and sumTerms os.ReadFile under ../../../../..: the pool table and connection sum it states must equal the same constants
 
@@ -99,6 +99,10 @@ func TestTheDocumentsStateTheCountsThisPackageHolds(t *testing.T) {
 			Number: compactionPoolSize, Says: "the compaction pool's row of the pool table"},
 		{File: site, Pattern: `up to ` + number + ` for compacting documents`,
 			Number: compactionPoolSize, Says: "the connections for compacting documents"},
+		{File: readme, Pattern: `\| Display tree fill \(` + "`textTreePoolSize`" + `\) \| ` + number + ` \|`,
+			Number: textTreePoolSize, Says: "the display tree fill pool's row of the pool table"},
+		{File: site, Pattern: `up to ` + number + ` for the background fill of documents'\s+display trees`,
+			Number: textTreePoolSize, Says: "the connections for the background fill of display trees"},
 		{File: readme, Pattern: `\| Health \(` + "`healthPoolSize`" + `\) \| ` + number + ` \|`,
 			Number: healthPoolSize, Says: "the health pool's row of the pool table"},
 		{File: site, Pattern: number + ` for the health check`,
