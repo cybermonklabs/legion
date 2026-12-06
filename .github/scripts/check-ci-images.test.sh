@@ -11,18 +11,18 @@
 # A fixture holds every file CI's reach names, because the check fails on a reach file that is
 # gone.
 #
-# NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
-# when that variable is set, it runs the command it names once per try of each row's read and
-# reads what the command prints — the HTTP status code of the manifest HEAD, and after it the
-# legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
-# answers for one, or else a line naming the transport error that try ended in. Most cases set
-# it to `head.sh` below, which answers 200 for every digest but the ones MISSING names, 404 for
-# those, and the label LABELS pairs with a digest; the mode case and the transport cases set it
-# to `spy.sh`, which logs each digest it is asked about and answers each try of a digest from a
-# list where SPY_ANSWERS gives one. The proxy case alone leaves the variable unset, so the check
-# reads through urllib as it does in CI, but its https_proxy names `proxy.py` below on
-# 127.0.0.1, which answers for ghcr.io itself and forwards nothing. So the two checks that read
-# ghcr.io are driven by a case, and nothing is pulled.
+# NO CASE REACHES THE NETWORK. Every case but one reads the package through
+# CI_IMAGES_MANIFEST_HEAD: when that variable is set, the check runs the command it names once
+# per try of each row's read and reads what the command prints — the HTTP status code of the
+# manifest HEAD, and after it the legion.browser-image.source-sha256 label of the image at that
+# digest, where the stand-in answers for one, or else a line naming the transport error that
+# try ended in. Most cases set it to `head.sh` below, which answers 200 for every digest but the
+# ones MISSING names, 404 for those, and the label LABELS pairs with a digest; the mode case and
+# the transport cases set it to `spy.sh`, which logs each digest it is asked about and answers
+# each try of a digest from a list where SPY_ANSWERS gives one. The proxy case leaves the
+# variable unset, so the check reads through urllib as it does in CI, behind an https_proxy
+# naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and forwards nothing.
+# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -923,11 +923,11 @@ authorityKeyIdentifier = keyid
 CNF
 # openssl writes a line of dashes to stderr on success, so its stderr reaches the log only when
 # it fails.
-openssl req -x509 -quiet -config "$tls/openssl.cnf" -extensions ca -newkey ec \
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ca -newkey ec \
   -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj '/CN=check-ci-images.test.sh CA' \
   -keyout "$tls/ca.key" -out "$tls/ca.pem" 2> "$tls/openssl.err" \
   || { cat "$tls/openssl.err" >&2; exit 1; }
-openssl req -x509 -quiet -config "$tls/openssl.cnf" -extensions ghcr -newkey ec \
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ghcr -newkey ec \
   -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj /CN=ghcr.io \
   -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -keyout "$tls/ghcr.key" -out "$tls/ghcr.pem" \
   2> "$tls/openssl.err" || { cat "$tls/openssl.err" >&2; exit 1; }
@@ -1023,8 +1023,9 @@ check "naming the transport error and the tries" \
 check "the token was read inside a TLS tunnel" "$(contains "$proxied" '^tls GET /token?')"
 check "each of the three tries of that HEAD was read inside a TLS tunnel" \
   "$(is "$(grep -c "^tls HEAD .*$GOLANG" "$proxy_log" || true)" 3)"
+# The property and not the whole line: the HTTP version a CONNECT names is the client's own.
 check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
-  "$(is "$(grep -v '^tls ' "$proxy_log" | sort -u || true)" 'CONNECT ghcr.io:443 HTTP/1.1')"
+  "$(is "$(grep -vc -e '^tls ' -e '^CONNECT ghcr\.io:443 ' "$proxy_log" || true)" 0)"
 check "no plain HEAD or GET reached the proxy" \
   "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
 check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
