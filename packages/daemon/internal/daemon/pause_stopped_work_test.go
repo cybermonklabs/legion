@@ -85,6 +85,17 @@ func (d *podDisk) madeAt(pod string, at time.Time) {
 	d.created[pod] = at
 }
 
+// counted is work, a read of every head through the issue pod's launcher, with every commit the
+// disk holds unbookmarked on the pod the read names counted.
+func (d *podDisk) counted(work runtime.WorkspaceWork) runtime.WorkspaceWork {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	commits := d.unbookmarked[work.PodUID]
+	work.Commits = append(work.Commits, commits...)
+	work.Count += len(commits)
+	return work
+}
+
 // PodWorkspaceWork is the fake runtime's read through the issue pod's launcher, with every commit
 // podDisk holds unbookmarked on the pod the read names counted where the read is of every head.
 func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
@@ -92,12 +103,7 @@ func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, all
 	if err != nil || !allHeads || r.disk == nil {
 		return work, err
 	}
-	r.disk.mu.Lock()
-	defer r.disk.mu.Unlock()
-	commits := r.disk.unbookmarked[work.PodUID]
-	work.Commits = append(work.Commits, commits...)
-	work.Count += len(commits)
-	return work, nil
+	return r.disk.counted(work), nil
 }
 
 // PodCreatedAt is when the API server made pod, as podDisk records it.
@@ -150,13 +156,25 @@ func (r *podUpdateRig) stoppedInPod(role claim.Role, pod string) time.Time {
 	r.t.Helper()
 	stoppedAt := podUpdateStart.Add(-20 * time.Minute)
 	pause := openLegionPause(r.t, r.pool, stoppedAt.Add(-time.Minute))
-	if _, err := r.pool.Exec(r.ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, pod_uid)
-		values ($1, 'LEGION', $2, $3, $4, $5, $5, $6, nullif($7::text, ''))`, pause, string(r.tokens[role]), podUpdateIssue, string(role),
-		stoppedAt, string(store.PauseStopStopped), pod); err != nil {
-		r.t.Fatalf("record the pause's stop of the %s: %v", role, err)
-	}
+	recordPauseStopped(r.t, r.pool, pause, r.tokens[role], podUpdateIssue, role, pod, stoppedAt)
 	endLegionPause(r.t, r.pool, pause, podUpdateStart.Add(-time.Minute))
 	return stoppedAt
+}
+
+// recordPauseStopped has pause, a pause of LEGION, stop role's claim token of issue in pod at at,
+// as the stop transaction records the stop of a claim the pause holds no row of yet, in a
+// transaction of its own (store.RecordPauseStoppedTx): a row ended `stopped` at at, naming pod, or
+// naming no pod for pod "", and owing no launch.
+func recordPauseStopped(t *testing.T, pool *store.Pool, pause int64, token claim.Token, issue string, role claim.Role, pod string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.RecordPauseStoppedTx(ctx, tx, store.Pause{ID: pause, Project: "LEGION"},
+			store.PauseStopClaim{Claim: token, Issue: issue, Role: role}, pod, at, false)
+		return err
+	}); err != nil {
+		t.Fatalf("record the pause's stop of the %s in pod %q: %v", role, pod, err)
+	}
 }
 
 // stopRowPods is the pod each stop row of the issue names, oldest first, NULL for a row that names
@@ -451,9 +469,6 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
 	stoppedAt := rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
 	disk.madeAt(podUpdatePod, stoppedAt.Add(2*time.Minute))
-	if made, ok := rig.s.runtime.(podRolesRuntime).PodCreatedAt(podUpdatePod); !ok || !made.After(stoppedAt) {
-		t.Fatalf("the API server made P at %v (%t), want after the stop's moment %v: this case holds nothing", made, ok, stoppedAt)
-	}
 	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
 	rig.answeredRoundEnds(tester, podUpdateRound)
 	rig.wantStoppedPodKept("found work", "launcher, every head")

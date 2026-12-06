@@ -202,8 +202,9 @@ type Runtime struct {
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
 	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
-	// project's pause covers a live pod a launch would end for a reason of its own (relaunch,
-	// ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as covered.
+	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
+	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
+	// covered.
 	pauseStopCovers runtime.PauseStopCovers
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every

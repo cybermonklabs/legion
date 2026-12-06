@@ -520,8 +520,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// which a project's pause stopped a role, whose work may lie on any head of its disk, under no
 	// working copy and no bookmark. The pods the replacement ends are its live pod, and a pod of the
 	// Sandbox's own that is not live, which the suspension takes with its disk
-	// (suspendRecordingEnd): not one already being deleted, which goes whatever the launch does, nor
-	// one of a Sandbox already Suspended, whose suspension is not this launch's. Where a stop covers
+	// (suspendRecordingEnd), as endsPod reads them. Where a stop covers
 	// such a pod (Options.PauseStopCovers, R7 of dispatch://INFRA-6576), a launcher of a live pod
 	// reads every head of its disk first, and a pod that is not live, which no launcher can read, is
 	// a read that cannot be made (pauseStopRead): a read that finds work or cannot be made keeps the
@@ -529,8 +528,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// round; a clean read is the read launchTaken hands the daemon. The round's own replacement
 	// (roundReplacement) has read the disk on the daemon's side.
 	act := "replace it (" + took + ")"
-	stopChecked := took != "" && kind == launchReplacement &&
-		(live || (ownedBy(pod, s.UID) && s.mode() != modeSuspended && pod.DeletionTimestamp == nil))
+	stopChecked := took != "" && kind == launchReplacement && endsPod(s, pod, live)
 	var stopped *runtime.WorkspaceWork
 	if stopChecked {
 		read, keep, err := r.pauseStopRead(bounded, l, pod, live, act)
@@ -858,6 +856,29 @@ const (
 	pauseStopDuringReadLine = "sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
 )
 
+// endsPod is whether pod, a pod of the Sandbox read as s, is one that an act of a launch's own
+// would end, so that a stop of a project's pause that covers it is read first (pauseStopRead): the
+// Sandbox's live pod (live), or a pod of its own that is not live and not already being deleted, in
+// a Sandbox that is not suspended, which the suspension takes with its disk (suspendRecordingEnd).
+// A pod already being deleted goes whatever the launch does, and the suspension of a Sandbox
+// already Suspended is not the launch's. relaunch's replacement for a reason of its own and
+// ensureSandbox's suspension of a Sandbox to relabel it, which it makes only of a Sandbox that is
+// not suspended, read it alike.
+func endsPod(s *sandbox, pod *corev1.Pod, live bool) bool {
+	return live || (ownedBy(pod, s.UID) && s.mode() != modeSuspended && pod.DeletionTimestamp == nil)
+}
+
+// pauseStopCovered is whether a stop of a project's pause that stopped a role of l's issue covers
+// pod, asked of the daemon by the pod's uid (Options.PauseStopCovers), and false, asking nothing,
+// where the runtime holds no such reading. An error is the reading's own failure. pauseStopRead
+// asks it once and pauseStopRecheck again.
+func (r *Runtime) pauseStopCovered(ctx context.Context, l launch, pod *corev1.Pod) (bool, error) {
+	if r.pauseStopCovers == nil {
+		return false, nil
+	}
+	return r.pauseStopCovers(ctx, l.spec.Issue, string(pod.UID))
+}
+
 // pauseStopRead is the launcher's read of every head of the disk of pod, a pod of l's issue that an
 // act of the launch's own would end (act, in the words the refusal names it by: a replacement for a
 // reason of the launch's own, relaunch's took, or the relabel's suspension of the Sandbox for the
@@ -881,14 +902,11 @@ const (
 // An error is the reading's own failure, which fails the launch before anything of the pod is
 // touched.
 func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, live bool, act string) (*runtime.WorkspaceWork, *runtime.AwaitingPodRound, error) {
-	if r.pauseStopCovers == nil {
-		return nil, nil, nil
-	}
-	uid := string(pod.UID)
-	covered, err := r.pauseStopCovers(ctx, l.spec.Issue, uid)
+	covered, err := r.pauseStopCovered(ctx, l, pod)
 	if err != nil || !covered {
 		return nil, nil, err
 	}
+	uid := string(pod.UID)
 	var work runtime.WorkspaceWork
 	if live {
 		work, err = r.launcherWorkspaceWork(ctx, l.spec.Issue, uid, true)
@@ -922,14 +940,11 @@ func (r *Runtime) pauseStopRead(ctx context.Context, l launch, pod *corev1.Pod, 
 // failure, which fails the launch before anything of the pod is touched. The relabel's suspension
 // (ensureSandbox) makes no read of its own, so it asks once, and has no such second reading.
 func (r *Runtime) pauseStopRecheck(ctx context.Context, l launch, pod *corev1.Pod, act string, read launchRead) (*runtime.AwaitingPodRound, error) {
-	if r.pauseStopCovers == nil {
-		return nil, nil
-	}
-	uid := string(pod.UID)
-	covered, err := r.pauseStopCovers(ctx, l.spec.Issue, uid)
+	covered, err := r.pauseStopCovered(ctx, l, pod)
 	if err != nil || !covered {
 		return nil, err
 	}
+	uid := string(pod.UID)
 	r.log.Warn(pauseStopDuringReadLine, append([]any{"issue", l.spec.Issue, "claim", l.spec.Claim, "pod", pod.Name, "uid", uid, "act", act}, read.attrs(uid)...)...)
 	why := "the stop came during the launch's ordinary read of its disk, after the launch's first reading of the stops found none, and no read of every head was made"
 	if !read.made {
@@ -963,28 +978,15 @@ type launchRead struct {
 }
 
 // attrs is the read of the disk of pod as a launch's lines name it, in the words the update
-// round's lines name a read by (internal/daemon's workspaceRead.attrs): what it found ("none" for
-// no read), who made it (the pod's launcher), its scope ("allHeads" or "ordinary") and the pod it
-// read, then the working-copy commit, whether it held a change, the first work commits and how
-// many there are in all, or the error it failed with.
+// round's lines name a read by (runtime.ReadAttrs, which internal/daemon's workspaceRead.attrs
+// names its reads by too): "none" where no read was made, else what it found, who made it (the
+// pod's launcher), its scope and the pod it read, then the working-copy commit, whether it held a
+// change, the first work commits and how many there are in all, or the error it failed with.
 func (r launchRead) attrs(pod string) []any {
 	if !r.made {
 		return []any{"workspaceRead", "none", "workspaceReadPod", pod}
 	}
-	scope := "ordinary"
-	if r.allHeads {
-		scope = "allHeads"
-	}
-	if r.err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", "launcher", "workspaceReadScope", scope, "workspaceReadPod", pod,
-			"workspaceReadError", r.err.Error()}
-	}
-	found := "found no work"
-	if r.work.HoldsWork() {
-		found = "found work"
-	}
-	return []any{"workspaceRead", found, "workspaceReadBy", "launcher", "workspaceReadScope", scope, "workspaceReadPod", pod,
-		"workspaceHead", r.work.Head, "workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count}
+	return runtime.ReadAttrs("launcher", r.allHeads, pod, r.work, r.err)
 }
 
 // keptBy is what the live pod podUID of the Sandbox read as s was built with, for the role l starts
@@ -1617,7 +1619,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				// own, so a stop made after this ask comes during no read of the relabel's.
 				pod := r.storedPod(s.Name)
 				live := r.livePod(s, pod)
-				if live || (ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil) {
+				if endsPod(s, pod, live) {
 					_, keep, err := r.pauseStopRead(ctx, l, pod, live, "suspend its Sandbox to relabel it for the issue's new tree")
 					switch {
 					case err != nil:

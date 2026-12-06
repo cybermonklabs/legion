@@ -66,12 +66,11 @@ func newOwedStopRig(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRo
 }
 
 // pauseLegion opens a pause of LEGION at the rig's clock, as the operator's pause writes its row
-// (openLegionPause), raises flag to it, and answers its id. It answers an error rather than failing
-// the test, so a hook on a machine's goroutine may call it.
+// (insertLegionPause), raises flag to it, and answers its id. It answers an error rather than
+// failing the test, so a hook on a machine's goroutine may call it.
 func (r *podUpdateRig) pauseLegion(flag *orderPause) (int64, error) {
-	var id int64
-	if err := r.pool.QueryRow(context.Background(), `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'the model provider is down') returning id`, r.clock.Now()).Scan(&id); err != nil {
+	id, err := insertLegionPause(r.pool, r.clock.Now())
+	if err != nil {
 		return 0, fmt.Errorf("pause LEGION: %w", err)
 	}
 	flag.id.Store(id)
@@ -510,10 +509,7 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 		t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
 	}
 	rig.wantHeld("the store's hold of the pod holds it while the pause is in force")
-	rig.s.owedStopsLoggedMu.Lock()
-	logged := len(rig.s.owedStopsLogged)
-	rig.s.owedStopsLoggedMu.Unlock()
-	if logged != 0 {
+	if logged := rig.loggedOwedStops(); logged != 0 {
 		t.Errorf("the daemon still remembers %d owed stops it logged, want none once the stop's record landed", logged)
 	}
 
@@ -525,5 +521,58 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	}
 	if made := rig.podDeletions(); len(made) != 1 || made[0] != "ReplaceIssuePod" {
 		t.Fatalf("the runtime deleted the pod by %q, want one replacement by issue after the resume", made)
+	}
+}
+
+// loggedOwedStops is how many claims the daemon remembers an owed pause stop it logged of
+// (supervision.owedStopsLogged).
+func (r *podUpdateRig) loggedOwedStops() int {
+	r.s.owedStopsLoggedMu.Lock()
+	defer r.s.owedStopsLoggedMu.Unlock()
+	return len(r.s.owedStopsLogged)
+}
+
+// (g) A pause stops the implementer, its stop is owed, and a sweep under the pause counts and logs
+// it (owedStopHoldsLine), so the daemon remembers the stop it logged. The store then takes writes
+// again, and the operator stops the claim while the pause is in force: that decision makes the
+// owed write first, so the stop's record lands and the machine owes nothing, and then the claim
+// retires. A retired claim is in no group of the sweep (podUpdateGroups), so no later read of the
+// pause's holds is handed it. The pause ends, and the next read, the next sweep's, still forgets
+// the stop: it reads the machine of each claim it remembers a logged stop of
+// (forgetRepairedOwedStops), whatever claims it was handed, so the daemon remembers none.
+//
+// Where the read forgets only the stops of the claims it was handed, the retired claim's stop is
+// remembered for good, and every later read made while no pause is in force reads every claim's
+// machine for nothing.
+func TestALoggedOwedStopRepairedAsItsClaimRetiresIsForgottenAtTheNextRead(t *testing.T) {
+	t.Parallel()
+	const stopped = claim.RoleImplementer
+	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
+
+	pause := rig.mustPause(flag)
+	rig.stopOwed(stopped, pause)
+	rig.tick()
+	rig.wantOwedStopLogged(stopped, pause)
+	if logged := rig.loggedOwedStops(); logged != 1 {
+		t.Fatalf("the daemon remembers %d owed stops it logged, want the implementer's", logged)
+	}
+
+	stop.armed.Store(false)
+	rig.handle(stopped, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
+	if c := rig.claimOf(stopped); c.State != supervise.StateRetired {
+		t.Fatalf("the %s is %s after the operator's stop, want it %s", stopped, c.State, supervise.StateRetired)
+	}
+	if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+		t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
+	}
+	if logged := rig.loggedOwedStops(); logged != 1 {
+		t.Fatalf("the daemon remembers %d owed stops it logged before the next read, want the implementer's: this case holds nothing", logged)
+	}
+
+	rig.clock.advance(time.Minute)
+	rig.resumeLegion(flag, pause)
+	rig.tick()
+	if logged := rig.loggedOwedStops(); logged != 0 {
+		t.Errorf("the daemon still remembers %d owed stops it logged after the next read, want none: the retired claim's stop landed", logged)
 	}
 }

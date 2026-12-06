@@ -156,39 +156,49 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 }
 
 // issueOwedStops is what the pause stops the machines of issue's claims owe the store say of the
-// issue's pods (owedStopPods, the update round's reading of them): the pod each such stop stopped
-// its role in, and Unbound for a stop whose machine could name no pod. The claims are the ones the
-// daemon supervises, as their machines last published them, never waiting on a decision in flight,
-// as issuePodRepository reads them: the decision in flight can be the very one that owes the stop.
-// The release passes add it to the stops the store's rows name (withOwedStops), so a stop counts
-// from the moment its machine makes it, before its record lands (R7 of dispatch://INFRA-6576).
+// issue's pods, read as the update round reads them (owedPauseStopsOf, owedStopPods): the pod each
+// such stop stopped its role in, and Unbound for a stop whose machine could name no pod. The claims
+// are the ones the daemon supervises, each from the machine in hand as it last published the claim
+// (supervise.Machine.Published, which copies nothing) and the stops it owes
+// (supervise.Machine.OwedPauseStops), never waiting on a decision in flight, as issuePodRepository
+// reads them: the decision in flight can be the very one that owes the stop. No issue ("") names
+// none, as the update round reads no stop of a claim with no issue. The release passes add it to
+// the stops the store's rows name (withOwedStops), so a stop counts from the moment its machine
+// makes it, before its record lands (R7 of dispatch://INFRA-6576).
 func (s *supervision) issueOwedStops(issue string) pods.PauseStopPods {
-	var claims []supervise.Claim
+	var stops pods.PauseStopPods
+	if issue == "" {
+		return stops
+	}
 	for _, m := range s.supervisor.supervised() {
-		if c := m.View().Claim; c.Issue == issue {
-			claims = append(claims, c)
+		if m.Published().Issue == issue {
+			stops = withStopPodsOf(stops, m.OwedPauseStops())
 		}
 	}
-	return s.owedStopPods(claims)[issue]
+	return stops
 }
 
 // owedPauseStops is what the pause stops the machines of issue's claims owe the store say of the
-// issue's pods (idleOwedStops), and none where the runtime wired no reading of them.
+// issue's pods (idleOwedStops), where pod, the issue's pod as the runtime reads it, is named, and
+// none where it is not or the runtime wired no reading of them: a stop covers a pod, so a view that
+// names no pod reads as covered by no stop whatever the stops say (pods.IdleView.PauseStopCovers),
+// and the reading would decide nothing.
 //
 // A pass reads it before its transaction reads the store's stopped rows, as the update round reads
 // the owed stops before the store's (podPauseHolds): a stop whose record lands between the two
 // reads is then in one of them, where the other order could find it in neither.
-func (w *workflowRuntime) owedPauseStops(issue string) pods.PauseStopPods {
-	if w.idleOwedStops == nil {
+func (w *workflowRuntime) owedPauseStops(issue, pod string) pods.PauseStopPods {
+	if pod == "" || w.idleOwedStops == nil {
 		return pods.PauseStopPods{}
 	}
 	return w.idleOwedStops(issue)
 }
 
 // withOwedStops is stops, what the store's stopped rows say of an issue's pods
-// (pods.IdleView.PauseStops), with owed added, what the stops the issue's claims' machines owe the
-// store say (owedPauseStops): each pod owed names among stops' pods, once and sorted
-// (withStopPod), and Unbound where either is.
+// (pods.IdleView.PauseStops, store.Store.PauseStopPodsOf), with owed added, what the stops the
+// issue's claims' machines owe the store say (owedPauseStops, owedStopPods): each pod owed names
+// among stops' pods, once and sorted (withStopPod), and Unbound where either is. The release passes
+// and the update round's reading of the stops (pauseStopPods) merge the two with it.
 func withOwedStops(stops, owed pods.PauseStopPods) pods.PauseStopPods {
 	for _, pod := range owed.Pods {
 		stops = withStopPod(stops, pod)
@@ -284,7 +294,8 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	repositoryDrifted := image != runtime.PodImageUnread && w.idleRepositoryDrifted != nil && w.idleRepositoryDrifted(ctx, issue)
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID, owed := w.runningPod(issue), w.owedPauseStops(issue)
+	podUID := w.runningPod(issue)
+	owed := w.owedPauseStops(issue, podUID)
 	// The release's line and the wake of its lane are hooks of the mark's commit, so a mark whose
 	// reply is lost and that the store says committed still says so and still wakes its lane, and
 	// so are a left pod's close's (closedLeftPod). The kept pod's record stays after the
@@ -452,7 +463,8 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var waiting []claim.Role
 	var heldFor string
 	var byOperator, byController []string
-	podUID, owed := w.runningPod(issue), w.owedPauseStops(issue)
+	podUID := w.runningPod(issue)
+	owed := w.owedPauseStops(issue, podUID)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
 	// pass counts the release from what Transact answers, never from a hook, so a hook the watcher
 	// runs later changes no count of a pass.

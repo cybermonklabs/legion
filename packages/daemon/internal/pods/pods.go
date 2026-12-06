@@ -705,18 +705,18 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
 
 // CheckedSince is whether the decline's last check began at at or after it, read against the
 // moment the oldest start or claim that waits on the pod began to wait: a decline checked before
 // every such wait began was read for nothing that waits now, so it holds back no update round for
 // them. A check at the very moment the wait began is read as one made for it.
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands).
 func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
+	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
 }
 
 // podMoved is whether the runtime holds another pod for the issue than the one the decline's last
@@ -726,9 +726,10 @@ func (d IdleDecline) podMoved(v IdleView) bool {
 	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
 }
 
-// checked is the moment of the decline's last check, which is its first moment where no later
-// check has read the same work.
-func (d IdleDecline) checked() time.Time {
+// Checked is the moment of the decline's last check, which is its first moment where no later
+// check has read the same work: a turn that ends the decline starts after it (TurnedSince), and
+// the retry of a read that failed is due DeclineUnreadRetry after it (RetryDue).
+func (d IdleDecline) Checked() time.Time {
 	if d.CheckedAt.Before(d.At) {
 		return d.At
 	}

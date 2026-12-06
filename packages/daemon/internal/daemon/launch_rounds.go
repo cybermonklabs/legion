@@ -13,8 +13,8 @@ import (
 // (supervision.roundPodEndsAtLaunch), the record of what a launch's own
 // replacement of an issue pod is about to take (supervision.recordLaunchTakes), the telling of
 // what it took (supervision.tellLaunchTook, R7 of #5285), and the reading of whether a stop of a
-// project's pause covers a live pod a launch would end for a reason of its own
-// (supervision.pauseStopCoversAtLaunch, R7 of dispatch://INFRA-6576). prepareSandbox makes one
+// project's pause covers a pod of the issue that a launch would end for a reason of its own, live
+// or not (supervision.pauseStopCovers, R7 of dispatch://INFRA-6576). prepareSandbox makes one
 // and hands its ends, its takes, its took and its stopCovers to the runtime
 // (sandbox.Options.RoundPodEnds, LaunchTakes, LaunchTook, PauseStopCovers), and the boot fills it
 // the moment the supervision is open (plan.launchRounds, daemon.run).

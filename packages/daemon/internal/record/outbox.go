@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -2103,10 +2104,15 @@ type IssueRelease struct {
 	ReadScope      string `json:"readScope,omitempty"`
 }
 
-// The scopes of the read before a release's teardown (IssueRelease.ReadScope).
+// The scopes of the read before a release's teardown (IssueRelease.ReadScope), in the words the
+// lines that name a read use (runtime.ReadAttrs).
 const (
-	ReadScopeAllHeads = "allHeads"
-	ReadScopeOrdinary = "ordinary"
+	ReadScopeAllHeads = runtime.ReadScopeAllHeads
+	ReadScopeOrdinary = runtime.ReadScopeOrdinary
+	// ReadScopeUnrecorded is no scope a row carries: it is how the teardown's line names the scope
+	// of a row that binds a pod and names no scope, which the release before ReadScope wrote over
+	// its launcher's read (internal/daemon's teardownScope).
+	ReadScopeUnrecorded = "unrecorded"
 )
 
 func (IssueRelease) OutboxKind() OutboxKind { return OutboxKindIssueRelease }

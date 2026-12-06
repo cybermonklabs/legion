@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -56,12 +55,7 @@ func (r stoppedReleaseRuntime) PodWorkspaceWork(ctx context.Context, issue strin
 	if err != nil || !allHeads {
 		return work, err
 	}
-	r.disk.mu.Lock()
-	defer r.disk.mu.Unlock()
-	commits := r.disk.unbookmarked[work.PodUID]
-	work.Commits = append(work.Commits, commits...)
-	work.Count += len(commits)
-	return work, nil
+	return r.disk.counted(work), nil
 }
 
 // stoppedReleaseCase is one disk P can hold at the release's check: a commit no bookmark names
@@ -103,11 +97,7 @@ func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *sync
 	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
 	pause := openLegionPause(t, rig.pool, at)
 	holdLegionPod(t, rig.st, pause, rig.issue.Key, at)
-	if _, err := rig.pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, pod_uid)
-		values ($1, 'LEGION', $2, $3, $4, $5, $5, $6, $7)`, pause, string(rig.token), rig.issue.Key, string(claim.RoleImplementer),
-		at.Add(time.Minute), string(store.PauseStopStopped), stoppedReleasePod); err != nil {
-		t.Fatalf("record the pause's stop of the implementer in P: %v", err)
-	}
+	recordPauseStopped(t, rig.pool, pause, rig.token, rig.issue.Key, claim.RoleImplementer, stoppedReleasePod, at.Add(time.Minute))
 	endLegionPause(t, rig.pool, pause, at.Add(10*time.Minute))
 	if ended, err := rig.st.EndPausePodHold(ctx, "LEGION", rig.issue.Key, store.PausePodHoldReady, at.Add(15*time.Minute)); err != nil || !ended {
 		t.Fatalf("end P's hold at a role's ready = %t, %v; want it ended", ended, err)
@@ -122,7 +112,7 @@ func stoppedInReleasePod(t *testing.T, rig *idleRig, c stoppedReleaseCase) *sync
 		rig.rt.FailWorkspaceWork(rig.issue.Key, errNotAffirmed)
 	}
 	logs := &syncBuffer{}
-	rig.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+	rig.runner.log = jsonLogger(logs)
 	return logs
 }
 
@@ -309,10 +299,7 @@ func TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEn
 			t.Parallel()
 			rig := newIdleRig(t)
 			logs := stoppedInReleasePod(t, rig, c)
-			if _, err := rig.pool.Exec(context.Background(), `update claims set state = 'suspended', suspended_by = 'released', locator = null,
-				updated_at = now() - interval '30 minutes' where issue = $1`, rig.issue.Key); err != nil {
-				t.Fatalf("stop every claim of P: %v", err)
-			}
+			rig.stopEveryClaim(t)
 			if _, stands, err := rig.st.PausePodHoldOf(context.Background(), "LEGION", rig.issue.Key); err != nil || stands {
 				t.Fatalf("P's pause hold stands = %t, %v; want it ended, so only the stop covers P", stands, err)
 			}
@@ -370,11 +357,7 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 			}
 			endLegionPause(t, rig.pool, pause, time.Now().UTC().Add(-45*time.Minute))
 			flag.id.Store(0)
-			if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-				activity_at = now() - interval '25 minutes', activity_background = false,
-				activity_kinds = '', activity_next_reminder_at = null where issue = $1`, rig.issue.Key); err != nil {
-				t.Fatalf("backdate the pod: %v", err)
-			}
+			backdateIdlePod(t, rig.pool, rig.issue.Key)
 			var stops int
 			if err := rig.pool.QueryRow(ctx, `select count(*) from project_pause_stops where issue = $1 and ended_as = 'stopped'`,
 				rig.issue.Key).Scan(&stops); err != nil || stops != 0 {
@@ -420,9 +403,6 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 // and that hold. The next pass decides the pod afresh, and since the stop covers it, marks the
 // pod's launcher's read of every head.
 
-// pauseStoppedAfterCheckLine is the teardown's line of such a cancel (releaseIssue's authorize).
-const pauseStoppedAfterCheckLine = "outbox: a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk; the teardown takes nothing and the release is cancelled"
-
 // stoppedReleaseOtherPod is a pod Q of the issue other than P, which the control's stop names.
 const stoppedReleaseOtherPod = "8a6d2c4e-1f3b-4e7a-9c5d-0b2e4f6a8c1d"
 
@@ -432,22 +412,28 @@ const stoppedReleaseOtherPod = "8a6d2c4e-1f3b-4e7a-9c5d-0b2e4f6a8c1d"
 // supervisor, store and runtime.
 func (r *idleRig) wireStopReads() {
 	s := &supervision{cfg: config.Config{Project: "LEGION"}, supervisor: r.sup, runtime: r.rt, log: quietLogger()}
-	r.runner.pauseStopCovers, r.w.idleOwedStops = s.pauseStopCoversAtLaunch, s.issueOwedStops
+	r.runner.pauseStopCovers, r.w.idleOwedStops = s.pauseStopCovers, s.issueOwedStops
 }
 
 // stopRowIn has a pause of LEGION stop the tester in pod as the stop transaction records it
-// (store.RecordPauseStoppedTx): the pause opens, its row of the tester ends `stopped` naming pod,
-// and the pause ends. The resume found a role of the pod live, so no hold of the pause stands.
+// (recordPauseStopped): the pause opens, its row of the tester ends `stopped` naming pod, and the
+// pause ends. The resume found a role of the pod live, so no hold of the pause stands.
 func (r *idleRig) stopRowIn(t *testing.T, pod string) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	pause := openLegionPause(t, r.pool, at)
-	if _, err := r.pool.Exec(context.Background(), `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, pod_uid)
-		values ($1, 'LEGION', $2, $3, $4, $5, $5, $6, $7)`, pause, string(mustClaimToken(t, r.issue.Key, claim.RoleTester)), r.issue.Key,
-		string(claim.RoleTester), at, string(store.PauseStopStopped), pod); err != nil {
-		t.Fatalf("record the pause's stop of the tester in %s: %v", pod, err)
-	}
+	recordPauseStopped(t, r.pool, pause, mustClaimToken(t, r.issue.Key, claim.RoleTester), r.issue.Key, claim.RoleTester, pod, at)
 	endLegionPause(t, r.pool, pause, at.Add(time.Second))
+}
+
+// stopEveryClaim stops every claim of the rig's issue as an idle release left it half an hour ago:
+// suspended by the release, recording no process, so no claim owns the pod.
+func (r *idleRig) stopEveryClaim(t *testing.T) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `update claims set state = 'suspended', suspended_by = 'released', locator = null,
+		updated_at = now() - interval '30 minutes' where issue = $1`, r.issue.Key); err != nil {
+		t.Fatalf("stop every claim of P: %v", err)
+	}
 }
 
 // owedStopDuringCheck stages a stop the tester's machine owes: the tester runs in P beside the
@@ -543,11 +529,7 @@ func (r *idleRig) wantNextIdlePassReadsEveryHead(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	readyClaimAs(t, r.sup, r.token, claim.RoleImplementer, "ses-implementer")
-	if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-		activity_at = now() - interval '25 minutes', activity_background = false,
-		activity_kinds = '', activity_next_reminder_at = null where issue = $1`, r.issue.Key); err != nil {
-		t.Fatalf("backdate the pod: %v", err)
-	}
+	backdateIdlePod(t, r.pool, r.issue.Key)
 	queued := r.queuedBy(t, func() { r.w.releaseIdlePods(ctx) })
 	if want := []string{"issue_bundle", "supervise:release", "issue_release"}; !slices.Equal(queued, want) {
 		t.Fatalf("the next pass queued the rows %v, want the workspace check, the implementer's stop and the teardown", queued)
@@ -638,10 +620,7 @@ func TestAPauseStopAfterTheUnownedReleasesCheckCancelsItsTeardown(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	rig, logs, watch := stopReadRig(t)
-	if _, err := rig.pool.Exec(ctx, `update claims set state = 'suspended', suspended_by = 'released', locator = null,
-		updated_at = now() - interval '30 minutes' where issue = $1`, rig.issue.Key); err != nil {
-		t.Fatalf("stop every claim of P: %v", err)
-	}
+	rig.stopEveryClaim(t)
 	rig.duringCheck(func() { rig.stopRowIn(t, stoppedReleasePod) })
 
 	queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) })

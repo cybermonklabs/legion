@@ -24,12 +24,13 @@ import (
 )
 
 // roundKeeps is whether read, the read of the workspace before one of a round's replacements,
-// keeps the pod. allHeads is whether that read had to be the launcher's read of every head of the
-// pod's disk (roundClock.needsAllHeads): a pause's hold stands over the pod while it is unused, or
-// a project's pause stopped a role in the pod (R7 of dispatch://INFRA-6576). Such a pod is kept
-// unless read is the read of every head and found nothing that origin lacks, whatever drift opened
-// the round, a drift that breaks the pod included: the ordinary read counts only what a working
-// copy or a bookmark reaches, and a stopped role's commit may be on a head neither reaches. A pod in
+// keeps the pod. read.allHeads is whether that read had to be the launcher's read of every head of
+// the pod's disk (roundClock.needsAllHeads, which the caller hands readPodWorkspace): a pause's
+// hold stands over the pod while it is unused, or a project's pause stopped a role in the pod (R7
+// of dispatch://INFRA-6576). Such a pod, whose read is the read of every head, is kept unless that
+// read found nothing that origin lacks, whatever drift opened the round, a drift that breaks the
+// pod included: the ordinary read counts only what a working copy or a bookmark reaches, and a
+// stopped role's commit may be on a head neither reaches. A pod in
 // which a pause stopped a role is kept so however many roles of it have run since the stop, since a
 // role that ran need not have pushed (D5 of dispatch://INFRA-6576), and the round asks no stopped
 // role to push (R3). The cost is a pod that stays on its old image under a drift that breaks it
@@ -48,11 +49,8 @@ import (
 // A round over breaking drift replaces whatever the ordinary read found, since no role can keep
 // working in that pod; the architect is told what it took. The round uses the reasons it recorded
 // at its open, not drift that arrived later.
-func roundKeeps(reasons string, read workspaceRead, allHeads bool) bool {
-	if allHeads {
-		return !read.allHeads || !read.clean()
-	}
-	return !read.clean() && !runtime.Breaks(reasons)
+func roundKeeps(reasons string, read workspaceRead) bool {
+	return !read.clean() && (read.allHeads || !runtime.Breaks(reasons))
 }
 
 // The lines of a round's keep of its pod (keepPodForRound), one for each read that kept it.
@@ -139,16 +137,17 @@ func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, grou
 
 // stoppedPodKeptBy is the issue's decline on record (store.Store.IdleDeclineOf) and whether it holds
 // back at now the round over a drift that breaks pod, the issue's pod, where a stop of a project's
-// pause covers that pod (roundClock.stopCovers, reconcileIssuePodUpdate): the decline names that
-// pod or none (PodUID, "" where the runtime could not say), and it still stands
-// (pods.IdleDecline.Stands over declineView). Such a pod is replaced only over a clean read of
-// every head of its disk (roundKeeps), so a round opened while the decline that read wrote stands
-// would ask the pod's ready roles again and read the same work again, at every sweep. The decline
-// stands until the first of what Stands reads: a live claim of the issue starts a turn after the
-// decline's last read, a claim's process is started again after it (a start row above the
-// decline's), the claims record another pod than the one the decline read, or, for a read that
-// could not be made, pods.DeclineUnreadRetry passes after it. Each of them can change what a read
-// would find, so the round opens again then, and its own read keeps the pod again or replaces it.
+// pause covers that pod (roundClock.stopCovers, reconcileIssuePodUpdate): the decline still stands
+// for that pod (pods.IdleDecline.Stands over declineView, which reads a decline of another pod as
+// none, as it reads a decline that names no pod as one of this pod). Such a pod is replaced only
+// over a clean read of every head of its disk (roundKeeps), so a round opened while the decline
+// that read wrote stands would ask the pod's ready roles again and read the same work again, at
+// every sweep. The decline stands until the first of what Stands reads: a live claim of the issue
+// starts a turn after the decline's last read, a claim's process is started again after it (a
+// start row above the decline's), the claims record another pod than the one the decline read, or,
+// for a read that could not be made, pods.DeclineUnreadRetry passes after it. Each of them can
+// change what a read would find, so the round opens again then, and its own read keeps the pod
+// again or replaces it.
 // The decline is the issue's one row, whoever wrote it, as podKeepStands reads it; no row is no
 // keep. group is the issue's claims as the sweep read them (podUpdateGroups).
 func (s *supervision) stoppedPodKeptBy(ctx context.Context, issue, pod string, group []supervise.Claim, now time.Time) (pods.IdleDecline, bool, error) {
@@ -156,7 +155,7 @@ func (s *supervision) stoppedPodKeptBy(ctx context.Context, issue, pod string, g
 	if err != nil {
 		return pods.IdleDecline{}, false, err
 	}
-	return declined, (declined.PodUID == "" || declined.PodUID == pod) && declined.Stands(declineView(issue, pod, group), now), nil
+	return declined, declined.Stands(declineView(issue, pod, group), now), nil
 }
 
 // declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,

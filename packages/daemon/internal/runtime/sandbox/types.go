@@ -576,7 +576,7 @@ type Options struct {
 	// and asks once. An error fails the launch before anything of the pod is touched. The daemon
 	// builds the runtime before its supervision opens, so it binds this through the holder
 	// RoundPodEnds goes through (internal/daemon's launchRounds).
-	// nil covers no pod, as no stop covered one before the hook existed.
+	// nil covers no pod.
 	PauseStopCovers runtime.PauseStopCovers
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it

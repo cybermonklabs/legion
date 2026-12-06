@@ -771,6 +771,40 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// The scopes of a read of an issue's workspace, as the lines that name a read call them (ReadAttrs)
+// and as a release's teardown row records the scope of the read before it
+// (record.IssueRelease.ReadScope): the pod's launcher's read of every head of the disk
+// (PodWorkspaceReader's allHeads), and the read of the work under working copies and bookmarks.
+const (
+	ReadScopeAllHeads = "allHeads"
+	ReadScopeOrdinary = "ordinary"
+)
+
+// ReadAttrs is a read of an issue's workspace as the lines of an act after it name it: what it
+// found (workspaceRead: "found work", "found no work" or "failed"), who made it (by: the role, or
+// "launcher" for the pod's launcher), its scope (ReadScopeAllHeads where allHeads, else
+// ReadScopeOrdinary) and the pod it read, then the working-copy commit, whether it held a change,
+// the first work commits and how many there are in all, or the error it failed with. The update
+// round's lines and the release's (internal/daemon's workspaceRead.attrs) and a launch's own
+// (internal/runtime/sandbox's launchRead.attrs) name a read by it, so each names a read in the same
+// words.
+func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
+	scope := ReadScopeOrdinary
+	if allHeads {
+		scope = ReadScopeAllHeads
+	}
+	if err != nil {
+		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+			"workspaceReadError", err.Error()}
+	}
+	found := "found no work"
+	if work.HoldsWork() {
+		found = "found work"
+	}
+	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count}
+}
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
@@ -893,9 +927,9 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
 
 // PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
-// issue (internal/daemon's pauseStopCoversAtLaunch, R7 of dispatch://INFRA-6576): whether one of
-// them covers podUID, a pod of issue's Sandbox that a launch would end for a reason of its own (a
-// live pod, or one that is not live and not already being deleted), because a stop names that pod,
+// issue (internal/daemon's pauseStopCovers, R7 of dispatch://INFRA-6576): whether one of them
+// covers podUID, a pod of issue's Sandbox that a launch would end for a reason of its own (a live
+// pod, or one that is not live and not already being deleted), because a stop names that pod,
 // or names no pod yet. The stops are the store's stopped rows, of any pause, ended or open, and the
 // stops the machines of the issue's claims owe the store, from the moment a machine makes one. The
 // runtime asks it under the pod's launch turn, and a yes has the launch read every head of the

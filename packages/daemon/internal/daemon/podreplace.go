@@ -105,7 +105,10 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 // launchRecordOf is the record of a launch's own replacement, as the runtime hands it, under the
 // operation identity the runtime gave it, with what the act takes, its target, and whether it takes
 // the live pod of its Sandbox with the volume (store.PodReplacement.WithPod, which the row holds).
-// A launch's read through a launcher of the pod is the ordinary read (runtime.TakenPod).
+// It records no scope of the read (heldRead.AllHeads false): runtime.TakenPod carries none, though
+// the launch hands it the read of every head where a stop covers the pod and the ordinary read
+// otherwise (internal/runtime/sandbox's launchTaken), and no finish of a launch's record names a
+// scope (taken, launchTakenMessage).
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
 	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
 	if err != nil {

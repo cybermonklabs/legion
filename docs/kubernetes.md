@@ -12274,7 +12274,7 @@ These are the removals:
   Each reads the holds and the stops again after its read of the disk and under the pod's launch turn, and refuses the replacement over anything but a clean read of every head (`allHeadsRefusal`, read by `replacementDue`, `issueReplacementDue` and `launchReadAgain`);
 
 - a launch's own replacement of the issue's live pod, for a reason of the launch's own: launchers not bound to the pod, a stored template that cannot be read, a facet fixed for the pod's life that moved, or another disk shape (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
-  Under the pod's launch turn the launch asks the daemon whether a stop covers the pod (`pauseStopCoversAtLaunch`, `internal/daemon/podupdate.go`), and where one does, a launcher of the pod reads every head before the launch touches anything (`pauseStopRead`).
+  Under the pod's launch turn the launch asks the daemon whether a stop covers the pod (`pauseStopCovers`, `internal/daemon/podupdate.go`), and where one does, a launcher of the pod reads every head before the launch touches anything (`pauseStopRead`).
   Where none did, the launch asks again after its own ordinary read of the disk, where it makes one, and before anything takes the pod, and a stop that covers the pod by then keeps it, since no read of every head was made (`pauseStopRecheck`);
 
 - a launch's suspension of a running Sandbox to relabel it for the issue's new tree, which sends no patch at all where the read keeps the pod (`ensureSandbox`, same file).
@@ -12315,10 +12315,13 @@ A launch that waits for its update round waits as long, a reviewer's launch belo
 The pod can go once a read of every head finds nothing on its disk that origin's branches and tags do not reach, as the pod's own clone records them: its remote bookmarks and tags of `origin` (`workspace.ReadAllWork`, `internal/workspace/work.go`); otherwise only an act outside this rule takes it.
 To keep work that the read finds, or the work on a disk the launcher cannot read, carry it out by hand ([Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod)).
 That procedure runs only `tar` in the pod and pushes from a clone of your own, so it moves no ref of the pod's clone, and the daemon, which pushes and saves nothing itself, keeps the pod until such an act takes it.
-Once the work is carried out, a person who deletes the pod (`kubectl -n legion delete pod <pod>`) takes it by an act outside this rule.
+That procedure carries the workspace's own work alone: the commits below the workspace's working copy, and its files.
+It carries no jj side head, no stash entry, no local tag and no other commit that the read of every head counts.
+The keep's line names the commits the read counted in `workspaceCommits`, the first of them, and how many there are in `workspaceCommitCount`.
+A pod whose read counted commits outside that bundle loses them when it goes, so it stays until a person has carried those commits out too.
 
 The lines of these acts name the read before them in the words of an update round's lines: what it found (`workspaceRead`: `found no work`, `found work` or `failed`), its scope (`workspaceReadScope`: `allHeads` for the read of every head, `ordinary` for the read of the work under working copies and bookmarks) and the UID of the pod it read (`workspaceReadPod`).
-`workspaceRead.attrs` in `internal/daemon/podupdate.go` and `launchRead.attrs` in `internal/runtime/sandbox/relaunch.go` write them.
+`runtime.ReadAttrs` in `internal/runtime/runtime.go` writes them, for `workspaceRead.attrs` in `internal/daemon/podupdate.go` and `launchRead.attrs` in `internal/runtime/sandbox/relaunch.go`.
 A round's replacement keeps the scope in its record (`heldRead.AllHeads`, `internal/daemon/podreplace.go`), so its finish after a daemon restart names it too, and a record written before this release reads as the ordinary read.
 A release's teardown keeps the scope on its row (`record.IssueRelease.ReadScope`), and its line names the pod the read was made over, which a role's ordinary read leaves empty, since it binds no pod.
 Where no check read the disk, the line names `workspaceRead` `none`, and a teardown row that the release before wrote names the scope `ordinary` for an idle release and `unrecorded` for a release of a pod no claim owns that read the disk (`teardownRead`, `internal/daemon/outbox.go`).

@@ -827,7 +827,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// through the supervision, which exists only now; the runtime was built inside openSupervision
 	// before it (launchRounds). No machine exists yet, so no launch has asked.
 	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCoversAtLaunch)
+		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCovers)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)

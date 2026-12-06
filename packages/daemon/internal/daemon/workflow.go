@@ -2878,7 +2878,7 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // the store's rows name (pods.IdleView.PauseStops), are supervision's reading of those machines
 // (issueOwedStops), the reading the update round's own read of the stops makes (owedStopPods). A
 // release's teardown reads the stops again, owed and landed, with the reading a launch makes
-// (pauseStopCoversAtLaunch), where its workspace check did not read every head of the disk
+// (pauseStopCovers), where its workspace check did not read every head of the disk
 // (outbox.stoppedAfterCheck).
 //
 // The idle view's record half — what the record holds of each claim's role, which the reminder
@@ -2904,7 +2904,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
-	w.outbox.pauseStopCovers = supervision.pauseStopCoversAtLaunch
+	w.outbox.pauseStopCovers = supervision.pauseStopCovers
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no
