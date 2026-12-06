@@ -4630,8 +4630,11 @@ Neither command switches branches or replaces the checkout's `web/dist`.
 
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
-The Send cases also watch live row insertions for a replaced Send element, lost composer or Send-row focus, and a moved reader's place after scrolling up.
-Each case reports how many rows arrived above its pending Send, how many of those arrived while scrolled up, and whether the view could scroll.
+The Send cases also watch live row insertions for a replaced Send element, lost composer or Send-row focus, and a moved reader's place.
+The driver scrolls the reader up as soon as the pending Send is drawn, and again after Dispatch accepts the Send and the page takes the reader back to the live end.
+Each case reports how many rows arrived above its pending Send, how many of those arrived while the reader was scrolled up and so were checked against the reader's place, and whether the view could scroll.
+A row that arrives before a scroll-up settles, or between Dispatch accepting the Send and the second scroll-up, is not checked.
+A view that could scroll fails when rows arrived above the Send but none arrived while the reader was scrolled up.
 A live Send is matched by its `data-dispatch-turn`, and after a reload it must keep its rendered place.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.

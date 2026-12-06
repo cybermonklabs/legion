@@ -811,9 +811,8 @@ export async function checkPhase({
     if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
     if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
     const watch = check.dispatch?.watch;
-    const scrollBaseline = watch?.baseline;
     const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
-    const whileScrolled = aboveSend.filter((insertion) => insertion.scrollTop !== null);
+    const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
     if (watch && watch.sendId === null) failures.push("the pending Send row was never drawn");
     if (watch?.insertions.some((insertion) => !insertion.sameSend)) {
       failures.push("a row drawn while the Send was pending redrew the Send row");
@@ -822,16 +821,21 @@ export async function checkPhase({
       failures.push("a row drawn above the pending Send moved the focus");
     }
     if (
-      scrollBaseline &&
-      whileScrolled.some(
-        (insertion) =>
+      whileScrolled.some((insertion) => {
+        const place = insertion.window && watch?.baselines[insertion.window];
+        return (
+          !place ||
           insertion.anchorTop === null ||
-          Math.abs(insertion.anchorTop - scrollBaseline.anchorTop) > 1 ||
-          (insertion.scrollTop !== null &&
-            Math.abs(insertion.scrollTop - scrollBaseline.scrollTop) > 1)
-      )
+          insertion.scrollTop === null ||
+          Math.abs(insertion.anchorTop - place.anchorTop) > 1 ||
+          Math.abs(insertion.scrollTop - place.scrollTop) > 1
+        );
+      })
     ) {
       failures.push("a row drawn above the pending Send moved the reader's place");
+    }
+    if (watch?.canScroll && aboveSend.length > 0 && whileScrolled.length === 0) {
+      failures.push("no row was drawn above the pending Send while the reader was scrolled up");
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
