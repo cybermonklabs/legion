@@ -83,6 +83,8 @@ async function dragAcrossCells(page: Page, editor: Locator, from: string, to: st
   const middle = async (text: string) => {
     const cell = editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
     await expect(cell, `the editor draws no one cell holding ${text}`).toHaveCount(1);
+    await expect(cell, `the cell holding ${text} is not drawn`).toBeVisible();
+    // The wait above drew the cell, and a drawn element has a box, so its box is there.
     const box = await cell.boundingBox();
     if (box === null) throw new Error(`the cell holding ${text} has no layout`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

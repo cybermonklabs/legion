@@ -153,6 +153,8 @@ function caretPastAMissingSlot(dir: Direction): Command {
     if (nextSlot($cell, "vert", dir) !== MISSING_SLOT) return false;
     const $past = state.doc.resolve(dir > 0 ? $cell.after(-1) : $cell.before(-1));
     const past = Selection.findFrom($past, dir);
+    // ProseMirror's own transaction flag: it shows the caret the reader's arrow key just moved,
+    // as prosemirror-tables' `arrow` does, not the page's saved place.
     if (past !== null && dispatch) dispatch(state.tr.setSelection(past).scrollIntoView());
     return true;
   };
@@ -182,6 +184,8 @@ function cellSelectionPastAMissingSlot(axis: Axis, dir: Direction): Command {
     }
     const head = nextSlot(cells.$headCell, axis, dir);
     if (head === null || !holdsAMissingSlot(cells.$anchorCell, head)) return false;
+    // ProseMirror's own transaction flag: it shows the cell the reader's Shift+arrow just
+    // selected, as prosemirror-tables' `shiftArrow` does, not the page's saved place.
     if (cells !== selection && dispatch) dispatch(state.tr.setSelection(cells).scrollIntoView());
     return true;
   };
