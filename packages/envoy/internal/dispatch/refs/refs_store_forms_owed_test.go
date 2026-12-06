@@ -36,7 +36,7 @@ func settleAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 // leaves nothing owed, and so does the drain of the store forms queue.
 func TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue(t *testing.T) {
 	t.Parallel()
-	tx := decisionsFormsFixture(t)
+	tx := formsOwedFixture(t)
 	body := "The risk: dispatch://risk/" + storeFormsRisk + "."
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", body)
 	cited := []string{"risk " + storeFormsRisk}

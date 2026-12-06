@@ -72,6 +72,46 @@ func requireNoRelayedFormsOwed(t *testing.T, q Queryer, when string) {
 	}
 }
 
+// formsOwedFixture is a transaction holding project CORE and its issues CORE-1 and CORE-2.
+func formsOwedFixture(t *testing.T) pgx.Tx {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	insertSecondIssue(t, tx)
+	return tx
+}
+
+// execAll runs each statement with args, as a build's index of a text runs them at the database.
+func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
+	t.Helper()
+	for _, statement := range statements {
+		if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+// drainOwedFrom lists what queue owes, requires that to be the one source, and re-indexes it as
+// the drain does (ReindexOwed), with this build's grammar.
+func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
+	t.Helper()
+	ctx := context.Background()
+	listed, err := ListOwed(ctx, tx, queue, 10)
+	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
+		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
+	}
+	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
+		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
+	}
+}
+
 // settleFormsQueue empties the forms queues, as this build's index of every text it holds would:
 // the delete of the first relays what it removes to the store forms queue and the decisions forms
 // queue, which are emptied after it.

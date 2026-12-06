@@ -1,62 +1,18 @@
 package refs
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// decisionsFormsFixture is a transaction holding project CORE and its issues CORE-1 and CORE-2,
-// whose comments cite an issue's Decisions page.
-func decisionsFormsFixture(t *testing.T) pgx.Tx {
-	t.Helper()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
-	insertSecondIssue(t, tx)
-	return tx
-}
-
-// execAll runs each statement with args, as a build's index of a text runs them at the database.
-func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
-	t.Helper()
-	for _, statement := range statements {
-		if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-}
-
-// drainDecisionsForms lists what the live decisions forms queue owes, requires that to be the one
-// source, and re-indexes it as the drain does (ReindexOwed), with this build's grammar.
+// drainDecisionsForms is drainOwedFrom of the live decisions forms queue (RefsDecisionsFormsOwed).
 func drainDecisionsForms(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	drainOwedFrom(t, tx, RefsDecisionsFormsOwed, kind, id)
-}
-
-// drainOwedFrom is drainDecisionsForms for any queue.
-func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
-	t.Helper()
-	ctx := context.Background()
-	listed, err := ListOwed(ctx, tx, queue, 10)
-	if err != nil || len(listed) != 1 || listed[0].Kind != kind || listed[0].ID != id || listed[0].Queue != queue {
-		t.Fatalf("list what %s owes = %#v (%v), want the %s alone, of that queue", queue.Table(), listed, err, kind)
-	}
-	if indexed, err := ReindexOwed(ctx, tx, listed[0], testOrigins); err != nil || !indexed {
-		t.Fatalf("re-index the %s = %v (%v), want it indexed", kind, indexed, err)
-	}
 }
 
 // The release before this one reads `dispatch://CORE-2/decisions` as no reference. Its re-index of
@@ -69,7 +25,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 // (TestAWriteLeavesNothingOwedInTheFormsQueue).
 func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestoresTheEdge(t *testing.T) {
 	t.Parallel()
-	tx := decisionsFormsFixture(t)
+	tx := formsOwedFixture(t)
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "The decisions: dispatch://CORE-2/decisions.")
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, []string{"issue CORE-2"}) {
 		t.Fatalf("this build's index of the comment wrote the edges %v, want the issue the Decisions page names", edges)
@@ -125,7 +81,7 @@ func TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestores
 // settles.
 func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t *testing.T) {
 	t.Parallel()
-	tx := decisionsFormsFixture(t)
+	tx := formsOwedFixture(t)
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See CORE-2 and https://dispatch.example/issues/CORE-2/decisions.")
 	edges := edgesFrom(t, tx, "comment", comment)
 	if !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -176,7 +132,7 @@ func TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted(t 
 // either queue, whose first statement settles the row it listed and whose last clears the other.
 func TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts(t *testing.T) {
 	t.Parallel()
-	tx := decisionsFormsFixture(t)
+	tx := formsOwedFixture(t)
 	const body = "The decisions: dispatch://CORE-2/decisions."
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", body)
 	blocks := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment)

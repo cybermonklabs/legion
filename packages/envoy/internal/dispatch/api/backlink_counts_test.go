@@ -9,12 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -135,34 +130,15 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 
 	ctx := t.Context()
 	author := model.Actor{Kind: "user", ID: "alice"}
-	comment := uuid.NewString()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the private comment's write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	// The store's writers take no comment reserved for its author
-	// (graphstore.ErrVisibilityNotAdmitted), so the rows a route that asked for `author` would
-	// store are seeded straight into the store (graphseedtest.SeedAuthorOnly).
-	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
-		State: graphstore.StateLive, MadeAt: time.Now().UTC(), MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}); err != nil {
-		t.Fatalf("seed the private comment's node: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A remark alice keeps to herself.', $3, $1)
-	`, comment, issue.Key, graphstore.KindComment); err != nil {
-		t.Fatalf("write the private comment's row: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
+	// (graphstore.ErrVisibilityNotAdmitted), so the comment is seeded straight into the store as
+	// the comment write would store it if the store took one (seedAuthorOnlyComment), and its
+	// mention of the ask is written after it.
+	comment := seedAuthorOnlyComment(t, database, issue.Key, author, "A remark alice keeps to herself.")
+	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
 	`, comment, ask); err != nil {
 		t.Fatalf("write the private comment's mention of the ask: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the private comment: %v", err)
 	}
 
 	// The two views differ: everyReader counts no backlink of the ask, and alice, the comment's

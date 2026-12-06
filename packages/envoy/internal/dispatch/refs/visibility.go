@@ -539,8 +539,7 @@ func setStored(node *model.GraphNode, stored StoredNode) {
 // lens_block), that column can hold (KindsOf), or every kind (AnyKind) where the end can be any
 // node - the far end of a tuple. The predicate binds the staleness test (StaleSQL) only where one
 // of those kinds is a standing kind, so a read whose ends can be none of a lens, a finding, a risk
-// or a constraint carries none of it. A read that binds its predicates through the gate
-// (authorOnlyGate) decides from the same kinds whether the end needs a predicate at all (gate).
+// or a constraint carries none of it.
 //
 // The test is gated on the row's kind (staleOfKindSQL), so over any other kind it reads nothing,
 // but the planner costs a predicate by every branch it holds: it charges the test's recursive
@@ -569,24 +568,6 @@ func KindsOf(kinds ...string) NodeKinds {
 // which the predicate over it then tests for stale.
 func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
-}
-
-// gate is what the gate (authorOnlyGate) decides in Go of the predicate over an end of these
-// kinds: bind is whether a read binds it at all - whether the gate keeps the predicate of any
-// kind the end can be (gateKeeps) - and inSQL whether the predicate goes behind the gate in SQL,
-// tested on the end's own kind, which it need not where the gate keeps every one of those kinds'
-// predicates. An end of any kind (AnyKind) binds it behind the gate in SQL.
-func (k NodeKinds) gate() (bind, inSQL bool) {
-	if k.any {
-		return true, true
-	}
-	kept := 0
-	for _, kind := range k.kinds {
-		if gateKeeps(kind) {
-			kept++
-		}
-	}
-	return kept > 0, kept > 0 && kept < len(k.kinds)
 }
 
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
@@ -626,17 +607,11 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
 }
 
-// gatedEnd is VisibleEnd's predicate over an end of kinds, for a read that binds it through the
-// gate (authorOnlyGate), and true, reading nothing, where the gate keeps the predicate of no kind
-// the end can be: VisibleEnd whole where it keeps every one's, and otherwise VisibleEnd with its
-// read of `graph_nodes` behind the gate in SQL (NodeKinds.gate), the graph read's end of any kind
-// (AnyKind) among them.
-func gatedEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
-	bind, inSQL := kinds.gate()
-	if !bind {
-		return "true"
-	}
-	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param, inSQL)
+// gatedEnd is VisibleEnd's predicate over an end of any kind (AnyKind), the far end of a graph
+// read's edge, with its read of `graph_nodes` behind the gate (authorOnlyGate) in SQL, tested on
+// the end's own kind.
+func gatedEnd(kindExpr, idExpr string, byRefKey bool, param string) string {
+	return visibleEnd(AnyKind, kindExpr, idExpr, byRefKey, param, true)
 }
 
 // VisibleNode is the predicate of a node whose kind is a column of the read's own query rather
@@ -757,17 +732,17 @@ var storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
 // of them and changes no answer. This is the one statement of that reason, and every read that
 // binds a predicate only where its node can be reserved for its author binds it through this gate:
 // in SQL, here, for a node whose kind is a column of the read (gatedEnd), and in Go for one
-// whose kind is a literal of the build or a column of kinds the read knows (gateKeeps,
-// NodeKinds.gate). The staleness test of a standing kind (staleOfKindSQL) is no visibility test,
-// and no part of the gate: every caller keeps it beside the gate.
+// whose kind is a literal of the build (gateKeeps). The staleness test of a standing kind
+// (staleOfKindSQL) is no visibility test, and no part of the gate: every caller keeps it beside
+// the gate.
 func authorOnlyGate(kindExpr, idExpr, visible string) string {
 	_, admitted := storeAdmitsAuthor()
 	return `(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` not in (` + admitted + `) or ` + visible + `)`
 }
 
 // gateKeeps is the gate (authorOnlyGate) decided in Go, for the predicate of kind, a kind of the
-// registry a read writes as a literal or knows a column to hold (NodeKinds): whether a read that
-// binds its predicates through the gate binds kind's.
+// registry a read writes as a literal (gatedKind): whether a read that binds its predicates
+// through the gate binds kind's.
 //
 // It keeps the predicate wherever a row the predicate reads can be one the store admitted
 // `author` on. The predicate reads the store's row under the kind the store keys kind by

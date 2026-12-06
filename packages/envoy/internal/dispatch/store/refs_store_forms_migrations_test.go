@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -87,18 +86,5 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 func TestTheRefsStoreFormsDrainReadsItsIndexInOrder(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
-	const index = "refs_store_forms_owed_enqueued"
-	const read = `select o.kind, o.id::text, o.enqueued_at from refs_store_forms_owed o order by o.enqueued_at, o.kind, o.id limit 200`
-	plan := explainWithoutSeqScan(t, store, read)
-	if !strings.Contains(plan, index) || strings.Contains(plan, "Sort") {
-		t.Errorf("the owed read's plan does not read %s in order:\n%s", index, plan)
-	}
-	const past = `select o.kind, o.id::text, o.enqueued_at from refs_store_forms_owed o
-		where (o.enqueued_at, o.kind, o.id) > ('2026-01-01T00:00:00Z'::timestamptz, 'comment', '00000000-0000-4000-8000-000000000000'::uuid)
-		order by o.enqueued_at, o.kind, o.id limit 200`
-	plan = explainWithoutSeqScan(t, store, past)
-	if !strings.Contains(plan, index) || strings.Contains(plan, "Sort") ||
-		!strings.Contains(plan, "Index Cond") || strings.Contains(plan, "Filter") {
-		t.Errorf("the read past a cursor does not start at the cursor in %s:\n%s", index, plan)
-	}
+	requireOwedReadFollowsItsIndex(t, store, "refs_store_forms_owed")
 }
