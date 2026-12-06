@@ -17,7 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type {
   Actor,
   Agent,
@@ -1233,13 +1233,17 @@ test("the writer's answer, its change and an option's press open nothing in the 
 });
 
 // R5: the writer holding the reader's own comment (an Edit of it), the box holds its words, and
-// Save writes the words the reader left there; the edit then ends on the comment's row.
+// Save writes the words the reader left there, held to the ETag the editor read the comment's
+// body under; the edit then ends on the comment's row.
 test("an edit saves the comment's words", async () => {
   const user = userEvent.setup();
-  const editComment = stub(
-    spyOn(api, "editComment").mockImplementation(async (id, input) =>
-      commentRecord(id, ALICE, input.body ?? "")
-    )
+  const saveCommentBody = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: "My better words",
+      id: "comment-2",
+      indexed: false,
+    })
   );
   const page = renderPage();
 
@@ -1256,9 +1260,8 @@ test("an edit saves the comment's words", async () => {
   const readsBefore = commentsRead.mock.calls.length;
   await user.keyboard("{Control>}a{/Control}My better words{Enter}");
   await waitFor(() =>
-    expect(editComment).toHaveBeenCalledWith(
-      "comment-2",
-      { base_revision: 0, body: "My better words" },
+    expect(saveCommentBody).toHaveBeenCalledWith(
+      commentBodyRequest("comment-2", { body: "My better words" }, '"0"'),
       keyedAttempt
     )
   );

@@ -20,12 +20,8 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
-import { composerSend } from "../conversation/held-sends";
-import {
-  KeptEditNotHeldError,
-  KeptEditUncheckedError,
-  type SentRequest,
-} from "../conversation/send-request";
+import { type ComposerSend, composerSend } from "../conversation/held-sends";
+import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import {
@@ -41,10 +37,13 @@ import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./
 import { DISCARD_LABEL } from "./write-words";
 
 /** A legacy edit only reads on take-up and retry. Even if its kept presentation is the shell's,
- *  the shell must not describe that read as a save or promise to resend under its old key. */
-function checkingEdit(row: Write): SentRequest | undefined {
-  const request = ofKind(row, composerSend)?.detail.request;
-  return request?.edit?.olderBuild === true ? request : undefined;
+ *  the shell must not describe that read as a save or promise to resend under its old key. It
+ *  answers the write's record, whose draft - the text the reader last held, which can be later
+ *  than the text its save sent, where they wrote over its refusal - is what the row offers to
+ *  copy. */
+function checkingEdit(row: Write): ComposerSend | undefined {
+  const detail = ofKind(row, composerSend)?.detail;
+  return detail?.request.edit?.olderBuild === true ? detail : undefined;
 }
 
 /** A legacy edit's read failed, or the reader stopped the check. Neither says the save failed. */
@@ -325,7 +324,7 @@ export function PendingWritesIndicator(): ReactNode {
               checking !== undefined &&
               row.status === "refused" &&
               row.refusal instanceof KeptEditNotHeldError;
-            const draft = checking?.draft.body ?? writeDraft(row);
+            const draft = checking?.draft.draft.body ?? writeDraft(row);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"

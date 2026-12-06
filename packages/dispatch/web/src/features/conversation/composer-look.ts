@@ -22,7 +22,12 @@ import {
 } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, type ComposerWords, KEPT_EDIT_WORDS } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  type ComposerWords,
+  EDIT_READING,
+  KEPT_EDIT_WORDS,
+} from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
@@ -144,13 +149,17 @@ export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
   };
 }
 
+/** What Send says while it is busy: a send out, an upload into the draft, or the read of the
+ *  edited comment's body a save waits on (`reading`, `useEditBlocks`). */
 export function composerSendBusy(
   sending: boolean,
   pendingUploads: number,
-  outlineWords: { readonly sending: string; readonly uploading: string } | undefined
+  outlineWords: { readonly sending: string; readonly uploading: string } | undefined,
+  reading: boolean
 ): string | undefined {
   if (sending) return outlineWords?.sending ?? "Sending…";
   if (pendingUploads > 0) return outlineWords?.uploading ?? "Uploading file…";
+  if (reading) return EDIT_READING;
   return undefined;
 }
 

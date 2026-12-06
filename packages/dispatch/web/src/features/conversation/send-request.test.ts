@@ -1,12 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import {
   KeptEditNotHeldError,
   KeptEditUncheckedError,
   requestFor,
+  type SentEdit,
   type SentRequest,
   sameAddressSendNote,
   saveCommentEdit,
@@ -40,6 +41,18 @@ function shown(draft: Partial<SentRequest["draft"]> = {}): Omit<SentRequest, "se
 }
 
 const verdict = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
+
+/** An edit of `comment-1` written over "Alpha", held to `etag`, the ETag its editor read of the
+ *  comment's body, carrying no block ids, through the default save. */
+function heldTo(etag: string): SentEdit {
+  return {
+    base: "Alpha",
+    blocks: undefined,
+    id: "comment-1",
+    ifMatch: etag,
+    save: saveCommentEdit,
+  };
+}
 
 // A send that ended without Dispatch's verdict - the reader stopped it, or a reload interrupted it
 // too long ago - may have landed, so its unedited Retry is that request itself, key included, and
@@ -129,60 +142,170 @@ test("an earlier Compose send says what sending it again does in its kind's word
   });
 });
 
-// An edit an older build kept was saved with no revision, so it is never saved again: an unedited
-// Retry of it - after a read that failed, or a check the reader stopped - is still that edit,
-// under a key of its own, which reads the comment and sends no PATCH, though the composer builds
-// the Retry from its own fields. Where the read found the comment does not hold it
-// (`KeptEditNotHeldError`), the reader's Use my edit puts it back with the comment in front of
-// them, and its Save is a new save at the revision the editor read, under a key of its own.
-test("an unedited Retry of an edit an older build kept reads the comment again, and the Save after Use my edit is a new save", async () => {
-  const editComment = spyOn(api, "editComment").mockResolvedValue(undefined as never);
-  const getComment = spyOn(api, "getComment").mockResolvedValue({
-    comment: { body: "Alpha", id: "comment-1" },
-    replies: [],
-  } as never);
+// An edit an older build kept was saved over the old route, which held that save to no body, so
+// it is never saved again: each attempt of it only reads the comment. A read that holds the
+// reader's text ends it as made, one that does not ends it with the page's own word that the
+// comment does not hold it (`KeptEditNotHeldError`), and a read that fails with the word that the
+// check failed (`KeptEditUncheckedError`) - no PATCH and no PUT either way. A press over it, once
+// the reader's Use my edit put it back with the comment in front of them, is the edit as its
+// composer shows it: a new save held to the ETag its editor read, under a key of its own, whatever
+// ended the kept one.
+test("an edit an older build kept only reads the comment, and a press over it is a new save held to the editor's read", async () => {
+  const answer = (body: string) => ({
+    answer: { blocks: [], body, id: "comment-1", indexed: false },
+    etag: '"4"',
+  });
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  const getCommentBody = spyOn(api, "getCommentBody");
   const kept: SentRequest = {
     ...refused,
     draft: { body: "Beta", replacement: "" },
+    edit: { base: "Alpha", id: "comment-1", olderBuild: true, save: saveCommentEdit },
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+  };
+  // The same edit as its composer builds it from its own fields, held to the ETag its editor read.
+  const { sendKey: _key, ...shownEdit } = kept;
+  const composed: Omit<SentRequest, "sendKey"> = {
+    ...shownEdit,
+    edit: heldTo('"4"'),
+  };
+  // One attempt of the kept edit, as the store makes it: what it settled with.
+  const attemptKept = () =>
+    sendAttempt(kept)({ key: kept.sendKey }).then(
+      (value) => ({ made: value }),
+      (error: unknown) => ({
+        notHeld: error instanceof KeptEditNotHeldError,
+        unchecked: error instanceof KeptEditUncheckedError,
+      })
+    );
+  try {
+    getCommentBody.mockResolvedValueOnce(answer("Alpha"));
+    const notHeld = await attemptKept();
+    getCommentBody.mockRejectedValueOnce(new Error("down"));
+    const unchecked = await attemptKept();
+    getCommentBody.mockResolvedValueOnce(answer("Beta\r\n"));
+    const made = await attemptKept();
+    const presses = [
+      new KeptEditNotHeldError(),
+      new KeptEditUncheckedError(new Error("down")),
+      new SendStoppedError(),
+    ].map((refusal) => requestFor(kept, refusal, composed));
+    const [taken] = presses;
+    if (taken === undefined) throw new Error("expected the press over the kept edit");
+    await sendAttempt(taken)({ key: taken.sendKey });
+    expect({
+      attempts: [notHeld, unchecked, made],
+      keys: presses.map((press) => press.sendKey === "send-1"),
+      presses: presses.map(({ sendKey: _sendKey, ...press }) => press),
+      reads: getCommentBody.mock.calls.length,
+      saves: saveCommentBody.mock.calls.map(([request]) => request),
+    }).toEqual({
+      attempts: [
+        { notHeld: true, unchecked: false },
+        { notHeld: false, unchecked: true },
+        { made: answer("Beta\r\n").answer },
+      ],
+      keys: [false, false, false],
+      presses: [composed, composed, composed],
+      reads: 3,
+      saves: [commentBodyRequest("comment-1", { body: "Beta" }, '"4"')],
+    });
+  } finally {
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// A save of an edit is one PUT held to the ETag its editor read, with the block ids it carried,
+// and a PUT goes under no key: after an attempt whose answer was lost, the same If-Match meets
+// the revision that attempt wrote and is refused 409 PRECONDITION_FAILED, which cannot tell that
+// landing from another writer's save. So the attempt reads the comment: a body that reads as the
+// save's is the save made, another body is the refusal, which the editor offers the edit beside,
+// and a read that fails leaves the save not confirmed - never refused - so its Retry asks again.
+test("a save of an edit is a PUT held to its If-Match, and a stale If-Match reads the comment to tell a lost answer from another save", async () => {
+  const stale = new ApiError(409, { code: "PRECONDITION_FAILED", error: "stale If-Match" });
+  const answer = (body: string) => ({
+    answer: { blocks: [], body, id: "comment-1", indexed: false },
+    etag: '"5"',
+  });
+  const saveCommentBody = spyOn(api, "saveCommentBody");
+  const getCommentBody = spyOn(api, "getCommentBody");
+  const sent: SentRequest = {
+    ...refused,
+    draft: { body: " Beta ", replacement: "" },
     edit: {
       base: "Alpha",
-      carried: undefined,
+      blocks: [{ from: 0, id: "b1" }],
       id: "comment-1",
-      olderBuild: true,
+      ifMatch: '"4"',
       save: saveCommentEdit,
     },
     owner: { issueKey: "CORE-1", kind: "issue" },
     pickedDelivery: undefined,
   };
-  // The same edit as its composer builds it from its own fields, at the revision its editor read.
-  const { sendKey: _key, ...shownEdit } = kept;
-  const composed: Omit<SentRequest, "sendKey"> = {
-    ...shownEdit,
-    edit: { base: "Alpha", carried: { base_revision: 4 }, id: "comment-1", save: saveCommentEdit },
-  };
+  const ended = (pending: Promise<unknown>) =>
+    pending.then(
+      (value) => ({ made: value }),
+      (error: unknown) => ({
+        refused: isPreconditionFailed(error),
+        stopped: error instanceof SendStoppedError,
+      })
+    );
   try {
-    const failed = requestFor(kept, new KeptEditUncheckedError(new Error("down")), composed);
-    const stopped = requestFor(kept, new SendStoppedError(), composed);
-    for (const retry of [failed, stopped]) {
-      await expect(sendAttempt(retry)({ key: retry.sendKey })).rejects.toBeInstanceOf(
-        KeptEditNotHeldError
-      );
-    }
-    const taken = requestFor(kept, new KeptEditNotHeldError(), composed);
-    await sendAttempt(taken)({ key: taken.sendKey });
+    saveCommentBody.mockResolvedValueOnce({ saved: true });
+    const landed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockResolvedValueOnce(answer("Beta"));
+    const lostAnswer = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockResolvedValueOnce(answer("Gamma"));
+    const otherSave = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockRejectedValueOnce(new Error("down"));
+    const readFailed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const request = commentBodyRequest(
+      "comment-1",
+      { blocks: [{ from: 0, id: "b1" }], body: "Beta" },
+      '"4"'
+    );
     expect({
-      keys: [failed.sendKey, stopped.sendKey, taken.sendKey].map((key) => key === "send-1"),
-      reads: getComment.mock.calls.length,
-      saves: editComment.mock.calls.map(([id, input]) => [id, input]),
+      landed,
+      lostAnswer,
+      otherSave,
+      readFailed,
+      reads: getCommentBody.mock.calls.length,
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
     }).toEqual({
-      keys: [false, false, false],
-      reads: 2,
-      saves: [["comment-1", { base_revision: 4, body: "Beta" }]],
+      landed: { made: { saved: true } },
+      lostAnswer: { made: answer("Beta").answer },
+      otherSave: { refused: true, stopped: false },
+      readFailed: { refused: false, stopped: true },
+      reads: 3,
+      saves: [request, request, request, request],
     });
   } finally {
-    getComment.mockRestore();
-    editComment.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
+});
+
+// A save that ended without Dispatch's verdict may have landed, so its unedited Retry is that
+// very request: the If-Match its press read, never one the editor read since.
+test("an edit's unedited Retry after Stop trying keeps the If-Match its press read", () => {
+  const stopped: SentRequest = {
+    ...refused,
+    draft: { body: "Beta", replacement: "" },
+    edit: heldTo('"4"'),
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+  };
+  const { sendKey: _key, ...shownEdit } = stopped;
+  const readSince: Omit<SentRequest, "sendKey"> = {
+    ...shownEdit,
+    edit: heldTo('"5"'),
+  };
+  expect(requestFor(stopped, new SendStoppedError(), readSince)).toBe(stopped);
 });
 
 // The issue page's box anchors a comment on a statement by the document and the statement's whole

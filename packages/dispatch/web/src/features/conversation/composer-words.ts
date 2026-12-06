@@ -132,8 +132,17 @@ export const CHANGED_EDIT_LEAD =
 export const CONFLICT_READ_FAILED =
   "Couldn't read this comment as it reads now. Your edit is kept beside it —";
 
-/** The words of an edit an earlier version of the page kept, whose save went out with no revision
- *  and which this page never saves again (`SentRequest.edit.olderBuild`): what the editor says
+/** What an editor says, before what failed it, when no read of the comment's body has come in
+ *  for a save to be held to (`useEditBlocks`): Save waits, and the edit stays in the field. */
+export const EDIT_READ_FAILED =
+  "Couldn't read this comment, so Save waits until it can. Your edit stays in the field —";
+
+/** What Send says while the read of the comment's body a save waits on is out. */
+export const EDIT_READING = "Reading the comment…";
+
+/** The words of an edit an earlier version of the page kept, which it saved over the old edit
+ *  route that held no save to the body it was made over, and which this page never saves again
+ *  (`SentRequest.edit.olderBuild`): what the editor says
  *  before the edit where its read found the comment does not hold it (`notHeld`), and where that
  *  read failed or was stopped, so whether the edit was saved is not known (`unchecked`); what the
  *  line under it says, before what failed the read (`readFailed`), or where the reader stopped it

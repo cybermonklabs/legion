@@ -18,9 +18,9 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import type { Comment, CommentRead, CommentWithTrees, Message } from "../../api/types";
+import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -32,7 +32,7 @@ import {
 } from "../writes/keyed-write";
 import { shape } from "../writes/tab-storage";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
-import { carriedIdsOf } from "./block-spans";
+import { editBlocks } from "./block-spans";
 import {
   type HeldSend,
   type HeldSendOutcome,
@@ -45,6 +45,7 @@ import { PendingSendTurn } from "./PendingSendTurn";
 import {
   KeptEditNotHeldError,
   KeptEditUncheckedError,
+  type SentEdit,
   type SentRequest,
   saveCommentEdit,
 } from "./send-request";
@@ -62,16 +63,21 @@ const sentMessage = {
   id: "message-1",
 } as unknown as Message;
 
-/** A comment edit's send, as a composer whose host gave it no save of its own builds one: the
- *  ids its press worked out from the blocks the editor followed through the edit, and the
- *  default save. */
+/** The ETag of the comment's body the edit's editor read, which its save is held to. */
+const READ_ETAG = '"3"';
+
+/** A comment edit's send, as a composer whose host gave it no save of its own builds one: held to
+ *  the ETag its editor read (`READ_ETAG`), with the ids its press worked out from the blocks the
+ *  editor followed through the edit under that ETag, and the default save. */
 const editSend: SentRequest = {
   ...request,
   draft: { body: "Alpha\n\nBeta", replacement: "" },
   edit: {
-    carried: carriedIdsOf(
+    base: "Alpha",
+    blocks: editBlocks(
+      READ_ETAG,
       {
-        revision: 3,
+        etag: READ_ETAG,
         spans: {
           held: [],
           live: [
@@ -84,6 +90,7 @@ const editSend: SentRequest = {
       "Alpha\n\nBeta"
     ),
     id: "comment-1",
+    ifMatch: READ_ETAG,
     save: saveCommentEdit,
   },
   sendKey: "send-edit",
@@ -93,15 +100,19 @@ const editKey: MutationKey = ["comment-composer", "comment-1"];
 
 const editBody = editSend.draft.body;
 
-/** What `editSend` PATCHes: its body, and the ids its press carried at their revision. */
-const editPatch = {
-  base_revision: 3,
-  blocks: [
-    { from: 0, id: "b1" },
-    { from: 7, id: "b2" },
-  ],
-  body: editBody,
-};
+/** What `editSend` saves: a `PUT` of its body with the ids its press carried, held to the ETag its
+ *  editor read. */
+const editPut = commentBodyRequest(
+  "comment-1",
+  {
+    blocks: [
+      { from: 0, id: "b1" },
+      { from: 7, id: "b2" },
+    ],
+    body: editBody,
+  },
+  READ_ETAG
+);
 
 /** Retries the refused send `store` holds under `mutationKey` through the one body every surface
  *  that offers a Retry goes through (`HeldSends.retry`), so these rows exercise what the session
@@ -287,21 +298,20 @@ test("a reply to a thread is kept and resumed whole", async () => {
   }
 });
 
-// A comment edit's first save carries the ids the editor followed through it, at the
-// revision the blocks route answered. The page reloads before Dispatch answers and comes back
-// later than a send is made again on its own, so the send shows refused and its Retry goes under
-// its own key - and Dispatch judges a key by the body it was first used for. So the retried save
-// sends that first body: the same ids, at the same revision, under the same key.
-test("a comment edit retried after a reload sends the body its first save sent", async () => {
+// A comment edit's save is one PUT held to the ETag its editor read, with the ids the editor
+// followed through it under that ETag. The page reloads before Dispatch answers and comes back
+// later than a write is made again on its own, so the save shows stopped. A PUT goes under no
+// key, so its Retry makes the same request again: the same If-Match and the same ids, never a
+// precondition read since, which could put the edit over a body its reader never saw.
+test("a comment edit retried after a reload sends the request its first save sent", async () => {
   const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
   try {
     heldOf(tab).held.send(editKey, editSend);
     await settle();
-    expect(editComment.mock.calls).toEqual([["comment-1", editPatch, keyedAttempt]]);
-    expect(editComment.mock.calls[0]?.[2]?.key).toBe("send-edit");
+    expect(saveCommentBody.mock.calls).toEqual([[editPut, keyedAttempt]]);
     pressedLongAgo(tab, "send-edit");
 
     const { held: after, writes } = heldOf(tab);
@@ -309,28 +319,29 @@ test("a comment edit retried after a reload sends the body its first save sent",
     await settle();
     retryHeld(after, editKey);
     await settle();
-    expect(editComment.mock.calls).toEqual([
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
+    expect(saveCommentBody.mock.calls).toEqual([
+      [editPut, keyedAttempt],
+      [editPut, keyedAttempt],
     ]);
-    expect(editComment.mock.calls[1]?.[2]?.key).toBe("send-edit");
   } finally {
-    editComment.mockRestore();
+    saveCommentBody.mockRestore();
     tab.close();
   }
 });
 
-// The ids are kept as the send's own data, so every reload keeps them again: after two reloads,
-// and after a reload that interrupts a Retry already out, the next Retry under the send's key
-// still sends the body its first save sent.
-test("a comment edit keeps its ids through two reloads and through a reload that interrupts its Retry", async () => {
+// The request is kept from the press as the send's own data, so every reload keeps it again:
+// after two reloads, and after a reload that interrupts a Retry already out, the tab holds the
+// request the first save sent, and the next Retry sends it.
+test("a comment edit keeps its request through two reloads and through a reload that interrupts its Retry", async () => {
   const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
+  const keptRequest = () => (tab.kept("send-edit") as { request?: unknown } | undefined)?.request;
   try {
     heldOf(tab).held.send(editKey, editSend);
     await settle();
+    const atThePress = keptRequest();
     pressedLongAgo(tab, "send-edit");
     heldOf(tab).writes.resume("alice");
     await settle();
@@ -346,68 +357,150 @@ test("a comment edit keeps its ids through two reloads and through a reload that
     const third = heldOf(tab);
     third.writes.resume("alice");
     await settle();
+    const afterReloads = keptRequest();
     retryHeld(third.held, editKey);
     await settle();
-    expect(editComment.mock.calls).toEqual([
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
-    ]);
-    expect(editComment.mock.calls.map((call) => call[2]?.key)).toEqual([
-      "send-edit",
-      "send-edit",
-      "send-edit",
-    ]);
-  } finally {
-    editComment.mockRestore();
-    tab.close();
-  }
-});
-
-/** A read of the whole of comment `comment-1` (`getComment`) that finds it holding `body`. */
-const commentRead = (body: string) => ({
-  comment: { body, id: "comment-1" } as CommentWithTrees,
-  replies: [],
-});
-
-// A record the build before those ids were kept wrote holds its edit as the comment's id alone.
-// It still restores. That build's save carried no revision, so the edit is never saved again:
-// even pressed long ago, the page that takes it up reads the comment, sends nothing, and where the
-// comment does not hold the edit offers it beside the comment (`KeptEditNotHeldError`).
-test("a send kept with its edit as a bare comment id still restores", async () => {
-  const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
-  );
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead("Alpha"));
-  try {
-    heldOf(tab).held.send(editKey, editSend);
-    await settle();
-    const kept = tab.kept("send-edit") as { detail: { request: Record<string, unknown> } };
-    tab.storage.setItem(
-      "dispatch.write:send-edit",
-      JSON.stringify({
-        ...kept,
-        detail: { ...kept.detail, request: { ...kept.detail.request, edit: "comment-1" } },
-      })
-    );
-    pressedLongAgo(tab, "send-edit");
-
-    const { held: after, writes } = heldOf(tab);
-    writes.resume("alice");
-    await settle();
-    const held = after.get(editKey);
     expect({
-      edit: held?.request.edit?.id,
-      read: getComment.mock.calls,
-      saves: editComment.mock.calls.length,
-      waits: held?.status === "refused" && held.refusal instanceof KeptEditNotHeldError,
-    }).toEqual({ edit: "comment-1", read: [["comment-1"]], saves: 1, waits: true });
+      afterReloads,
+      atThePress,
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
+    }).toEqual({
+      afterReloads: editPut,
+      atThePress: editPut,
+      saves: [editPut, editPut, editPut],
+    });
   } finally {
-    getComment.mockRestore();
-    editComment.mockRestore();
+    saveCommentBody.mockRestore();
     tab.close();
   }
+});
+
+/** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
+ *  so as a page of a build that saved edits over `PATCH /api/v1/comments/{id}` loaded over this
+ *  tab - a rollback, or that build's assets still cached - reads it: the comment's id alone, or
+ *  the comment with the body the edit was written over and, where its press carried them, the
+ *  block ids at their revision. A send whose edit it cannot read it drops, the reader's draft
+ *  with it. */
+const editTheBuildBeforeReads = shape.either(
+  shape.string,
+  shape.record({
+    base: shape.optional(shape.string),
+    carried: shape.optional(
+      shape.record({
+        base_revision: shape.number,
+        blocks: shape.array(shape.record({ from: shape.number, id: shape.string })),
+      })
+    ),
+    id: shape.string,
+  })
+);
+
+// Every save of an edit this build keeps is held to the ETag its editor read, under a name the
+// editor of a build that saved edits over the old route never looks under: a page of that build
+// loaded over the tab never takes it up as an edit of its own, whose Save or Retry would make it a
+// save over the old route, and the record still reads as one of that build's, so that page keeps
+// the reader's edit rather than dropping the send. The request is kept from the press, its
+// If-Match with it. This build reads each back as the edit it was, held to the same ETag - none as
+// an edit an older build kept, which only reads the comment - and a reload makes the save again as
+// the very request it went out as, its If-Match and its body byte for byte.
+test("a kept save of an edit is held to its If-Match under a name the build before's editor never takes up, and a reload makes it again as it went out", async () => {
+  const tab = keptTab();
+  // Each save goes through the client's own `send`, which tells its request as it goes out
+  // (`WriteBounds.sent`), and Dispatch never answers it. What goes out under each send's key is
+  // its method, its path, its If-Match and its body as `send` writes it (`JSON.stringify`).
+  const wires: Record<string, string[]> = {};
+  const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    const { body, ifMatch, method, path } = request;
+    wires[bounds.key] ??= [];
+    wires[bounds.key].push(`${method} ${path} ${ifMatch} ${JSON.stringify(body)}`);
+    return Promise.withResolvers<never>().promise;
+  });
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
+  const { edit: withIds } = editSend;
+  if (withIds === undefined) throw new Error("expected the edit editSend saves");
+  const edits: Record<string, SentEdit> = {
+    "send-ids": withIds,
+    "send-unindexed": { ...withIds, blocks: undefined },
+  };
+  const unindexedPut = commentBodyRequest("comment-1", { body: editBody }, READ_ETAG);
+  const nameOf = (sendKey: string): MutationKey => ["comment-composer", sendKey];
+  try {
+    const before = heldOf(tab).held;
+    for (const [sendKey, edit] of Object.entries(edits)) {
+      before.send(nameOf(sendKey), { ...editSend, edit, sendKey });
+    }
+    await settle();
+    const kept: Record<string, unknown> = {};
+    for (const sendKey of Object.keys(edits)) {
+      const record = tab.kept(sendKey) as {
+        detail: { mutationKey: readonly unknown[]; request: { edit: unknown } };
+        request: unknown;
+      };
+      const { mutationKey, request: sent } = record.detail;
+      kept[sendKey] = {
+        edit: sent.edit,
+        // That build's editor takes up an edit kept under its own name, or one that begins with it.
+        foundByTheBuildBefore: nameOf(sendKey).every((part, at) => mutationKey[at] === part),
+        readable: editTheBuildBeforeReads(sent.edit),
+        request: record.request,
+      };
+    }
+
+    const after = heldOf(tab);
+    after.writes.resume("alice");
+    await settle();
+    const restored: Record<string, unknown> = {};
+    const resent: Record<string, unknown> = {};
+    for (const sendKey of Object.keys(edits)) {
+      const edit = after.held.get(nameOf(sendKey))?.request.edit;
+      restored[sendKey] = {
+        blocks: edit?.blocks,
+        ifMatch: edit?.ifMatch,
+        olderBuild: edit?.olderBuild,
+      };
+      const [first, again, ...more] = wires[sendKey] ?? [];
+      resent[sendKey] =
+        first !== undefined && again === first && more.length === 0 ? first : wires[sendKey];
+    }
+    const put = `PUT /api/v2/comments/comment-1/body ${READ_ETAG}`;
+    expect({ checks: getCommentBody.mock.calls.length, kept, resent, restored }).toEqual({
+      checks: 0,
+      kept: {
+        "send-ids": {
+          edit: { base: "Alpha", blocks: withIds.blocks, id: "comment-1", ifMatch: READ_ETAG },
+          foundByTheBuildBefore: false,
+          readable: true,
+          request: editPut,
+        },
+        "send-unindexed": {
+          edit: { base: "Alpha", id: "comment-1", ifMatch: READ_ETAG },
+          foundByTheBuildBefore: false,
+          readable: true,
+          request: unindexedPut,
+        },
+      },
+      // What each first save sent, which the reload sent again, byte for byte.
+      resent: {
+        "send-ids": `${put} ${JSON.stringify(editPut.body)}`,
+        "send-unindexed": `${put} ${JSON.stringify(unindexedPut.body)}`,
+      },
+      restored: {
+        "send-ids": { blocks: withIds.blocks, ifMatch: READ_ETAG, olderBuild: undefined },
+        "send-unindexed": { blocks: undefined, ifMatch: READ_ETAG, olderBuild: undefined },
+      },
+    });
+  } finally {
+    getCommentBody.mockRestore();
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+/** A read of comment `comment-1`'s body (`getCommentBody`) that finds it holding `body`. */
+const bodyRead = (body: string) => ({
+  answer: { blocks: [], body, id: "comment-1", indexed: false },
+  etag: '"4"',
 });
 
 /** A page that took up an edit an older page kept (`takenUpAsOlderPage`): the tab it was loaded
@@ -419,7 +512,7 @@ interface TakenUp {
   readonly tab: KeptTab;
 }
 
-/** How a page of the build before every save carried a revision may have left an edit's save it
+/** How a page of a build that saved edits over the old route may have left an edit's save it
  *  sent: out, stopped by the reader, or out but pressed longer ago than a reload makes a write
  *  again on its own (`KEPT_SEND_RESUME_MS`). */
 function leftByOlderPage(): readonly (readonly [string, KeptState, number])[] {
@@ -430,15 +523,28 @@ function leftByOlderPage(): readonly (readonly [string, KeptState, number])[] {
   ];
 }
 
-/** A tab a page of the build before every save carried a revision kept `editSend` in, sent under
- *  its key, and went: its edit written over "Alpha" with no revision (`carried`), and its PATCH out
- *  with none, pressed at `pressedAt`. `state` is where it stood when that page went. */
-async function olderPageTab(state: KeptState, pressedAt = Date.now()): Promise<KeptTab> {
+/** A tab a page of a build that saved edits over `PATCH /api/v1/comments/{id}` kept `editSend`
+ *  in, sent under its key, and went: under its composer's own name, its edit as `edit` - written
+ *  over "Alpha", with no If-Match, or the comment's id alone - and its PATCH out, pressed at
+ *  `pressedAt`. `state` is where it stood when that page went. Its draft is `visible`, the text
+ *  the reader last held: the body its save sent unless they wrote over the save's refusal. */
+async function olderPageTab(
+  state: KeptState,
+  pressedAt = Date.now(),
+  edit: unknown = { base: "Alpha", id: "comment-1" },
+  visible = editBody
+): Promise<KeptTab> {
   const tab = keptTab();
   const older = heldOf(tab);
   older.held.send(editKey, editSend);
   await settle();
-  const kept = tab.kept("send-edit") as { detail: { request: Record<string, unknown> } };
+  const kept = tab.kept("send-edit") as {
+    detail: {
+      draft: { draft: Record<string, unknown> };
+      mutationKey: readonly unknown[];
+      request: Record<string, unknown>;
+    };
+  };
   // That page is gone: nothing of it tries its save again, or keeps it again, from here on.
   older.writes.clear();
   tab.storage.setItem(
@@ -448,8 +554,11 @@ async function olderPageTab(state: KeptState, pressedAt = Date.now()): Promise<K
       carried: "PATCH",
       detail: {
         ...kept.detail,
-        request: { ...kept.detail.request, edit: { base: "Alpha", id: "comment-1" } },
+        draft: { ...kept.detail.draft, draft: { ...kept.detail.draft.draft, body: visible } },
+        mutationKey: kept.detail.mutationKey.slice(1),
+        request: { ...kept.detail.request, edit },
       },
+      keyed: true,
       pressedAt,
       request: { body: { body: editBody }, method: "PATCH", path: "/api/v1/comments/comment-1" },
       sent: true,
@@ -459,7 +568,7 @@ async function olderPageTab(state: KeptState, pressedAt = Date.now()): Promise<K
   return tab;
 }
 
-/** `editSend` as a page of the build before every save carried a revision keeps it
+/** `editSend` as a page of a build that saved edits over the old route keeps it
  *  (`olderPageTab`), taken up by a page loaded over that tab (`takenUpIn`). */
 async function takenUpAsOlderPage(state: KeptState, pressedAt = Date.now()): Promise<TakenUp> {
   return takenUpIn(await olderPageTab(state, pressedAt));
@@ -497,18 +606,48 @@ function keptEdits(tab: KeptTab): unknown[] {
   return edits;
 }
 
-// A page of the build before every save carried a revision saved an edit with none, and was
-// reloaded meanwhile. The comment holds the edit: the save landed. The page loaded next reads the
-// comment as it takes the edit up, however the older page left it - out, stopped, or pressed
-// longer ago than a reload makes a write again on its own - sends nothing, and ends the save as
-// made, with that read as its answer. The record the older page kept goes with it, so no reload
-// takes the edit up again.
-test("an edit an older page kept, whose save went out with no revision, ends as made with no request where the comment holds it", async () => {
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+// A record a build kept before those ids were kept holds its edit as the comment's id alone. It
+// still restores. That build saved over the old route, which held its save to no body, so the
+// edit is never saved again: even pressed long ago, the page that takes it up reads the comment,
+// sends nothing, and where the comment does not hold the edit offers it beside the comment
+// (`KeptEditNotHeldError`).
+test("a send kept with its edit as a bare comment id still restores", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
-  const read = commentRead(editBody);
-  const getComment = spyOn(api, "getComment").mockResolvedValue(read);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
+  const pages: TakenUp[] = [];
+  try {
+    const longAgo = Date.now() - KEPT_SEND_RESUME_MS - 1;
+    const page = await takenUpIn(await olderPageTab({ status: "sending" }, longAgo, "comment-1"));
+    pages.push(page);
+    const held = page.held.get(editKey);
+    expect({
+      edit: held?.request.edit?.id,
+      read: getCommentBody.mock.calls,
+      // The first save of the older page's own tab, before that page went: none since.
+      saves: saveCommentBody.mock.calls.length,
+      waits: held?.status === "refused" && held.refusal instanceof KeptEditNotHeldError,
+    }).toEqual({ edit: "comment-1", read: [["comment-1"]], saves: 1, waits: true });
+  } finally {
+    for (const page of pages) page.close();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// A page of a build that saved edits over the old route saved an edit, and was reloaded
+// meanwhile. The comment holds the edit: the save landed. The page loaded next reads the comment
+// as it takes the edit up, however the older page left it - out, stopped, or pressed longer ago
+// than a reload makes a write again on its own - sends nothing, and ends the save as made, with
+// that read as its answer. The record the older page kept goes with it, so no reload takes the
+// edit up again.
+test("an edit an older page kept, whose save went out over the old route, ends as made with no request where the comment holds it", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const read = bodyRead(editBody);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(read);
   const pages: TakenUp[] = [];
   try {
     const ended: Record<string, unknown> = {};
@@ -519,7 +658,7 @@ test("an edit an older page kept, whose save went out with no revision, ends as 
       const [outcome] = page.outcomes;
       ended[left] =
         outcome?.kind === "landed" &&
-        outcome.answer === read.comment &&
+        outcome.answer === read.answer &&
         page.held.get(editKey) === undefined
           ? "made, with the read for its answer"
           : outcome;
@@ -528,8 +667,8 @@ test("an edit an older page kept, whose save went out with no revision, ends as 
     expect({
       ended,
       kept,
-      reads: getComment.mock.calls.length,
-      saves: editComment.mock.calls.map(([, input]) => input),
+      reads: getCommentBody.mock.calls.length,
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
     }).toEqual({
       ended: {
         out: "made, with the read for its answer",
@@ -538,29 +677,78 @@ test("an edit an older page kept, whose save went out with no revision, ends as 
       },
       kept: { out: [], "out, pressed long ago": [], stopped: [] },
       reads: 3,
-      // Each the first save of its own tab, at its revision: none since.
-      saves: [editPatch, editPatch, editPatch],
+      // Each the first save of its own tab, before the older page went: none since.
+      saves: [editPut, editPut, editPut],
     });
   } finally {
     for (const page of pages) page.close();
-    getComment.mockRestore();
-    editComment.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+// A record an older page kept can hold two texts: the body its save sent (`request.draft`), and a
+// later one the reader wrote over that save's refusal (`detail.draft`), the text they last held.
+// Where the comment holds only the body the save sent, the later text is not saved: the attempted
+// body landing is no reason to let it go. The edit waits beside the comment with the later text
+// whole, nothing is sent, and the record stays as that page kept it, through a reload too.
+test("an edit an older page kept and wrote over waits with the later text where the comment holds only the body its save sent", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
+  );
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead(editBody));
+  const later = "Alpha\n\nBeta, as the reader wrote it over the refusal";
+  const name = "dispatch.write:send-edit";
+  const pages: TakenUp[] = [];
+  try {
+    const stopped: KeptState = { refusal: { kind: "stopped" }, status: "refused" };
+    const tab = await olderPageTab(stopped, Date.now(), { base: "Alpha", id: "comment-1" }, later);
+    const keptByOlderPage = tab.storage.getItem(name);
+    const ended: unknown[] = [];
+    for (let load = 0; load < 2; load += 1) {
+      const page = await takenUpIn(tab);
+      pages.push(page);
+      const held = page.held.get(editKey);
+      ended.push({
+        kept: tab.storage.getItem(name) === keptByOlderPage,
+        landed: page.outcomes.some((outcome) => outcome.kind === "landed"),
+        text: held?.draft.draft.body,
+        waits: held?.status === "refused" && held.refusal instanceof KeptEditNotHeldError,
+      });
+    }
+    const waiting = { kept: true, landed: false, text: later, waits: true };
+    expect({
+      ended,
+      reads: getCommentBody.mock.calls.length,
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
+    }).toEqual({
+      ended: [waiting, waiting],
+      reads: 2,
+      // The first save of the older page's own tab, before that page went: none since.
+      saves: [editPut],
+    });
+  } finally {
+    for (const page of pages) page.close();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
 // The same save, which did not land: the comment still holds the body the edit was written over.
-// That request does not say which body the reader read, so nothing is sent, and the edit waits
-// beside the comment (`KeptEditNotHeldError`, no refusal of Dispatch's), however the older page
-// left it, each read as the page takes it up. A Retry of it reads the comment again for the same
-// write and sends nothing either, and the tab keeps the edit once, as that page kept it. Discard
-// drops it with the record the older page kept, so a reload takes nothing up. A read that fails
-// ends the take-up with that failure (`KeptEditUncheckedError`), and the edit stays one an older
-// page kept: a reload takes it up with a read again, and sends nothing.
-test("an edit an older page kept, whose save went out with no revision, is never sent again where the comment does not hold it", async () => {
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+// The old route held that save to no body, so nothing is sent, and the edit waits beside the
+// comment (`KeptEditNotHeldError`, no refusal of Dispatch's), however the older page left it, each
+// read as the page takes it up. A Retry of it reads the comment again for the same write and sends
+// nothing either, and the tab keeps the edit once, as that page kept it. Discard drops it with the
+// record the older page kept, so a reload takes nothing up. A read that fails ends the take-up
+// with that failure (`KeptEditUncheckedError`), and the edit stays one an older page kept: a
+// reload takes it up with a read again, and sends nothing. Least of all the PATCH that page kept,
+// with whatever it carried beside the body: no request of the record goes out again as it was.
+test("an edit an older page kept, whose save went out over the old route, is never sent again where the comment does not hold it", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead("Alpha"));
+  const replayed = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
   const pages: TakenUp[] = [];
   const refusalIn = (held: HeldSends) => {
     const send = held.get(editKey);
@@ -587,7 +775,7 @@ test("an edit an older page kept, whose save went out with no revision, is never
     afterDiscard.writes.resume("alice");
     await settle();
 
-    getComment.mockRejectedValueOnce(new ApiError(503, { error: "The read failed" }));
+    getCommentBody.mockRejectedValueOnce(new ApiError(503, { error: "The read failed" }));
     const failed = await takenUpAsOlderPage({ status: "sending" });
     pages.push(failed);
     const failure = refusalIn(failed.held);
@@ -603,9 +791,10 @@ test("an edit an older page kept, whose save went out with no revision, is never
       keptAfterDiscard,
       keptAfterFailure,
       keptAfterRetry,
-      reads: getComment.mock.calls.length,
+      reads: getCommentBody.mock.calls.length,
+      replayed: replayed.mock.calls,
       retried,
-      saves: editComment.mock.calls.map(([, input]) => input),
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
       takenUpAfterDiscard: afterDiscard.held.get(editKey),
       waits,
     }).toEqual({
@@ -613,81 +802,124 @@ test("an edit an older page kept, whose save went out with no revision, is never
       discarded: true,
       failure: "Couldn't read this comment to check whether the edit was saved. Nothing was sent.",
       keptAfterDiscard: [],
-      // Still an edit an older page kept: no revision, not even `null`.
+      // Still an edit an older page kept: no If-Match.
       keptAfterFailure: [{ base: "Alpha", id: "comment-1" }],
       keptAfterRetry: [{ base: "Alpha", id: "comment-1" }],
       // One as each page took its edit up, one for the Retry, the failed one, and the reload's.
       reads: 6,
+      replayed: [],
       retried: true,
-      // Each the first save of its own tab, at its revision: none since.
-      saves: [editPatch, editPatch, editPatch, editPatch],
+      // Each the first save of its own tab, before the older page went: none since.
+      saves: [editPut, editPut, editPut, editPut],
       takenUpAfterDiscard: undefined,
       waits: { out: true, "out, pressed long ago": true, stopped: true },
     });
   } finally {
     for (const page of pages) page.close();
-    getComment.mockRestore();
-    editComment.mockRestore();
+    getCommentBody.mockRestore();
+    replayed.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
-// An edit whose editor read no revision is this build's own: its save reads the comment and saves
-// at the revision read where the comment still holds the body the edit was written over. It is
-// kept as one (`revision: null`), so a reload takes it up as this build's, not as an older page's,
-// and its Retry under its key reads and saves the same way.
-test("an edit whose editor read no revision is kept as one, and its Retry after a reload reads the comment and saves at the revision read", async () => {
-  const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+// The reader's Use my edit puts an edit an older page kept back in the field, and their Save is a
+// new save held to the body the editor read, under a key of its own, which takes the place of the
+// kept edit. That page's record is the reader's text until the new save's own record is kept: a
+// storage that refuses the new record leaves that page's record byte for byte, and a reload takes
+// the kept edit up again, beside the comment; one that keeps it lets that page's record go, and a
+// reload makes the new save again as it went out, held to the same If-Match.
+test("a Save over an edit an older page kept takes that page's record's place only once the storage keeps the new save", async () => {
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
-  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-    body: "Alpha",
-    revision: 3,
-  });
-  const unread: SentRequest = {
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
+  const pages: TakenUp[] = [];
+  const name = "dispatch.write:send-edit";
+  // The new save, held to the ETag of the read the editor made once the reader took the edit up.
+  const press: SentRequest = {
     ...editSend,
-    edit: { base: "Alpha", carried: undefined, id: "comment-1", save: saveCommentEdit },
+    edit: {
+      base: "Alpha",
+      blocks: undefined,
+      id: "comment-1",
+      ifMatch: '"4"',
+      save: saveCommentEdit,
+    },
+    sendKey: "send-new",
   };
+  const newPut = commentBodyRequest("comment-1", { body: editBody }, '"4"');
   try {
-    heldOf(tab).held.send(editKey, unread);
-    await settle();
-    const kept = tab.kept("send-edit") as { detail: { request: { edit: unknown } } };
-    pressedLongAgo(tab, "send-edit");
-    const { held: after, writes } = heldOf(tab);
-    writes.resume("alice");
-    await settle();
-    retryHeld(after, editKey);
-    await settle();
-    expect({
-      kept: kept.detail.request.edit,
-      reads: commentRevision.mock.calls.length,
-      saves: editComment.mock.calls.map(([, input, bounds]) => [input, bounds?.key]),
-    }).toEqual({
-      kept: { base: "Alpha", id: "comment-1", revision: null },
-      reads: 2,
-      saves: [
-        [{ base_revision: 3, body: editBody }, "send-edit"],
-        [{ base_revision: 3, body: editBody }, "send-edit"],
-      ],
+    const ended: Record<string, unknown> = {};
+    for (const storage of ["refuses", "keeps"] as const) {
+      const page = await takenUpAsOlderPage({ status: "sending" });
+      pages.push(page);
+      const { tab } = page;
+      const keptByOlderPage = tab.storage.getItem(name);
+      const waited = page.held.get(editKey);
+      const refusing = spyOn(tab.storage, "setItem");
+      if (storage === "refuses") {
+        refusing.mockImplementation(() => {
+          throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+        });
+      }
+      const before = saveCommentBody.mock.calls.length;
+      const sent = page.held.send(editKey, press);
+      await settle();
+      const olderPageRecord =
+        tab.storage.getItem(name) === keptByOlderPage ? "as that page kept it" : "gone";
+      refusing.mockRestore();
+
+      const reloaded = await takenUpIn(tab);
+      pages.push(reloaded);
+      const taken = reloaded.held.get(editKey);
+      ended[storage] = {
+        olderPageRecord,
+        reloaded:
+          taken?.status === "refused" && taken.refusal instanceof KeptEditNotHeldError
+            ? "the edit the older page kept, beside the comment"
+            : taken !== undefined && taken.status !== "refused"
+              ? { ifMatch: taken.request.edit?.ifMatch, out: taken.request.sendKey }
+              : taken,
+        saves: saveCommentBody.mock.calls.slice(before).map(([made]) => made),
+        sent,
+        waited: waited?.status === "refused" && waited.refusal instanceof KeptEditNotHeldError,
+      };
+    }
+    expect(ended).toEqual({
+      keeps: {
+        olderPageRecord: "gone",
+        reloaded: { ifMatch: '"4"', out: "send-new" },
+        // The press, and the reload's again, as it went out.
+        saves: [newPut, newPut],
+        sent: true,
+        waited: true,
+      },
+      refuses: {
+        olderPageRecord: "as that page kept it",
+        reloaded: "the edit the older page kept, beside the comment",
+        saves: [newPut],
+        sent: true,
+        waited: true,
+      },
     });
   } finally {
-    commentRevision.mockRestore();
-    editComment.mockRestore();
-    tab.close();
+    for (const page of pages) page.close();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
 // A page whose storage refuses every write takes up an edit an older page kept, and its read of
 // the comment fails, or runs past its deadline, is stopped by the reader and then fails. That
-// page's save went out with no revision, so nothing is sent, and the record it kept is the only
+// page's save went out over the old route, so nothing is sent, and the record it kept is the only
 // copy of the reader's edit: it stays as it was kept, while the read is out and after it ends. The
 // page loaded next, with its storage back, takes the same edit up and reads the comment again.
 test("an edit an older page kept stays kept through a take-up whose storage refuses every write and whose read fails or is stopped", async () => {
   await onFakeClock(async () => {
-    const editComment = spyOn(api, "editComment").mockReturnValue(
-      Promise.withResolvers<Comment>().promise
+    const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+      Promise.withResolvers<never>().promise
     );
-    const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead("Alpha"));
+    const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
     const pages: TakenUp[] = [];
     try {
       const ended: Record<string, unknown> = {};
@@ -697,8 +929,8 @@ test("an edit an older page kept stays kept through a take-up whose storage refu
         const refusing = spyOn(tab.storage, "setItem").mockImplementation(() => {
           throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
         });
-        const read = Promise.withResolvers<CommentRead>();
-        getComment.mockReturnValueOnce(read.promise);
+        const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getCommentBody>>>();
+        getCommentBody.mockReturnValueOnce(read.promise);
         const page = await takenUpIn(tab);
         pages.push(page);
         const keptWhileOut = tab.storage.getItem("dispatch.write:send-edit") === keptByOlderPage;
@@ -732,8 +964,8 @@ test("an edit an older page kept stays kept through a take-up whose storage refu
       }
       expect({
         ended,
-        reads: getComment.mock.calls.length,
-        saves: editComment.mock.calls.map(([, input]) => input),
+        reads: getCommentBody.mock.calls.length,
+        saves: saveCommentBody.mock.calls.map(([made]) => made),
       }).toEqual({
         ended: {
           fails: {
@@ -753,139 +985,15 @@ test("an edit an older page kept stays kept through a take-up whose storage refu
         },
         // The read as each page took the edit up, and the read after each reload.
         reads: 4,
-        // Each the first save of its own tab, at its revision: none since.
-        saves: [editPatch, editPatch],
+        // Each the first save of its own tab, before the older page went: none since.
+        saves: [editPut, editPut],
       });
     } finally {
       for (const page of pages) page.close();
-      getComment.mockRestore();
-      editComment.mockRestore();
+      getCommentBody.mockRestore();
+      saveCommentBody.mockRestore();
     }
   });
-});
-
-/** A kept edit as the build before every save carried a revision reads it (git c3c2dfd1), and
- *  so as a page of that build loaded over this tab - a rollback, or that build's assets still
- *  cached - reads it: the comment's id alone, or the comment with the body the edit was written
- *  over and, where its press carried them, the block ids at their revision. A send whose edit it
- *  cannot read it drops, the reader's draft with it. */
-const editTheBuildBeforeReads = shape.either(
-  shape.string,
-  shape.record({
-    base: shape.optional(shape.string),
-    carried: shape.optional(
-      shape.record({
-        base_revision: shape.number,
-        blocks: shape.array(shape.record({ from: shape.number, id: shape.string })),
-      })
-    ),
-    id: shape.string,
-  })
-);
-
-// Every kept edit this build writes is one the build before it reads: block ids at their revision
-// in that build's own shape, and a revision without them, or none read, in a field beside them
-// that build reads past. A page of that build loaded over the tab keeps the reader's edit rather
-// than dropping the send. This build reads each back as the edit it was - none as an edit an older
-// build kept (`olderBuild`), which only reads the comment - and a save that went out is made again
-// as the very request it went out as: the same bytes, under the same key.
-test("a kept edit with block ids, with a revision alone, or with none read is one the build before reads, and a reload sends its save again as it went out", async () => {
-  const tab = keptTab();
-  // Each save goes through the client's own `editComment`, whose request is told as it goes out
-  // (`WriteBounds.sent`), as `send` tells it, and Dispatch never answers it. What goes out under
-  // each key is its method, its path and its body as `send` writes it (`JSON.stringify`).
-  const wires: Record<string, string[]> = {};
-  const send = spyOn(api, "send").mockImplementation((request, bounds) => {
-    bounds.sent?.(request);
-    const wire = `${request.method} ${request.path} ${JSON.stringify(request.body)}`;
-    wires[bounds.key] ??= [];
-    wires[bounds.key].push(wire);
-    return Promise.withResolvers<never>().promise;
-  });
-  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-    body: "Alpha",
-    revision: 3,
-  });
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead("Alpha"));
-  const revisionOnly = { base_revision: 3 };
-  const patched = "PATCH /api/v1/comments/comment-1";
-  const edits: Record<string, NonNullable<SentRequest["edit"]>> = {
-    "send-ids": { carried: editSend.edit?.carried, id: "comment-1", save: saveCommentEdit },
-    "send-revision": {
-      base: "Alpha",
-      carried: revisionOnly,
-      id: "comment-1",
-      save: saveCommentEdit,
-    },
-    "send-unread": { base: "Alpha", carried: undefined, id: "comment-1", save: saveCommentEdit },
-  };
-  const nameOf = (sendKey: string): MutationKey => ["comment-composer", sendKey];
-  try {
-    const before = heldOf(tab).held;
-    for (const [sendKey, edit] of Object.entries(edits)) {
-      before.send(nameOf(sendKey), { ...editSend, edit, sendKey });
-    }
-    await settle();
-    const kept: Record<string, unknown> = {};
-    const readable: Record<string, boolean> = {};
-    for (const sendKey of Object.keys(edits)) {
-      const record = tab.kept(sendKey) as { detail: { request: { edit: unknown } } };
-      const { edit } = record.detail.request;
-      kept[sendKey] = edit;
-      readable[sendKey] = editTheBuildBeforeReads(edit);
-    }
-
-    const after = heldOf(tab);
-    after.writes.resume("alice");
-    await settle();
-    const restored: Record<string, unknown> = {};
-    const resent: Record<string, unknown> = {};
-    for (const sendKey of Object.keys(edits)) {
-      const edit = after.held.get(nameOf(sendKey))?.request.edit;
-      restored[sendKey] = { carried: edit?.carried, olderBuild: edit?.olderBuild };
-      const [first, again, ...more] = wires[sendKey] ?? [];
-      resent[sendKey] =
-        first !== undefined && again === first && more.length === 0 ? first : wires[sendKey];
-    }
-    expect({
-      checks: getComment.mock.calls.length,
-      kept,
-      readable,
-      reads: commentRevision.mock.calls.length,
-      resent,
-      restored,
-    }).toEqual({
-      checks: 0,
-      kept: {
-        "send-ids": {
-          carried: { base_revision: editPatch.base_revision, blocks: editPatch.blocks },
-          id: "comment-1",
-        },
-        "send-revision": { base: "Alpha", id: "comment-1", revision: 3 },
-        "send-unread": { base: "Alpha", id: "comment-1", revision: null },
-      },
-      readable: { "send-ids": true, "send-revision": true, "send-unread": true },
-      // The unread edit's first save read the revision; the reload sends what that save sent.
-      reads: 1,
-      // What each first save sent under its key, which the reload sent again under that key,
-      // byte for byte.
-      resent: {
-        "send-ids": `${patched} ${JSON.stringify({ body: editBody, ...editSend.edit?.carried })}`,
-        "send-revision": `${patched} ${JSON.stringify({ body: editBody, ...revisionOnly })}`,
-        "send-unread": `${patched} ${JSON.stringify({ body: editBody, ...revisionOnly })}`,
-      },
-      restored: {
-        "send-ids": { carried: editSend.edit?.carried, olderBuild: undefined },
-        "send-revision": { carried: revisionOnly, olderBuild: undefined },
-        "send-unread": { carried: undefined, olderBuild: undefined },
-      },
-    });
-  } finally {
-    getComment.mockRestore();
-    commentRevision.mockRestore();
-    send.mockRestore();
-    tab.close();
-  }
 });
 
 // A page takes up an edit an older page kept, and its read of the comment fails. The reader
@@ -894,13 +1002,13 @@ test("a kept edit with block ids, with a revision alone, or with none read is on
 // than making a send of its own in its place, so the record that page kept stays as it was kept.
 // The page loaded next, with its storage back, takes the same edit up, and nothing is sent.
 test("the composer's Check again of an edit an older page kept leaves that page's record whole while the storage refuses every write", async () => {
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
-  const getComment = spyOn(api, "getComment")
+  const getCommentBody = spyOn(api, "getCommentBody")
     .mockRejectedValueOnce(new ApiError(503, { error: "The read failed" }))
     .mockRejectedValueOnce(new ApiError(503, { error: "The read failed again" }))
-    .mockResolvedValue(commentRead("Alpha"));
+    .mockResolvedValue(bodyRead("Alpha"));
   const pages: TakenUp[] = [];
   const name = "dispatch.write:send-edit";
   try {
@@ -925,7 +1033,7 @@ test("the composer's Check again of an edit an older page kept leaves that page'
       checked: checked?.status === "refused" ? checked.refusal.name : checked?.status,
       failed: failed?.status === "refused" ? failed.refusal.name : failed?.status,
       keptAfterCheck,
-      reads: getComment.mock.calls.length,
+      reads: getCommentBody.mock.calls.length,
       reloaded:
         taken?.status === "refused" &&
         taken.refusal instanceof KeptEditNotHeldError &&
@@ -933,7 +1041,7 @@ test("the composer's Check again of an edit an older page kept leaves that page'
         taken.request.edit?.olderBuild === true
           ? "waits beside the comment, the reader's edit whole"
           : taken,
-      saves: editComment.mock.calls.map(([, input]) => input),
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
     }).toEqual({
       checked: "KeptEditUncheckedError",
       failed: "KeptEditUncheckedError",
@@ -941,26 +1049,27 @@ test("the composer's Check again of an edit an older page kept leaves that page'
       reloaded: "waits beside the comment, the reader's edit whole",
       // As the page took the edit up, at Check again, and after the reload.
       reads: 3,
-      // The first save of the older page's own tab: none since.
-      saves: [editPatch],
+      // The first save of the older page's own tab, before that page went: none since.
+      saves: [editPut],
     });
   } finally {
     for (const page of pages) page.close();
-    getComment.mockRestore();
-    editComment.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
-// The reader writes over an edit an older page kept, which waits beside the comment. Where the
-// storage keeps the change, it is kept in place of that page's record, which goes, and a reload
-// takes up the changed edit. Where the storage refuses it, the change is the page's alone: that
-// page's record stays as it was kept, so a reload takes up the edit it holds, and nothing says the
-// change was kept.
+// The reader writes over an edit an older page kept, which waits beside the comment: a composer
+// keeps what is typed over that refusal only once the reader took the edit back into the field
+// with Use my edit (`useKeptDrafts`). Where the storage keeps the change, it is kept in place of
+// that page's record, which goes, and a reload takes up the changed edit, still only to read. Where
+// the storage refuses it, the change is the page's alone: that page's record stays as it was kept,
+// so a reload takes up the edit it holds, and nothing says the change was kept.
 test("a change written over an edit an older page kept replaces that page's record only once the storage keeps the change", async () => {
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockReturnValue(
+    Promise.withResolvers<never>().promise
   );
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead("Alpha"));
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Alpha"));
   const pages: TakenUp[] = [];
   const name = "dispatch.write:send-edit";
   const rewritten = "Alpha\n\nBeta, as the reader wrote it over";
@@ -1000,7 +1109,7 @@ test("a change written over an edit an older page kept replaces that page's reco
             : taken,
       };
     }
-    expect({ ended, saves: editComment.mock.calls.map(([, input]) => input) }).toEqual({
+    expect({ ended, saves: saveCommentBody.mock.calls.map(([made]) => made) }).toEqual({
       ended: {
         keeps: {
           inPage: "the change",
@@ -1015,13 +1124,13 @@ test("a change written over an edit an older page kept replaces that page's reco
           reloaded: "the edit the older page kept",
         },
       },
-      // The first save of each older page's own tab: none since.
-      saves: [editPatch, editPatch],
+      // The first save of each older page's own tab, before that page went: none since.
+      saves: [editPut, editPut],
     });
   } finally {
     for (const page of pages) page.close();
-    getComment.mockRestore();
-    editComment.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 

@@ -11,6 +11,7 @@
  * stopped send is seeded with `stop-late-write.ts`.
  */
 import { expect, spyOn } from "bun:test";
+import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -26,7 +27,6 @@ import type {
   DispatchEvent,
   Handoff,
   IssueAskThreadRow,
-  ItemBlocks,
   MessageRead,
   MyReplyRow,
   UserState,
@@ -48,10 +48,9 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
-import { SEND_KIND_WORDS } from "../features/writes/write-words";
+import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
-import { graphNode } from "./graph-fixture";
 import { sameKeyRetryWords } from "./kept-sends-harness";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
@@ -62,10 +61,12 @@ export const REFUSAL = new ApiError(400, {
 
 /** What a composer says of a send Dispatch refused, and of a send the reader stopped, at the
  *  send's own address: a stopped send in the words of what it is (`sendKind`) - a comment, an
- *  edit of one among them, or a message to a session or in answer to a message. */
+ *  edit of one, which is a `PUT` that goes under no key and so promises no same-key Retry, or a
+ *  message to a session or in answer to a message. */
 export const REFUSED_NOTE = "Couldn't send — Dispatch refused the message";
 export const STOPPED_NOTES = {
   comment: `Dispatch has not confirmed your comment: it may have been posted. ${sameKeyRetryWords("posted")}`,
+  edit: `Dispatch has not confirmed your comment: it may have been posted. ${UNKEYED_RETRY_NOTE}`,
   message: new SendStoppedError().message,
 } as const;
 
@@ -218,14 +219,22 @@ export function listTurn(id: string): HTMLElement {
   return found;
 }
 
+/** What the editor's read of a comment's body (`getCommentBody`) answers beside the body the
+ *  comment holds in `comments`: its blocks, whether it is indexed, and the revision its ETag
+ *  names (`"<revision>"`). */
+export interface BodyRead {
+  readonly blocks?: readonly CommentBodyBlockV2[];
+  readonly indexed?: boolean;
+  readonly revision?: number;
+}
+
 export interface Lists {
   agents?: Agent[];
   asks?: IssueAskThreadRow[];
-  /** What the blocks read an opened comment editor makes answers (`commentBlocks`): no block ids,
-   *  not indexed and no revision, as an older server's, where unset. The comment's own read
-   *  (`commentRevision`) answers its body in `comments` at this revision, 0 where unset, and the
-   *  read of the whole comment (`getComment`) answers it as `comments` holds it. */
-  commentBlocks?: Pick<ItemBlocks, "blocks" | "indexed" | "revision">;
+  /** What the editor's read of a comment's body answers (`getCommentBody`): the body `comments`
+   *  holds, with no blocks, not indexed and under ETag `"0"` where unset. The read of the whole
+   *  comment (`getComment`) answers it as `comments` holds it. */
+  bodyRead?: BodyRead;
   comments?: Comment[];
   /** The issue's handoffs with their bodies: the list answers them as they are (a body is extra
    *  to a summary), and `getHandoff` answers one by id. */
@@ -238,10 +247,10 @@ export interface Lists {
 }
 
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
- *  carry the unread boundary and the issue's head, the read of one handoff's body, and the blocks
- *  read an opened comment editor makes, answered with no block ids unless `commentBlocks` says
- *  otherwise. The returned `lists` is live: a test that changes it changes what the next refetch
- *  answers. */
+ *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
+ *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
+ *  unless `bodyRead` says otherwise. The returned `lists` is live: a test that changes it changes
+ *  what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
@@ -255,18 +264,21 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       return found;
     }),
     spyOn(api, "listAgents").mockImplementation(async () => lists.agents ?? []),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      ...lists.commentBlocks,
-      item: graphNode({ id, issue_key: "CORE-1", kind: "comment" }),
-    })),
-    spyOn(api, "commentRevision").mockImplementation(async (id) => {
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = lists.comments?.find((row) => row.id === id);
       if (comment === undefined) {
         throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
       }
-      return { body: comment.body, revision: lists.commentBlocks?.revision ?? 0 };
+      const read = lists.bodyRead;
+      return {
+        answer: {
+          blocks: [...(read?.blocks ?? [])],
+          body: comment.body,
+          id,
+          indexed: read?.indexed ?? false,
+        },
+        etag: `"${read?.revision ?? 0}"`,
+      };
     }),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       const comment = lists.comments?.find((row) => row.id === id);

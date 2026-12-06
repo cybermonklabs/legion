@@ -155,7 +155,7 @@ export interface MountDraft {
  * An edit refused or kept over a body another writer has changed since - one the comment no longer
  * holds, and not into what the edit would save - is not put back in the field, which opens on the
  * newer body, and waits beside it (`changedUnder`, `changed`). So does a save Dispatch refused
- * because another save changed the comment after its editor read it (409 `COMMENT_CHANGED`), and
+ * because another save changed the comment after its editor read it (409 `PRECONDITION_FAILED`), and
  * an edit an older build kept that the comment does not hold (`waitsBesideComment`), whatever body
  * the page holds yet, unless the comment reads as the edit would save it: the composer reads the
  * comment again (`MentionComposer`). So does an edit an older build kept whose read failed or was
@@ -369,7 +369,7 @@ export interface KeptDrafts {
   readonly offered: OfferedDraft | undefined;
   /** Offers `draft` beside the comment's body, which the field takes (`changed`): an edit's save
    *  Dispatch refused because another save changed the comment after the editor read it (409
-   *  `COMMENT_CHANGED`), or an edit an older build kept that the comment does not hold, which the
+   *  `PRECONDITION_FAILED`), or an edit an older build kept that the comment does not hold, which the
    *  composer's read of the comment brings up to date, or whose read failed or was stopped. An
    *  edit that would save what the comment reads offers nothing, and goes back in the field. */
   readonly offerRefused: (draft: SentDraft) => void;

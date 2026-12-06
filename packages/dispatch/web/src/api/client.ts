@@ -32,7 +32,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentReadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
@@ -317,14 +317,21 @@ declare const answeredWith: unique symbol;
 export type AgentMessageSource = typeof DISPATCH_LIVE_VIEW_MESSAGE_SOURCE;
 
 /** One write as it goes to Dispatch: its method, its path and its body - JSON, a multipart form
- *  (an upload), or none - and, for the type checker, what Dispatch answers it with (`T`): a
- *  request's builder names it (`issuePatchRequest` answers an `Issue`), so a write made from its
- *  request alone (`WriteSpec.request`) is answered as its client method's is. A kept write is
- *  this, made again after a reload (`send`). */
+ *  (an upload), or none - the entity tag a conditional write is held to (`ifMatch`), and, for the
+ *  type checker, what Dispatch answers it with (`T`): a request's builder names it
+ *  (`issuePatchRequest` answers an `Issue`), so a write made from its request alone
+ *  (`WriteSpec.request`) is answered as its client method's is. A kept write is this, made again
+ *  after a reload (`send`). */
 export interface WriteRequest<T = unknown> {
   readonly method: WriteMethod;
   readonly path: string;
   readonly body?: unknown;
+  /** The entity tag `send` sends as `If-Match`, which holds the write to the representation a
+   *  read answered under that tag: `PUT /api/v2/comments/{id}/body` writes only where it names the
+   *  ETag of the body the comment holds (`commentBodyRequest`). It is the request's own, so it is
+   *  kept with it from the press and across a reload (`keptRequest`, `requestFrom`), and every
+   *  attempt of the write sends the same one (`writeUnderKey`'s `planned`). */
+  readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
   readonly [answeredWith]?: T;
 }
@@ -488,16 +495,14 @@ export function isAnchorMissing(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "ANCHOR_MISSING";
 }
 
-// The server refusing a comment edit whose `base_revision` is not the comment's revision now
-// (`409 COMMENT_CHANGED`): another save changed the comment after the editor read it, and the
-// same save is refused the same way. The editor reads the comment again and offers the edit
-// beside the newer body (`MentionComposer`, `useKeptDrafts`). A save whose editor read no revision
-// is refused with the same code before it sends anything, where a read of the comment finds
-// another body than the edit was written over (`send-request.ts`).
-export const COMMENT_CHANGED = "COMMENT_CHANGED";
-
-export function isCommentChanged(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.status === 409 && error.code === COMMENT_CHANGED;
+// The server refusing a save of a comment's body whose `If-Match` names no ETag of the body the
+// comment holds now (`409 PRECONDITION_FAILED`, `PUT /api/v2/comments/{id}/body`): another save
+// changed the body after the editor read it, and nothing was written. The same request is refused
+// the same way, so the editor reads the comment again and offers the edit beside the newer body
+// (`MentionComposer`, `useKeptDrafts`). An upload that names a document token the document has
+// moved past is refused with the same code (`ArtifactUpload.tsx`): which one it is, is the route's.
+export function isPreconditionFailed(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.code === "PRECONDITION_FAILED";
 }
 
 // The server refusing a write because its text passes a bound Dispatch holds it to: one block
@@ -865,6 +870,26 @@ export function agentStateRequest(
   );
 }
 
+/** `PUT /api/v2/comments/{id}/body`: comment `id`'s body replaced by `input` - the body, and the
+ *  block ids the editor carried through the edit (`blocks`), at the revision `etag` names - held
+ *  to `etag`, the ETag `getCommentBody` answered for the body the edit was made over, which the
+ *  request sends as `If-Match` (`WriteRequest.ifMatch`). Dispatch writes it only while the
+ *  comment holds that body, and refuses it `409 PRECONDITION_FAILED` otherwise
+ *  (`isPreconditionFailed`). The `/api/v1` document, which `writeRequest` reads routes from, holds
+ *  no `/api/v2` route, so the request is built here from the `/api/v2` document's shapes. */
+export function commentBodyRequest(
+  id: string,
+  input: CommentBodyInput,
+  etag: string
+): WriteRequest<CommentBodyV2> {
+  return {
+    body: input,
+    ifMatch: etag,
+    method: "PUT",
+    path: routeUrl("/api/v2/comments/{id}/body", { id }),
+  };
+}
+
 /** The same-origin route of one stored version's bytes, addressed by the owner and the artifact's
  *  slug as a picture's `dispatch://` reference names it, so an `<img>` loads it with the reader's
  *  own cookie. A version never changes, so the server lets the browser keep it. */
@@ -1188,7 +1213,8 @@ export class DispatchApiClient {
    * waits behind a write of the same target still out (`write-store.ts`'s `#advance`) does not
    * start before the page is gone. A keyed write the page did not let finish is made again under
    * its key by a reload. The key is the caller's, minted when the person acts (`Writes.run`),
-   * never here; so is `bounds.login` (`Dispatch-Login`), the person who pressed it. A JSON body
+   * never here; so is `bounds.login` (`Dispatch-Login`), the person who pressed it. A request's
+   * `ifMatch` goes as `If-Match`, the precondition it was built with. A JSON body
    * goes as JSON and a multipart form as itself, through the upload transport; `bounds.sent` is
    * told the request as it goes out. Answers what Dispatch answered (nothing for an empty body),
    * as the request's builder names it (`WriteRequest`), or rejects with its refusal; a 2xx whose
@@ -1212,6 +1238,7 @@ export class DispatchApiClient {
         ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: key } : {}),
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
         ...(request.messageSource === undefined
           ? {}
           : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
@@ -1779,29 +1806,33 @@ export class DispatchApiClient {
     return this.post("/api/v1/comments/{id}/reopen", { id }, undefined, bounds);
   }
 
-  editComment(id: string, input: Body<"/api/v1/comments/{id}", "patch">, bounds: WriteBounds) {
-    return this.patch("/api/v1/comments/{id}", { id }, input, bounds);
-  }
-
-  /** The comment's current blocks, each with its span in the stored body, and its revision: what
-   *  the editor carries block ids from (`editComment`'s `blocks` and `base_revision`). */
-  commentBlocks(id: string) {
-    return this.read("/api/v1/comments/{id}/blocks", { id });
-  }
-
-  /** `GET /api/v2/comments/{id}?include=blocks`: the comment's body as it stands now and the
-   *  revision of that body (`blocks.revision`), from one read. A save of an edit whose editor
-   *  read no revision checks the body it was written over against it before it sends anything
-   *  (`send-request.ts`), and an editor reads the comment again with it once Dispatch refused a
-   *  save because the comment changed (`COMMENT_CHANGED`). The `/api/v1` document holds no read
-   *  of both, so this reads the `/api/v2` route, which no `/api/v1` path type names. */
-  async commentRevision(
+  /** `GET /api/v2/comments/{id}/body`: the comment's body as its editor edits it - the body, and
+   *  each block's id and place in it while it is indexed - read in one snapshot, and the ETag
+   *  Dispatch answered it under, the comment's revision, which a save of an edit made over that
+   *  body sends in `If-Match` (`commentBodyRequest`). The revision travels only as that header,
+   *  so it is read from the response, which the browser's own cache answers with the headers it
+   *  kept where Dispatch revalidated the read (`304`). A body with no strong ETag names no body a
+   *  save could be held to, so the read rejects rather than answering one. */
+  async getCommentBody(
     id: string
-  ): Promise<{ readonly body: string; readonly revision: number | undefined }> {
-    const read = await this.json<CommentReadV2>(
-      routeUrl("/api/v2/comments/{id}", { id }, { include: "blocks" })
-    );
-    return { body: read.body, revision: read.blocks?.revision };
+  ): Promise<{ readonly answer: CommentBodyV2; readonly etag: string }> {
+    const path = routeUrl("/api/v2/comments/{id}/body", { id });
+    return this.exchange(path, {}, undefined, async (response) => {
+      const answer = (await response.json()) as CommentBodyV2;
+      const etag = response.headers.get("ETag")?.trim() ?? "";
+      if (etag === "" || etag.startsWith("W/")) {
+        throw new Error("Dispatch answered this comment's body with no ETag to save an edit over.");
+      }
+      return { answer, etag };
+    });
+  }
+
+  /** Makes `request`, a save of a comment's body (`commentBodyRequest`), under `bounds`: the one
+   *  request every save of an edit is, from its press, a Retry and a reload alike, so each sends
+   *  the `If-Match` and the body that press read and wrote. A `PUT`, so it goes under no key. A
+   *  request a reload read back from the tab names no answer type, so this takes any. */
+  saveCommentBody(request: WriteRequest, bounds: WriteBounds): Promise<unknown> {
+    return this.send(request, bounds);
   }
 
   acceptComment(id: string, bounds: WriteBounds) {

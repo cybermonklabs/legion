@@ -75,20 +75,23 @@ test("the indicator shows nothing while no write is out", () => {
 
 // Legacy comment saves visible in the shell are checked on take-up even when stopped or old.
 // Reads do not resend the edit, and a failed read offers Check again rather than a same-key Retry.
+// The record that page kept is not this build's to write: it stays byte for byte through every
+// read, failed or not, until the reader uses or discards the edit or a read shows that it landed.
 for (const left of ["stopped", "pressed long ago"] as const) {
   test(`a legacy kept edit ${left} in Pending changes reads automatically and offers only a read-specific retry`, async () => {
     const user = userEvent.setup();
     const firstRead = Promise.withResolvers<never>();
-    const read = spyOn(api, "getComment")
+    const answer = { blocks: [], body: "Base", id: "comment-1", indexed: false };
+    const read = spyOn(api, "getCommentBody")
       .mockReturnValueOnce(firstRead.promise)
-      .mockResolvedValue({ comment: { body: "Base", id: "comment-1" }, replies: [] } as never);
-    const patch = spyOn(api, "editComment").mockResolvedValue(undefined as never);
+      .mockResolvedValue({ answer, etag: '"3"' });
+    const patch = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
     const send = spyOn(api, "send").mockResolvedValue(undefined as never);
     const { client, unmount } = mountIndicator();
     try {
       const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1);
       const request = sentRequest("My kept edit", null, {
-        edit: { base: "Base", carried: undefined, id: "comment-1", save: saveCommentEdit },
+        edit: { base: "Base", id: "comment-1", olderBuild: true, save: saveCommentEdit },
         sendKey: key,
       });
       const detail = composerSend.keep?.({
@@ -97,37 +100,35 @@ for (const left of ["stopped", "pressed long ago"] as const) {
         request,
       });
       if (detail === undefined) throw new Error("expected a kept composer record");
-      sessionStorage.setItem(
-        `dispatch.write:${key}`,
-        JSON.stringify({
-          carried: "PATCH",
-          detail: {
-            ...detail,
-            request: { ...detail.request, edit: { base: "Base", id: "comment-1" } },
-          },
-          key,
-          keyed: true,
-          kind: composerSend.name,
-          label: "Comment edit",
-          login: "alice",
-          made: "saved",
-          presentation: "indicator",
-          pressedAt:
-            left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
-          request: {
-            body: { body: "My kept edit" },
-            method: "PATCH",
-            path: "/api/v1/comments/comment-1",
-          },
-          sent: true,
-          state:
-            left === "stopped"
-              ? { refusal: { kind: "stopped" }, status: "refused" }
-              : { status: "sending" },
-          target: null,
-          version: 1,
-        })
-      );
+      const name = `dispatch.write:${key}`;
+      const bytes = JSON.stringify({
+        carried: "PATCH",
+        detail: {
+          ...detail,
+          request: { ...detail.request, edit: { base: "Base", id: "comment-1" } },
+        },
+        key,
+        keyed: true,
+        kind: composerSend.name,
+        label: "Comment edit",
+        login: "alice",
+        made: "saved",
+        presentation: "indicator",
+        pressedAt: left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+        request: {
+          body: { body: "My kept edit" },
+          method: "PATCH",
+          path: "/api/v1/comments/comment-1",
+        },
+        sent: true,
+        state:
+          left === "stopped"
+            ? { refusal: { kind: "stopped" }, status: "refused" }
+            : { status: "sending" },
+        target: null,
+        version: 1,
+      });
+      sessionStorage.setItem(name, bytes);
       act(() => writesOf(client).resume("alice"));
       await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
       const pending = screen.getByRole("region", { name: "Pending changes" });
@@ -138,6 +139,7 @@ for (const left of ["stopped", "pressed long ago"] as const) {
       const check = await within(pending).findByRole("button", { name: "Check again" });
       const failed = pending.textContent ?? "";
       expect(failed).not.toMatch(/Retry|sends it again|not saved|Not saved/);
+      const keptThroughFailure = sessionStorage.getItem(name) === bytes;
       await user.click(check);
       await within(pending).findByText(
         "This comment does not hold your kept edit. Open its editor to compare it with the current comment. Nothing was sent."
@@ -145,10 +147,16 @@ for (const left of ["stopped", "pressed long ago"] as const) {
       expect(within(pending).queryByRole("button", { name: /Retry|Check again/ })).toBeNull();
       expect(pending.textContent).toContain("My kept edit");
       expect({
+        kept: { afterCheck: sessionStorage.getItem(name) === bytes, keptThroughFailure },
         patch: patch.mock.calls,
         read: read.mock.calls.length,
         send: send.mock.calls,
-      }).toEqual({ patch: [], read: 2, send: [] });
+      }).toEqual({
+        kept: { afterCheck: true, keptThroughFailure: true },
+        patch: [],
+        read: 2,
+        send: [],
+      });
     } finally {
       unmount();
       read.mockRestore();

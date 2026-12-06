@@ -303,8 +303,8 @@ export const plainWrite = defineWriteKind<null>({
 });
 
 /** One write to make: its kind and record, what the indicator names it, where it shows, the
- *  target it is ordered on, and how it is made - from its request alone, or by an attempt of its
- *  own. */
+ *  target it is ordered on, and how it is made - from its request alone, from its request by a
+ *  callback of its surface's, or by an attempt of its own. */
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   (
     | {
@@ -312,9 +312,14 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
          *  `api.send(request)`, so the request a reload makes again and the one that goes out are
          *  one value, and nothing of the write runs until its turn comes. A write of a kind that
          *  is made again from its request (no `resume`) that names a `target` is made this way,
-         *  and no other: `Writes.run` refuses one that names an attempt (`write`) instead. */
+         *  and no other: `Writes.run` refuses one that names an attempt (`write`) alone. */
         readonly request: WriteRequest<T>;
-        readonly write?: undefined;
+        /** The attempt that makes `request` where the surface's own callback wraps it - a
+         *  comment edit's host save, which marks the comment saving while it is out
+         *  (`SaveCommentEdit`) - in place of `api.send(request)`. The request is still the one
+         *  kept from the press, and every attempt must make it, its method, its path and its
+         *  precondition (`writeUnderKey`'s `planned`), so the callback cannot move it. */
+        readonly write?: Attempt<T>;
         /** The request's own (`request.method`). */
         readonly method?: undefined;
       }
@@ -367,6 +372,13 @@ interface WriteSpecBase<D, K> {
   /** `false` for a write that goes under no key whatever its method: the sign-out, a `POST` to
    *  `/auth/logout`, which sits outside Dispatch's keyed layer (`api.logout`). */
   readonly keyed?: false;
+  /** The refused write this press takes the place of, as a composer's Retry does (`supersede`):
+   *  let go as `supersede` lets it go, but for what is kept of it - its record under its own key,
+   *  where that is not this press's, and the record a reload took it up from
+   *  (`Entry.takenUpFrom`) - which stays, standing for the reader's text, until this write's own
+   *  record is kept, or this write goes (`Entry.replaces`). A write with a file is no such
+   *  write. */
+  readonly takesPlaceOf?: number;
 }
 
 /** The reader's own text a surface claims as a write a conflict refused, though no write of it
@@ -471,12 +483,23 @@ interface Entry {
    *  and it went under a key of its own (`WriteKind.checksOnTakeUp`): that record's key, and the
    *  record (`detail`) the write was taken up with. Such a write is made again at once whatever
    *  it stood as, so where it stands is nothing a reload reads of it: while its record is the one
-   *  taken up, the record it was taken up from stands for it, as it was kept, and nothing is
-   *  written in its place (`#keep`) - so a storage that refuses a write, which removes what was
-   *  kept under that write's key (`WriteStorage.keep`), never takes the reader's text with it.
-   *  The record goes as the write goes - made, discarded, superseded or dropped (`#forget`) - or
-   *  once the storage has kept a changed record of the write in its place (`#keep`). */
+   *  taken up - through a read that fails or finds the reader's text not held, and a Retry of the
+   *  read - the record it was taken up from stands for it, byte for byte as the page that wrote it
+   *  kept it, and nothing is written in its place (`#keep`), so a page of the build that kept it,
+   *  loaded over this tab again, finds it as it left it. Its record changes only once the reader
+   *  writes over it - a composer keeps what is typed over a refusal only after the reader took
+   *  their text back into the field (`useKeptDrafts`) - and then the changed record is kept under
+   *  the write's own key, and the record it was taken up from goes once the storage has kept the
+   *  changed one, so a storage that refuses it removes nothing of the reader's. The record goes,
+   *  too, as the write goes - made, the reader's Discard, or dropped (`#forget`) - or once the
+   *  write a press makes in its place (`WriteSpec.takesPlaceOf`) has its own record kept
+   *  (`replaces`). */
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
+  /** The keys of what a refused write this one took the place of kept (`WriteSpec.takesPlaceOf`),
+   *  which stand for the reader's text until this write's own record is kept (`#keep`): a storage
+   *  that refuses this write's record removes nothing of theirs. They go once this write's record
+   *  is kept, or as this write goes (`#forget`). */
+  replaces: readonly string[];
   readonly endsWithSession: boolean;
   /** `WriteSpec.inline`: what the press's surface does with a refusal. A reload has no such
    *  surface. */
@@ -641,12 +664,14 @@ export class Writes {
   /** Makes `spec`'s write, stamped with the person signed in now, and answers with Dispatch's 2xx,
    *  `null` for a write that landed with no answer to give, or rejects with its refusal - or
    *  `SendStoppedError` once the reader stops it. A write that names its request is made from it
-   *  alone (`api.send`). A write on a line of a kind made again from its request that names none
+   *  alone (`api.send`), or by the surface's attempt that must make it (`WriteSpec.write`). A
+   *  write on a line of a kind made again from its request that names none
    *  is a page bug, refused at once: waiting its turn, it could not be kept for a reload without
    *  running an attempt, and the request kept could differ from the one sent. A sign-out
    *  (`endsWithSession`) holds every other write of its person until Dispatch answers it, as
    *  another tab's does (`holdFor`): refused, they go on; landed, they wait for the page to let
-   *  them go (`signedOut`). */
+   *  them go (`signedOut`). A press that takes the place of a refused write (`takesPlaceOf`) lets it
+   *  go first, what it kept standing until this write's own record is kept (`Entry.replaces`). */
   run<T, D, K>(spec: WriteSpec<T, D, K>): Promise<T | null> {
     const { request } = spec;
     if (spec.target !== undefined && request === undefined && spec.kind.resume === undefined) {
@@ -659,12 +684,16 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
+    const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
       this.#holdWritesOf(login);
     }
     const entry: Entry = {
-      attempt: request === undefined ? spec.write : (bounds) => api.send(request, bounds),
+      attempt:
+        request === undefined
+          ? spec.write
+          : (spec.write ?? ((bounds: WriteBounds) => api.send(request, bounds))),
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
@@ -674,6 +703,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      replaces,
       request: request ?? null,
       stop: new AbortController(),
       takenUpFrom: undefined,
@@ -850,6 +880,22 @@ export class Writes {
     return true;
   }
 
+  /** Lets the refused write `id` go for the press that takes its place under `key`
+   *  (`WriteSpec.takesPlaceOf`), as `supersede` does, but keeps what is kept of it, and answers the
+   *  keys it is kept under: its own record, where that is not `key` - the press's record is kept
+   *  under `key` in its place - the record a reload took it up from (`Entry.takenUpFrom`), and
+   *  what it stood for itself (`Entry.replaces`). None where no refused write is `id`. */
+  #handOver(id: number, key: string): readonly string[] {
+    const entry = this.#entries.get(id);
+    if (entry?.write.status !== "refused") return [];
+    clearTimeout(entry.expiry);
+    this.#entries.delete(id);
+    if (entry.file !== undefined) void this.#files.delete(entry.write.key);
+    this.#publish();
+    const kept = [entry.write.key, entry.takenUpFrom?.key, ...entry.replaces];
+    return kept.filter((name): name is string => name !== undefined && name !== key);
+  }
+
   /** Takes the refused write `id` for a surface that settles its conflict with the reader after
    *  the fact: a page drawn after the refusal arrived, which keeps the reader's text beside what
    *  the write was of, as one drawn then would have (`WriteKind.claims`). The write stays, kept as
@@ -894,6 +940,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      replaces: [],
       request,
       stop: new AbortController(),
       takenUpFrom: undefined,
@@ -1148,7 +1195,8 @@ export class Writes {
    * claimed, and an unsent claim a refused write carries too goes (`#supersedeUnsent`). A quiet
    * write is let go rather than shown. A write of a kind whose attempts only read what became of
    * it (`WriteKind.checksOnTakeUp`) is made again at once whatever its age or state, under a key of
-   * its own, the record it was taken up from standing for it (`Entry.takenUpFrom`). The app calls
+   * its own, the record it was taken up from standing for it as long as it stands
+   * (`Entry.takenUpFrom`). The app calls
    * this once signed in.
    */
   resume(login: string): void {
@@ -1217,6 +1265,7 @@ export class Writes {
       press: undefined,
       request: checks ? null : request,
       stop: new AbortController(),
+      replaces: [],
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       turn: undefined,
       unkept: false,
@@ -1658,13 +1707,15 @@ export class Writes {
     this.#publish();
   }
 
-  /** Lets go of what is kept of `entry`: its entry, the record a reload took it up from where that
-   *  stands for it still (`Entry.takenUpFrom`), an upload's file, and the file of a keep still in
+  /** Lets go of what is kept of `entry`: its entry, the record a reload took it up from
+   *  (`Entry.takenUpFrom`), what a refused write it took the place of kept and that still stands
+   *  for the reader's text (`Entry.replaces`), an upload's file, and the file of a keep still in
    *  flight under another key, whose row `kept-files` drops rather than leaving it for `keepOnly`
    *  to reap a day later. */
   #forget(entry: Entry): void {
     this.#kept.forget(entry.write.key);
     if (entry.takenUpFrom !== undefined) this.#kept.forget(entry.takenUpFrom.key);
+    for (const name of entry.replaces) this.#kept.forget(name);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
     const { keeping } = entry;
     if (keeping !== undefined && keeping.key !== entry.write.key) {
@@ -1689,11 +1740,13 @@ export class Writes {
    *  kept nowhere, since a record naming a file that is not there is one a reload drops with
    *  nothing shown and nothing sent; leaving the page is still confirmed while it is out. Nor is
    *  a write a newer landing made needless (`Entry.outdated`), nor one whose record is the one a
-   *  reload took it up with, which the record it was taken up from stands for
+   *  reload took it up with, which the record it was taken up from stands for, byte for byte
    *  (`Entry.takenUpFrom`). Once that write's record changes, the changed one is kept under the
    *  write's own key, and the record it was taken up from goes only once the storage has kept the
-   *  changed one (`WriteStorage.keep`): until then a reload takes up the record taken up from, and
-   *  what changed lives in this page alone. */
+   *  changed one (`WriteStorage.keep`): until then a reload takes up the record taken up from. So
+   *  does what a refused write this one took the place of kept (`Entry.replaces`): it goes once the
+   *  storage has kept this write's record, and not before, so a storage that refuses it leaves the
+   *  reader's text in the records it replaced, which a reload takes up. */
   #keep(entry: Entry): void {
     const { takenUpFrom, write } = entry;
     const state = keptState(write);
@@ -1722,9 +1775,12 @@ export class Writes {
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
     });
-    if (takenUpFrom === undefined || !kept) return;
+    if (!kept) return;
+    const replaced =
+      takenUpFrom === undefined ? entry.replaces : [takenUpFrom.key, ...entry.replaces];
     entry.takenUpFrom = undefined;
-    this.#kept.forget(takenUpFrom.key);
+    entry.replaces = [];
+    for (const name of replaced) this.#kept.forget(name);
   }
 
   /** Puts `write` in the place of `entry`'s and tells every listener, keeping nothing: what changed

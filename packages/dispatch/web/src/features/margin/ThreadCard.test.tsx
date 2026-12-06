@@ -13,13 +13,12 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -311,19 +310,18 @@ test("an agent author and resolver link to their live conversations", async () =
 
 test("the author can edit a comment and an edited comment carries its marker", async () => {
   const user = userEvent.setup();
-  // The margin's edit reads the comment's blocks; this comment is not indexed, so the save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    revision: 0,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
+  // The margin's edit reads the comment's body with its ETag; this comment is not indexed, so the
+  // save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
-  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-    body: root.body,
-    revision: 0,
-  });
-  const onEdit = spyOn({ call: async () => undefined }, "call");
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+  // The host's save wraps the request the press made, which it neither sees nor moves.
+  const onEdit = spyOn(
+    { call: async (_id: string, save: () => Promise<unknown>) => save() },
+    "call"
+  );
   const view = renderCard(undefined, { onEdit: onEdit });
 
   try {
@@ -342,13 +340,12 @@ test("the author can edit a comment and an edited comment carries its marker", a
     await user.paste("Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(onEdit).toHaveBeenCalledWith(
-        root.id,
-        "Updated root",
-        { base_revision: 0 },
+      expect(saveCommentBody).toHaveBeenCalledWith(
+        commentBodyRequest(root.id, { body: "Updated root" }, '"0"'),
         keyedAttempt
       )
     );
+    expect(onEdit).toHaveBeenCalledWith(root.id, expect.any(Function));
 
     view.rerender(
       <QueryClientProvider client={new QueryClient()}>
@@ -379,8 +376,8 @@ test("the author can edit a comment and an edited comment carries its marker", a
   } finally {
     view.unmount();
     onEdit.mockRestore();
-    commentBlocks.mockRestore();
-    commentRevision.mockRestore();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 
@@ -1343,16 +1340,11 @@ for (const kept of ["typed", "refused"] as const) {
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-    // This comment is not indexed, so the save carries no block ids.
-    const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-      blocks: [],
-      indexed: false,
-      revision: 0,
-      item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
-    });
-    const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-      body: root.body,
-      revision: 0,
+    // The editor reads the comment's body with its ETag; this comment is not indexed, so the
+    // save carries no block ids.
+    const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+      etag: '"0"',
     });
     const onEdit = jest.fn(async () => {
       throw new ApiError(409, { code: "POST_DELETED", error: "the comment was deleted" });
@@ -1453,8 +1445,7 @@ for (const kept of ["typed", "refused"] as const) {
       expect(card()).not.toHaveTextContent("Root comment");
     } finally {
       view.unmount();
-      commentBlocks.mockRestore();
-      commentRevision.mockRestore();
+      getCommentBody.mockRestore();
     }
   });
 }
@@ -1466,15 +1457,9 @@ async function editKeptOverDeletedRoot(draft: string) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    revision: 0,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
-  });
-  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-    body: root.body,
-    revision: 0,
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1511,8 +1496,7 @@ async function editKeptOverDeletedRoot(draft: string) {
     card,
     done: () => {
       view.unmount();
-      commentBlocks.mockRestore();
-      commentRevision.mockRestore();
+      getCommentBody.mockRestore();
     },
     kept: () =>
       unsentDraftsOf(queryClient).readAway(hashKey(["comment-edit", root.id]), null) !== undefined,
@@ -1696,15 +1680,9 @@ test("an edit that added to a comment deleted since draws none of the comment's 
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const commentBlocks = spyOn(api, "commentBlocks").mockResolvedValue({
-    blocks: [],
-    indexed: false,
-    revision: 0,
-    item: graphNode({ id: root.id, issue_key: "CORE-1", kind: "comment" }),
-  });
-  const commentRevision = spyOn(api, "commentRevision").mockResolvedValue({
-    body: root.body,
-    revision: 0,
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue({
+    answer: { blocks: [], body: root.body, id: root.id, indexed: false },
+    etag: '"0"',
   });
   const tree = (current: Thread) => (
     <MemoryRouter>
@@ -1746,7 +1724,6 @@ test("an edit that added to a comment deleted since draws none of the comment's 
     expect(card()).not.toHaveTextContent(root.body);
   } finally {
     view.unmount();
-    commentBlocks.mockRestore();
-    commentRevision.mockRestore();
+    getCommentBody.mockRestore();
   }
 });

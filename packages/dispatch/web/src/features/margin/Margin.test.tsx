@@ -8,12 +8,11 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { RegisterRouteDocument, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -2510,18 +2509,16 @@ function renderDocumentMargin(comments: Comment[]) {
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
-  // Each card's edit reads that comment's blocks; none of these comments is indexed, so a save
-  // carries no block ids.
-  const commentBlocks = spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-    blocks: [],
-    indexed: false,
-    revision: 0,
-    item: graphNode({ id, kind: "comment" }),
-  }));
-  // The edit reads the comment's whole body with its revision as it opens: as listed, at revision 0.
-  const commentRevision = spyOn(api, "commentRevision").mockImplementation(async (id) => ({
-    body: comments.find((comment) => comment.id === id)?.body ?? "",
-    revision: 0,
+  // Each card's edit reads that comment's body with its ETag as it opens: as listed, under ETag
+  // "0"; none of these comments is indexed, so a save carries no block ids.
+  const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
+    answer: {
+      blocks: [],
+      body: comments.find((comment) => comment.id === id)?.body ?? "",
+      id,
+      indexed: false,
+    },
+    etag: '"0"',
   }));
   // A save refetches the margin's own reads: the document's asks and the viewer's inbox, both
   // empty here as the cache was seeded.
@@ -2544,7 +2541,7 @@ function renderDocumentMargin(comments: Comment[]) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view };
+  return { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view };
 }
 
 async function expandThreadCard(user: UserEvent, card: HTMLElement): Promise<void> {
@@ -2573,8 +2570,8 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
   const saving = documentComment("saving-comment", "Saving comment");
   const sibling = documentComment("sibling-comment", "Sibling comment");
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([saving, sibling]);
 
   try {
@@ -2582,8 +2579,7 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     await saveMarginEdit(user, savingCard, "Updated saving comment");
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        saving.id,
-        { base_revision: 0, body: "Updated saving comment" },
+        commentBodyRequest(saving.id, { body: "Updated saving comment" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2609,9 +2605,8 @@ test("Margin keeps sibling edit controls hidden while an owner save is pending",
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
-    commentRevision.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });
@@ -2621,8 +2616,8 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
   const root = documentComment("root-comment", "Root comment");
   const reply = documentComment("reply-comment", "Reply comment", root.id);
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
-  const { commentBlocks, commentRevision, getInbox, listArtifactAsks, listArtifactComments, view } =
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
+  const { getCommentBody, getInbox, listArtifactAsks, listArtifactComments, view } =
     renderDocumentMargin([root, reply]);
 
   try {
@@ -2639,8 +2634,7 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        root.id,
-        { base_revision: 0, body: "Draft survives" },
+        commentBodyRequest(root.id, { body: "Draft survives" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2663,9 +2657,8 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     view.unmount();
     editComment.mockRestore();
     listArtifactComments.mockRestore();
-    commentBlocks.mockRestore();
+    getCommentBody.mockRestore();
     getInbox.mockRestore();
-    commentRevision.mockRestore();
     listArtifactAsks.mockRestore();
   }
 });

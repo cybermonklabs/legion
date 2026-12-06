@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
 import {
   architectureTree,
   issueCollaborators,
@@ -402,18 +401,12 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      revision: 0,
-      item: graphNode({ id, kind: "comment" }),
-    })),
-    // The comment's own read, which a save whose editor read no revision makes first: its body as
-    // `reads` holds it, at revision 0.
-    spyOn(api, "commentRevision").mockImplementation(async (id) => {
+    // The editor's read of a comment's body, which a save is held to: its body as `reads` holds
+    // it, not indexed, under ETag "0".
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = reads.comments.find((row) => row.id === id);
       if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
-      return { body: comment.body, revision: 0 };
+      return { answer: { blocks: [], body: comment.body, id, indexed: false }, etag: '"0"' };
     }),
   ];
   return {

@@ -1,4 +1,8 @@
-import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  retriesUnderKey,
+} from "@legion/contracts/dispatch-api-constants";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -113,6 +117,17 @@ export function unkeyedStoppedError(): SendStoppedError {
   return new SendStoppedError(
     `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
   );
+}
+
+/** The `SendStoppedError` of a write that ended without Dispatch's verdict after a request of it
+ *  went out as `method`: an unkeyed write (`PUT` or `DELETE`) says the change may have been made
+ *  and promises no same-key Retry (`unkeyedStoppedError`), while a keyed write, or one nothing is
+ *  known to have gone out of (`null`), keeps the keyed wording. A reload's rebuilt refusal
+ *  (`refusalFrom`) and the retry loop's own end after a rolling release (`writeUnderKey`) both
+ *  say it so. */
+export function stoppedErrorFor(method: WriteMethod | null): SendStoppedError {
+  if (method !== null && !goesUnderKey(method)) return unkeyedStoppedError();
+  return new SendStoppedError();
 }
 
 /** A write a reload interrupted longer ago than `KEPT_SEND_RESUME_MS` (`write-storage.ts`) before
@@ -394,14 +409,31 @@ export interface KeyedWriteOptions {
 
 /** A write whose attempts made more than one kind of request under one key: a page bug, since
  *  Dispatch would refuse the second as `422 KEY_REUSED`, and a queue keeping one request per write
- *  could make only one of them again after a reload. */
+ *  could make only one of them again after a reload. Another precondition (`ifMatch`) is another
+ *  request too: an attempt that named another would save over a body the press never read. */
 export class OneRequestPerWriteError extends Error {
   constructor(first: WriteRequest, next: WriteRequest) {
-    super(
-      `one write makes one request: ${first.method} ${first.path}, then ${next.method} ${next.path}`
-    );
+    super(`one write makes one request: ${requestWords(first)}, then ${requestWords(next)}`);
     this.name = "OneRequestPerWriteError";
   }
+}
+
+/** `request`'s method and path, and its precondition where it names one. */
+function requestWords({ ifMatch, method, path }: WriteRequest): string {
+  return ifMatch === undefined ? `${method} ${path}` : `${method} ${path} If-Match ${ifMatch}`;
+}
+
+/** Whether `error` is the page's own end of a request every Dispatch process that answered it
+ *  had no route for, once its no-route attempts were spent (`NO_ROUTE_ROLLING_RELEASE_MESSAGE`,
+ *  `DispatchApiClient`'s `answered`): no handler ran on that try, which says nothing of an earlier
+ *  one that a newer process may have answered. */
+function noRouteLeft(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
+  );
 }
 
 /**
@@ -424,7 +456,12 @@ export class OneRequestPerWriteError extends Error {
  * and for a `DELETE` an earlier attempt of which may have landed and which Dispatch now answers
  * `404` (the thing is gone either way). Rejects with anything else at once: a 4xx, its refusal; an
  * error of the page's own. Every attempt must make the same request, the one the write was
- * `planned` as if it was (`OneRequestPerWriteError`). `signal` stops the trying between attempts -
+ * `planned` as if it was: its method, its path and its precondition (`WriteRequest.ifMatch`),
+ * so a callback that makes the attempt cannot move it (`OneRequestPerWriteError`). A write an
+ * earlier attempt of which may have landed, whose next attempt finds no Dispatch process that
+ * serves its route once the no-route attempts are spent - a release rolling back past it -
+ * ends not confirmed (`stoppedErrorFor` its method), never refused: that earlier attempt may
+ * have reached a process that does serve it. `signal` stops the trying between attempts -
  * a wait ends at once, an attempt in flight is let finish, since it may already have reached
  * Dispatch and its answer is still the write's - and the write then rejects with
  * `SendStoppedError`. A write whose key is spent (`keySpent`) ends with `SendExpiredError`
@@ -454,7 +491,11 @@ export async function writeUnderKey<T>(
   let unanswered = false;
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
-    else if (request.method !== first.method || request.path !== first.path) {
+    else if (
+      request.method !== first.method ||
+      request.path !== first.path ||
+      request.ifMatch !== first.ifMatch
+    ) {
       throw new OneRequestPerWriteError(first, request);
     }
     underKey = request.method;
@@ -491,6 +532,11 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        // No process that answered serves the route any more, after an attempt that may have
+        // landed on one that did: the write is not confirmed, and a Retry makes the same request.
+        if (noRouteLeft(error) && (unanswered || carried !== null)) {
+          throw stoppedErrorFor(first?.method ?? underKey);
+        }
         const gone = error instanceof ApiError && error.status === 404;
         if (gone && unanswered && first?.method === "DELETE") return null;
         if (regained) {

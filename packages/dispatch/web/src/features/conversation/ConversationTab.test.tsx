@@ -30,7 +30,7 @@ import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answe
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -2548,7 +2548,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2567,8 +2567,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { base_revision: 0, body: "Updated root" },
+        commentBodyRequest("root-comment", { body: "Updated root" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2598,7 +2597,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2617,8 +2616,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { base_revision: 0, body: "Draft survives" },
+        commentBodyRequest("root-comment", { body: "Draft survives" }, '"0"'),
         keyedAttempt
       )
     );

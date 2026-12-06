@@ -10,12 +10,12 @@
  * another writer changed the comment meanwhile, the field shows the newer body, the kept edit is
  * offered beside it with words saying the comment changed since the edit was written, and nothing
  * is saved over the newer body until the reader presses. Nor is a save made over a body the
- * editor did not read: it carries the comment's revision the editor read, and one Dispatch
- * refuses because another writer changed the comment since waits beside the newer body the same
- * way (the fifth part below). Each cell writes an edit in one state - typed and never saved,
- * refused by Dispatch, or stopped by the reader - takes it off the screen with the host's move,
- * leaves the comment's body as it was or has another writer change it, comes back, and asserts
- * what the editor holds and that no save went out meanwhile.
+ * editor did not read: it is held to the ETag of the body the editor read (`If-Match`), and one
+ * Dispatch refuses because another writer changed the comment since waits beside the newer body
+ * the same way (the fifth part below). Each cell writes an edit in one state - typed and never
+ * saved, refused by Dispatch, or stopped by the reader - takes it off the screen with the host's
+ * move, leaves the comment's body as it was or has another writer change it, comes back, and
+ * asserts what the editor holds and that no save went out meanwhile.
  *
  * Hosts: a comment's thread card draws the editor (`ThreadCard`'s Edit, `MentionComposer`'s
  * `edit`) in the Conversation's list, in the Conversation's phone thread view, in the margin's
@@ -83,29 +83,30 @@
  * | margin card                         | cell  | cell    | cell    |
  * | margin phone thread                 | cell  | cell    | cell    |
  *
- * The fifth part is the save itself. Every save of an edit carries the comment's revision the
- * editor read (`base_revision`, as the blocks read answered it when the editor opened), with the
- * block ids the editor carried through the edit or with none, and a save the reader stopped keeps
- * that revision across a reload, which its Retry under its key sends. Another writer then changes
- * the comment where the page does not see it, and Dispatch refuses the save (409
- * `COMMENT_CHANGED`): that is no refusal the editor shows with a Retry, which would be refused
- * the same way. The editor reads the comment again, the field shows the newer body read only, the
- * edit waits beside it, and Save sends nothing until the reader presses Use my edit, after which
- * Save sends the edit at the newer body's revision, or Discard my edit, which closes the editor
- * over the newer body as the composer's Discard does.
- * If the blocks read failed or gave no revision, Save first reads the comment and its revision
- * together. Only the body the edit started from permits a PATCH at that revision. A different body
- * shows the same newer-body offer, with no PATCH sent.
- * A save a page of the build before every save carried a revision kept, which went out with none,
- * is never sent again, under its key or with a revision added: the page loaded next reads the
+ * The fifth part is the save itself. Every save of an edit is `PUT /api/v2/comments/{id}/body`
+ * held to the ETag of the read of the comment's body its editor made (`If-Match`), with the block
+ * ids the editor carried through the edit from that same read or with none, and a save the reader
+ * stopped keeps that request across a reload, which its Retry sends as it was: the same If-Match,
+ * whatever the page read since. Another writer then changes the comment where the page does not
+ * see it, and Dispatch refuses the save (409 `PRECONDITION_FAILED`): that is no refusal the editor
+ * shows with a Retry, which would be refused the same way. The editor reads the comment again,
+ * the field shows the newer body read only, the edit waits beside it, and Save sends nothing until
+ * the reader presses Use my edit, after which Save sends the edit held to the newer body's ETag,
+ * or Discard my edit, which closes the editor over the newer body as the composer's Discard does.
+ * An editor whose read finds another body than its host gave takes that body before the reader
+ * writes, and its save is held to that read.
+ * A save a page of an older build kept, which saved over `PATCH /api/v1/comments/{id}` - with
+ * the block ids and the revision it carried beside the body, which that route held nothing to -
+ * is never sent again, under its key, a new one or any route: the page loaded next reads the
  * comment as it takes the save up, whether that page left it out, stopped, or pressed longer ago
- * than a reload makes a write again on its own. Where the comment holds the edit, the save
- * landed, and ends as made with no request. Where it does not, even unchanged, the field shows it
- * read only with the edit beside it, in words that say the comment does not hold the edit, since
- * that request does not say which body the reader read; Use my edit, once the editor has read the
- * comment, then Save, is a new save at the revision read, under a key of its own. Where the read
- * fails, the edit waits beside the comment with Discard my edit alone, and Check again reads the
- * comment again: no Retry offers to send it.
+ * than a reload makes a write again on its own, and keeps the record that page wrote byte for
+ * byte. Where the comment holds the edit, the save landed, and ends as made with no request.
+ * Where it does not, even unchanged, the field shows it read only with the edit beside it, in
+ * words that say the comment does not hold the edit; Use my edit, once the editor has read the
+ * comment, then Save, is a new save held to the body read, under a key of its own, and the older
+ * page's record goes once that save's own record is kept. Where the read fails, the edit waits
+ * beside the comment with Discard my edit alone, and Check again reads the comment again: no
+ * Retry offers to send it.
  *
  * | Host                      | no ids | ids  | stopped, reload, Retry | refused | Use my edit | Discard my edit |
  * | ------------------------- | ------ | ---- | ---------------------- | ------- | ----------- | --------------- |
@@ -134,6 +135,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import {
+  type BodyRead,
   commentA,
   endAsAReload,
   HELD,
@@ -156,10 +158,9 @@ import {
   threadA,
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { ApiError, api } from "../../api/client";
-import type { Comment, ItemBlocks } from "../../api/types";
+import { ApiError, api, commentBodyRequest, type WriteRequest } from "../../api/client";
+import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -185,28 +186,21 @@ const REPLY_BODY = "A reply the reader wrote";
 type Base = "unchanged" | "changed";
 const BASES: readonly Base[] = ["unchanged", "changed"];
 
-/** What the blocks read an opened editor makes answers (`api.commentBlocks`): the comment's
- *  revision, and its blocks where it is indexed. */
-type BlocksAnswer = Pick<ItemBlocks, "blocks" | "indexed" | "revision">;
-
-/** The blocks read's answer for a comment at `revision` that is not indexed: no block ids. */
-const unindexedAt = (revision: number | undefined): BlocksAnswer => ({
-  blocks: [],
-  indexed: false,
-  revision,
-});
+/** The comment's body read for an editor at `revision` that is not indexed: no block ids, under
+ *  ETag `"<revision>"` (`"0"` where none is given). */
+const unindexedAt = (revision: number | undefined): BodyRead => ({ indexed: false, revision });
 
 interface Page {
-  /** Makes the blocks read an opened editor makes answer `answer` from now on. */
-  readonly answerBlocks: (answer: BlocksAnswer) => void;
+  /** Makes the read of the comment's body an opened editor makes answer `answer` from now on. */
+  readonly answerRead: (answer: BodyRead) => void;
   /** Has another writer change the edited comment to `body`, as a refetch would bring it. */
   readonly changeBody: (body: string) => void;
   /** Has another writer change the edited comment to `body` where the page does not see it: the
-   *  next read of the comments answers it, and the blocks read the revision after the one it
+   *  next read of the comments answers it, and the body read the revision after the one it
    *  answered. */
   readonly changeUnseen: (body: string) => void;
-  /** Every save of an edit the page made: the request log a cell reads. */
-  readonly editComment: Mock<typeof api.editComment>;
+  /** Every save of an edit the page made, as the client sends it: the request log a cell reads. */
+  readonly editComment: Mock<typeof api.saveCommentBody>;
   /** The page's query client as it is now, with the write store a reload took the tab's writes up
    *  into. */
   readonly client: () => QueryClient;
@@ -221,50 +215,70 @@ interface Page {
 /** Saves `BODY` over `edited`'s body through the held-send store under its editor's name, to a
  *  server that is down, and stops the save once it is late, as the reader's Stop trying does:
  *  the store holds it stopped for the comment, and the editor opens on it when its thread does.
- *  With `revision`, the save carries it as the revision its editor read. Every save after it is
- *  refused. */
+ *  The save is held to the ETag of the comment at `revision`, `"0"` where none is given, as its
+ *  editor read it. Every save after it is refused. */
 async function stopTheEditSave(
   queryClient: QueryClient,
-  editComment: Mock<typeof api.editComment>,
+  editComment: Mock<typeof api.saveCommentBody>,
   edited: Comment,
   revision: number | undefined
 ): Promise<void> {
-  const carried = revision === undefined ? undefined : { base_revision: revision };
-  const edit = { base: edited.body, carried, id: edited.id, save: saveCommentEdit };
+  const edit = {
+    base: edited.body,
+    blocks: undefined,
+    id: edited.id,
+    ifMatch: `"${revision ?? 0}"`,
+    save: saveCommentEdit,
+  };
   await stopSend(queryClient, editKey(edited.id), sentRequest(BODY, null, { edit }), [editComment]);
   editComment.mockRejectedValue(REFUSAL);
 }
 
-/** How a page of the build before every save carried a revision left the edit's save it sent:
- *  still out, stopped by the reader, or out but pressed longer ago than a reload makes a write
- *  again on its own (`KEPT_SEND_RESUME_MS`). */
+/** How a page of an older build left the edit's save it sent: still out, stopped by the reader,
+ *  or out but pressed longer ago than a reload makes a write again on its own
+ *  (`KEPT_SEND_RESUME_MS`). */
 type LeftByOlderPage = "out" | "stopped" | "pressed long ago";
 
-/** Rewrites the save `stopTheEditSave` kept in the tab as a page of the build before every save
- *  carried a revision kept one: its edit with no revision (`carried`, `revision`), and its request
- *  sent under its key with none, standing as `left` says when that page went. */
-function keptByOlderPage(edited: Comment, left: LeftByOlderPage = "out"): void {
-  const name = "dispatch.write:stopped-send";
-  const kept = JSON.parse(sessionStorage.getItem(name) ?? "null") as {
-    readonly detail: { readonly request: { readonly edit: Record<string, unknown> } };
+/** Where the tab keeps the stopped save (`sentRequest`'s key). */
+const KEPT_NAME = "dispatch.write:stopped-send";
+
+/** Rewrites the save `stopTheEditSave` kept in the tab as a page of an older build kept one: one
+ *  that saved over `PATCH /api/v1/comments/{id}`, its edit with the revision and the block ids
+ *  that build carried beside the body (`carried`), which that route held nothing to, under its
+ *  composer's own name, and its request sent under its key, standing as `left` says when that page
+ *  went. Answers the record's bytes as the tab now holds them. */
+function keptByOlderPage(edited: Comment, left: LeftByOlderPage = "out"): string {
+  const kept = JSON.parse(sessionStorage.getItem(KEPT_NAME) ?? "null") as {
+    readonly detail: {
+      readonly mutationKey: readonly string[];
+      readonly request: { readonly edit: Record<string, unknown> };
+    };
   } | null;
   if (kept === null) throw new Error("expected the stopped save kept in the tab");
-  const { carried: _carried, revision: _revision, ...edit } = kept.detail.request.edit;
-  sessionStorage.setItem(
-    name,
-    JSON.stringify({
-      ...kept,
-      carried: "PATCH",
-      detail: { ...kept.detail, request: { ...kept.detail.request, edit } },
-      pressedAt: left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
-      request: { body: { body: BODY }, method: "PATCH", path: `/api/v1/comments/${edited.id}` },
-      sent: true,
-      state:
-        left === "stopped"
-          ? { refusal: { kind: "stopped" }, status: "refused" }
-          : { status: "sending" },
-    })
-  );
+  const { blocks: _blocks, ifMatch: _ifMatch, ...edit } = kept.detail.request.edit;
+  const carried = { base_revision: READ_REVISION, blocks: [{ from: 0, id: "b1" }] };
+  const bytes = JSON.stringify({
+    ...kept,
+    carried: "PATCH",
+    detail: {
+      ...kept.detail,
+      mutationKey: kept.detail.mutationKey.slice(1),
+      request: { ...kept.detail.request, edit: { ...edit, carried } },
+    },
+    pressedAt: left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+    request: {
+      body: { body: BODY, ...carried },
+      method: "PATCH",
+      path: `/api/v1/comments/${edited.id}`,
+    },
+    sent: true,
+    state:
+      left === "stopped"
+        ? { refusal: { kind: "stopped" }, status: "refused" }
+        : { status: "sending" },
+  });
+  sessionStorage.setItem(KEPT_NAME, bytes);
+  return bytes;
 }
 
 /** The reader's Comment A, which the Conversation's cells edit. */
@@ -282,9 +296,10 @@ const conversationReply: Comment = {
 /** The Conversation of CORE-1 over the reader's Comment A, at a phone width or above it; with
  *  `stopped`, an edit of Comment A whose save the reader stopped is held before it is drawn, and
  *  with `withReply`, Comment A's thread holds the reader's reply under it. Every save is
- *  refused, and the comment's blocks answer it not indexed, so a save carries no block ids: at
- *  `revision` where one is given, which a stopped save carries too, and else at none. The
- *  reader is signed in, since a card draws Edit for the reader's own comments alone. */
+ *  refused, and the comment's body reads not indexed, so a save carries no block ids: under the
+ *  ETag of `revision` where one is given, to which a stopped save is held too, and else of
+ *  revision 0. The reader is signed in, since a card draws Edit for the reader's own comments
+ *  alone. */
 async function openConversation(
   phone: boolean,
   stopped: boolean,
@@ -294,10 +309,10 @@ async function openConversation(
   const user = userEvent.setup();
   let queryClient = signedInAsReader(newQueryClient());
   const reads = stubLists({
-    commentBlocks: unindexedAt(revision),
+    bodyRead: unindexedAt(revision),
     comments: withReply ? [conversationComment, conversationReply] : [conversationComment],
   });
-  const editComment = spyOn(api, "editComment").mockRejectedValue(REFUSAL);
+  const editComment = spyOn(api, "saveCommentBody").mockRejectedValue(REFUSAL);
   if (stopped) await stopTheEditSave(queryClient, editComment, conversationComment, revision);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   let view = render(tab(NOTHING_READ, true, queryClient));
@@ -305,8 +320,8 @@ async function openConversation(
     waitFor(() => expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null));
   await listed();
   return {
-    answerBlocks: (answer) => {
-      reads.lists.commentBlocks = answer;
+    answerRead: (answer) => {
+      reads.lists.bodyRead = answer;
     },
     changeBody: (body) => {
       const changed = [{ ...conversationComment, body, edited_at: "2026-09-21T00:00:00Z" }];
@@ -317,7 +332,7 @@ async function openConversation(
     },
     changeUnseen: (body) => {
       reads.lists.comments = [{ ...conversationComment, body, edited_at: "2026-09-21T00:00:00Z" }];
-      reads.lists.commentBlocks = unindexedAt((reads.lists.commentBlocks?.revision ?? 0) + 1);
+      reads.lists.bodyRead = unindexedAt((reads.lists.bodyRead?.revision ?? 0) + 1);
     },
     client: () => queryClient,
     editComment,
@@ -354,10 +369,11 @@ const marginReply: Comment = {
 /** The margin of CORE-1's spec over threads A and B, at a phone width or above it; with
  *  `stopped`, an edit of thread A's comment whose save the reader stopped is held before it is
  *  drawn, and with `withReply`, thread A holds the reader's reply under its comment. Every save
- *  is refused, and the comment's blocks answer it not indexed, so a save carries no block ids:
- *  at `revision` where one is given, which a stopped save carries too, and else at none. The
- *  reader is signed in, since a card draws Edit for the reader's own comments alone. A save that
- *  lands refreshes the reader's inbox too (`refreshAfter`), which answers empty. */
+ *  is refused, and the comment's body reads not indexed, so a save carries no block ids: under
+ *  the ETag of `revision` where one is given, to which a stopped save is held too, and else of
+ *  revision 0. The reader is signed in, since a card draws Edit for the reader's own comments
+ *  alone. A save that lands refreshes the reader's inbox too (`refreshAfter`), which answers
+ *  empty. */
 async function openMargin(
   phone: boolean,
   stopped: boolean,
@@ -368,22 +384,26 @@ async function openMargin(
   let comments: readonly Comment[] = withReply
     ? [threadA, marginReply, threadB]
     : [threadA, threadB];
-  let blocks = unindexedAt(revision);
+  let read = unindexedAt(revision);
   let queryClient = signedInAsReader(marginClient(comments));
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(async () => [...comments]),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      ...blocks,
-      item: graphNode({ id, issue_key: "CORE-1", kind: "comment" }),
-    })),
-    spyOn(api, "commentRevision").mockImplementation(async (id) => {
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);
       if (comment === undefined) {
         throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
       }
-      return { body: comment.body, revision: blocks.revision ?? 0 };
+      return {
+        answer: {
+          blocks: [...(read.blocks ?? [])],
+          body: comment.body,
+          id,
+          indexed: read.indexed ?? false,
+        },
+        etag: `"${read.revision ?? 0}"`,
+      };
     }),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);
@@ -393,14 +413,14 @@ async function openMargin(
       return { comment, replies: [] } as never;
     }),
   ];
-  const editComment = spyOn(api, "editComment").mockRejectedValue(REFUSAL);
+  const editComment = spyOn(api, "saveCommentBody").mockRejectedValue(REFUSAL);
   if (stopped) await stopTheEditSave(queryClient, editComment, threadA, revision);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   let view = render(marginPage(queryClient, <RegisterDocument />));
   await waitFor(() => expect(marginCard(threadA.id)).toBeInTheDocument());
   return {
-    answerBlocks: (answer) => {
-      blocks = answer;
+    answerRead: (answer) => {
+      read = answer;
     },
     changeBody: (body) => {
       comments = [{ ...threadA, body, edited_at: "2026-09-21T00:00:00Z" }, threadB];
@@ -410,7 +430,7 @@ async function openMargin(
     },
     changeUnseen: (body) => {
       comments = [{ ...threadA, body, edited_at: "2026-09-21T00:00:00Z" }, threadB];
-      blocks = unindexedAt((blocks.revision ?? 0) + 1);
+      read = unindexedAt((read.revision ?? 0) + 1);
     },
     client: () => queryClient,
     editComment,
@@ -523,7 +543,7 @@ const editField = (place: HTMLElement) =>
  *  comment already. */
 async function writeEdit(page: Page, place: HTMLElement, held: Held): Promise<void> {
   if (held === "stopped") {
-    await within(place).findByText(STOPPED_NOTES.comment);
+    await within(place).findByText(STOPPED_NOTES.edit);
     return;
   }
   // The comment's own Edit comes first, above any reply's.
@@ -731,21 +751,49 @@ for (const host of HOSTS) {
   }
 }
 
-/** The revision of the edited comment the blocks read answers as its editor opens. */
+/** The revision of the edited comment the body read answers as its editor opens. */
 const READ_REVISION = 4;
 
-/** Dispatch refusing a save whose `base_revision` is not the comment's revision any more: another
- *  writer saved the comment after the editor read it (409 `COMMENT_CHANGED`). */
+/** The ETag of the edited comment's body at `revision`, as the body read answers it. */
+const etagAt = (revision: number) => `"${revision}"`;
+
+/** Dispatch refusing a save whose If-Match names no ETag of the comment's body any more: another
+ *  writer saved the comment after the editor read it (409 `PRECONDITION_FAILED`). */
 const CHANGED_SINCE_READ = new ApiError(409, {
-  code: "COMMENT_CHANGED",
+  code: "PRECONDITION_FAILED",
   error:
-    "base_revision 4 is not this comment's revision: another save changed the comment after it was read, and the comment is at revision 5 now; read it again and edit what it says",
+    'If-Match names no ETag of this comment\'s body: another save changed it after it was read, and its ETag is "5" now; read GET /api/v2/comments/comment-a/body again and edit what it says',
 });
 
-/** What each save of an edit the page made sent beside the comment's id: its body, and the
- *  revision and the block ids it carried. */
+/** Each save of an edit the page made, as the client sends it: the request, its If-Match and its
+ *  body with the block ids it carried. */
 function sent(page: Page): unknown[] {
-  return page.editComment.mock.calls.map(([, input]) => input);
+  return page.editComment.mock.calls.map(([request]) => request);
+}
+
+/** The save of `body` over `host`'s comment, held to the ETag of `revision`, with `blocks` where
+ *  it carries some: the request the client sends (`commentBodyRequest`). */
+function save(
+  host: Host,
+  body: string,
+  revision: number,
+  blocks?: { from: number; id: string }[]
+): WriteRequest {
+  return commentBodyRequest(
+    host.edited.id,
+    blocks === undefined ? { body } : { blocks, body },
+    etagAt(revision)
+  );
+}
+
+/** The records of writes the tab keeps, by name: what a reload takes up. */
+function keptSends(): Record<string, string | null> {
+  const kept: Record<string, string | null> = {};
+  for (let at = 0; at < sessionStorage.length; at += 1) {
+    const name = sessionStorage.key(at);
+    if (name?.startsWith("dispatch.write:") === true) kept[name] = sessionStorage.getItem(name);
+  }
+  return kept;
 }
 
 /** Presses Save under the editor in `place`. */
@@ -758,12 +806,20 @@ async function pressSave(page: Page, place: HTMLElement): Promise<void> {
 /** Opens the host's page over its comment at `READ_REVISION`, writes `BODY` over the comment in
  *  its editor, has another writer change the comment to `NEWER` where the page does not see it,
  *  and presses Save, which Dispatch refuses (`CHANGED_SINCE_READ`). Answers once the editor has
- *  read the comment again and its field shows the newer body. */
-async function saveOverNewerBody(host: Host): Promise<Page> {
+ *  read the comment again and its field shows the newer body. With `indexed`, that read finds the
+ *  newer body indexed as one block, `b7`, at the revision after `READ_REVISION`. */
+async function saveOverNewerBody(host: Host, indexed = false): Promise<Page> {
   const page = await host.open(false, false, READ_REVISION);
   try {
     await writeEdit(page, await host.show(page), "typed");
     page.changeUnseen(NEWER);
+    if (indexed) {
+      page.answerRead({
+        blocks: [{ from: 0, id: "b7", text: NEWER, to: NEWER.length }],
+        indexed: true,
+        revision: READ_REVISION + 1,
+      });
+    }
     page.editComment.mockRejectedValueOnce(CHANGED_SINCE_READ);
     await pressSave(page, host.here());
     await waitFor(() => expect(editField(host.here())?.value).toBe(NEWER));
@@ -774,14 +830,15 @@ async function saveOverNewerBody(host: Host): Promise<Page> {
   }
 }
 
-// The fifth part: the save itself. Each save carries the revision its editor read: the first
-// editor reads the comment not indexed, so its save carries no block ids, and once the reader has
-// discarded that edit, the next editor reads the comment indexed, so its save carries the ids
-// too. A save the reader stopped keeps its revision across a reload, which its Retry under its key
-// sends whatever the page read since. A save Dispatch refuses because another writer changed the
-// comment since the editor read it waits beside the newer body until the reader presses.
+// The fifth part: the save itself. Each save is held to the ETag of the body read its editor
+// made: the first editor reads the comment not indexed, so its save carries no block ids, and
+// once the reader has discarded that edit, the next editor reads the comment indexed, so its save
+// carries the ids of that same read too. A save the reader stopped keeps its request across a
+// reload, which its Retry sends as it was, whatever the page read since. A save Dispatch refuses
+// because another writer changed the comment since the editor read it waits beside the newer body
+// until the reader presses.
 for (const host of HOSTS) {
-  test(`${host.name} edit · never saved over a newer body · each save carries the revision its editor read, with block ids or none`, async () => {
+  test(`${host.name} edit · never saved over a newer body · each save is held to the ETag its editor read, with block ids or none`, async () => {
     const page = await host.open(false, false, READ_REVISION);
     const { body } = host.edited;
     try {
@@ -793,17 +850,8 @@ for (const host of HOSTS) {
       await page.user.keyboard("{Escape}");
       await page.user.click(within(host.here()).getByRole("button", { name: "Discard" }));
       await waitFor(() => expect(editField(host.here())).toBe(null));
-      page.answerBlocks({
-        blocks: [
-          {
-            embedding: "embedded",
-            from: 0,
-            id: "b1",
-            text: body,
-            to: body.length,
-            type: "paragraph",
-          },
-        ],
+      page.answerRead({
+        blocks: [{ from: 0, id: "b1", text: body, to: body.length }],
         indexed: true,
         revision: READ_REVISION + 1,
       });
@@ -822,111 +870,138 @@ for (const host of HOSTS) {
       await pressSave(page, host.here());
       await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(2));
       expect(sent(page)).toEqual([
-        { base_revision: READ_REVISION, body: BODY },
-        {
-          base_revision: READ_REVISION + 1,
-          blocks: [{ from: 0, id: "b1" }],
-          body: `${body} and more`,
-        },
+        save(host, BODY, READ_REVISION),
+        save(host, `${body} and more`, READ_REVISION + 1, [{ from: 0, id: "b1" }]),
       ]);
     } finally {
       page.restore();
     }
   });
 
-  test(`${host.name} edit · never saved over a newer body · a stopped save's Retry after a reload carries the revision it was read at`, async () => {
+  // A save the reader stopped may have landed, and a PUT goes under no key, so its Retry is the
+  // same request: the If-Match its press read, kept with it in the tab, and never one the page
+  // reads after the reload.
+  test(`${host.name} edit · never saved over a newer body · a stopped save's Retry after a reload sends the If-Match it was read at`, async () => {
     const page = await host.open(true, false, READ_REVISION);
     try {
       await page.reload();
       // The page loaded again reads the comment at a later revision, which is not what the
       // stopped save went out at.
-      page.answerBlocks(unindexedAt(READ_REVISION + 1));
-      await within(await host.show(page)).findByText(STOPPED_NOTES.comment);
+      page.answerRead(unindexedAt(READ_REVISION + 1));
+      await within(await host.show(page)).findByText(STOPPED_NOTES.edit);
+      const kept = JSON.parse(sessionStorage.getItem(KEPT_NAME) ?? "null") as {
+        readonly request: unknown;
+      } | null;
       const saves = page.editComment.mock.calls.length;
       await page.user.click(within(host.here()).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(saves + 1));
-      expect(sent(page).at(-1)).toEqual({ base_revision: READ_REVISION, body: BODY });
+      expect({ kept: kept?.request, retried: sent(page).at(-1) }).toEqual({
+        kept: save(host, BODY, READ_REVISION),
+        retried: save(host, BODY, READ_REVISION),
+      });
     } finally {
       page.restore();
     }
   });
 
-  test(`${host.name} edit · never saved over a newer body · a save whose editor read no revision reads the comment first, and over a newer body sends nothing`, async () => {
+  test(`${host.name} edit · never saved over a newer body · an editor whose read finds a newer body than its host shows takes it before the reader writes, and its save is held to that read`, async () => {
     // Another writer has changed the comment before the editor opens, where the page does not see
-    // it: the editor's read of the whole body finds another body than the field opens on, so it
-    // trusts no revision, and the save reads the comment itself before it sends anything.
+    // it: the editor's read finds another body than the host gave, so the field takes that body
+    // before the reader writes, and the save is held to that read's ETag, never to an older one.
     const page = await host.open(false);
     try {
       page.changeUnseen(NEWER);
-      await writeEdit(page, await host.show(page), "typed");
-      await pressSave(page, host.here());
+      const place = await host.show(page);
+      const [own] = within(place).getAllByRole("button", { name: "Edit" });
+      if (own === undefined) throw new Error("expected the comment's Edit");
+      await page.user.click(own);
       await waitFor(() => expect(editField(host.here())?.value).toBe(NEWER));
       const field = editField(host.here());
-      expect({
-        offered: offered(host.here()),
-        readOnly: field?.readOnly,
-        sent: sent(page),
-      }).toEqual({ offered: true, readOnly: true, sent: [] });
+      if (field === null) throw new Error("expected the editor");
+      await page.user.click(field);
+      await page.user.keyboard("{Control>}a{/Control}");
+      await page.user.paste(BODY);
+      await pressSave(page, host.here());
+      await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(1));
+      expect(sent(page)).toEqual([save(host, BODY, 1)]);
     } finally {
       page.restore();
     }
   });
 
-  test(`${host.name} edit · never saved over a newer body · an edit an older page kept with no revision, which the comment holds, ends as made with no request`, async () => {
-    // A page of the build before every save carried a revision saved the edit with none, and was
-    // reloaded while the save was out. The save landed: the comment holds the edit. The page
-    // loaded next reads the comment, and ends the save as made.
+  test(`${host.name} edit · never saved over a newer body · an edit an older page kept over the old route, which the comment holds, ends as made with no request`, async () => {
+    // A page of an older build saved the edit over the old route, with the revision and the ids
+    // it carried beside the body, and was reloaded while the save was out. The save landed: the
+    // comment holds the edit. The page loaded next reads the comment, ends the save as made, and
+    // lets the record that page kept go.
     const page = await host.open(true, false, READ_REVISION);
     try {
       page.changeUnseen(BODY);
       const saves = page.editComment.mock.calls.length;
       await page.reload(() => keptByOlderPage(host.edited));
       const place = await host.show(page);
-      await waitFor(() => expect(api.getComment).toHaveBeenCalledWith(host.edited.id));
+      await waitFor(() => expect(api.getCommentBody).toHaveBeenCalledWith(host.edited.id));
       await act(async () => {});
       expect({
         editor: editField(place)?.value ?? "(no editor on screen)",
+        kept: keptSends(),
         note: noteIn(place),
         saves: page.editComment.mock.calls.length - saves,
         shown: within(place).queryAllByText(BODY).length,
-      }).toEqual({ editor: "(no editor on screen)", note: "none", saves: 0, shown: 1 });
+      }).toEqual({ editor: "(no editor on screen)", kept: {}, note: "none", saves: 0, shown: 1 });
     } finally {
       page.restore();
     }
   });
 
-  test(`${host.name} edit · never saved over a newer body · an edit an older page kept with no revision, which the comment does not hold, waits beside it with no request under its key, and Use my edit saves it under a new key`, async () => {
+  test(`${host.name} edit · never saved over a newer body · an edit an older page kept over the old route, which the comment does not hold, waits beside it with its record untouched, and Use my edit saves it under a new key`, async () => {
     // As above, but the save did not land: the comment still holds the body the edit was written
-    // over. Nobody changed it, but that request does not say which body the reader read, so
-    // nothing is sent: the field shows the comment read only with the edit beside it, in words
-    // that say the comment does not hold it, never that it changed. Use my edit, once the editor
-    // has read the comment, then Save, is a new save at the revision read, under a key of its own.
+    // over. Nobody changed it, but the old route held that save to no body, so nothing is sent -
+    // not the PATCH that page kept, with its revision and ids, nor any other: the field shows the
+    // comment read only with the edit beside it, in words that say the comment does not hold it,
+    // and the record that page kept stays byte for byte. Use my edit, once the editor has read the
+    // comment, then Save, is a new save held to the body read, under a key of its own, and that
+    // page's record goes once the new save's own record is kept.
     const page = await host.open(true, false, READ_REVISION);
     try {
       const saves = page.editComment.mock.calls.length;
-      await page.reload(() => keptByOlderPage(host.edited));
+      let bytes = "";
+      await page.reload(() => {
+        bytes = keptByOlderPage(host.edited);
+      });
       await host.show(page);
       await waitFor(() => expect(offersIn(host.here())).toEqual(["kept"]));
       const take = await within(host.here()).findByRole("button", { name: "Use my edit" });
       const field = editField(host.here());
       const shown = {
+        kept: sessionStorage.getItem(KEPT_NAME) === bytes,
         readOnly: field?.readOnly,
         saves: page.editComment.mock.calls.length - saves,
         text: field?.value,
       };
       await page.user.click(take);
+      const taken = sessionStorage.getItem(KEPT_NAME) === bytes;
       await pressSave(page, host.here());
       await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(saves + 1));
-      const [, input, bounds] = page.editComment.mock.calls.at(-1) ?? [];
+      const [request, bounds] = page.editComment.mock.calls.at(-1) ?? [];
+      const replaced = Object.entries(keptSends());
       expect({
         ...shown,
         key: bounds?.key === "stopped-send" ? "the older page's key" : "a key of its own",
-        sent: input,
+        replaced: replaced.map(([name, record]) => [
+          name === KEPT_NAME ? "the older page's record" : "the new save's record",
+          (JSON.parse(record ?? "null") as { readonly request: unknown } | null)?.request,
+        ]),
+        sent: request,
+        taken,
       }).toEqual({
+        kept: true,
         key: "a key of its own",
         readOnly: true,
+        replaced: [["the new save's record", save(host, BODY, READ_REVISION)]],
         saves: 0,
-        sent: { base_revision: READ_REVISION, body: BODY },
+        sent: save(host, BODY, READ_REVISION),
+        taken: true,
         text: host.edited.body,
       });
     } finally {
@@ -935,13 +1010,16 @@ for (const host of HOSTS) {
   });
 
   for (const left of ["stopped", "pressed long ago"] as const) {
-    test(`${host.name} edit · never saved over a newer body · an edit an older page kept with no revision, ${left}, is read on the reload all the same, with no request and no Retry`, async () => {
+    test(`${host.name} edit · never saved over a newer body · an edit an older page kept over the old route, ${left}, is read on the reload all the same, with no request and no Retry`, async () => {
       // These saves are reconciled on take-up even though generic writes in the same states wait
       // for Retry. A composer's own edit remains on its composer, not in Pending changes.
       const page = await host.open(true, false, READ_REVISION);
       try {
         const saves = page.editComment.mock.calls.length;
-        await page.reload(() => keptByOlderPage(host.edited, left));
+        let bytes = "";
+        await page.reload(() => {
+          bytes = keptByOlderPage(host.edited, left);
+        });
         await host.show(page);
         await waitFor(() => expect(offersIn(host.here())).toEqual(["kept"]));
         const pending = render(
@@ -951,11 +1029,12 @@ for (const host of HOSTS) {
         );
         try {
           expect({
+            kept: sessionStorage.getItem(KEPT_NAME) === bytes,
             note: noteIn(host.here()),
             pending: pending.container.textContent,
             retry: within(host.here()).queryByRole("button", { name: "Retry" }) !== null,
             saves: page.editComment.mock.calls.length - saves,
-          }).toEqual({ note: "none", pending: "", retry: false, saves: 0 });
+          }).toEqual({ kept: true, note: "none", pending: "", retry: false, saves: 0 });
         } finally {
           pending.unmount();
         }
@@ -965,23 +1044,34 @@ for (const host of HOSTS) {
     });
   }
 
-  test(`${host.name} edit · never saved over a newer body · an edit an older page kept with no revision, whose read fails, waits with Check again, which reads the comment and sends nothing`, async () => {
+  test(`${host.name} edit · never saved over a newer body · an edit an older page kept over the old route, whose read fails, waits with Check again, which reads the comment and sends nothing, its record untouched through the failure and another reload`, async () => {
     // The read as the page takes the edit up fails, so the page cannot tell whether that save
     // landed. The field shows the comment read only, the edit waits beside it with Discard my
     // edit alone, and the line says the check failed, with Check again: no Retry, which would say
-    // it sends the edit. Check again reads the comment, which does not hold the edit, so the edit
-    // waits beside it as any such edit does.
+    // it sends the edit. The record that page kept stays byte for byte, through the failed read
+    // and a reload over it. Check again reads the comment, which does not hold the edit, so the
+    // edit waits beside it as any such edit does.
     const page = await host.open(true, false, READ_REVISION);
     try {
       const saves = page.editComment.mock.calls.length;
-      const read = api.getComment as unknown as Mock<typeof api.getComment>;
-      read.mockRejectedValueOnce(
-        new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-      );
-      await page.reload(() => keptByOlderPage(host.edited));
+      const read = api.getCommentBody as unknown as Mock<typeof api.getCommentBody>;
+      const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+      let bytes = "";
+      // The take-up's read is the first the page makes, as the reader is signed in, before any
+      // editor is drawn.
+      read.mockRejectedValueOnce(down);
+      await page.reload(() => {
+        bytes = keptByOlderPage(host.edited);
+      });
+      await host.show(page);
+      await within(host.here()).findByRole("button", { name: "Check again" });
+      const afterFailure = sessionStorage.getItem(KEPT_NAME) === bytes;
+      read.mockRejectedValueOnce(down);
+      await page.reload();
       await host.show(page);
       const check = await within(host.here()).findByRole("button", { name: "Check again" });
       const failed = {
+        kept: { afterFailure, afterReload: sessionStorage.getItem(KEPT_NAME) === bytes },
         offers: offersIn(host.here()),
         readOnly: editField(host.here())?.readOnly,
         retry: within(host.here()).queryByRole("button", { name: "Retry" }) !== null,
@@ -991,12 +1081,18 @@ for (const host of HOSTS) {
       await waitFor(() => expect(offersIn(host.here())).toEqual(["kept"]));
       await within(host.here()).findByRole("button", { name: "Use my edit" });
       expect({
+        afterCheck: sessionStorage.getItem(KEPT_NAME) === bytes,
         failed,
-        reads: read.mock.calls.length,
         saves: page.editComment.mock.calls.length - saves,
       }).toEqual({
-        failed: { offers: ["unchecked"], readOnly: true, retry: false, take: false },
-        reads: 2,
+        afterCheck: true,
+        failed: {
+          kept: { afterFailure: true, afterReload: true },
+          offers: ["unchecked"],
+          readOnly: true,
+          retry: false,
+          take: false,
+        },
         saves: 0,
       });
     } finally {
@@ -1024,7 +1120,7 @@ for (const host of HOSTS) {
         failed: false,
         offered: true,
         readOnly: true,
-        sent: [{ base_revision: READ_REVISION, body: BODY }],
+        sent: [save(host, BODY, READ_REVISION)],
         text: NEWER,
       });
     } finally {
@@ -1032,7 +1128,7 @@ for (const host of HOSTS) {
     }
   });
 
-  test(`${host.name} edit · a save Dispatch refuses over a newer body · Use my edit, then Save, sends the edit at the newer body's revision`, async () => {
+  test(`${host.name} edit · a save Dispatch refuses over a newer body · Use my edit, then Save, sends the edit held to the newer body's ETag`, async () => {
     const page = await saveOverNewerBody(host);
     try {
       await page.user.click(within(host.here()).getByRole("button", { name: "Use my edit" }));
@@ -1040,12 +1136,28 @@ for (const host of HOSTS) {
       await pressSave(page, host.here());
       await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(2));
       expect({ sent: sent(page), taken }).toEqual({
-        sent: [
-          { base_revision: READ_REVISION, body: BODY },
-          { base_revision: READ_REVISION + 1, body: BODY },
-        ],
+        sent: [save(host, BODY, READ_REVISION), save(host, BODY, READ_REVISION + 1)],
         taken: BODY,
       });
+    } finally {
+      page.restore();
+    }
+  });
+
+  // The read after the refused save is one snapshot of the newer body with its blocks, so the ids
+  // the field follows come from the read the next save is held to: Use my edit puts the reader's
+  // words over the newer body's one block, which keeps its id, and Save carries it at that read's
+  // ETag, so a link to that block stays on it.
+  test(`${host.name} edit · a save Dispatch refuses over a newer body · Use my edit, then Save, carries the block ids of the newer body's read`, async () => {
+    const page = await saveOverNewerBody(host, true);
+    try {
+      await page.user.click(within(host.here()).getByRole("button", { name: "Use my edit" }));
+      await pressSave(page, host.here());
+      await waitFor(() => expect(page.editComment).toHaveBeenCalledTimes(2));
+      expect(sent(page)).toEqual([
+        save(host, BODY, READ_REVISION),
+        save(host, BODY, READ_REVISION + 1, [{ from: 0, id: "b7" }]),
+      ]);
     } finally {
       page.restore();
     }
@@ -1067,7 +1179,7 @@ for (const host of HOSTS) {
         editor: "(no editor on screen)",
         newer: 1,
         offered: false,
-        sent: [{ base_revision: READ_REVISION, body: BODY }],
+        sent: [save(host, BODY, READ_REVISION)],
       });
     } finally {
       page.restore();

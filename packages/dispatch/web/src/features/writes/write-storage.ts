@@ -12,7 +12,7 @@ import {
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
-  unkeyedStoppedError,
+  stoppedErrorFor,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -86,8 +86,9 @@ export type KeptField =
   | { readonly name: string; readonly value: string }
   | { readonly name: string; readonly file: true };
 
-/** The request's method, path and optional message source, with its JSON body or upload form. */
-export type KeptRequest = Pick<WriteRequest, "messageSource" | "method" | "path"> &
+/** The request's method, path, precondition (`ifMatch`) and optional message source, with its
+ *  JSON body or upload form. */
+export type KeptRequest = Pick<WriteRequest, "ifMatch" | "messageSource" | "method" | "path"> &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
 /** One write as it is kept: everything a reload needs to make it again, show it and order it. */
@@ -161,6 +162,10 @@ const keptFieldShape = shape.either(
 ) satisfies Shape<KeptField>;
 
 const keptRequestFields = {
+  // The entity tag a conditional write is held to (`WriteRequest.ifMatch`), which a reload sends
+  // again as it was read: an entry an older release wrote holds none, and one whose tag is not a
+  // string is dropped rather than made without it.
+  ifMatch: shape.optional(shape.string),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
@@ -216,15 +221,6 @@ export function keptRefusal(error: Error): KeptRefusal {
     return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
   }
   return { kind: "error", message: error.message };
-}
-
-/** The `SendStoppedError` for a write that ended without Dispatch's verdict after a request of it
- *  went out: an unkeyed write (`PUT` or `DELETE`) says the change may have been made and promises
- *  no same-key Retry (`unkeyedStoppedError`), while a keyed write keeps the default keyed message
- *  wording. */
-function stoppedErrorFor(carried: WriteMethod | null): SendStoppedError {
-  if (carried !== null && !goesUnderKey(carried)) return unkeyedStoppedError();
-  return new SendStoppedError();
 }
 
 /** The refusal `kept` names, rebuilt as the error the write was refused with. `key` is the key of
