@@ -744,8 +744,17 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	deployRev.wantState(StateWorking)
 
 	// 3. The tester's turn ends while the reviewer and the deployment review role remain in their
-	// turns. Their turns hold no other claim's adoption: the implementer's next phase task is
-	// adopted and sent at once.
+	// turns. Their turns hold no other claim's adoption: the tester's next phase task is adopted and
+	// sent at once, and once that turn ends, so is the implementer's next phase task.
+	tester.must(StreamTurnEnd{Claim: testerToken})
+
+	tester.must(RequestDeliver{Claim: testerToken, Task: "test the head again", Phase: phase.Testing, Generation: 5})
+	if prompts := tester.wantPrompts(2); prompts[1].Message != "test the head again" {
+		t.Fatalf("the tester was prompted %+v while only review roles were in turns, want its phase task at once", prompts)
+	}
+	tester.wantCalls("AdoptWorkingCopy", 2)
+	tester.must(StreamTurnStart{Claim: testerToken})
+	tester.wantState(StateWorking)
 	tester.must(StreamTurnEnd{Claim: testerToken})
 
 	implementer.must(RequestDeliver{Claim: testToken, Task: "address findings", Phase: phase.Implementing, Generation: 5})
@@ -760,7 +769,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	implementer.must(StreamTurnEnd{Claim: testToken})
 
 	// 4. Planner, merger and a non-review deployment role still adopt and hold other adoptions.
-	testerPrompts, testerAdoptions := 1, 1
+	testerPrompts, testerAdoptions := 2, 2
 	for _, tc := range []struct {
 		name   string
 		holder *harness
