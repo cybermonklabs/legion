@@ -13,6 +13,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { pressDialogBackdrop } from "./dialog-backdrop";
+import { listTrigger, pickFromList } from "./filters";
 import { gotoIssue } from "./issue-page";
 import { choiceLabel, holdChosenChange, openBoard, question, seedTree } from "./parent-status";
 import { expect, type Locator, type Page, test } from "./test";
@@ -248,9 +249,9 @@ const FOCUS_ROWS: readonly FocusRow[] = [
     choice: choiceLabel.include_children,
     control: "the status select",
     open: async (page, opened) => {
-      const control = page.getByRole("combobox", { exact: true, name: "Status" });
+      const control = listTrigger(page.getByTestId("issue-header"), "Status");
       await control.focus();
-      await control.selectOption("backlog");
+      await pickFromList(control, "Backlog");
       return { control, dialog: question(page, opened.key, "backlog") };
     },
     seed: async (name) => (await seedTree(`Pick ${name}`)).parent,

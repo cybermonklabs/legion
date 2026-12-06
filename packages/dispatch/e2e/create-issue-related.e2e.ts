@@ -6,6 +6,7 @@ import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import { createIssue, createProject, listIssues } from "./api";
 import { pressDialogBackdrop } from "./dialog-backdrop";
+import { listTrigger } from "./filters";
 import { iconRail } from "./issue-page";
 import { pendingWrites } from "./keyed-writes";
 import { stopOfflineWrite } from "./offline-writes";
@@ -190,7 +191,7 @@ test("a create pressed offline lets its dialog close, and the stopped create is 
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
     const draft = "Filed while the network is down";
     const { dialog, title } = await openCreateDialog(page);
-    await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await expect(listTrigger(dialog, "Project")).toHaveAccessibleName("Project CORE · Core");
     await title.fill(draft);
     const label = `New issue “${draft}”`;
     const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
@@ -235,7 +236,7 @@ test("a create that lands after its dialog closed opens its issue and leaves the
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
     const first = await openCreateDialog(page);
-    await expect(first.dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await expect(listTrigger(first.dialog, "Project")).toHaveAccessibleName("Project CORE · Core");
     await first.title.fill("Filed first");
     await first.dialog.getByRole("button", { exact: true, name: "Create" }).click();
     await expect(
@@ -368,7 +369,7 @@ test("an issue made with no answer once its dialog closed is said in the status 
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
     const draft = "Made with no answer";
     const { dialog, title } = await openCreateDialog(page);
-    await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await expect(listTrigger(dialog, "Project")).toHaveAccessibleName("Project CORE · Core");
     await title.fill(draft);
     await dialog.getByRole("button", { exact: true, name: "Create" }).click();
     await expect.poll(() => creates).toBe(1);

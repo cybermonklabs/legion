@@ -1661,10 +1661,10 @@ test("parent-status-choice: a drop's chosen change discarded unsent after a relo
     const card = page
       .getByRole("region", { name: "In progress", exact: true })
       .getByRole("article", { name: `${parent} ${tree.parent.title}` });
-    const priority = page.getByRole("combobox", { name: `Priority of ${parent}` });
+    const priority = listTrigger(page, `Priority of ${parent}`);
 
     // The parent's priority, set on its card: a save of the card's line the route holds.
-    await priority.selectOption("1");
+    await pickFromList(priority, "P1");
     await expect.poll(() => saves.sent.length).toBe(1);
     // The drop's chosen change queues behind that save on the card's line.
     await dropIntoBacklogLeftOut(
@@ -1691,7 +1691,7 @@ test("parent-status-choice: a drop's chosen change discarded unsent after a relo
 
     // A later save of the parent's priority joins the card's line behind the mark, and goes only
     // once the mark's turn has come; then the route passes the saves, which land in turn.
-    await priority.selectOption("2");
+    await pickFromList(priority, "P2");
     saves.release();
     await expect
       .poll(async () => (await getIssue(parent)).priority, {
@@ -1918,7 +1918,7 @@ test("parent-status-choice: a drop's chosen change discarded unsent behind an ea
       .getByRole("article", { name: `${parent} ${tree.parent.title}` });
 
     // The parent's priority, set on its card: a save of the card's line the route holds.
-    await page.getByRole("combobox", { name: `Priority of ${parent}` }).selectOption("1");
+    await pickFromList(listTrigger(page, `Priority of ${parent}`), "P1");
     await expect.poll(() => saves.sent.length).toBe(1);
     // The drop's chosen change queues behind that save on the card's line.
     await dropIntoBacklogLeftOut(

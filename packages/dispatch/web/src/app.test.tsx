@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "./__tests__/fake-clock";
 import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { pickNamed } from "./__tests__/list-picks";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
@@ -1155,8 +1156,8 @@ async function createClosedOverUnanswered() {
   try {
     await user.keyboard("c");
     const dialog = await screen.findByRole("dialog", { name: "Create issue" });
-    const project = within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Project" });
-    await waitFor(() => expect(project.value).toBe("CORE"));
+    const project = within(dialog).getByRole("button", { name: pickNamed("Project") });
+    await waitFor(() => expect(project).toHaveAccessibleName("Project CORE · Core"));
     await user.click(within(dialog).getByRole("textbox", { name: "Title" }));
     await user.paste("Closed over");
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
