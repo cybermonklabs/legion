@@ -27,6 +27,16 @@
 // append-only credential_requests record froze: that is what gets a moved session its own grant
 // back, lets it cancel its own request, and still refuses it another session's.
 // moved_session_test.go drives each of those surfaces across a move.
+//
+// A retried release is a new release. A grant stays reusable while it is live, and each release of
+// it, the session's (Values) or the proxy's (AirlockValues), a retry after an answer its caller
+// lost included, reads each stored value from the store again, mints each minted value again, and
+// writes its own grant.used row (auditGrantUsed). No release answers from a value kept from an
+// earlier release of the grant. A release whose grant is not live at its last live check answers
+// ErrGrantNotLive, writes no grant.used row, and gives back each value it minted to its type's
+// GiveBack (Machine.GiveBacks; a type with none leaves the value to lapse). That check runs in the
+// transaction that writes the grant.used row, under a share lock on the grant's row, just before
+// the row is written. release_retry_test.go holds the rule.
 package requests
 
 import (
