@@ -671,11 +671,21 @@ async function scrollAndType(page: Page) {
         }
         // A heading or a typed block can now be at the wheel's landing point. Look for the
         // nearest ordinary paragraph, skipping comment spans so a press cannot split a mark.
+        // The click goes to the middle of the paragraph's part on screen, not to the probe
+        // point: a probe can hit a paragraph within a few pixels of its edge, and a version the
+        // server writes before the click can move the paragraph that far.
         for (let offset = 0; offset < innerHeight; offset += 4) {
           for (const at of [startY + offset, startY - offset]) {
             const block = document.elementFromPoint(x, at)?.closest("p");
             if (block?.parentElement === editor && !block.querySelector("span[data-id]")) {
-              return { x, y: at, text: window.__largeDocumentCost.textOf(block), top: previous };
+              const rect = block.getBoundingClientRect();
+              const middle = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
+              return {
+                x,
+                y: middle,
+                text: window.__largeDocumentCost.textOf(block),
+                top: previous,
+              };
             }
           }
         }
