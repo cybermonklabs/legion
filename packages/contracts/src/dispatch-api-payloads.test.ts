@@ -11,6 +11,7 @@ import {
   AskFollowerEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectSchema,
   WrittenArtifactVersionEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -399,6 +400,22 @@ describe("an artifact.version event with and without its diff", () => {
       AccessGroupChangedEventPayloadSchema.safeParse({ name: "reviewers", change: "renamed" }).error
     ).toBeDefined();
   });
+});
+
+test("the project event schema reads both rank orders and accepts older events", () => {
+  const project = {
+    key: "ACME",
+    name: "Acme",
+    open_asks: 0,
+    gated_steps: [],
+    proven_sessions: false,
+    created_at: "2026-11-29T09:00:00Z",
+  };
+  expect(ProjectSchema.parse(project)).toEqual(project);
+  for (const rank_order of ["priority_first", "board_rank_alone"] as const) {
+    expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
+  }
+  expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

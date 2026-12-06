@@ -1626,10 +1626,13 @@ func TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore(t *testing.T)
 		}
 	}
 	for _, database := range []*store.Store{rig.database, restoredStore} {
-		if _, _, err := delivery.RecordDeploy(ctx, database.Pool, events.NewBroker(), model.Deploy{
+		if _, _, err := delivery.RecordDeploy(ctx, database.Pool, model.Deploy{
 			Repo: retentionRepo, Program: "worker", Commit: c(3), DeployedAt: time.Now(), RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 		}); err != nil {
 			t.Fatalf("record a deploy: %v", err)
+		}
+		if _, err := delivery.FanOutDeploys(ctx, database.Pool, events.NewBroker()); err != nil {
+			t.Fatalf("announce the deploy: %v", err)
 		}
 		var deployed int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = 'deploy.recorded'`, live).Scan(&deployed); err != nil || deployed != 1 {

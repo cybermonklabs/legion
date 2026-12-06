@@ -124,7 +124,7 @@ var eventWriters = map[string]eventWriter{
 	"comment.reopened":                          {"api/comment_actions.go", `"comment.reopened"`},
 	"comment.resolved":                          {"api/comment_actions.go", `"comment.resolved"`},
 	"decision.kept":                             {"api/decisions.go", `"decision.kept"`},
-	"deploy.recorded":                           {"delivery/deploys.go", `"deploy.recorded"`},
+	"deploy.recorded":                           {"delivery/deploy_fan_out.go", `"deploy.recorded"`},
 	"document.retired":                          {"docs/retire.go", "model.DocumentRetiredEventType"},
 	"handoff.recorded":                          {"api/handoffs.go", `"handoff.recorded"`},
 	"issue.claimed":                             {"api/issue_claim.go", `"issue.claimed"`},
@@ -872,7 +872,7 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		}}
 	},
 	"deploy.recorded": func(t *testing.T, f *eventsFixture) eventsPayload {
-		return eventsPayload{source: "delivery/deploys.go, appendDeployEvents", owner: eventsOnIssue, actor: eventsSession, payload: map[string]any{
+		return eventsPayload{source: "delivery/deploy_fan_out.go, fanOutBatch", owner: eventsOnIssue, actor: eventsSession, payload: map[string]any{
 			"repo": "acme/widgets", "program": "dispatch", "commit": strings.Repeat("7c3a91e0", 5),
 			"deployed_at": eventsFixtureTime, "source": "delivery_run",
 		}}
