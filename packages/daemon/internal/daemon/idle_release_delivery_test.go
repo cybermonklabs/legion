@@ -270,7 +270,8 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 // start at that run, as the daemon's builder writes it (releaseResume), and the claim reads
 // `released` until that start runs. A delivery for the architect in that time looks for the start
 // at the run it serves (deliveryWake, store.Store.TakeDeliveryWake). So it takes no wake, records
-// no resume, resumes nothing in process and waits as a routine wait. The control is a tester of
+// no resume, resumes nothing in process and waits for any change of the role's claim, which the
+// start makes (launchWait, dispatch://INFRA-4131/spec#b-r-wait-event). The control is a tester of
 // the same root, whose start serves the root's own generation.
 func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *testing.T) {
 	t.Parallel()
@@ -302,12 +303,13 @@ func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *te
 			}
 
 			resumes := len(rig.rt.CallsOf("Resume"))
-			woken, turn, err := rig.runner.wakeForDelivery(ctx, mustClaimToken(t, rig.issue.Key, role), "a notice of "+rig.issue.Key, 0)
-			var routine interface{ Routine() bool }
-			if woken || !turn.IsZero() || !errors.As(err, &routine) || !routine.Routine() ||
+			token := mustClaimToken(t, rig.issue.Key, role)
+			woken, turn, err := rig.runner.wakeForDelivery(ctx, token, "a notice of "+rig.issue.Key, 0)
+			var waiting eventWaiting
+			if woken || !turn.IsZero() || !errors.Is(err, wait.ErrWaiting) || !errors.As(err, &waiting) || waiting.key != record.WaitForClaim(token) ||
 				!strings.Contains(err.Error(), "waits for the start queued for "+rig.issue.Key+"'s "+string(role)) {
-				t.Fatalf("the wake while the cancel's start of the %s is queued = %t, %s, %v; want no wake and a routine wait for that start",
-					role, woken, turn, err)
+				t.Fatalf("the wake while the cancel's start of the %s is queued = %t, %s, %v; want no wake and a wait for that start's change of the claim %s",
+					role, woken, turn, err, token)
 			}
 			if records := rig.records(t); len(records.Resumes) != 0 {
 				t.Errorf("resumes after the wake that waited = %+v, want none: the release took no pod", records.Resumes)

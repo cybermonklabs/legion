@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -29,10 +30,13 @@ const capPromptHead = "26973163c4b8a90d2e5f1736a8b0c4d9e2f51637"
 // changes, applied through the workflow engine as the daemon applies it, is the third: the move
 // writes the cap's prompt to each of the implementer, the tester and the reviewer. The outbox then
 // runs the rows as the daemon does. The reviewer and the implementer hold their topics
-// (holderPublisher), and each is handed the prompt once. The tester's first attempt wakes its
-// released pod and publishes nothing; the attempt after the wake publishes with keep, and the
-// listener keeps the prompt for the role's next holder, which is the woken session. No row of the
-// prompt is left.
+// (holderPublisher), each on a claim that has said it is ready: the reviewer's from before the
+// review, the implementer's once the start the move queued launches and registers, since a row
+// that waits for a role publishes nothing to a claim that cannot take it yet (roleWaitGate,
+// dispatch://INFRA-4131/spec#b-r-wait-ready). Each is handed the prompt once. The tester's first
+// attempt wakes its released pod and publishes nothing; the attempt after the wake publishes with
+// keep, and the listener keeps the prompt for the role's next holder, which is the woken session.
+// No row of the prompt is left.
 //
 // The control is the prompt sent as a role_message row, which the daemon drops for a role whose
 // pod is released, with no wake (roleMessage): the tester's claim stays released and nothing keeps
@@ -41,7 +45,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &holderPublisher{keeps: true}
-	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", publisher, quietLogger())
+	runner, sup, pool := runnerIn(t, phase.Reviewing, "needs_review", publisher, quietLogger())
 	holdSlot(t, pool, "LEGION-208")
 	// The move starts the implementer, whose start provisions the issue's working copy.
 	runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -50,6 +54,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	records := runner.records
 	const reviewApp = "legion-reviewer[bot]"
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	implementer := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 118, Branch: "legion/LEGION-208",
 			HeadSHA: capPromptHead, CheckedHead: capPromptHead, Failing: []string{}, State: record.PullRequestOpen,
@@ -64,6 +69,8 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		t.Fatalf("seed the issue's pull request and rounds: %v", err)
 	}
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
+	launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer, "ses-reviewer", reviewer)
+	sup.deps.Conns.(*fake.Conns).Register(implementer, fake.NewConn())
 	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
 	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	publisher.setAbsent(testerTopic)
@@ -111,7 +118,8 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 	if kept := publisher.keptCopies(); len(kept) != 0 {
 		t.Fatalf("the first attempt kept %+v, want nothing published to the tester while its pod comes back", kept)
 	}
-	drainAt(t, runner, 2*time.Minute, "the prompts' attempts after the wake")
+	readyClaimOf(t, sup, implementer, claim.RoleImplementer)
+	drainAt(t, runner, 2*time.Minute, "the prompts' attempts after the wake and the implementer's ready")
 
 	reviewed := handed(claim.RoleReviewer)
 	if len(reviewed) != 1 {

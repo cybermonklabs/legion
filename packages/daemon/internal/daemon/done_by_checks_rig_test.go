@@ -314,7 +314,10 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
 // of the project with the legion label and its documents. The daemon takes it in, admits it under
 // the root — a root in verifying is not accepted, so no child of it is held (D10) — and starts its
-// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). Once it
+// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). The
+// daemon also launches an architect of the child's own, which the rig registers and makes ready as
+// it does each tree's architect at its boot (workerOf): a notice to that architect waits until its
+// session holds the role (roleWaitGate, dispatch://INFRA-4131/spec#b-r-wait-ready). Once the child
 // stands in planning, GitHub opens its pull request on its own branch at its head and the rig
 // publishes the opened event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
@@ -327,6 +330,7 @@ func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: child.title, number: child.number})
 	r.waitPhaseOf(created.Key, phase.Planning)
+	r.workerOf(created.Key, claim.RoleArchitect)
 	r.standIn.open(child.number, claim.IssueBranch(created.Key), child.head)
 	opened := r.publishPull(child.number, "opened")
 	t.Logf("%s filed under %s as a person files a child; the daemon admitted it and it stands in planning. GitHub opened pull request #%d from %s at %s: envelope %s",
