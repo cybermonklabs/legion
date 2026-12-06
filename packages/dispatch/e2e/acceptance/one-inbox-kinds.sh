@@ -302,18 +302,17 @@ names_its_node() {
     where r.$id_col = '$4'"
 }
 
-# The document socket's writer, run by bun from this file's directory so that its imports resolve
-# in this package's node_modules, as e2e/acceptance/socket-scope.ts's do. It opens the document
-# socket as the person whose Cookie header the file it is given holds, through the browser's own
-# Hocuspocus provider. It presents the manifest's readable version and computes the creatable
-# version with the same helper as the browser. It prints the authentication scope.
+# The document socket's writer, run by bun from this file's directory. The browser's Hocuspocus
+# provider and Yjs come through the editor package's @legion/proof-editor/testing entry.
+# It opens the document socket as the person whose Cookie header the file it is given holds.
+# It presents the manifest's readable version and computes the creatable version with the same
+# helper as the browser. It prints the authentication scope.
 # On `read-write` it appends the marker to the first paragraph. It prints `accepted` once the
 # server acknowledges each update as applied (a SyncStatus frame per update, counted down in
 # unsyncedChanges). A refusal, a read-only admission, a close or no answer within fifteen seconds
 # exits 1 and says which. Its inputs are environment variables, so no argument list names a file.
 read -r -d '' socket_writer <<'TS' || true
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
-import * as Y from "yjs";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, Y } from "@legion/proof-editor/testing";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 
 const env = (name: string): string => {
