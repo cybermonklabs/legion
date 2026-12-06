@@ -43,7 +43,7 @@ source "$script_dir/test-lib.sh"
 
 # The fixtures captured from GitHub that the cases read: F-i's merge-group run and F-j's
 # workflow_dispatch run, each as the REST API gives it (README.md beside them gives each read).
-fixtures=$script_dir/testdata/ci-ok-replace
+fixtures=$script_dir/../../tests/ci/ci-ok-replace
 bot='github-actions[bot]'
 
 work=$(mktemp -d)

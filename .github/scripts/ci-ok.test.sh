@@ -23,7 +23,7 @@
 # their logs to tell a job whose runner was lost from one the change broke (runner-shutdown.sh),
 # so each case runs with a stand-in `gh` first on PATH, which answers those reads from files the
 # case writes. The cases of a lost runner's three forms serve jobs as GitHub recorded them, from
-# testdata/ci-ok-replace beside this file: job 143030674554 (form 2), job 140956701409 (form 3,
+# tests/ci/ci-ok-replace: job 143030674554 (form 2), job 140956701409 (form 3,
 # whose log answered 404) and job 131016374047 (a job whose steps were allowed to fail). Each
 # change a case makes to one of them is named there as a stated mutation; no fixture file is
 # edited.
@@ -58,7 +58,7 @@ trap 'rm -rf "$work"' EXIT
 # (`log.<id>`; else `log.<id>.answer`, the HTTP answer GitHub gave in place of a log, as job
 # 140956701409's 404 is stored, which gh prints as `gh: HTTP <status>`; else a 404). A missing
 # jobs file is the route refusing the read, and so is a `log.<id>.refused` for that log.
-fixtures="$script_dir/testdata/ci-ok-replace"
+fixtures="$script_dir/../../tests/ci/ci-ok-replace"
 mkdir "$work/bin"
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
@@ -169,7 +169,7 @@ LOG
 }
 
 # fixture_job <job id> [<jq program>]: this run's jobs as the one job captured under that id in
-# testdata/ci-ok-replace, changed by the program where a case gives one (each case names its
+# tests/ci/ci-ok-replace, changed by the program where a case gives one (each case names its
 # change as a stated mutation), with that job's captured annotations and its captured log or log
 # answer.
 fixture_job() {

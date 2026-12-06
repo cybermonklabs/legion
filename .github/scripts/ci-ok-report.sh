@@ -462,7 +462,8 @@ pull_request_only=$(jq -c .pull_request_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
 # A job's result is its caller's result over every job the route lists under its name, taken by
-# ci-ok.jq's `ended` as ci-ok.sh takes a replaced job's, once every one of them has completed.
+# `.github/scripts/ci-ok.jq#ended` as ci-ok.sh takes a replaced job's, once every one of them has
+# completed.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 def mine($job): [$jobs[] | select(of_job($job))];

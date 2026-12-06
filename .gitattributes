@@ -117,6 +117,7 @@ docs/research/**                 quality-class=research
 packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/testdata/**                   quality-class=test-data
+tests/ci/**                      quality-class=test-data
 **/fixtures/**                   quality-class=test-data
 **/__fixtures__/**               quality-class=test-data
 **/__recordings__/**             quality-class=test-data

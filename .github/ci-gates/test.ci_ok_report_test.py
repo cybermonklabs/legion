@@ -19,7 +19,7 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok-replace-work.sh",
      "`.github/scripts/ci-ok-replace.sh#ci-ok-replace-work.sh` sources it when ci-ok-report.sh sources ci-ok-replace.sh: "
      "its functions load beside the classifier's"),
-    (f"{SCRIPTS}/testdata/ci-ok-replace/**",
+    ("tests/ci/ci-ok-replace/**",
      "ci-ok-report.test.sh serves the captured job records, annotations and logs of the outside-cancel, lost-runner and "
      "merge-job cases from it"),
     (".github/workflows/*.yaml",

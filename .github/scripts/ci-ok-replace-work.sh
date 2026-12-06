@@ -10,9 +10,9 @@
 # `replace_producer` (CL9's producer), `replace_class_line` (the class line), `replace_inventory`
 # (the names, instances, limits and needs of every job definition of the group's tree, and the
 # producers map `.github/wait-in-place-producers.yaml`), with `replace_dir` and `replace_scratch`.
-# A caller's result from its jobs is ci-ok.jq's `ended`, and whether `changes` selected a job is
-# ci-ok.jq's `selection` over the classes ci-ok-classes.sh reads, so no reading of either
-# disagrees with ci-ok.sh's.
+# A caller's result from its jobs is `.github/scripts/ci-ok.jq#ended`, and whether `changes`
+# selected a job is `.github/scripts/ci-ok.jq#selection` over the classes ci-ok-classes.sh reads,
+# so no reading of either disagrees with ci-ok.sh's.
 #
 # verdict <jobs file>
 #   The jobs file is one JSON array of the job objects of the merge-group run's latest attempt,

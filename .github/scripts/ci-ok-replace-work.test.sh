@@ -9,7 +9,7 @@
 # processes 60 stand-in seconds apart on one CI_OK_REPLACE_STATE, as the merge-group verdict calls
 # it on each read, and counts the dispatches the stand-in GitHub records. The classes are the
 # script's own: each job is classed by its rule from the records, annotations and logs GitHub
-# recorded (testdata/ci-ok-replace, whose README.md gives each file's command), never by an answer
+# recorded (tests/ci/ci-ok-replace, whose README.md gives each file's command), never by an answer
 # the case gives. The run before is F-i, run 47251097814 (`test / test` cancelled from outside after
 # its tests passed, F-a), with two stated mutations unless a case says otherwise: `cancel-started`
 # taken out, as this tree's ci.yaml runs that cancel in a step of changes

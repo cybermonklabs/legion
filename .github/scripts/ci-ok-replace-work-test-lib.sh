@@ -3,7 +3,7 @@
 # `git`, clock (`date`) and `sleep` first on the PATH of each process of the script, a copy of the
 # workflow tree whose ci.yaml declares the selector's inputs, and the helpers each case drives the
 # real script with and reads its answers through. The classes are the script's own, read from the
-# records, annotations and logs GitHub recorded (testdata/ci-ok-replace, whose README.md gives each
+# records, annotations and logs GitHub recorded (tests/ci/ci-ok-replace, whose README.md gives each
 # file's command); each change a case makes to one is named beside it as a stated mutation, and no
 # fixture file is edited.
 #
@@ -13,7 +13,7 @@
 # and the tree under wk_root and sets no trap and no shell option; the caller removes wk_root. With
 # WK_DEBUG set, wk_verdict and wk_wait also print each read's status, stderr and lines on stderr.
 
-wk_fixtures=$wk_dir/testdata/ci-ok-replace
+wk_fixtures=$wk_dir/../../tests/ci/ci-ok-replace
 
 # wk_group <fi|ft|fu|ff>: the case's merge group, its run before and its event: F-i (run
 # 47251097814, whose `test / test` was cancelled from outside), F-t (run 46755306161, whose

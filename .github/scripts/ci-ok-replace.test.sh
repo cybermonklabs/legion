@@ -7,7 +7,7 @@
 # asserts its stdout, its exit status, and the class line it prints on stderr, which names the row.
 # GitHub is a stand-in `gh` first on PATH that logs every call, one a line, and answers the reads
 # runner-shutdown.sh makes for the script: a job's failure annotations and its log. Its answers come
-# from the jobs GitHub recorded, captured in testdata/ci-ok-replace beside this file (its README.md
+# from the jobs GitHub recorded, captured in tests/ci/ci-ok-replace (its README.md
 # gives each file's command). Each change a case makes to one of them is named there as a stated
 # mutation; no fixture file is edited.
 #
@@ -35,7 +35,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-fixtures=$script_dir/testdata/ci-ok-replace
+fixtures=$script_dir/../../tests/ci/ci-ok-replace
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -493,8 +493,8 @@ expect 'test / test' CL6c failure
 
 echo "case: class: a cancel after a continue-on-error step that logged an error is a failure"
 # Stated mutation: step 14, "Test the semantic line-break checker", which concluded `success`, ends
-# its segment with an exit-code line, as a continue-on-error step's does (F-v,
-# job-131016374047.log:651), and step 74 after it is cancelled.
+# its segment with an exit-code line, as a continue-on-error step's does (F-v, whose log in
+# tests/ci/ci-ok-replace ends its failed jj install so), and step 74 after it is cancelled.
 fresh
 jobs "$(record $fa)"
 serve $fa

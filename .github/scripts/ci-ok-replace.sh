@@ -45,7 +45,7 @@
 #     of a harness-pool wait after its wait line, the three lines that name a harness the cancel
 #     stopped (harness-pool.sh's wait). The runner writes each of those `::error title=<name>::`
 #     lines as `##[error]<text>`, its seconds with one decimal, as F-w's two legs record it (jobs
-#     145810107177 and 145810107466 of run 47563557141, .github/scripts/testdata/ci-ok-replace/README.md);
+#     145810107177 and 145810107466 of run 47563557141, tests/ci/ci-ok-replace/README.md);
 #   - before the cancel's own line, a Bun summary line `<n> fail` with <n> of 1 or more;
 #   - anywhere in the log, a harness-pool count line with 1 or more failed.
 # A job that never ran on a runner (no `runner_name`, no step) has no log to read. A cancelled job

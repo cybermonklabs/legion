@@ -246,8 +246,8 @@ check "it names the field" "$(contains "$err" '^::error::RUNS is not a JSON arra
 # The removal mode's dispatch runs: ci.yaml's workflow_dispatch runs of the removed branch, among
 # them the replacement runs a verdict of the group's run dispatched. Each is F-j, a real run as
 # the REST API lists it, with its actor and its triggering_actor
-# (testdata/ci-ok-replace/dispatch-runs.json, its first run; README.md beside it gives the read).
-fj=$script_dir/testdata/ci-ok-replace/dispatch-runs.json
+# (tests/ci/ci-ok-replace/dispatch-runs.json, its first run; the README.md of tests/ci/ci-ok-replace gives the read).
+fj=$script_dir/../../tests/ci/ci-ok-replace/dispatch-runs.json
 bot='github-actions[bot]'
 
 # replacement_title <run> <work> <attempt> <head>: the title ci.yaml's run-name gives a replacement.

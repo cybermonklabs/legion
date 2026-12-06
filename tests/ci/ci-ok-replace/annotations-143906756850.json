@@ -1,0 +1,50 @@
+[
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/fafd5bfadb3a4f35757322f66102a3709a173d97/.github",
+    "start_line": 1,
+    "start_column": null,
+    "end_line": 1,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "The job has exceeded the maximum execution time of 1h15m0s",
+    "raw_details": ""
+  },
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/fafd5bfadb3a4f35757322f66102a3709a173d97/.github",
+    "start_line": 206,
+    "start_column": null,
+    "end_line": 206,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "daemon-go ended cancelled, but changes selected it (needs.changes.outputs.daemon_go_tests is true); a selected job must succeed, and a cancellation here is the job cut off rather than filtered out — its own timeout-minutes, a cancelled run or a force-cancel — so the job's log and its timeout-minutes say which, not its filter",
+    "raw_details": ""
+  },
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/fafd5bfadb3a4f35757322f66102a3709a173d97/.github",
+    "start_line": 33,
+    "start_column": null,
+    "end_line": 33,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "No files were found with the provided path: /home/runner/work/_temp/go-test-events/. No artifacts will be uploaded.",
+    "raw_details": ""
+  },
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/fafd5bfadb3a4f35757322f66102a3709a173d97/.github",
+    "start_line": 36,
+    "start_column": null,
+    "end_line": 36,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "The operation was canceled.",
+    "raw_details": ""
+  }
+]

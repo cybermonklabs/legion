@@ -62,7 +62,7 @@ group:
 The job runs .github/scripts/cancel-started-act.sh with REMOVED_REF set to the deleted branch.
 That script's header says what the removal act reads, in which order, and what it cancels; .github/scripts/merge-group-cancels.sh's removal mode holds the decision, and its header says which run of the branch is cancelled and why.
 
-The act lists ci.yaml's `workflow_dispatch` runs on the branch with its merge-group runs, even when no merge-group run is still going: a replacement can outlive the run it replaces.
+The act lists the `workflow_dispatch` runs of ci.yaml on the branch with its merge-group runs, even when no merge-group run is still going: a replacement can outlive the run it replaces.
 It lists the dispatch runs again after the second read of the refs, at least 10 seconds after the first list, and joins the lists by run id.
 After its cancels it lists the dispatch runs a third time, and cancels each replacement only that list shows by the same rule.
 These later lists catch runs GitHub lists some seconds after accepting their dispatch.

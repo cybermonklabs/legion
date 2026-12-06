@@ -8,8 +8,8 @@
 # Each case runs the real script, with gh-read.sh's real ladder, and with a stand-in `gh` first on
 # PATH that logs every call, one a line, so a case shows which reads the script made and that it
 # never asked for the compare. The stand-in serves the contents of a file at a commit as a case sets
-# them, and GitHub's own 404 where the case sets none: F-m of testdata/ci-ok-replace/README.md,
-# testdata/ci-ok-replace/contents-ci-probe-f3f6e061.answer, the answer for .github/ci-probe at
+# them, and GitHub's own 404 where the case sets none: F-m of tests/ci/ci-ok-replace/README.md,
+# tests/ci/ci-ok-replace/contents-ci-probe-f3f6e061.answer, the answer for .github/ci-probe at
 # f3f6e061, a commit before the file existed. The contents of a file that exists are F-m's other
 # answer, contents-ci-tools-yaml-f3f6e061.txt, the raw .github/ci-tools.yaml at that commit; the
 # cases serve its bytes as .github/ci-probe (a stated mutation: the path), and add the probe line to
@@ -42,7 +42,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-fixtures=$script_dir/testdata/ci-ok-replace
+fixtures=$script_dir/../../tests/ci/ci-ok-replace
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"

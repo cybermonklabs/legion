@@ -13,7 +13,8 @@
 # What it reads. The file .github/ci-probe itself, through the contents API with the raw media type
 # (`gh api -H 'Accept: application/vnd.github.raw' 'repos/<repo>/contents/.github/ci-probe?ref=<sha>'`),
 # at the group's head and, when the head holds the line, at its base. It never reads the compare's
-# list of files, which holds at most 300 files (packages/pi-legion/CHANGELOG.md:1214-1216), so a large
+# list of files, which holds at most 300 files (the entry of
+# `packages/pi-legion/CHANGELOG.md#READY_UNREVIEWED_CHANGE` says so), so a large
 # group could hide the file from it. A 404 is a file with no lines: .github/ci-probe does not exist
 # before the pull request that adds it. The group adds the line when its head holds more lines that
 # are exactly `# ci-probe: end-runner` than its base does, so a line already at the base, a line the
@@ -28,8 +29,8 @@
 # the listener passes the shutdown on to the worker a moment later, and a step that ends before it
 # arrives lets the worker start the next step. On a hosted runner, a probe that exited 0 right after
 # its signal let the next step start 7 ms after the line that names the signal and print its own line
-# before the worker logged the shutdown, 25 ms after that line (F-q's capture,
-# testdata/ci-ok-replace/f-q-job-145794028067.log, lines 196-202). So its own process becomes
+# before the worker logged the shutdown, 25 ms after that line (F-q's capture, whose log is
+# f-q-job-145794028067.log in tests/ci/ci-ok-replace). So its own process becomes
 # `sleep infinity`, which only a signal ends: the runner's cancel of this step, once the shutdown
 # reaches the worker.
 #

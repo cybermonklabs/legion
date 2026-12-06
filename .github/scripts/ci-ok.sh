@@ -45,7 +45,7 @@
 #
 # On a merge-group run, a job cancelled from outside its run, or ended by a lost runner, runs
 # again in a replacement run, and ci.yaml's ci-ok job reads where each such job stands before this
-# verdict (.github/actions/ci-ok-replace): the last `wait` of ci-ok-replace.sh leaves REPLACEMENTS,
+# verdict (.github/actions/ci-ok-replace): the last wait of ci-ok-replace.sh leaves REPLACEMENTS,
 # the stdout lines of its `verdict` mode, in $RUNNER_TEMP/ci-ok-replace/replacements, and, when the
 # work `changes` was replaced, REPLACED_CHANGES, `{"result": …, "outputs": {…}}` of the completed
 # replacement's `changes`, in $RUNNER_TEMP/ci-ok-replace/replaced-changes.json. With neither file
@@ -61,7 +61,7 @@
 #   - a line of none of verdict's four shapes is no pass either, and neither are `changes` lines
 #     that all say `replaced` with no REPLACED_CHANGES to give the replacement's selection;
 #   - and only when every line of the job says `replaced` is its result their conclusions, taken
-#     as ci-ok.jq's `ended` takes a caller's jobs (WK12), so a cancelled one fails the job.
+#     as `.github/scripts/ci-ok.jq#ended` takes a caller's jobs (WK12), so a cancelled one fails the job.
 # A job no line names is judged as above. ci-ok.sh reads no artifact and no replacement run.
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:

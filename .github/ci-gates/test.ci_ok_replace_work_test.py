@@ -9,7 +9,7 @@ GATE = harness("ci_ok_replace_work_test", "Test the replacement of a lost job's 
      "`.github/scripts/ci-ok-replace.sh#$replace_dir/runner-shutdown.sh` sources it: it reads each job's annotations and log, "
      "a lost runner's three forms, and cuts a log into steps"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/runner-shutdown.sh#pwd)/gh-read.sh` sources it: each read goes through gh_read's ladder"),
-    (f"{SCRIPTS}/testdata/ci-ok-replace/**",
+    ("tests/ci/ci-ok-replace/**",
      "the captured job records, annotations, logs, runs, artifacts and dispatch answers the cases serve through the stand-in gh"),
     (".github/workflows/*.yaml",
      "the script reads ci.yaml and each file it calls for each job's names, limit, needs and steps, and the cases' trees copy them"),

@@ -27,7 +27,7 @@
 # are ci-ok.test.sh's four and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
 # the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
 # case reads the real ci.yaml, and one reads the hold step out of it. The `report:` cases take
-# captured jobs from testdata/ci-ok-replace (its README.md gives each capture command), as the
+# captured jobs from tests/ci/ci-ok-replace (its README.md gives each capture command), as the
 # jobs route shows them while the reporting job's report step runs, with each change of a
 # capture stated beside it; they read the real ci.yaml and the files it calls, where
 # ci-ok-replace.sh reads each job's limit and definition, and a stand-in `date` gives the clock.
@@ -125,8 +125,8 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
-# The clock of ci-ok-report.sh: `date -u +%s` answers the second a case set with clock, and every
-# other call of date, and every call with no clock set, is the real date's.
+# The clock the script under test reads: `date -u +%s` answers the second a case set with clock,
+# and every other call of date, and every call with no clock set, is the real date's.
 mkdir "$work/clock-bin"
 cat > "$work/clock-bin/date" <<DATE
 #!/usr/bin/env bash
@@ -226,7 +226,7 @@ shutdown_record() {
 LOG
 }
 
-fixtures=$script_dir/testdata/ci-ok-replace
+fixtures=$script_dir/../../tests/ci/ci-ok-replace
 real_ci=$script_dir/../workflows/ci.yaml
 
 # serve <job id> [<fixture id>]: the stand-in gh answers that job's annotations and log with the
