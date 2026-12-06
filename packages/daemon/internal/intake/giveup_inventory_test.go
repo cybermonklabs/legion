@@ -90,7 +90,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"approval": map[string]any{"artifact_id": "plan-md", "version": 3, "requested_version": 2}}), "intake.DispatchApprovalMoved"},
 		{dispatch, issue + "issue.claimed", dispatchEventEnvelope(t, 8, "issue.claimed", map[string]any{
 			"claim": map[string]any{"actor": map[string]string{"kind": "session", "id": "ses-1"}}}), "intake.DispatchClaim"},
-		{dispatch, issue + "check.state_changed", dispatchEventEnvelope(t, 9, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
+		{dispatch, issue + "check.state_changed", dispatchEventEnvelope(t, 10, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
 			"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, 9, "result.recorded", map[string]any{"result_id": "result-1",
