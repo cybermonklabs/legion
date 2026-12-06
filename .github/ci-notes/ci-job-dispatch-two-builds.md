@@ -9,9 +9,9 @@ on. A value's own arithmetic stays beside the value.
 
 dispatch-two-builds builds the previous build, the first-rollout build and the dashboard of its
 browser steps in one step, all three at once, rather than in three steps one after the other.
-None of the three reads another: each earlier build is a `git archive` of its own commit in a
-directory of its own (build-dispatch-build.sh's archive mode), and the dashboard is the
-checkout's `build:web`, which only the browser steps after the Go step read. A restored earlier
+None of the three reads another: each earlier build uses a directory of its own
+(build-dispatch-build.sh's archive mode), and the dashboard is the checkout's `build:web`, which
+only the browser steps after the Go step read. A restored earlier
 build is complete, so the script leaves it as it is, and the step then takes about the time of
 the dashboard alone. The keys of the two earlier builds' cache entries hash
 build-dispatch-build.sh, and only ci-caches.yaml's dispatch-builds job fills them, on a push to
@@ -21,6 +21,28 @@ step), the two builds took 85 s and 75 s one after the other and the dashboard 4
 step: 203 s of the job's 515 s. Each of the three writes a log of its own, which the step prints
 in a group once all three end, so their lines do not interleave, and the step fails when any of
 them failed, naming each.
+
+On such a miss each earlier build first tries the server and web app from the image its release
+published, `ghcr.io/cybermonklabs/legion/envoy:<sha>` (the name derived by
+`.github/scripts/repo-paths.sh envoy_image`), rather than rebuilding them from its `git archive`.
+The cache key's hash of the script makes every pull request that edits the script build both
+earlier builds, and the release already built both parts, the two slowest source-build steps
+(`bun run build:web` and `go build ./cmd/dispatch`). Docker pulls the Linux image for the Go
+architecture, creates a container without starting it, copies the two parts, and removes only
+that container. Docker verifies layer digests and applies layer deletions. Each operation is
+bounded; the script's header states those bounds. The archive still makes the install, the
+contracts, the `dispatch` command and the copies of the test data. Docker and `timeout` are
+optional: without either, on a non-Linux host, or when the image cannot be pulled or copied, the
+script builds from the archive in full and prints the reason. Checkout mode stays source-only.
+Source web builds set `DISPATCH_BUILD=<sha>`; image copies retain the image build's stamp.
+
+In pull-request run 47623071304 (job 146000545506), which built both from source, the step took
+161 s (previous 161 s, first-rollout 150 s, dashboard 88 s) and the job 576 s, above its bar of
+480 s. A worker measurement in a two-CPU pod on 2026-12-06, with bun's cache warm from earlier
+builds, used the earlier direct-registry implementation, not Docker: legion-envoy-v35.126.2
+built from its image in 29 s (11 s reading the image) and legion-envoy-v30.20.2 in 23 s (10 s),
+against 207 s for cde9f205, a commit with no image, built in full. Those are pod-only observations,
+not measurements of the Docker path or a new CI result.
 
 ## The same-build job builds in its checkout
 

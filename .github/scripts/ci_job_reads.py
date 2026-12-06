@@ -1011,6 +1011,10 @@ def two_builds_go_reads():
          "cmd/dispatch/twobuild_harness_test.go checks, and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} "
          "writes the one its own Go step runs against"),
+        (".github/scripts/repo-paths.sh",
+         "`packages/envoy/scripts/build-dispatch-build.sh#image_parts` runs it for envoy_image when "
+         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP)} takes the previous build's server and web app "
+         "from its release image"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 
@@ -3022,6 +3026,10 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} serves as B; "
          f"`packages/dispatch/e2e/tools/retention-pair.ts#defaultBuilder`, which "
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs, builds each candidate with it"),
+        (".github/scripts/repo-paths.sh",
+         "`packages/envoy/scripts/build-dispatch-build.sh#image_parts` runs it for envoy_image when "
+         f"{at_browser(BROWSER_MP_PREVIOUS, BROWSER_MP)} or the retention candidates built by "
+         f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} take the server and web app from a release image"),
         ("packages/dispatch/e2e/tools/retention-pair.ts",
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs it for the retention build "
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),

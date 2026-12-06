@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
-# `go test -tags twobuild`) reads from it. It makes no worktree or branch. The server and its web
-# app take the steps the commit's image build takes (packages/envoy/docker/Dockerfile): the
+# `go test -tags twobuild`) reads from it. It makes no worktree or branch. The server and the web
+# app have two sources. A source build, in checkout mode and in archive mode where no image gives
+# them, takes the steps the commit's image build takes (packages/envoy/docker/Dockerfile): the
 # contracts' Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one
 # commit builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
 # `-X main.buildCommit` (plus `bun install --frozen-lockfile` in archive mode). The script adds
 # `-buildvcs=false`, so a build in the checkout carries no VCS stamp either, as the archive copy's
-# and the image's carry none: neither holds a .git. The image does not build the `dispatch`
-# command: the script builds the contracts bundle, then runs the commit's own
-# build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a commit that needs another Go
-# toolchain gets it.
+# and the image's carry none: neither holds a .git. `go build` runs with `GOTOOLCHAIN=auto`, so a
+# commit that needs another Go toolchain gets it. In archive mode, where Docker can pull the image
+# the release published of the commit, the two are that image's published bytes instead, and its
+# web app carries the image build's stamp, not DISPATCH_BUILD (the archive mode below). The image
+# does not build the `dispatch` command: from either source, the script builds the contracts
+# bundle, then runs the commit's own build-dispatch-cli.sh.
 #
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
@@ -39,14 +42,35 @@
 #   with its status code, restores nothing itself, and writes no COMMIT. Restore a tracked path with
 #   `git checkout HEAD -- <path>`, and remove an untracked one (`??`).
 # - Archive mode runs in every other case (a commit other than HEAD, a dirty working tree, or no
-#   `node_modules`; at HEAD the note names each condition that failed). It extracts `git archive`
-#   into <dir>/src, runs `bun install --frozen-lockfile` there, runs the same build steps, copies
-#   the parts out, and removes <dir>/src before writing COMMIT, so a cache of <dir> holds the build
-#   alone.
+#   `node_modules`; at HEAD the note names each condition that failed). It first takes the server
+#   and the web app from the image the release workflow published of the commit,
+#   `<image>:<full sha>`, where <image> is what `.github/scripts/repo-paths.sh envoy_image` prints
+#   and the Dockerfile put the server at /usr/local/bin/envoy-dispatch and the web app at
+#   /srv/dispatch-web. Docker is optional, and no build needs it: on a linux machine with `docker`
+#   and `timeout` on PATH, the script pulls the image for linux and `go env GOARCH`, creates a
+#   container of it that it never starts, copies the two paths out with `docker cp` into
+#   <dir>/image, and removes that container by its ID whichever step failed; the pulled image stays
+#   in Docker's store. Docker checks each layer against its digest and applies the deletions a
+#   later layer makes, which a reading of the layers by hand would have to redo. Each docker step
+#   has a bound (the pull 120 s, every other step 60 s). A server whose `-X main.buildCommit` names
+#   another commit fails the script. CI keys its cache of <dir> on this script's hash (the
+#   dispatch-two-builds job), so every pull request that edits the script builds both of that job's
+#   earlier builds, and the web build and `go build` are the slowest steps of each, which the
+#   release already ran. The image's web app is the one the release served: it carries the image
+#   build's stamp (the clock, since that build sets neither DISPATCH_BUILD nor GITHUB_SHA), and it
+#   is the same bytes in every run that reads it. Without Docker or `timeout`, on a system other
+#   than linux, when the registry holds no image of the commit for this architecture (a commit no
+#   release published, such as one a dispatch names), or when a docker step fails or passes its
+#   bound, the script builds the two from the archive. One note says where the two came from: the
+#   image reference with its image ID, or the archive and why. Then the script extracts
+#   `git archive` into <dir>/src, runs `bun install --frozen-lockfile` there, runs the build steps
+#   for the parts the image did not give, copies the parts out, and removes <dir>/src and
+#   <dir>/image before writing COMMIT, so a cache of <dir> holds the build alone.
 #
 # <dir> then holds:
-#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
-#   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
+#   envoy-dispatch                    the server, with -X main.buildCommit=<sha>
+#   web/                              the web app (packages/dispatch/web/dist, or the image's
+#                                     /srv/dispatch-web), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
 #   pmdoc/schema/blocks.json          the commit's block manifest (its schema version)
@@ -113,11 +137,11 @@ dirty_paths() {
   fi
 }
 
-build_parts() {
+# build_server_and_web <tree>: builds the web app and the server of $sha in <tree> as the commit's
+# image build makes them, into $out/web and $out/envoy-dispatch.
+build_server_and_web() {
   local tree=$1
 
-  (cd -- "$tree/packages/contracts" && bun run gen:go && bun run build) ||
-    fail "the contracts build (gen:go, build) of $sha failed."
   # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
   # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
   # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
@@ -125,21 +149,144 @@ build_parts() {
   (cd -- "$tree/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
   [[ -f "$tree/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
   cp -R -- "$tree/packages/dispatch/web/dist" "$out/web"
-  local cli_script=$tree/packages/envoy-client/scripts/build-dispatch-cli.sh
-  [[ -f "$cli_script" ]] ||
-    fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   # -buildvcs=false: no VCS stamp, as the archive copy and the image hold no .git to stamp from.
   (cd -- "$tree/packages/envoy" &&
     GOTOOLCHAIN=auto go build -buildvcs=false -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
+}
+
+# build_parts <tree> (all | without-server-and-web): builds the parts of $sha in <tree> into $out:
+# the contracts' Go codegen and bundle, then the web app and the server unless the release image
+# gave them (without-server-and-web), then the `dispatch` command and the test data.
+build_parts() {
+  local tree=$1 parts=$2
+
+  (cd -- "$tree/packages/contracts" && bun run gen:go && bun run build) ||
+    fail "the contracts build (gen:go, build) of $sha failed."
+  if [[ "$parts" == all ]]; then
+    build_server_and_web "$tree"
+  fi
+  local cli_script=$tree/packages/envoy-client/scripts/build-dispatch-cli.sh
+  [[ -f "$cli_script" ]] ||
+    fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
+  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   local dispatch_dir=$tree/packages/envoy/internal/dispatch
   mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
   cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
   cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
   cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
+}
+
+# docker_bounded <seconds> <docker argument>...: runs one docker command, stopped after <seconds>
+# (and killed 10 s later if it still runs), with its standard error in $out/image/docker.err. It
+# prints docker's standard output when docker succeeds. When docker fails it prints why instead, the
+# bound or docker's last line of error, and fails.
+docker_bounded() {
+  local seconds=$1 output status=0
+  shift
+  output=$(timeout -k 10 "$seconds" docker "$@" 2>"$out/image/docker.err") || status=$?
+  if ((status == 0)); then
+    printf '%s' "$output"
+    return 0
+  fi
+  if ((status == 124)); then
+    printf 'it did not end within %d s' "$seconds"
+  else
+    local error
+    error=$(<"$out/image/docker.err")
+    error=${error##*$'\n'}
+    printf '%s' "${error:-docker exited $status}"
+  fi
+  return 1
+}
+
+# image_miss <reason>: removes what image_parts copied out of the image, and prints the note that
+# the server and the web app come from the archive, and why.
+image_miss() {
+  rm -rf -- "$out/image" || fail "could not remove $out/image, where the server and the web app of the image of $sha went."
+  note "the server and the web app come from the archive: $1"
+}
+
+# image_parts: takes the server and the web app of $sha from the image the release published of it
+# (the header's archive mode says how and why) into $out/envoy-dispatch and $out/web, and prints the
+# note that names the image. Where it cannot (a system other than linux, no docker or timeout on
+# PATH, no image of $sha for this architecture, or a docker step that fails or passes its bound), it
+# returns 1, after image_miss has removed what it copied and named the reason. A server that names
+# another commit fails the script. The caller runs it as an `if` condition, where bash ignores
+# errexit, so each step checks its own status.
+image_parts() {
+  local image os arch
+  image=$("$root/.github/scripts/repo-paths.sh" envoy_image) ||
+    fail "$root/.github/scripts/repo-paths.sh envoy_image printed no image name."
+  os=$(go env GOOS) || fail "go env GOOS failed."
+  arch=$(go env GOARCH) || fail "go env GOARCH failed."
+  local reference=$image:$sha platform=linux/$arch work=$out/image
+  local server=/usr/local/bin/envoy-dispatch web=/srv/dispatch-web
+  if [[ "$os" != linux ]]; then
+    image_miss "the server in $reference is a linux program, and this system is $os"
+    return 1
+  fi
+  local tool
+  for tool in docker timeout; do
+    command -v "$tool" >/dev/null || { image_miss "no $tool on PATH to read $reference with"; return 1; }
+  done
+  mkdir -- "$work" || fail "could not make $work, where the server and the web app of $reference go."
+
+  # Each docker step has a bound, the pull 120 s and every other step 60 s, so a registry or a
+  # daemon that stops answering costs a bounded wait before the archive builds the two.
+  local answer
+  answer=$(docker_bounded 120 pull --quiet --platform "$platform" "$reference") ||
+    { image_miss "docker pull of $reference ($platform) failed: $answer"; return 1; }
+
+  # Scope the container's lifetime to this subshell. The EXIT trap also runs when create or a copy
+  # fails, or the shell receives a signal. The cidfile records the exact container to remove even
+  # when create stops after the daemon answered but before docker prints the ID. Keep commit
+  # validation outside this subshell so a wrong buildCommit still fails the whole script.
+  local image_id
+  if ! image_id=$(
+    trap '
+      if [[ -s "$work/container" ]]; then
+        container=$(<"$work/container")
+        if ! answer=$(docker_bounded 60 rm "$container"); then
+          printf "docker rm of the container %s failed: %s\n" "$container" "$answer"
+          exit 1
+        fi
+      fi
+    ' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    answer=$(docker_bounded 60 create --cidfile "$work/container" --platform "$platform" "$reference") ||
+      { printf 'docker create of %s (%s) failed: %s\n' "$reference" "$platform" "$answer"; exit 1; }
+    [[ -s "$work/container" ]] ||
+      { printf 'docker create of %s (%s) recorded no container ID\n' "$reference" "$platform"; exit 1; }
+    container=$(<"$work/container")
+    answer=$(docker_bounded 60 cp "$container:$server" "$work/envoy-dispatch") ||
+      { printf 'docker cp of %s out of %s failed: %s\n' "$server" "$reference" "$answer"; exit 1; }
+    answer=$(docker_bounded 60 cp "$container:$web" "$work/web") ||
+      { printf 'docker cp of %s out of %s failed: %s\n' "$web" "$reference" "$answer"; exit 1; }
+    answer=$(docker_bounded 60 container inspect --format '{{.Image}}' "$container") ||
+      { printf 'docker container inspect of %s failed: %s\n' "$container" "$answer"; exit 1; }
+    printf '%s' "$answer"
+  ); then
+    image_miss "$image_id"
+    return 1
+  fi
+  [[ -f "$work/envoy-dispatch" ]] || { image_miss "$server in $reference is no file"; return 1; }
+  [[ -f "$work/web/index.html" ]] || { image_miss "$reference holds no $web/index.html"; return 1; }
+
+  local info named='' pattern='-X main\.buildCommit=([^ "]*)'
+  info=$(go version -m "$work/envoy-dispatch") || fail "go version -m could not read $server of $reference."
+  if [[ "$info" =~ $pattern ]]; then
+    named=${BASH_REMATCH[1]}
+  fi
+  [[ "$named" == "$sha" ]] ||
+    fail "$server of $reference ($image_id) names the commit ${named:-(none)} in -X main.buildCommit, not $sha."
+  { mv -- "$work/envoy-dispatch" "$out/envoy-dispatch" && mv -- "$work/web" "$out/web"; } ||
+    fail "could not move the server and the web app of $reference out of $work."
+  rm -rf -- "$work" || fail "could not remove $work, where the server and the web app of $reference went."
+  note "the server and the web app come from the image $reference ($image_id, $platform)"
 }
 
 commit=
@@ -242,22 +389,29 @@ fi
 
 if [[ "$mode" == checkout ]]; then
   note "building $commit ($sha) in checkout $root"
-  build_parts "$root"
+  build_parts "$root" all
   post_dirty=$(dirty_paths)
   if [[ -n "$post_dirty" ]]; then
     fail "building $sha in checkout $root left changes in the working tree: $post_dirty. This script restores nothing itself: restore each tracked path with git checkout HEAD -- <path>, and remove each untracked (??) one."
   fi
 else
+  # The server and the web app come from the release image of the commit where the registry holds
+  # one (the header says why), and the archive then builds only the other parts.
+  parts=all
+  if image_parts; then
+    parts=without-server-and-web
+  fi
   note "building $commit ($sha) in $out/src"
   mkdir -- "$out/src"
   git -C "$root" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
   readonly src=$out/src
 
   # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
-  # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-  # codegen and the web app are in the order the commit's image build makes them.
+  # copy in the tree) and the contracts bundle, then the web app and the server where the image gave
+  # neither, then the command. The install, the codegen and the web app are in the order the
+  # commit's image build makes them.
   (cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
-  build_parts "$src"
+  build_parts "$src" "$parts"
 
   # The archive was only where the parts were built, and bun's install fills most of it. Every part
   # above is a copy out of it, so it goes before COMMIT marks the directory complete, and a cache of
