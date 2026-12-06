@@ -6,7 +6,12 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { agentMessage, isSessionSend } from "../conversation/send-request";
 import { isViewer } from "../refs/actor";
-import { type DispatchTurn, matchTurnBody, type StreamPosition } from "./conversation";
+import {
+  type DispatchTurn,
+  matchTurnBody,
+  type StreamMessage,
+  type StreamPosition,
+} from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
 
 // Match the recent root window in listAgentMessages. Unread conversations in the GET are
@@ -348,8 +353,8 @@ function anchorOf(message: TranscriptMessage | undefined): TranscriptTail | null
 
 /** Whether a newly drawn row goes below `send`. A stored row compares exact Dispatch times, as
  *  the stored read after a reload orders it: it goes below only a Send with an earlier stored
- *  time. Every other row stays above a Send that waits for its turn (`awaitsTurn`). Against a
- *  Send that has its turn's stream position, a streamed row compares stream positions.
+ *  time. For any other row, the caller excludes a Send that waits for its turn (`awaitsTurn`).
+ *  Against a Send that has its turn's stream position, a streamed row compares stream positions.
  *  Otherwise, for a Send the session takes as no turn (a BTW, a refused Send, or a write that is
  *  no message to it), and for a Send whose wait ended with no turn (`awaitsTurn`), the press
  *  placement decides. Only `belowLostEcho` later moves a drawn row across a Send. */
@@ -363,7 +368,6 @@ function isAfterSend(
   if (row.storedAt !== undefined) {
     return send.storedAt !== undefined && compareTimestamps(row.storedAt, send.storedAt) > 0;
   }
-  if (send.awaitsTurn) return false;
   const stream = row.stream;
   if (stream !== undefined && send.stream !== undefined) {
     return compareStream(stream, send.stream) > 0;
@@ -492,7 +496,8 @@ export function placeSendRows(
     const byTime = at - messageTime(right);
     if (byTime !== 0) return byTime;
     if (anchorTimes.has(at)) {
-      // New turns in an anchor's millisecond go after the turns that were already visible.
+      // New rows in an anchor's millisecond take slots after the rows already drawn; streamed
+      // rows are later sorted within the slots streamed rows hold.
       const leftIndex = priorOf(left)?.index ?? Infinity;
       const rightIndex = priorOf(right)?.index ?? Infinity;
       if (leftIndex !== rightIndex) return leftIndex - rightIndex;
@@ -559,10 +564,7 @@ export function placeSendRows(
     const rows = groups[i];
     if (rows !== undefined) {
       const inStreamOrder = rows
-        .filter(
-          (row): row is TranscriptMessage & { readonly stream: StreamPosition } =>
-            row.stream !== undefined
-        )
+        .filter((row): row is StreamMessage => row.stream !== undefined)
         .sort((left, right) => streamOrder(left.stream, right.stream));
       let next = 0;
       for (const row of rows) messages.push(row.stream === undefined ? row : inStreamOrder[next++]);

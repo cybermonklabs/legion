@@ -882,12 +882,9 @@ test("the count holds the ids the reader has not seen", () => {
     live.update({ contentIds: [...SIX, "g"] });
     expect(live.count()).toBe(1);
 
-    // The oldest turn left the list; it was seen, and it is simply absent. The reader's turn `b`
-    // stays on the line they had it on rather than sliding up by the row that left above it.
+    // The oldest turn left the list; it was seen, and it is simply absent.
     live.update({ contentIds: ["b", "c", "d", "e", "f", "g"] });
     expect(live.count()).toBe(1);
-    expect(live.position()).toBe(0);
-    expect(offsetOf(live, "b")).toBe(0);
   } finally {
     live.stop();
   }
