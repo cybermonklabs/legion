@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The merger and reviewer role prompts no longer start new review or test rounds after a forward
+  merge of the base branch, and the merger no longer dequeues a merge-queue entry solely for a base
+  conflict. When a repository requires approval of the new head (last-push approval, dismissed stale
+  approvals, or approval-triggered required CI), the reviewer approves the exact merge SHA by
+  reading only the merge resolution and the change since the previously reviewed head, without
+  writing a handoff, completing a phase, or waiting for fresh implementer or tester results. The
+  merger records each non-CI `before_merge` result at the pushed merge head itself (carried with a
+  reason or rerun where affected) and asks the implementer and tester for nothing. The obsolete
+  reviewer prompt sentence describing daemon-requested implementer base merges is removed.
+time: 2026-12-06T20:10:26Z
+custom:
+    Issue: pr7607

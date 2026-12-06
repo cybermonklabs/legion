@@ -184,6 +184,25 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
 1. Merge the base forward in the issue workspace as `skill://legion-worker/references/conflicts-and-rewrites.md` says (*Reintegrating the base*). Merge; do not rebase. A merge keeps its resolution readable with `git show --remerge-diff <merge>`, which a rebase leaves nowhere to read; and a rebase rewrites commits that reviews and CI runs name.
 2. Resolve each conflict so that both sides keep their intent: the change does what it did, on top of what the base does now. Where the base changed code the change uses, adapt the change in the same merge commit, so `git show --remerge-diff` shows that too. Before you adapt the change, ask the `codegraph` tool what calls the symbol the base changed and what a change to it reaches, and grep only for what it does not answer: `write` to `xd://codegraph` the content `{"action":"callers","symbol":"<name>"}`, and the same with `"action":"impact"`. The paragraph after these steps says how to read its answers. Send the issue back with `request_backward_move` (`to: "implementing"`) only for a conflict that you cannot resolve so, and say in its reason which conflict and why.
 3. Run again what the merge can reach: the build and the tests of the paths both sides changed. Then push the issue branch and post the forward-merge comment that reference gives.
+
+   Record each `before_merge` check without `ci_check` yourself at the pushed merge head, in your current merger step.
+   Use `dispatch result --issue <issue> --check <block id> --verdict <pass|fail> --commit <head sha>` and omit the deprecated `--role` flag (Dispatch derives the role from your session).
+   Follow *What a result is* in `skill://legion-worker/references/results.md`.
+   Use *Reading a merge of the base* in `skill://legion-worker/references/conflicts-and-rewrites.md` to determine which checks the merge can affect.
+   Rerun each affected check on its surface.
+   Record that run at the merge head.
+
+   Otherwise, record the earlier pass at the merge head without another run.
+   Use `--observed 'carried from <old sha>: <why the merge cannot affect it>'`.
+   `<old sha>` is the earlier pass's commit.
+   The reason must explain why the merge cannot affect the check.
+   Read the earlier pass's `negative_control` from `dispatch results --issue <issue> --json`.
+   Use that value for `--negative-control`.
+
+   Read each `ci_check` check's evidence from its CI run at the merge head with `dispatch results --issue <issue>`.
+   Record no result for a `ci_check` check.
+   Do not ask the implementer or tester to record results.
+   Start no phase round for this evidence.
 4. Start no new tester or reviewer round after the forward merge.
    A repository can still require approval of the new head in any of these cases:
 
@@ -201,9 +220,6 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
    Merge or enqueue only after the repository's required reviews and CI checks pass at the new head.
    Where an approval is required, confirm that `gh pr view <n> --json reviewDecision` reads `APPROVED`.
    Do not wait for fresh implementer or tester `before_merge` results before merging or enqueuing.
-   After the merge or enqueue, ask the implementer to record the results at the new head.
-   Ask the tester too if your task has a tester step.
-   Use their role topics, as `skill://legion-worker/references/results.md` says for a forward merge.
 
 The `codegraph` index is built in the background when the workspace starts. It does not see an edit made since the build, by you, by another role or by the base: `status` counts each changed file as a pending change, and a symbol added or renamed since the build is `not found`. A `status` call while the warm-up builds the index can make that build fail. So before your first query, and before each `status`, check for that build with no `codegraph` call: run `find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up holds that file while it builds and keeps its time fresh, so the command prints the path only while a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check again before your next query. While a build runs, `status` says the index is truncated or that an index rebuild is running in another process, and a query answers from the part built so far. Ask `{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not initialized. The answer is empty (`not found`, no result or an error). An empty answer never means "none". The answer may be stale or partial: read from source each file that `status` counts as a pending change, whoever changed it, and each symbol added or renamed since the build. While a build runs, also read from source what the query should cover. `impact` and `callers` match by name, and give one block for each definition of a name: read the path in each block's header for the symbol you mean. When `status` says the workspace is not initialized or that a build runs, read the source this time and ask again at your next query. Run no index action, whatever `status` or the tool's own guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 

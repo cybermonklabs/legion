@@ -53,7 +53,10 @@ Report no phase completion.
 
 For this approval, the ordinary review-round CI and `before_merge` result gates do not apply.
 Do not wait for fresh implementer or tester `before_merge` results.
-Those roles record their results after the merger merges or enqueues the head.
+For checks without `ci_check`, the merger records `before_merge` results at the pushed merge head, in its current step.
+The merger reads `ci_check` evidence from CI.
+The merger does not ask the implementer or tester to record results.
+
 If approval starts a required CI check, give the approval before that check runs.
 The merger must still wait for all required CI checks to pass before merging or enqueuing.
 Do not bypass the repository's required reviews or CI checks.

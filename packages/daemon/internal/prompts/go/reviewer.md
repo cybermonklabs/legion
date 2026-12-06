@@ -26,7 +26,6 @@ On a confirmed conflict, finish the technical review even if required CI cannot 
 If you find a defect, submit `REQUEST_CHANGES` as usual.
 If only the conflict prevents approval, write the results of the technical review with `dispatch handoff-write` at the head you read.
 Then call `handoff_complete` without submitting `APPROVE`.
-The daemon can ask the implementer to merge the base without advancing the issue.
 When the daemon reports the new head, read the merge and the new head's required checks before you decide.
 The technical handoff is not an approval of either head.
 
