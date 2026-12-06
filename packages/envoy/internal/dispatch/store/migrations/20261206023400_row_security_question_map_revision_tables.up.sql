@@ -74,7 +74,7 @@
 -- an image rollback: the release before this one runs as the owner and meets no policy, and its
 -- writes fire the triggers, for which the functions write the rows they wrote before.
 --
--- It names no role, so it comes before 20261206023500_dispatch_app_role.
+-- It names no role, so it comes before 20261206113100_dispatch_app_role.
 
 alter table public.question_document_revisions enable row level security;
 create policy viewer on public.question_document_revisions for all to public
