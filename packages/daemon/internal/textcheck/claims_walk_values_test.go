@@ -47,10 +47,11 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 // function's own local, and a helper's two templates, each filled with each text of its argument.
 // It reads the values a function gives with no assignment too: a `var x string` with no value is
 // "", a string parameter holds its incoming value before any the body gives it (a helper's
-// parameter, the {name} its template writes), and each return of a fragment function that holds
-// table text is one text of each call. A method called on its own receiver is that receiver
-// type's method, whatever another type declares under the name. SQL's empty array literal '{}' is
-// text the walk read, so the matcher does not let it stand for other text.
+// parameter, the {name} its template writes), and, where one return of a fragment function holds
+// table text, each of its returns, "" included, is one text of each call. A method called on its
+// own receiver is that receiver type's method, whatever another type declares under the name.
+// SQL's empty array literal '{}' is text the walk read, so the matcher does not let it stand for
+// other text.
 func TestTheClaimsWalkReadsEveryValueALocalIsGiven(t *testing.T) {
 	t.Parallel()
 	root, _ := plantStore(t, `package store
@@ -293,12 +294,14 @@ selection:
 
 // The walk fails, naming the place, wherever it cannot read a text of claims, and never lists what
 // it could not read as text: a send whose text reads a local inside one of its own values (a
-// cycle), and one whose read descends past maxDepth, through a fragment function that calls itself,
-// through a long text or through a long fragment function's return; a send whose texts combine
-// more than 64 ways, with the count; a helper that sends through itself, directly or through
-// another helper, naming the helper; a call that two helper methods of one name could answer; and
-// each use of claims text that no statement's reading visits: a loop's value, a struct's field,
-// a strings.Builder's text, a strings.Join's part and the lost result of a function of two.
+// cycle), directly or through a fragment function's return that holds no table text, and one whose
+// read descends past maxDepth, through a fragment function that calls itself, through a long text
+// or through a long fragment function's return; a fragment function's bare return, whose text is
+// its named result's; a send whose texts combine more than 64 ways, with the count; a helper that
+// sends through itself, directly or through another helper, naming the helper; a call that two
+// helper methods of one name could answer; and each use of claims text that no statement's reading
+// visits: a loop's value, a struct's field, a strings.Builder's text, a strings.Join's part and the
+// lost result of a function of two.
 // Readable uses of the same constant, local or fragment function hide none. A walk that fails
 // on such uses alone (claimwalk.UnreadUses) still returns every statement it read; any other
 // failure returns none.
@@ -363,6 +366,45 @@ func deep(ctx any, t querier) {
 				"func throughLong(ctx any, t querier) {\n\tt.Query(ctx, longClaims())\n}\n",
 			want: func(at func(string) string) []string {
 				return []string{"internal/store longClaims returns at " + at("return") + " a text whose read descends past maxDepth (64)"}
+			},
+		},
+		{
+			name: "a fragment function's return that reads a cycle of values",
+			source: `func cyclic(byIssue, flip bool) string {
+	if byIssue {
+		return " where issue = (select issue from claims where token = $1)"
+	}
+	a := " where true"
+	b := a
+	if flip {
+		a = b
+	}
+	return a
+}
+
+func throughCyclic(ctx any, tx querier, byIssue, flip bool) {
+	tx.Query(ctx, "select token from claims"+cyclic(byIssue, flip))
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store throughCyclic sends at " + at("tx.Query") + " a text that reads the local a inside one of its own values"}
+			},
+		},
+		{
+			name: "a fragment function's bare return",
+			source: `func named(byIssue bool) (clause string) {
+	if byIssue {
+		return " where issue = (select issue from claims where token = $1)"
+	}
+	return
+}
+
+func throughNamed(ctx any, tx querier, byIssue bool) {
+	tx.Query(ctx, "select token from claims"+named(byIssue))
+}
+`,
+			want: func(at func(string) string) []string {
+				return []string{"internal/store named returns at " + at("\treturn\n") + " a text that is its named result's value, which the walk does not read"}
 			},
 		},
 		{

@@ -13,12 +13,12 @@
 // directly or through a helper, named by the function and its order in that function.
 //
 // The walk reads a statement's text through each value its function gives a local (scope), a
-// string parameter's incoming value among them, through each return of a fragment function that
-// holds table text, through each template of the helper the text goes through, and through
-// package-level constants. So one call can send several texts: the walk lists such a call as one
-// Statement for each distinct text it can send, all with the call's name. It reads no control
-// flow, and one limit stays: a local read at two points of one text takes one value at both
-// (reading), though the code can give it another between them. So
+// string parameter's incoming value among them, through every return of a fragment function, one
+// that holds no table text, as "", among them, through each template of the helper the text goes
+// through, and through package-level constants. So one call can send several texts: the walk lists
+// such a call as one Statement for each distinct text it can send, all with the call's name. It
+// reads no control flow, and one limit stays: a local read at two points of one text takes one
+// value at both (reading), though the code can give it another between them. So
 //
 //	where := " where project = $1"
 //	first := "select token from claims" + where
@@ -30,7 +30,8 @@
 //
 // Wherever the walk cannot read a use of table text into a statement, it fails, naming the place:
 // the send whose text it cannot read (a read past maxDepth or through values that form a cycle,
-// readings past maxCombinations, a helper that sends through itself), a call two methods could
+// readings past maxCombinations, a helper that sends through itself), a fragment function's return
+// it cannot read (a read past maxDepth, a bare return of a named result), a call two methods could
 // answer, or each unread use of a literal, constant, variable or fragment function (UnreadUses).
 // Reads are tracked per use: a readable use elsewhere hides no unread use of the same text.
 // This includes parameters given table text, and locals that depend on them, through nested calls.
@@ -138,8 +139,9 @@ func (m *Matcher) Match(sql string) []Statement {
 
 // Walk lists every statement of the non-test Go files under root that sends a fragment of table,
 // every call of a method named in methods, and every method declaration. It fails naming a send
-// whose text it cannot read (unreadable, maxCombinations, templatesOf), a call two methods could
-// answer (callee), and each use of table text it cannot read into a statement (UnreadUses).
+// whose text it cannot read (unreadable, maxCombinations, templatesOf), a fragment function's
+// return it cannot read (fragmentReturns), a call two methods could answer (callee), and each use
+// of table text it cannot read into a statement (UnreadUses).
 // Reads are tracked per use, so a readable use elsewhere hides none. On UnreadUses alone the
 // Result is still whole: every statement, call and declaration the walk read. On any other error
 // the Result is empty.
@@ -198,7 +200,7 @@ type function struct {
 	templates             []string
 	templating, templated bool
 	// fragment: the function returns table text and sends nothing; returned is each of its
-	// returns whose text holds table text, in source order (fragmentReturns).
+	// returns, in source order, every one a text its call can take (fragmentReturns).
 	fragment bool
 	returned []ast.Expr
 	// fragmentParams marks incoming parameters that can receive table text, propagated only
@@ -382,13 +384,13 @@ var sendMethods = map[string]bool{"Query": true, "QueryRow": true, "Exec": true}
 // given before it, or, where it was given none, what the name is outside the locals: a parameter's
 // incoming value, which is how its first value reads, or a constant. The walk reads no control
 // flow, so each value given anywhere in the function, in a closure or to a shadowing name alike, is
-// a value the local can hold at a send. Beside a local's values, a sent text is read through each
-// return of a fragment function that holds table text, each template of the helper it goes
-// through and package-level constants (reading), and a local it reads at two points takes one
-// value at both. A fragment function's call is read in a scope of its own (id): caller is the
-// calling scope and args the argument it gives each parameter, read the first time the call's text
-// reads that parameter and kept in env. self and before are, in a value, its local and how many
-// values that local was given before it.
+// a value the local can hold at a send. Beside a local's values, a sent text is read through every
+// return of a fragment function, each template of the helper it goes through and package-level
+// constants (reading), and a local it reads at two points takes one value at both. A fragment
+// function's call is read in a scope of its own (id): caller is the calling scope and args the
+// argument it gives each parameter, read the first time the call's text reads that parameter and
+// kept in env. self and before are, in a value, its local and how many values that local was given
+// before it.
 type scope struct {
 	fn     *function
 	locals map[string][]*value
@@ -659,8 +661,8 @@ func (w *walker) classify() error {
 				continue
 			}
 			s := w.scopeOf(f)
-			// A function's fragmentful returns and a helper's sends only grow as other functions
-			// become fragment functions and helpers, so the fixpoint ends.
+			// A function's returns, every one once one holds table text, and a helper's sends only
+			// grow as other functions become fragment functions and helpers, so the fixpoint ends.
 			if !w.sends(s) {
 				returned, err := w.fragmentReturns(s)
 				if err != nil {
@@ -700,21 +702,32 @@ func (w *walker) classify() error {
 	return nil
 }
 
-// fragmentReturns is each return of s's function outside its closures whose one string result
-// holds table text, in source order. A helper's returned rows are not a SQL fragment.
+// fragmentReturns is every return of s's function outside its closures, in source order, where one
+// of them holds table text, and none where none does: each is a text a call of the function can
+// take, one that holds no table text, as "", among them. Where one holds table text, a bare return
+// of a named result, whose text the walk does not read, fails the walk, naming it. A helper's
+// returned rows are not a SQL fragment.
 func (w *walker) fragmentReturns(s *scope) ([]ast.Expr, error) {
 	if results := s.fn.decl.Type.Results; results == nil || len(results.List) != 1 ||
 		len(results.List[0].Names) > 1 || !isString(results.List[0].Type) {
 		return nil, nil
 	}
 	var returned []ast.Expr
+	var bare *ast.ReturnStmt
+	holds := false
 	var err error
 	ast.Inspect(s.fn.decl.Body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok || err != nil {
 			return false
 		}
 		ret, ok := n.(*ast.ReturnStmt)
-		if !ok || len(ret.Results) != 1 {
+		if !ok {
+			return true
+		}
+		if len(ret.Results) != 1 {
+			if bare == nil {
+				bare = ret
+			}
 			return true
 		}
 		found, ferr := w.fragmentful(s, ret.Results[0], 0, map[*value]bool{})
@@ -722,12 +735,17 @@ func (w *walker) fragmentReturns(s *scope) ([]ast.Expr, error) {
 			err = w.atSend(s, ret, "returns", ferr)
 			return false
 		}
-		if found {
-			returned = append(returned, ret.Results[0])
-		}
+		holds = holds || found
+		returned = append(returned, ret.Results[0])
 		return true
 	})
-	return returned, err
+	switch {
+	case err != nil || !holds:
+		return nil, err
+	case bare != nil:
+		return nil, w.atSend(s, bare, "returns", unreadable("that is its named result's value, which the walk does not read"))
+	}
+	return returned, nil
 }
 
 func (w *walker) sends(s *scope) bool {
@@ -849,8 +867,8 @@ func (w *walker) sentArguments(s *scope, call *ast.CallExpr) ([]sent, error) {
 }
 
 // reading is one reading of a sent text: the value each local it reads takes, a string parameter's
-// incoming value among them, the return each call of a fragment function takes, of those that hold
-// table text, and the template of the helper it goes through; a package-level constant has its
+// incoming value among them, the return each call of a fragment function takes, of all its
+// returns, and the template of the helper it goes through; a package-level constant has its
 // one value. Each call of a fragment function reads that function's locals anew. A local read
 // twice takes one value both times, directly or through another local's value, though the code
 // can give it another between the two reads: such a text is the one limit of the walk, which
@@ -1061,10 +1079,10 @@ func exprName(e ast.Expr) string {
 // result lists the statements of every function that is no helper, or that sends a fragment
 // whose text holds none of its parameters, in source order, each call once for each distinct text
 // it can send (sentTexts): through each value its function gives each local the text reads, a
-// string parameter's incoming value among them, each fragmentful return of each fragment function
-// it calls, each template of the helper it goes through, and package-level constants, a local read
-// at two points of one text taking one value at both. It lists the named calls and the methods
-// too. It fails naming a send whose text it cannot read and a call two methods could answer.
+// string parameter's incoming value among them, each return of each fragment function it calls,
+// each template of the helper it goes through, and package-level constants, a local read at two
+// points of one text taking one value at both. It lists the named calls and the methods too. It
+// fails naming a send whose text it cannot read and a call two methods could answer.
 func (w *walker) result() (Result, error) {
 	var out Result
 	for _, f := range w.order {
