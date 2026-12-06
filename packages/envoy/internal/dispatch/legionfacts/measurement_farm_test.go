@@ -38,6 +38,15 @@ import (
 // header's relaxations of the base alone.
 const farmBaselineEnv = "LEGIONFACTS_FARM_BASELINE"
 
+// farmCleanupBound is the deadline of each step of the measurement's cleanup on its own, so one
+// step's time never shortens the next's. The restore removes this test's observations and
+// rewrites every row of the snapshot's tables, thousands of issue_facts rows on the scale-1 seed,
+// each of which queues a pending delivery change through its table's triggers; the drain then
+// moves those changes into the change log a batch per transaction, and has more of them to move
+// where a timed pass rewrote every facts row. The cleanup logs each step's time; this bound is
+// for a Postgres that hangs, far inside the measurement Job's go test -timeout.
+const farmCleanupBound = 5 * time.Minute
+
 // farmMeasurement owns the disposable seed's consumer and the connection whose temporary
 // tables keep snapshots. The consumer never uses that connection, so snapshot work is
 // outside its timings and does not occupy a connection of its pool.
@@ -77,13 +86,20 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	tables := []string{"issue_facts", "issue_filings", "issue_facts_computed", "issue_facts_cursor", "legion_current"}
 	m.snapshot(t, "original", tables)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := database.Pool.Exec(ctx, `delete from legion_observations where id = any($1)`, m.appended); err != nil {
+		restoring, cancelRestore := context.WithTimeout(context.Background(), farmCleanupBound)
+		defer cancelRestore()
+		if _, err := database.Pool.Exec(restoring, `delete from legion_observations where id = any($1)`, m.appended); err != nil {
 			t.Errorf("remove this test's observations: %v", err)
 		}
-		m.restore(t, ctx, "original", tables)
-		if _, err := delivery.DrainPending(ctx, database.Pool); err != nil {
+		started := time.Now()
+		m.restore(t, restoring, "original", tables)
+		t.Logf("cleanup restore: elapsed=%s", time.Since(started))
+		draining, cancelDrain := context.WithTimeout(context.Background(), farmCleanupBound)
+		defer cancelDrain()
+		started = time.Now()
+		moved, err := delivery.DrainPending(draining, database.Pool)
+		t.Logf("cleanup drain: elapsed=%s moved=%d error=%v", time.Since(started), moved, err)
+		if err != nil {
 			t.Errorf("drain the restored snapshot's changes: %v", err)
 		}
 	})
