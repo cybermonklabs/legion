@@ -391,7 +391,7 @@ export function IssuePresets({
               to the body, which is how the panel tells a press in its picker's list from one
               outside it (`closeOutside`). */}
           <div
-            className={`absolute top-full right-0 z-30 mt-1 w-max max-w-[min(480px,calc(100vw-24px))] rounded-[10px] border p-2 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`}
+            className={`absolute top-full right-0 z-30 mt-1 w-max max-w-[min(480px,calc(100vw-24px))] rounded-[10px] border p-2 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`}
             hidden={!versionOpen}
             id={versionPanelId}
             onPointerDown={(event) => {
