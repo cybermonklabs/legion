@@ -1,9 +1,13 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -498,5 +498,3 @@
+@@ -506,9 +506,7 @@
+     val headKind = if (best == 2) "held" else if (best == 1) "not-judged" else "free"
+     val headHolders = if (best == 2) atBest.map(m => own.get(m).holders).flatten() else Set()
      val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
 -    val shared = if (faults.perMember or tops.size() == 0) own
--      else own.keys().mapBy(n => if (f.prs.get(n).queued) own.get(n)
+-      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx.cs, n)) own.get(n)
 -        else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
 +    val shared = own
      val members = shared.keys().mapBy(n =>
+       if (f.prs.get(n).queued) judgeIn(f, cx, order, n, faults) else withOrder(shared.get(n), order))
+     val queuedHere = openAt(f, h).exists(n => f.prs.get(n).queued) and

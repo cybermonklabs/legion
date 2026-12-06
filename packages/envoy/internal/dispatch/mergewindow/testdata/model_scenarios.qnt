@@ -181,3 +181,39 @@ module conflictAnswerRefused {
   action idle = all { phase == 2, W::stutter, phase' = 2 }
   action step = any { refuseConflictAnswer, evaluatePass, idle }
 }
+
+/// A member's own unread checks at a shared head: #3 is approved at head 2, which it shares with #2, and the
+/// read of its checks failed, so it is not ready; #2, ready, is the head's top and is free. #3 keeps its own
+/// verdict, Not judged on its checks, and head 2 fails (R8; merge_window.qnt, subjectUnread).
+module sharedHeadOwnUnreadChecks {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts,
+    prs: W::initialFacts.prs
+      .setBy(3, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2), unread: Set("checks") }) }
+
+  var phase: int
+
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0 }
+  action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
+  action idle = all { phase == 1, W::stutter, phase' = 1 }
+  action step = any { evaluatePass, idle }
+}
+
+/// A member's own unread delivery rank at a shared head: #4 is at head 2, which it shares with #2, approved
+/// only at the older head 5, and the read of its issue link failed. #2, ready, is the head's top and is free.
+/// #4 keeps its own verdict, Not judged on its issue, and head 2 fails (R8; merge_window.qnt, subjectUnread).
+module sharedHeadOwnUnreadRank {
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts,
+    prs: W::initialFacts.prs
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, rank: { ...p.rank, known: false, unread: "issue" } }) }
+
+  var phase: int
+
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0 }
+  action evaluatePass = all { phase == 0, W::evaluate, phase' = 1 }
+  action idle = all { phase == 1, W::stutter, phase' = 1 }
+  action step = any { evaluatePass, idle }
+}
