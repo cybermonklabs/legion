@@ -1,2 +1,0 @@
-# The scripts source their shared helpers from lib/.
-external-sources=true
