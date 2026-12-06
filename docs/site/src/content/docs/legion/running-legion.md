@@ -187,8 +187,9 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. For an issue in `merging` or held from it, a push to its base and the
-daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+out of the merge queue. For an issue in `merging`, or held from it but not for its children, a
+push to its base and the daemon's start each ask for a single merge-state read, with no ladder or
+follow-up on `unknown`.
 Nothing else runs on a timer but the rate reading below, and it reads one
 issue's own pull request rather than a listing of every open one. A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
@@ -211,8 +212,9 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   daemon does not record open is applied as its opened webhook would be. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
-  completed moves on to its task's next step, or toward its retro where that step is the task's
-  last.
+  completed moves on to its task's next step, or to its merge and its retro where that step is the
+  task's last (toward its retro, before its merge, on a run from before the retro moved beside the
+  merge).
 
 - **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
@@ -493,11 +495,12 @@ Dispatch read them, delete the files, then install every App from
   nodes of `limits.cpu: 256`, or three on each of `limits.memory` / 64 GiB floor nodes when that is
   smaller) once the probe pod and,
   under `controller: daemon`, the controller's pod are counted; `admission_cap` counts the issues
-  the daemon has started rather than the pods, since an issue keeps its pod where it holds no slot —
-  through `accepting`, `retro` and `merging`, which hold none, on to its own close — and an issue
-  waiting in a phase that keeps a slot keeps both, unless it waits on another issue, when it keeps only its pod
-  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)),
-  and an issue pod the pool cannot place stays `Pending` until
+  the daemon has started rather than the pods. An issue can keep its pod with no slot through
+  `accepting`, `retro` and `merging` if the effective review approval of its head does not bind
+  a slot, in `verifying` from its merge on to its own close, or while it has given back its slot
+  to wait on another issue
+  ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
+  An issue pod the pool cannot place stays `Pending` until
   the daemon reads it dead and, once its launch failures run out, fails the claim.
 - **A namespace and a storage class.** Each issue pod's disk (`issue_volume`, 50Gi by default,
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
@@ -910,8 +913,9 @@ What each part is for:
   which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
-  `retro` or `merging`, or from `retro` into `merging`, since the retro and the merge end every line
-  (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`,
+  `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
+  retro just before it on a run from before the retro moved beside the merge (`merging-retro` is a
+  move back and is taken), and a move from `implementing` to `testing`,
   `reviewing` or `accepting`, whose steps come after the implementer's.
   A hook fires
   when the move is one it counts and the counts of the moves it

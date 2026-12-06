@@ -1406,11 +1406,12 @@ func lookStarts(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supervi
 	return looks
 }
 
-// lastOutboxID is the id of the newest outbox row, 0 for none.
-func lastOutboxID(t *testing.T, pool *pgxpool.Pool) int64 {
+// lastOutboxID is the id of the newest outbox row q reads, 0 for none: every row a later write
+// queues is newer. q is the pool, or a transaction, which reads the rows it queued itself.
+func lastOutboxID(t *testing.T, q outboxReader) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), "select coalesce(max(id), 0) from outbox").Scan(&id); err != nil {
+	if err := q.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox").Scan(&id); err != nil {
 		t.Fatalf("read the newest outbox row: %v", err)
 	}
 	return id

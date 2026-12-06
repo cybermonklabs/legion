@@ -59,15 +59,16 @@ type roleForReader struct {
 // its reader took the issue's phase while RoleFor named no role (phase.Of), or reads only the
 // phases of a plan's steps, which admitted never is (reportsBefore and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
-// task stands at, and answers an error for a task that stands at no act), or reads the retro's
-// own phase, which is not admitted (retroHeldNotice and Engine.StartHeldRetro, which run only for
-// a parent held before its retro for the issues beneath it, the second reading the role of its
-// task's last step from the stored step and not through RoleFor, and Engine.retroAgentRole, which
-// names the agent of the retro after a close by the retro's phase alone, the implementer, never the
-// architect, even for an issue that closes at admitted), or reads the roles of the retro and the
-// merge alone, the places that stand after every step (taskWorks, which reads the role of each of
-// a task's steps on the step, and record's rolePlace, which gives a task at no act, as at
-// admitted, its role's first place), or answers RoleFor's role for every phase
+// task stands at, and answers an error for a task that stands at no act), or reads the retro's or
+// the merge's phase, which is not admitted (retroHeldNotice, and Engine.StartHeldRetro for the
+// role it hands startMove, which run only for a parent held before its retro for the issues
+// beneath it, the second reading the role of its task's last step from the stored step and not
+// through RoleFor, and Engine.retroAgentRole, which names the agent of the retro after a close by
+// the retro's phase alone, the implementer, never the architect, even for an issue that closes at
+// admitted), or reads the roles of the retro and the merge alone, the places that stand after
+// every step (taskWorks, which reads the role of each of a task's steps on the step, and record's
+// rolePlace, which gives a task at no act, as at admitted, its role's first place), or answers
+// RoleFor's role for every phase
 // but step to the readers this list holds (record's roleAt, and record.RunningOf, read through
 // record.Issue.RunningAt), or never
 // reads admitted at all because a check before it refuses that
@@ -96,7 +97,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:        {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}:                            {calls: 1, tests: []string{"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed", "TestClaimOwedAtAStepIsTheRunningStepsRoles"}},
 	{file: "internal/daemon/design_news_send.go", fn: "memberDraft.told"}:   {calls: 1, tests: []string{"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend", "TestDesignNewsReachesTheRoleOfARunningDeploymentStep"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:      {calls: 1, tests: []string{"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}:                    {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit", "TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake", "TestTheServedStateNamesTheRunningDeploymentRole"}},

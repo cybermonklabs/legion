@@ -66,13 +66,14 @@ const (
 )
 
 // v-steps, whole. The settings define checker (type testing, a prompt file, the model
-// checker-model). Issue A gives no plan and walks the seven phases. Issue B gives `implementer
-// checker`: it launches the implementer, then the checker, and no planner and no tester; the
-// checker's spawn spec names checker-model and the prompt file's text; its task names B, holds the
-// task's text and ` Step 1 (implementer) reported:`; after its pass Legion runs the retro, which
-// rates the plan, and merges; the read `dispatch steps --issue B` makes names step 2 checker, type
-// testing, model checker-model (the model that answered), and the retro with its rating and
-// reason. Issue C gives `implementer reviewer tester`: the reviewer runs before the tester.
+// checker-model). Issue A gives no plan and walks the five default steps, then starts its retro and
+// merger together. Issue B gives `implementer checker`: it launches the implementer, then the
+// checker, and no planner and no tester; the checker's spawn spec names checker-model and the
+// prompt file's text; its task names B, holds the task's text and ` Step 1 (implementer) reported:`.
+// Its pass starts the merger and the retro together. The merge proceeds while the retro is
+// unfinished, then the retro rates the plan. The read `dispatch steps --issue B` makes names step 2
+// checker, type testing, model checker-model (the model that answered), and the retro with its rating
+// and reason. Issue C gives `implementer reviewer tester`: the reviewer runs before the tester.
 //
 // Controls: (1) a role with no model (prober) has its step record name stand-in/model, the model
 // its agent answered with for a launch that named none; (2) an issue given B's plan whose plan
@@ -96,9 +97,15 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
+	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
 	r.merge()
-	r.waitSteps("the seven records of "+byDefault+", given no plan", func(got stepRecordsRead) error { return stepsHold(got, stepRecordsSeven) })
+	r.waitSteps("the seven records of "+byDefault+", given no plan", func(got stepRecordsRead) error {
+		if err := stepsHold(got, stepRecordsSeven); err != nil {
+			return err
+		}
+		return besideTheMerge(got, stepRecordsRating)
+	})
 
 	r.on(checked)
 	r.givePlan("implementer", "checker")
@@ -119,7 +126,8 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	r.review("APPROVED", phase.Testing)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Retro)
+	r.work(claim.RoleTester, "test", testCompletion, r.lastStepInto())
+	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
 	r.merge()
 	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
@@ -142,7 +150,8 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 			t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
 		}
 		prober.take()
-		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
+		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+		r.awaitLaunch(r.token(claim.RoleMerger))
 		r.retro()
 		r.merge()
 		waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
@@ -179,8 +188,9 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 // walkImplementerChecker is the walk of B's plan, `implementer checker`, on the walk's issue: its
 // gate opens at implementing, the implementer works its step, the checker launches with the model
 // and the prompt the settings give it, its task names the issue, the task's text and the
-// implementer's report, and its pass runs the retro and the merge to done; no planner and no tester
-// is launched. The error names the first thing that does not hold.
+// implementer's report, and its pass starts the merger and the retro together; no planner and no
+// tester is launched. The merge proceeds before the retro completes and rates the plan.
+// The error names the first thing that does not hold.
 func (r *deploymentRolesRig) walkImplementerChecker() error {
 	r.t.Helper()
 	if first := r.openGate(); first != phase.Implementing {
@@ -205,9 +215,18 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 			return fmt.Errorf("the checker's task lacks %q:\n%s", want, task)
 		}
 	}
-	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Retro)
-	r.retro()
+	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+	r.awaitLaunch(r.token(claim.RoleMerger))
+	retro := r.worker(claim.RoleImplementer)
+	retro.take()
+	if pending := r.d.claim(retro.token).Pending; pending == nil || pending.Phase != "" {
+		return fmt.Errorf("the implementer's task after the checker's pass is %+v, want the retro with no phase", pending)
+	}
 	r.merge()
+	if status, body := r.complete(retro, r.retroCompletion(&stepRecordsRating)); status != http.StatusOK {
+		return fmt.Errorf("the implementer's retro completion after the merge = %d %s, want 200", status, body)
+	}
+	retro.endTurn()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
 		if launches := r.launches(role); len(launches) != 0 {
 			return fmt.Errorf("%s's %s was launched %v on the plan `implementer checker`, want never", r.key, role, launches)
@@ -640,7 +659,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	created, spec := r.approvedIssue(title)
 	status := workflow.PhaseStatus(phase.Testing)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number)})
+	r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number), retroBefore: true})
 	r.on(created.Key)
 	r.github.open("legion/"+r.key, r.number)
 	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)

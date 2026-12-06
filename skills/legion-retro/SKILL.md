@@ -1,17 +1,19 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon starts you, the implementer, on `Phase: retro` after the task's last step passed."
+description: "Use when the Legion daemon gives you, the implementer, an issue's retro: before or beside its merge, or after its close."
 ---
 
 # Legion retro
 
-Retro runs between the task's last step and the merger's merge.
-The architect's acceptance precedes it only where the task names `acceptance:owner`.
+The task's last step (the architect's acceptance only where the task names `acceptance:owner`) starts the merger and the retro together: the retro is your task with no phase, in your own session.
+The retro moves no work back and holds neither the merge nor the close.
+A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its task never says `This issue is not closed`.
+Every step below holds there too, and after a close.
 `<issue>` is your `LEGION_ISSUE`.
 Run every step, even on a mechanical change.
 
-Retro commits nothing and pushes nothing of its own: the merger merges the branch's head, and a push would put a commit above the head the last worker step passed.
-A merge forward that the daemon's merge-forward message asks of you is no part of retro (`skill://legion-worker/references/conflicts-and-rewrites.md`, *The daemon's ask*).
+Retro commits and pushes nothing of its own.
+A merge forward the daemon's merge-forward message asks of you is no part of retro (`skill://legion-worker/references/conflicts-and-rewrites.md`, *The daemon's ask*).
 No Legion check compares the head that merges with a review's head.
 Whether another push after a review needs a new review is the repository's own rule.
 Never rebase the branch or make another branch or bookmark.
@@ -21,17 +23,20 @@ Outside it, retro writes only step 4's `mktemp -d` directory, the PR body, the D
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
+## What the retro finds
+
+The retro returns no task and waits for no answer: send each defect step 1 finds, with its evidence, to the architect's topic on your `Legion addressing` line, and go on.
+With no acceptance step, an unmet requirement is a defect for the tree's root architect, as your task says.
+Never call `request_backward_move` from the retro.
+
 ## When retro stops
 
 When a step fails (the body cannot be computed, read or written, or Dispatch refuses a write), do not call `handoff_complete`:
 send the command and its output to the architect's topic on your `Legion addressing` line.
-A defect you find in the work, other than a bot thread that step 1 sends back, goes to the architect with its evidence, and you hold your completion until it answers:
-while retro holds the phase, `request_backward_move` is yours, and `handoff_complete` takes it away.
-End each turn of that hold with a WAITING line naming the defect and the answer you wait on.
 
 ## Steps
 
-1. **Read the evidence**: the issue, the results recorded against its checks (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
+1. **Read the evidence**: the issue, the results of its checks (`dispatch results --issue <issue>`), the PR, and the thread of each plan task in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A step of a role of the deployment writes no handoff: `dispatch steps --issue <issue>` shows how its runs ended.
@@ -40,31 +45,29 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
    - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
      A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
      A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
-     Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on.
+     Name each run that has not concluded in step 5's `Runs still going` line, and go on.
      When CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
      Send any other name that no run answers (`absent`) to the architect as a finding, since the check's words are wrong.
-     Neither that run nor that finding moves the issue back.
 
    - A `ci_check` check whose derived result is a fail is the merger's: the change passed every step of its task, and the merger decides at the merge whether the base or the change broke it.
      Name it in your retro message and complete.
 
-   - Send a check whose `run` is a whole test suite to the architect as a finding.
-     The check's words are wrong, so do not send the work back.
+   - Send a check whose `run` is a whole test suite to the architect as a finding: its words are wrong.
 
-   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit test:
-     `request_backward_move` with `to: implementing` for the implementer's result, or, where the task has a tester step, `to: testing` for the tester's result;
-     name the check's block id in the reason.
+   - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite, is a defect: name its block id and the result that stands.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
-     For a thread that needs a fix, `request_backward_move` with `to: implementing`, the thread's URL in its `reason`.
+     A thread that needs a fix is a defect: name its URL, and leave it open.
+
+   - With no acceptance step, read each requirement of the spec against the PR.
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
    Then run `task(agent="oracle")` with the issue, the PR body and the diff, asking for reusable learnings, and `wait` for its answer.
-   Drop a point that cites no file, symbol, quoted text or commit of this pull request.
+   Drop a point that cites no file, symbol, quoted text or commit of this PR.
 
 3. **Record the learnings** as one `dispatch comment` on the issue, per `skill://legion-retro/references/learnings.md`.
-   When no point qualifies, write no comment and say so in step 5's message.
+   When no point qualifies, write no comment.
 
 4. **Update the PR body** per `skill://legion-retro/references/pr-body-content.md`: the lines the repository derives from changed paths, where it derives any.
    With no reviewer step, record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
@@ -84,7 +87,9 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
    **Declined threads:** <with no reviewer step, each bot thread step 1 declined, by node id with its reason, or none>
 
-   **Runs still going:** <each run whose check had not concluded when you read the results in step 1, by its name with the time you read it, and that it may open more bot threads; or none>
+   **Runs still going:** <each run whose check had not concluded when you read the results in step 1, by name with the time you read it, and that it may open more bot threads; or none>
+
+   **Defects reported:** <each defect you sent, and to whom; or none>
 
    **Production check:** <the command or user action that will show the change working in production>
    **Carried by:** <the deploy or restart that carries the merge there>
@@ -102,9 +107,10 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
 
 ## Before you complete
 
-- `jj -R "$LEGION_WORKSPACE" diff --from "legion/${LEGION_ISSUE:?}@origin" --to @ --name-only` lists nothing.
+- Except beside the merge, `jj -R "$LEGION_WORKSPACE" diff --from "legion/${LEGION_ISSUE:?}@origin" --to @ --name-only` lists nothing, and the pull request head is unchanged.
+
+- Beside the merge, you made no commit and pushed nothing of your own.
 
 - The message is posted, and so is step 3's comment where a point qualified.
-  The pull request's head is the head you found.
 
 - Your `handoff_complete` carries `plan_rating` and `plan_reason`, or neither where it takes neither.
