@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
@@ -19,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -561,16 +564,36 @@ func (i *ruleProjectInventory) requireCopyColumnsFunction(t *testing.T) bool {
 	return true
 }
 
-// childTriggers is each P4 trigger of table at the head over copies: an enabled BEFORE INSERT OR
-// UPDATE row trigger whose function, plpgsql and a security definer, calls a lookup, and whose
+// childTriggerLookups is, where trigger is a P4 trigger, the lookups its function calls: an enabled
+// BEFORE INSERT OR UPDATE row trigger whose function, plpgsql and a security definer, calls a lookup
+// in a statement PostgreSQL's lexer reads (a lookup a comment or a string constant names is no call).
+// Any other trigger, a source's AFTER cascade among them, answers none.
+func childTriggerLookups(trigger catalogTrigger) []string {
+	if !trigger.enabled || !trigger.row() || !trigger.before() || !trigger.insert() || !trigger.update() ||
+		!trigger.definer || trigger.language != "plpgsql" {
+		return nil
+	}
+	statements, err := sqlStatementsOf(trigger.source)
+	if err != nil {
+		return nil
+	}
+	var lookups []string
+	for _, statement := range statements {
+		for _, name := range statement.calledWithPrefix(lookupPrefix) {
+			if !slices.Contains(lookups, name) {
+				lookups = append(lookups, name)
+			}
+		}
+	}
+	return lookups
+}
+
+// childTriggers is each P4 trigger of table at the head over copies (childTriggerLookups) whose
 // column list is empty or holds every copy (P4).
 func (i *ruleProjectInventory) childTriggers(table string, copies []string) []string {
 	var names []string
 	for _, trigger := range i.newTriggers {
-		if trigger.table != table || !trigger.enabled || !trigger.row() || !trigger.before() || !trigger.insert() || !trigger.update() {
-			continue
-		}
-		if !trigger.definer || trigger.language != "plpgsql" || !strings.Contains(strings.ToLower(trigger.source), lookupPrefix) {
+		if trigger.table != table || len(childTriggerLookups(trigger)) == 0 {
 			continue
 		}
 		if len(trigger.columns) > 0 && slices.ContainsFunc(copies, func(column string) bool { return !slices.Contains(trigger.columns, column) }) {
@@ -875,31 +898,151 @@ func mentions(text, word string) bool {
 	return false
 }
 
-// everyColumnALookupReadsHasItsTrigger (section 5, "The sources at the base", and section 12): for
-// each column a lookup's SQL-standard body reads on a table, read from pg_depend and following each
-// lookup a lookup calls to the end, so an inner lookup's columns count for the outer, and for each
-// such table other than the lookup's own children (the tables whose new trigger calls it) and
-// graph_nodes, which no trigger of this change may watch (P12), the head holds an AFTER UPDATE row
-// trigger whose column list holds the column, an AFTER INSERT and an AFTER DELETE trigger, and an
-// AFTER TRUNCATE trigger, each of this change. A lookup whose body is a string fails it, since
-// pg_depend records no column of such a body; and the test first holds that pg_depend records the
-// columns of each statement of a two-statement body.
-func everyColumnALookupReadsHasItsTrigger(t *testing.T, inventory *ruleProjectInventory) {
-	requireTheDependsOfEachStatement(t, inventory.head.database)
-	lookups := inventory.head.lookups()
-	if !requireLookups(t, lookups) {
-		return
+// sqlToken is one token PostgreSQL's own lexer reads (libpg_query's scanner, the reader the census
+// and sourcetest take): its text, lowercased, a quoted identifier's quotes taken off; whether it is
+// a string constant, whose text a word test never reads; and the depth of parentheses it stands at,
+// an opening and its closing parenthesis at the depth outside them.
+type sqlToken struct {
+	text  string
+	str   bool
+	depth int
+}
+
+// sqlTokens is one statement as sqlStatementsOf splits it.
+type sqlTokens []sqlToken
+
+// sqlStatementsOf splits sql into its statements at each semicolon PostgreSQL's lexer reads, comments
+// left out. A word a comment or a string constant holds is no word of a statement, and a statement
+// ends at its own semicolon, so a test of one statement never reads its neighbour.
+func sqlStatementsOf(sql string) ([]sqlTokens, error) {
+	scanned, err := pgquery.Scan(sql)
+	if err != nil {
+		return nil, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(lookups)) {
-		if !lookups[name].sqlBody {
-			t.Errorf("%s's body is a string (language %s), so pg_depend records no column it reads: write it as a SQL-standard body (begin atomic ... end, P2)", name, lookups[name].language)
+	var statements []sqlTokens
+	var current sqlTokens
+	depth := 0
+	for _, token := range scanned.GetTokens() {
+		text := sql[token.GetStart():token.GetEnd()]
+		switch token.GetToken() {
+		case pg.Token_SQL_COMMENT, pg.Token_C_COMMENT:
+			continue
+		case pg.Token_ASCII_59:
+			if len(current) > 0 {
+				statements = append(statements, current)
+			}
+			current = nil
+			continue
+		case pg.Token_SCONST, pg.Token_USCONST, pg.Token_BCONST, pg.Token_XCONST:
+			current = append(current, sqlToken{text: strings.ToLower(text), str: true, depth: depth})
+			continue
+		}
+		if text == ")" {
+			depth--
+		}
+		word := strings.ToLower(text)
+		if strings.HasPrefix(text, `"`) {
+			word = strings.ReplaceAll(strings.Trim(text, `"`), `""`, `"`)
+		}
+		current = append(current, sqlToken{text: word, depth: depth})
+		if text == "(" {
+			depth++
 		}
 	}
-	reads, calls := lookupDependencies(t, inventory.head.database)
+	if len(current) > 0 {
+		statements = append(statements, current)
+	}
+	return statements, nil
+}
+
+// word is the text of the statement's token at index where it is a word, not a string constant.
+func (s sqlTokens) word(index int) string {
+	if index < 0 || index >= len(s) || s[index].str {
+		return ""
+	}
+	return s[index].text
+}
+
+// names reports whether the statement names word, outside its string constants.
+func (s sqlTokens) names(word string) bool {
+	return slices.ContainsFunc(s, func(token sqlToken) bool { return !token.str && token.text == word })
+}
+
+// namesAny reports whether the statement names any of words, outside its string constants.
+func (s sqlTokens) namesAny(words map[string]bool) bool {
+	return slices.ContainsFunc(s, func(token sqlToken) bool { return !token.str && words[token.text] })
+}
+
+// calls reports whether the statement calls the function name: the word, then an opening
+// parenthesis.
+func (s sqlTokens) calls(name string) bool {
+	for index := range s {
+		if s.word(index) == name && s.word(index+1) == "(" {
+			return true
+		}
+	}
+	return false
+}
+
+// calledWithPrefix is each function the statement calls whose name begins with prefix.
+func (s sqlTokens) calledWithPrefix(prefix string) []string {
+	var names []string
+	for index := range s {
+		if name := s.word(index); strings.HasPrefix(name, prefix) && s.word(index+1) == "(" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// relationAt reads the relation a statement names from index, [only] [schema.]name, and answers its
+// name and the index after it.
+func (s sqlTokens) relationAt(index int) (string, int) {
+	if s.word(index) == "only" {
+		index++
+	}
+	if s.word(index) == "(" {
+		index++
+	}
+	name := s.word(index)
+	index++
+	for s.word(index) == "." {
+		name = s.word(index + 1)
+		index += 2
+	}
+	if s.word(index) == ")" {
+		index++
+	}
+	return name, index
+}
+
+// String is the statement's tokens joined by spaces, as a failure prints it.
+func (s sqlTokens) String() string {
+	words := make([]string, len(s))
+	for index, token := range s {
+		words[index] = token.text
+	}
+	return strings.Join(words, " ")
+}
+
+// lookupTriggerProblems is what everyColumnALookupReadsHasItsTrigger finds wrong in a catalog: each
+// lookup whose body is a string; and for each column a lookup reads (reads, following calls to the
+// end, so an inner lookup's columns count for the outer) on a table other than graph_nodes (P12) and
+// other than the lookup's own children, the tables whose P4 trigger calls it (childTriggerLookups:
+// a source's own INSERT cascade that calls the lookup to set its dependents makes it no child), each
+// trigger triggers lacks of an AFTER UPDATE row trigger whose column list holds the column, an AFTER
+// INSERT, an AFTER DELETE and an AFTER TRUNCATE statement trigger.
+func lookupTriggerProblems(lookups map[string]catalogFunction, reads map[string][]tableColumn, calls map[string][]string, triggers []catalogTrigger) []string {
+	var problems []string
+	for _, name := range slices.Sorted(maps.Keys(lookups)) {
+		if !lookups[name].sqlBody {
+			problems = append(problems, fmt.Sprintf("%s's body is a string (language %s), so pg_depend records no column it reads: write it as a SQL-standard body (begin atomic ... end, P2)", name, lookups[name].language))
+		}
+	}
 	children := map[string][]string{}
-	for _, trigger := range inventory.newTriggers {
-		for name := range lookups {
-			if mentions(trigger.source, name) && !slices.Contains(children[name], trigger.table) {
+	for _, trigger := range triggers {
+		for _, name := range childTriggerLookups(trigger) {
+			if !slices.Contains(children[name], trigger.table) {
 				children[name] = append(children[name], trigger.table)
 			}
 		}
@@ -930,15 +1073,15 @@ func everyColumnALookupReadsHasItsTrigger(t *testing.T, inventory *ruleProjectIn
 		}
 	}
 	if len(needed) == 0 {
-		t.Errorf("the lookups (%s) read no column of another table, by pg_depend: a lookup reads its source's project from the source's row", strings.Join(slices.Sorted(maps.Keys(lookups)), ", "))
+		problems = append(problems, fmt.Sprintf("the lookups (%s) read no column of another table, by pg_depend: a lookup reads its source's project from the source's row", strings.Join(slices.Sorted(maps.Keys(lookups)), ", ")))
 	}
 	tables := map[string]bool{}
 	for _, read := range slices.SortedFunc(maps.Keys(needed), func(a, b tableColumn) int { return strings.Compare(a.String(), b.String()) }) {
 		tables[read.table] = true
-		if !slices.ContainsFunc(inventory.newTriggers, func(trigger catalogTrigger) bool {
+		if !slices.ContainsFunc(triggers, func(trigger catalogTrigger) bool {
 			return trigger.table == read.table && trigger.enabled && trigger.row() && trigger.after() && trigger.update() && slices.Contains(trigger.columns, read.column)
 		}) {
-			t.Errorf("%s, which %s read, has no AFTER UPDATE row trigger of this change whose column list holds it (P5)", read, strings.Join(needed[read], ", "))
+			problems = append(problems, fmt.Sprintf("%s, which %s read, has no AFTER UPDATE row trigger of this change whose column list holds it (P5)", read, strings.Join(needed[read], ", ")))
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
@@ -950,12 +1093,77 @@ func everyColumnALookupReadsHasItsTrigger(t *testing.T, inventory *ruleProjectIn
 			{"AFTER DELETE", func(trigger catalogTrigger) bool { return trigger.after() && trigger.delete() }},
 			{"AFTER TRUNCATE statement", func(trigger catalogTrigger) bool { return trigger.after() && trigger.truncate() && !trigger.row() }},
 		} {
-			if !slices.ContainsFunc(inventory.newTriggers, func(trigger catalogTrigger) bool {
+			if !slices.ContainsFunc(triggers, func(trigger catalogTrigger) bool {
 				return trigger.table == table && trigger.enabled && event.fires(trigger)
 			}) {
-				t.Errorf("%s, a source a lookup reads, has no %s trigger of this change (P5; a truncate fires no delete trigger)", table, event.name)
+				problems = append(problems, fmt.Sprintf("%s, a source a lookup reads, has no %s trigger of this change (P5; a truncate fires no delete trigger)", table, event.name))
 			}
 		}
+	}
+	return problems
+}
+
+// Trigger type bits of pg_trigger.tgtype the catalog fixtures below are written with.
+const (
+	tgRow      int16 = 1
+	tgBefore   int16 = 2
+	tgInsert   int16 = 4
+	tgDelete   int16 = 8
+	tgUpdate   int16 = 16
+	tgTruncate int16 = 32
+)
+
+// sourceWithoutItsUpdateTrigger is a catalog fixture of the false negative a source's own INSERT
+// cascade made: widgets is the source dispatch_rule_project_of_widget reads, widget_parts its child,
+// whose P4 trigger calls the lookup; widgets keeps the INSERT cascade that calls the same lookup to
+// set its parts, and its DELETE and TRUNCATE triggers, and has lost the AFTER UPDATE trigger that
+// follows the columns the lookup reads.
+func sourceWithoutItsUpdateTrigger() (map[string]catalogFunction, map[string][]tableColumn, []catalogTrigger) {
+	const lookup = lookupPrefix + "widget"
+	cascade := "begin update public.widget_parts p set rule_project = public." + lookup + "(p.widget_id) from inserted n where p.widget_id = n.id; return null; end"
+	return map[string]catalogFunction{lookup: {name: lookup, language: "sql", sqlBody: true}},
+		map[string][]tableColumn{lookup: {{"widgets", "id"}, {"widgets", "project_key"}}},
+		[]catalogTrigger{
+			{table: "widget_parts", name: "widget_parts_rule_project", function: "widget_parts_rule_project", kind: tgRow | tgBefore | tgInsert | tgUpdate,
+				enabled: true, definer: true, language: "plpgsql", source: "begin new.rule_project := public." + lookup + "(new.widget_id); return new; end"},
+			{table: "widgets", name: "widgets_rule_project_inserted", function: "widgets_rule_project_inserted", kind: tgInsert,
+				enabled: true, definer: true, language: "plpgsql", source: cascade},
+			{table: "widgets", name: "widgets_rule_project_deleted", function: "widgets_rule_project_deleted", kind: tgDelete,
+				enabled: true, definer: true, language: "plpgsql", source: strings.Replace(cascade, "inserted", "deleted", 1)},
+			{table: "widgets", name: "widgets_rule_project_truncated", function: "widgets_rule_project_truncated", kind: tgTruncate,
+				enabled: true, definer: true, language: "plpgsql", source: "begin update public.widget_parts set rule_project = null; return null; end"},
+		}
+}
+
+// everyColumnALookupReadsHasItsTrigger (section 5, "The sources at the base", and section 12): for
+// each column a lookup's SQL-standard body reads on a table, read from pg_depend and following each
+// lookup a lookup calls to the end, so an inner lookup's columns count for the outer, and for each
+// such table other than the lookup's own children (the tables whose P4 trigger calls it) and
+// graph_nodes, which no trigger of this change may watch (P12), the head holds an AFTER UPDATE row
+// trigger whose column list holds the column, an AFTER INSERT and an AFTER DELETE trigger, and an
+// AFTER TRUNCATE trigger, each of this change (lookupTriggerProblems). A lookup whose body is a
+// string fails it, since pg_depend records no column of such a body; and the test first holds that
+// pg_depend records the columns of each statement of a two-statement body. Its negative control is a
+// catalog fixture whose source keeps an INSERT cascade that calls the lookup and has lost its UPDATE
+// trigger (sourceWithoutItsUpdateTrigger), which must name the column it no longer follows.
+func everyColumnALookupReadsHasItsTrigger(t *testing.T, inventory *ruleProjectInventory) {
+	t.Run("a_source_whose_insert_cascade_calls_the_lookup_is_no_child", func(t *testing.T) {
+		lookups, reads, triggers := sourceWithoutItsUpdateTrigger()
+		problems := lookupTriggerProblems(lookups, reads, nil, triggers)
+		if !slices.ContainsFunc(problems, func(problem string) bool {
+			return strings.HasPrefix(problem, "widgets.project_key, ") && strings.Contains(problem, "no AFTER UPDATE row trigger")
+		}) {
+			t.Fatalf("a source that keeps its INSERT cascade and has lost its UPDATE trigger is not named for widgets.project_key: %q", problems)
+		}
+	})
+	requireTheDependsOfEachStatement(t, inventory.head.database)
+	lookups := inventory.head.lookups()
+	if !requireLookups(t, lookups) {
+		return
+	}
+	reads, calls := lookupDependencies(t, inventory.head.database)
+	for _, problem := range lookupTriggerProblems(lookups, reads, calls, inventory.newTriggers) {
+		t.Error(problem)
 	}
 }
 
@@ -1219,25 +1427,146 @@ func theAddedColumnsAreTheListedColumns(t *testing.T, inventory *ruleProjectInve
 // each copy-only update it makes of a row a marker check reads.
 const markerTable = "rule_project_own_updates"
 
-var (
-	markerInsert = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:public\.)?` + markerTable + `\b`)
-	markerRead   = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?` + markerTable + `\b`)
-)
+// insertsInto reports whether the statement inserts into table.
+func (s sqlTokens) insertsInto(table string) bool {
+	for index := range s {
+		if s.word(index) == "insert" && s.word(index+1) == "into" {
+			if name, _ := s.relationAt(index + 2); name == table {
+				return true
+			}
+		}
+	}
+	return false
+}
 
-// bodyStatements splits a function's body at each semicolon, which ends a statement of a plpgsql
-// body and of a SQL-standard one.
-func bodyStatements(source string) []string {
-	return strings.Split(strings.ToLower(source), ";")
+// readsFrom reports whether the statement reads table in a FROM or a JOIN, a DELETE's own FROM
+// aside.
+func (s sqlTokens) readsFrom(table string) bool {
+	for index := range s {
+		if word := s.word(index); (word == "from" && s.word(index-1) != "delete") || word == "join" {
+			if name, _ := s.relationAt(index + 1); name == table {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// namesOrQuotes reports whether the statement names word, as a word or in a string constant, as a
+// marker names its table ('comments').
+func (s sqlTokens) namesOrQuotes(word string) bool {
+	return slices.ContainsFunc(s, func(token sqlToken) bool {
+		if token.str {
+			return mentions(token.text, word)
+		}
+		return token.text == word
+	})
+}
+
+// markerProblems is what everyMarkerReadHasItsWriter finds wrong in functions and triggers, read by
+// PostgreSQL's lexer (sqlStatementsOf): the tables a marker check reads are the tables of the
+// triggers whose function reads markerTable, or calls a function that does; workflow_nodes and
+// workflow_tuples must be among them, and graph_tuples must not; and every trigger function this
+// change adds (one returning trigger that baseFunctions does not hold) that updates one of those
+// tables records a marker naming that table in a statement before its first update of it, never in
+// the update's own statement (a data-modifying WITH), whose parts share one snapshot.
+func markerProblems(functions []catalogFunction, triggers []catalogTrigger, baseFunctions map[string]bool) []string {
+	var problems []string
+	statementsOf := func(owner, source string) []sqlTokens {
+		statements, err := sqlStatementsOf(source)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s's body cannot be read by PostgreSQL's lexer: %v", owner, err))
+		}
+		return statements
+	}
+	readsMarkers := func(statement sqlTokens) bool { return statement.readsFrom(markerTable) }
+	readers := map[string]bool{}
+	for _, function := range functions {
+		statements := statementsOf(function.name, function.source)
+		if slices.ContainsFunc(statements, readsMarkers) {
+			readers[function.name] = true
+		}
+		for _, statement := range statements {
+			if readsMarkers(statement) && statement.namesOrQuotes("graph_tuples") {
+				problems = append(problems, fmt.Sprintf("%s(%s) reads a marker of graph_tuples, which no check reads (section 7)", function.name, function.identity))
+			}
+		}
+	}
+	checked := map[string][]string{}
+	readerNames := slices.Sorted(maps.Keys(readers))
+	for _, trigger := range triggers {
+		if slices.ContainsFunc(statementsOf(trigger.key(), trigger.source), func(statement sqlTokens) bool {
+			return readsMarkers(statement) || slices.ContainsFunc(readerNames, statement.calls)
+		}) {
+			checked[trigger.table] = append(checked[trigger.table], trigger.name)
+		}
+	}
+	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
+		if len(checked[table]) == 0 {
+			problems = append(problems, fmt.Sprintf("no trigger of %s reads a marker of %s, where section 5 rule 6's refusal above READ COMMITTED lets a copy-only update of ours run by its marker (section 7)", table, markerTable))
+		}
+	}
+	if names := checked["graph_tuples"]; len(names) > 0 {
+		problems = append(problems, fmt.Sprintf("graph_tuples' triggers %s read a marker of %s: no check reads a marker of graph_tuples, whose repair stays one statement and records none (section 7)", strings.Join(names, ", "), markerTable))
+	}
+	for _, function := range functions {
+		if !function.returnsTrigger || baseFunctions[function.name] {
+			continue
+		}
+		statements := statementsOf(function.name, function.source)
+		for _, table := range slices.Sorted(maps.Keys(checked)) {
+			first := slices.IndexFunc(statements, func(statement sqlTokens) bool {
+				_, updates := statement.updates()[table]
+				return updates
+			})
+			if first < 0 {
+				continue
+			}
+			recorded := slices.IndexFunc(statements, func(statement sqlTokens) bool {
+				return statement.insertsInto(markerTable) && statement.namesOrQuotes(table)
+			})
+			if recorded < 0 || recorded >= first {
+				problems = append(problems, fmt.Sprintf("%s(%s) updates %s, whose triggers %s read a marker, and records no marker naming %s in a statement before that update (section 7)",
+					function.name, function.identity, table, strings.Join(checked[table], ", "), table))
+			}
+		}
+	}
+	return problems
+}
+
+// markerInTheUpdatesOwnStatement is a catalog fixture of the false negative an equal index let pass:
+// both workflow tables' refusals read a marker, and a cascade of this change records its marker of
+// workflow_nodes in the same statement as its update of workflow_nodes, a data-modifying WITH.
+func markerInTheUpdatesOwnStatement() ([]catalogFunction, []catalogTrigger) {
+	refusal := "begin if exists (select from public." + markerTable + " o where o.xact = pg_current_xact_id() and o.table_name = tg_table_name) then return new; end if; return new; end"
+	cascade := "begin with marked as (insert into public." + markerTable + " (xact, table_name, row_key) values (pg_current_xact_id(), 'workflow_nodes', new.from_id) returning 1) " +
+		"update public.workflow_nodes n set rule_project = null where n.id = new.from_id and exists (select from marked); return new; end"
+	functions := []catalogFunction{
+		{name: "workflow_rule_project_refuse", identity: "", language: "plpgsql", source: refusal, returnsTrigger: true},
+		{name: "workflow_tuples_rule_project_part_of", identity: "", language: "plpgsql", source: cascade, returnsTrigger: true},
+	}
+	triggers := []catalogTrigger{
+		{table: "workflow_nodes", name: "workflow_nodes_rule_project_refuse", function: functions[0].name, source: refusal},
+		{table: "workflow_tuples", name: "workflow_tuples_rule_project_refuse", function: functions[0].name, source: refusal},
+		{table: "workflow_tuples", name: "workflow_tuples_rule_project_part_of", function: functions[1].name, source: cascade},
+	}
+	return functions, triggers
 }
 
 // everyMarkerReadHasItsWriter (section 7): the head holds rule_project_own_updates (xact xid8,
-// table_name text, row_key text); the tables a marker check reads are the tables of the triggers
-// whose function reads that table, or calls a function that does, workflow_nodes and workflow_tuples
-// among them (section 5 rule 6's refusals let a copy-only update of ours run); every trigger function
-// of this change that updates one of those tables records, in a statement before the update, a
-// marker naming that table; and no marker check reads graph_tuples, which holds no trigger at the
-// base and whose repair records no marker.
+// table_name text, row_key text), and markerProblems finds nothing in the head's functions and
+// triggers. Its negative control is a cascade that records its marker in its update's own statement
+// (markerInTheUpdatesOwnStatement), which must be named.
 func everyMarkerReadHasItsWriter(t *testing.T, inventory *ruleProjectInventory) {
+	t.Run("a_marker_in_the_updates_own_statement_is_named", func(t *testing.T) {
+		functions, triggers := markerInTheUpdatesOwnStatement()
+		problems := markerProblems(functions, triggers, map[string]bool{})
+		if !slices.ContainsFunc(problems, func(problem string) bool {
+			return strings.HasPrefix(problem, "workflow_tuples_rule_project_part_of() updates workflow_nodes,")
+		}) {
+			t.Fatalf("a marker of workflow_nodes recorded in the update's own statement is not named: %q", problems)
+		}
+	})
 	columns, ok := inventory.head.columns[markerTable]
 	switch {
 	case !ok:
@@ -1245,57 +1574,8 @@ func everyMarkerReadHasItsWriter(t *testing.T, inventory *ruleProjectInventory) 
 	case columns["xact"].kind != "xid8" || columns["table_name"].kind != "text" || columns["row_key"].kind != "text":
 		t.Errorf("%s holds %v, want xact xid8, table_name text and row_key text (section 7)", markerTable, columns)
 	}
-	readers := map[string]bool{}
-	for _, function := range inventory.head.functions {
-		if markerRead.MatchString(function.source) {
-			readers[function.name] = true
-		}
-	}
-	checked := map[string][]string{}
-	for _, trigger := range inventory.head.triggers {
-		reads := markerRead.MatchString(trigger.source)
-		for reader := range readers {
-			reads = reads || mentions(trigger.source, reader)
-		}
-		if reads {
-			checked[trigger.table] = append(checked[trigger.table], trigger.name)
-		}
-	}
-	for _, table := range []string{"workflow_nodes", "workflow_tuples"} {
-		if len(checked[table]) == 0 {
-			t.Errorf("no trigger of %s reads a marker of %s, where section 5 rule 6's refusal above READ COMMITTED lets a copy-only update of ours run by its marker (section 7)", table, markerTable)
-		}
-	}
-	if names := checked["graph_tuples"]; len(names) > 0 {
-		t.Errorf("graph_tuples' triggers %s read a marker of %s: no check reads a marker of graph_tuples, whose repair stays one statement and records none (section 7)", strings.Join(names, ", "), markerTable)
-	}
-	for _, function := range inventory.head.functions {
-		if markerRead.MatchString(function.source) && mentions(function.source, "graph_tuples") {
-			t.Errorf("%s(%s) reads a marker of graph_tuples, which no check reads (section 7)", function.name, function.identity)
-		}
-	}
-	updates := map[string]*regexp.Regexp{}
-	for table := range checked {
-		updates[table] = regexp.MustCompile(`\bupdate\s+(?:only\s+)?(?:public\.)?` + regexp.QuoteMeta(table) + `\b`)
-	}
-	for _, function := range inventory.head.functions {
-		if !function.returnsTrigger || inventory.baseFunctions[function.name] {
-			continue
-		}
-		statements := bodyStatements(function.source)
-		for _, table := range slices.Sorted(maps.Keys(checked)) {
-			first := slices.IndexFunc(statements, updates[table].MatchString)
-			if first < 0 {
-				continue
-			}
-			recorded := slices.IndexFunc(statements, func(statement string) bool {
-				return markerInsert.MatchString(statement) && mentions(statement, table)
-			})
-			if recorded < 0 || recorded > first {
-				t.Errorf("%s(%s) updates %s, whose triggers %s read a marker, and records no marker naming %s in a statement before that update (section 7)",
-					function.name, function.identity, table, strings.Join(checked[table], ", "), table)
-			}
-		}
+	for _, problem := range markerProblems(inventory.head.functions, inventory.head.triggers, inventory.baseFunctions) {
+		t.Error(problem)
 	}
 }
 
@@ -1511,9 +1791,9 @@ func nothingOfOursWaitsWhileWritingIsOff(t *testing.T, inventory *ruleProjectInv
 	}
 }
 
-// copyReaderBranch matches what a reader of a copy names in the statement that reads it: the
-// viewer's set of P3, or the switch of P13 (dispatch_rule_project_reading).
-var copyReaderBranch = regexp.MustCompile(`(?i)\bdispatch_viewer_projects\s*\(|\bdispatch_rule_project_reading\s*\(`)
+// sectionOneCopies are the names of the copies section 1 gives the tables of the class, which the
+// negative controls of every_copy_reader_has_its_base_branch read before the head lists any.
+var sectionOneCopies = map[string]bool{"rule_project": true, "target_rule_project": true, "from_rule_project": true, "to_rule_project": true}
 
 // sqlStatement matches text that reads as SQL rather than a word of Go, such as a struct tag or a
 // log key that names a column.
@@ -1522,9 +1802,8 @@ var sqlStatement = regexp.MustCompile(`(?i)\b(?:select|update|insert|delete|wher
 // graphstoreRepair matches graphstore's repair of its tuples' copies (section 5 rule 4).
 var graphstoreRepair = regexp.MustCompile(`(?i)\bupdate\s+(?:public\.)?graph_tuples\b`)
 
-// copyColumnsPattern matches any copy dispatch_rule_project_columns lists for a table of the class,
-// and false where it lists none.
-func (i *ruleProjectInventory) copyColumnsPattern(t *testing.T) (*regexp.Regexp, bool) {
+// copyColumnNames is each copy dispatch_rule_project_columns lists for a table of the class.
+func (i *ruleProjectInventory) copyColumnNames(t *testing.T) map[string]bool {
 	t.Helper()
 	names := map[string]bool{}
 	for _, table := range i.class {
@@ -1533,32 +1812,89 @@ func (i *ruleProjectInventory) copyColumnsPattern(t *testing.T) (*regexp.Regexp,
 			names[name] = true
 		}
 	}
-	if len(names) == 0 {
-		return nil, false
-	}
-	quoted := make([]string, 0, len(names))
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		quoted = append(quoted, regexp.QuoteMeta(name))
-	}
-	return regexp.MustCompile(`(?i)\b(?:` + strings.Join(quoted, "|") + `)\b`), true
+	return names
 }
 
-// copyReadersWithoutBaseBranch is each statement of sources that names a copy and neither the
-// viewer's set nor the switch, outside the fill's own file and graphstore's repair.
-func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[string]string, copies *regexp.Regexp) []string {
+// rawStatements is each SQL string of file, a literal or a chain of literals and constants as
+// sourcetest.LiteralText renders it, with the function or the package-level value that holds it.
+// Unlike sourcetest.SQLStatementsByFunction it keeps the string's own line breaks, so a line comment
+// ends where the Go string's line does and the next line stays SQL.
+func rawStatements(file *ast.File, constants map[string]string) []sourcetest.LocatedStatement {
+	var statements []sourcetest.LocatedStatement
+	locate := func(node ast.Node, function, value string) {
+		ast.Inspect(node, func(visited ast.Node) bool {
+			expression, ok := visited.(ast.Expr)
+			if !ok {
+				return true
+			}
+			text, ok := sourcetest.LiteralText(expression, file.Name.Name, constants)
+			if !ok {
+				return true
+			}
+			statements = append(statements, sourcetest.LocatedStatement{Function: function, Value: value, Statement: text})
+			return false
+		})
+	}
+	for _, declared := range file.Decls {
+		switch declared := declared.(type) {
+		case *ast.FuncDecl:
+			locate(declared, declared.Name.Name, "")
+		case *ast.GenDecl:
+			for _, spec := range declared.Specs {
+				names := ""
+				if values, ok := spec.(*ast.ValueSpec); ok {
+					for index, name := range values.Names {
+						if index > 0 {
+							names += ", "
+						}
+						names += name.Name
+					}
+				}
+				locate(spec, "", names)
+			}
+		}
+	}
+	return statements
+}
+
+// readsWithoutBaseBranch reports whether the statement names a copy, a word of copies, and neither
+// calls dispatch_viewer_projects() or dispatch_rule_project_reading() nor names one of parameters,
+// a parameter that carries the viewer's set: words a comment or a string constant holds, or another
+// statement of the same string, count for nothing (sqlStatementsOf).
+func (s sqlTokens) readsWithoutBaseBranch(copies map[string]bool, parameters []string) bool {
+	return s.namesAny(copies) && !s.calls("dispatch_viewer_projects") && !s.calls("dispatch_rule_project_reading") &&
+		!slices.ContainsFunc(parameters, s.names)
+}
+
+// copyReadersWithoutBaseBranch is each statement of sources that reads a copy without its base
+// branch (readsWithoutBaseBranch), outside the fill's own file and graphstore's repair of its
+// tuples, and each string that names a copy and that PostgreSQL's lexer cannot read.
+func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[string]string, copies map[string]bool) []string {
 	var readers []string
+	names := slices.Sorted(maps.Keys(copies))
 	for _, source := range sources {
 		path := filepath.ToSlash(source.Path)
 		if strings.HasSuffix(path, "/"+ruleProjectFillFile) {
 			continue
 		}
 		graphstore := strings.Contains(path, "/internal/dispatch/graphstore/")
-		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
-			if !copies.MatchString(located.Statement) || !sqlStatement.MatchString(located.Statement) ||
-				copyReaderBranch.MatchString(located.Statement) || (graphstore && graphstoreRepair.MatchString(located.Statement)) {
+		for _, located := range rawStatements(source.File, constants) {
+			if !sqlStatement.MatchString(located.Statement) || !slices.ContainsFunc(names, func(name string) bool { return mentions(located.Statement, name) }) {
 				continue
 			}
-			readers = append(readers, ruleProjectSite(source.Path, located))
+			statements, err := sqlStatementsOf(located.Statement)
+			if err != nil {
+				readers = append(readers, fmt.Sprintf("%s (PostgreSQL's lexer cannot read it: %v)", ruleProjectSite(source.Path, located), err))
+				continue
+			}
+			for _, statement := range statements {
+				if _, repairs := statement.updates()["graph_tuples"]; graphstore && repairs {
+					continue
+				}
+				if statement.readsWithoutBaseBranch(copies, nil) {
+					readers = append(readers, ruleProjectSite(source.Path, located)+": "+statement.String())
+				}
+			}
 		}
 	}
 	return readers
@@ -1571,22 +1907,38 @@ var takeOutTheReadingTest = regexp.MustCompile(`(?i)\(\s*select\s+(?:public\.)?d
 // viewer's set is null or reading is off. Each SQL string of the module, read by the AST, and each
 // function body of the head's pg_proc that names a copy, outside P4, P5 and every other trigger
 // function, the lookups, dispatch_rule_project_columns, the fill's own file and graphstore's repair,
-// also names dispatch_viewer_projects(), a parameter of type text[] that carries it, or
-// dispatch_rule_project_reading() in the same statement. Its negative control takes the test of
-// reading out of projectOfComment's statement (section 9) and requires the reading of the Go SQL to
-// name projectOfComment.
+// also calls dispatch_viewer_projects(), names a parameter of type text[] that carries it, or calls
+// dispatch_rule_project_reading() in the same statement, read by PostgreSQL's lexer
+// (readsWithoutBaseBranch). Its negative controls are a fixture of guards that only seem to stand by
+// a read (in a block comment, in a line comment, in another statement of the same string, in a string
+// constant), each of which must be named while a guarded read is not; and projectOfComment's
+// statement with its test of reading taken out (section 9), which must name projectOfComment.
 func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInventory) {
 	sources := sourcetest.ModuleSources(t)
 	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
+	t.Run("a_guard_outside_the_reads_statement_is_named", func(t *testing.T) {
+		fixture := parseRuleProjectFixture(t, "copy_reader_controls.go.txt")
+		named := map[string]bool{}
+		for _, reader := range copyReadersWithoutBaseBranch([]sourcetest.Source{fixture}, constants, sectionOneCopies) {
+			for _, function := range []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant", "guardedRead"} {
+				if strings.Contains(reader, " "+function+":") {
+					named[function] = true
+				}
+			}
+		}
+		if want := []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant"}; !slices.Equal(slices.Sorted(maps.Keys(named)), want) {
+			t.Fatalf("the reading of the Go SQL names %v in %s, want %v and not guardedRead", slices.Sorted(maps.Keys(named)), fixture.Path, want)
+		}
+	})
 	if !inventory.requireCopyColumnsFunction(t) {
 		t.Errorf("projectOfComment's negative control has no copy to read: the head lists none")
 		return
 	}
-	copies, ok := inventory.copyColumnsPattern(t)
-	if !ok {
+	copies := inventory.copyColumnNames(t)
+	if len(copies) == 0 {
 		t.Errorf("%s lists no copy for any table of the class, so no reader of a copy can be held", copyColumnsFunction)
 		return
 	}
@@ -1597,14 +1949,17 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 			if !strings.HasSuffix(filepath.ToSlash(source.Path), "/internal/dispatch/api/project_scope.go") {
 				continue
 			}
-			for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
-				if located.Function == "projectOfComment" && copies.MatchString(located.Statement) {
+			for _, located := range rawStatements(source.File, constants) {
+				statements, err := sqlStatementsOf(located.Statement)
+				if located.Function == "projectOfComment" && err == nil && slices.ContainsFunc(statements, func(read sqlTokens) bool {
+					return read.namesAny(copies) && read.calls("dispatch_rule_project_reading")
+				}) {
 					statement = located.Statement
 				}
 			}
 		}
-		if statement == "" || !copyReaderBranch.MatchString(statement) {
-			t.Fatalf("projectOfComment (api/project_scope.go) reads no copy behind dispatch_rule_project_reading() (section 9, T5), so the negative control has no test of reading to take out; its statement: %q", statement)
+		if statement == "" {
+			t.Fatal("projectOfComment (api/project_scope.go) reads no copy behind dispatch_rule_project_reading() (section 9, T5), so the negative control has no test of reading to take out")
 		}
 		taken := takeOutTheReadingTest.ReplaceAllString(statement, "true")
 		file, err := parser.ParseFile(token.NewFileSet(), "project_scope_without_its_reading_test.go",
@@ -1619,7 +1974,7 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 	})
 
 	for _, reader := range copyReadersWithoutBaseBranch(sources, constants, copies) {
-		t.Errorf("%s reads a copy, and its statement names neither dispatch_viewer_projects() nor dispatch_rule_project_reading(): while reading is off it would read a copy the fill has not set (P13)", reader)
+		t.Errorf("%s reads a copy, and its statement calls neither dispatch_viewer_projects() nor dispatch_rule_project_reading(): while reading is off it would read a copy the fill has not set (P13)", reader)
 	}
 	lookups := inventory.head.lookups()
 	for _, function := range inventory.head.functions {
@@ -1629,35 +1984,206 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 		if _, lookup := lookups[function.name]; lookup {
 			continue
 		}
-		for _, statement := range bodyStatements(function.source) {
-			if !copies.MatchString(statement) || copyReaderBranch.MatchString(statement) ||
-				slices.ContainsFunc(function.textArrayParameters, func(parameter string) bool { return mentions(statement, parameter) }) {
-				continue
+		statements, err := sqlStatementsOf(function.source)
+		if err != nil {
+			t.Errorf("function %s(%s)'s body cannot be read by PostgreSQL's lexer: %v", function.name, function.identity, err)
+			continue
+		}
+		for _, statement := range statements {
+			if statement.readsWithoutBaseBranch(copies, function.textArrayParameters) {
+				t.Errorf("function %s(%s) reads a copy in a statement that calls neither dispatch_viewer_projects() nor dispatch_rule_project_reading() and names no parameter of type text[] that carries the set (P13): %s",
+					function.name, function.identity, statement)
 			}
-			t.Errorf("function %s(%s) reads a copy in a statement that names neither dispatch_viewer_projects(), a parameter of type text[] that carries it, nor dispatch_rule_project_reading() (P13): %s",
-				function.name, function.identity, strings.Join(strings.Fields(statement), " "))
 		}
 	}
 }
 
-var (
-	markTables    = regexp.MustCompile(`(?i)\brule_project_(?:earlier_mark|reading)\b`)
-	updateThenSet = regexp.MustCompile(`(?i)\bupdate\b[\s\S]*\bset\b`)
-	offAssignment = regexp.MustCompile(`(?i)\b(?:writing|reading)\s*=\s*false\b|\bgeneration\s*=\s*(?:[a-z_]+\.)?generation\s*\+`)
-)
+// switchTables are the two tables of P13's switch: the mark, whose writing and generation an arrival
+// sets, and the reading row.
+var switchTables = map[string]bool{"rule_project_earlier_mark": true, "rule_project_reading": true}
 
-// turnsTheCopiesOff reports whether statement turns R1's copies off: an update of the mark or of the
-// reading row that sets writing or reading false or raises generation (section 6).
-func turnsTheCopiesOff(statement string) bool {
-	return markTables.MatchString(statement) && updateThenSet.MatchString(statement) && offAssignment.MatchString(statement)
+// setClause is one SET of a statement: the table it updates (an upsert's update arm updates its
+// insert's table) and the index of its SET token.
+type setClause struct {
+	table string
+	set   int
 }
 
-// copiesTurnedOff is each statement of sources that turns the copies off.
+// setClauses is each SET of the statement, an UPDATE's and an upsert's update arm's; a row lock's
+// FOR UPDATE or FOR NO KEY UPDATE sets nothing.
+func (s sqlTokens) setClauses() []setClause {
+	var clauses []setClause
+	insert := ""
+	for index := range s {
+		switch s.word(index) {
+		case "insert":
+			if s.word(index+1) == "into" {
+				insert, _ = s.relationAt(index + 2)
+			}
+		case "update":
+			switch s.word(index - 1) {
+			case "for", "key":
+				continue
+			case "do":
+				if s.word(index+1) == "set" {
+					clauses = append(clauses, setClause{table: insert, set: index + 1})
+				}
+				continue
+			}
+			table, next := s.relationAt(index + 1)
+			if s.word(next) == "as" {
+				next += 2
+			} else if s.word(next) != "set" {
+				next++
+			}
+			if table != "" && s.word(next) == "set" {
+				clauses = append(clauses, setClause{table: table, set: next})
+			}
+		}
+	}
+	return clauses
+}
+
+// updates is each table the statement updates (setClauses), with the index of its first SET.
+func (s sqlTokens) updates() map[string]int {
+	tables := map[string]int{}
+	for _, clause := range s.setClauses() {
+		if _, seen := tables[clause.table]; !seen {
+			tables[clause.table] = clause.set
+		}
+	}
+	return tables
+}
+
+// enclosed is the statement part with each pair of parentheses that holds the whole of it taken off.
+func (s sqlTokens) enclosed() sqlTokens {
+	for len(s) >= 2 && s.word(0) == "(" && s.word(len(s)-1) == ")" &&
+		!slices.ContainsFunc(s[1:len(s)-1], func(token sqlToken) bool { return token.depth <= s[0].depth }) {
+		s = s[1 : len(s)-1]
+	}
+	return s
+}
+
+// isTrue reports whether a value is the boolean constant true, in parentheses or cast to boolean.
+func (s sqlTokens) isTrue() bool {
+	s = s.enclosed()
+	switch len(s) {
+	case 1:
+		return s.word(0) == "true"
+	case 3:
+		return s.word(0) == "true" && s.word(1) == "::" && (s.word(2) == "boolean" || s.word(2) == "bool")
+	}
+	return false
+}
+
+// assigned is a SET value split into the values of its targets, in order: the value itself for one
+// target, and for several the elements of a parenthesized row (ROW optional) at depth base; nil
+// where the value is no such row (a sub-select's row, for one), so no target's value is known.
+func (s sqlTokens) assigned(targets, base int) []sqlTokens {
+	if targets == 1 {
+		return []sqlTokens{s}
+	}
+	if s.word(0) == "row" {
+		s = s[1:]
+	}
+	if len(s) < 2 || s.word(0) != "(" || s.word(len(s)-1) != ")" || s[0].depth != base ||
+		slices.ContainsFunc(s[1:len(s)-1], func(token sqlToken) bool { return token.depth <= base }) {
+		return nil
+	}
+	var elements []sqlTokens
+	start := 1
+	for index := 1; index < len(s)-1; index++ {
+		if s.word(index) == "," && s[index].depth == base+1 {
+			elements = append(elements, s[start:index])
+			start = index + 1
+		}
+	}
+	elements = append(elements, s[start:len(s)-1])
+	if len(elements) != targets {
+		return nil
+	}
+	if elements[0].word(0) == "select" {
+		return nil
+	}
+	return elements
+}
+
+// assignmentsTurnOff reads the SET list that starts at index, at parenthesis depth base, target by
+// target, and reports whether one targets generation, in any spelling of its value, or writing or
+// reading with a value that is anything but the constant true.
+func (s sqlTokens) assignmentsTurnOff(index, base int) bool {
+	for index < len(s) {
+		var targets []string
+		if s.word(index) == "(" {
+			for index++; index < len(s) && !(s.word(index) == ")" && s[index].depth == base); index++ {
+				if word := s.word(index); word != "," {
+					targets = append(targets, word)
+				}
+			}
+			index++
+		} else {
+			targets = append(targets, s.word(index))
+			index++
+		}
+		for index < len(s) && s.word(index) != "=" {
+			if s[index].depth < base {
+				return false
+			}
+			index++
+		}
+		index++
+		start := index
+		for index < len(s) && s[index].depth >= base {
+			if word := s.word(index); s[index].depth == base && (word == "," || word == "where" || word == "from" || word == "returning") {
+				break
+			}
+			index++
+		}
+		values := s[start:index].assigned(len(targets), base)
+		for place, target := range targets {
+			switch target {
+			case "generation":
+				return true
+			case "writing", "reading":
+				if values == nil || !values[place].isTrue() {
+					return true
+				}
+			}
+		}
+		if index >= len(s) || s.word(index) != "," || s[index].depth != base {
+			return false
+		}
+		index++
+	}
+	return false
+}
+
+// turnsTheCopiesOff reports whether the statement turns R1's copies off (section 6): a SET of a
+// switch table (switchTables) that targets generation, or writing or reading with any value but true
+// (assignmentsTurnOff), read by PostgreSQL's lexer target by target, so a spelling such as
+// `reading = (false)`, `(writing, generation) = (false, generation + 1)` or `generation = 1 +
+// generation` is read as what it does.
+func (s sqlTokens) turnsTheCopiesOff() bool {
+	return slices.ContainsFunc(s.setClauses(), func(clause setClause) bool {
+		return switchTables[clause.table] && s.assignmentsTurnOff(clause.set+1, s[clause.set].depth)
+	})
+}
+
+// copiesTurnedOff is each statement of sources that turns the copies off, and each string that
+// names a switch table and that PostgreSQL's lexer cannot read.
 func copiesTurnedOff(sources []sourcetest.Source, constants map[string]string) []string {
 	var sites []string
 	for _, source := range sources {
-		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
-			if turnsTheCopiesOff(located.Statement) {
+		for _, located := range rawStatements(source.File, constants) {
+			if !mentions(located.Statement, "rule_project_earlier_mark") && !mentions(located.Statement, "rule_project_reading") {
+				continue
+			}
+			statements, err := sqlStatementsOf(located.Statement)
+			if err != nil {
+				sites = append(sites, fmt.Sprintf("%s (PostgreSQL's lexer cannot read it: %v)", ruleProjectSite(source.Path, located), err))
+				continue
+			}
+			if slices.ContainsFunc(statements, sqlTokens.turnsTheCopiesOff) {
 				sites = append(sites, ruleProjectSite(source.Path, located))
 			}
 		}
@@ -1669,9 +2195,10 @@ func copiesTurnedOff(sources []sourcetest.Source, constants map[string]string) [
 // but the two arrival triggers and the trigger at the last graceful deregistration. Each SQL string
 // of the module outside its tests, read by the AST (the browser suite's reset is outside the module),
 // and each statement of each function body of the head's pg_proc but those three triggers'
-// functions, sets neither writing nor reading false and raises no generation; and each of the three
-// is held, its function turning the copies off. Its negative control adds such a statement in a
-// fixture file of the module, which the reading of the Go SQL must name.
+// functions, turns nothing off (turnsTheCopiesOff); and each of the three is held, its function
+// turning the copies off. Its negative control is a fixture file of the module that turns them off in
+// each spelling of a SET, which must be named function by function, beside one that turns them on as
+// the fill does, which must not.
 func onlyTheArrivalsTurnTheCopiesOff(t *testing.T, inventory *ruleProjectInventory) {
 	sources := sourcetest.ModuleSources(t)
 	constants, err := sourcetest.StringConstants(sources)
@@ -1680,12 +2207,18 @@ func onlyTheArrivalsTurnTheCopiesOff(t *testing.T, inventory *ruleProjectInvento
 	}
 	t.Run("a_statement_that_turns_the_copies_off_is_named", func(t *testing.T) {
 		fixture := parseRuleProjectFixture(t, "turns_the_copies_off.go.txt")
-		if sites := copiesTurnedOff([]sourcetest.Source{fixture}, constants); len(sites) != 1 || !strings.Contains(sites[0], "turnTheCopiesOff") {
-			t.Fatalf("the reading of the Go SQL names %v in %s, want its one statement that turns the copies off, in turnTheCopiesOff", sites, fixture.Path)
+		var named []string
+		for _, site := range copiesTurnedOff([]sourcetest.Source{fixture}, constants) {
+			named = append(named, strings.TrimPrefix(site, fixture.Path+" "))
+		}
+		slices.Sort(named)
+		want := []string{"raiseGenerationFromTheLeft", "turnOffInAnUpsert", "turnOffThroughQuotedNames", "turnOffWithARowOfTargets", "turnReadingOffInParentheses", "turnTheCopiesOff"}
+		if !slices.Equal(named, want) {
+			t.Fatalf("the reading of the Go SQL names %v in %s, want %v, and not turnTheCopiesOnAsTheFillDoes", named, fixture.Path, want)
 		}
 	})
 	for _, site := range copiesTurnedOff(sources, constants) {
-		t.Errorf("%s turns R1's copies off (it sets writing or reading false or raises generation), which no statement of the module but the two arrival triggers and the trigger at the last graceful deregistration does (section 6)", site)
+		t.Errorf("%s turns R1's copies off (it sets writing or reading to anything but true, or sets generation), which no statement of the module but the two arrival triggers and the trigger at the last graceful deregistration does (section 6)", site)
 	}
 	allowed := map[string]bool{}
 	for index, trigger := range inventory.heldSwitchTriggers() {
@@ -1695,18 +2228,24 @@ func onlyTheArrivalsTurnTheCopiesOff(t *testing.T, inventory *ruleProjectInvento
 		}
 		allowed[trigger.function] = true
 		function, _ := inventory.head.function(trigger.function)
-		if !slices.ContainsFunc(bodyStatements(function.source), turnsTheCopiesOff) {
-			t.Errorf("%s's function %s turns nothing off: it sets neither writing nor reading false and raises no generation (section 6)", trigger.key(), trigger.function)
+		statements, err := sqlStatementsOf(function.source)
+		if err != nil || !slices.ContainsFunc(statements, sqlTokens.turnsTheCopiesOff) {
+			t.Errorf("%s's function %s turns nothing off: it sets neither writing nor reading false and moves no generation (section 6; lexer: %v)", trigger.key(), trigger.function, err)
 		}
 	}
 	for _, function := range inventory.head.functions {
 		if allowed[function.name] {
 			continue
 		}
-		for _, statement := range bodyStatements(function.source) {
-			if turnsTheCopiesOff(statement) {
+		statements, err := sqlStatementsOf(function.source)
+		if err != nil {
+			t.Errorf("function %s(%s)'s body cannot be read by PostgreSQL's lexer: %v", function.name, function.identity, err)
+			continue
+		}
+		for _, statement := range statements {
+			if statement.turnsTheCopiesOff() {
 				t.Errorf("function %s(%s) turns R1's copies off, which only the two arrival triggers and the trigger at the last graceful deregistration do (section 6): %s",
-					function.name, function.identity, strings.Join(strings.Fields(statement), " "))
+					function.name, function.identity, statement)
 			}
 		}
 	}
