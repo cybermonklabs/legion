@@ -121,9 +121,9 @@ export interface PaneSelectionOptions {
    *  the column's width - where a hand-off's target is looked up, so the drawer's list never
    *  reaches into the page under it. */
   region: RefObject<HTMLElement | null>;
-  /** Whether the list holds every row it will draw from this read: the asks' read has landed and
-   *  the thread side has answered too, or has none to read (`useInboxThreadRows`'s `ready`). The
-   *  thread rows come from a read of their own, which can land after the asks', so until then
+  /** Whether the list holds every row it will draw from this read: the asks' read has landed and,
+   *  where the list can hold a thread row (`canListThreadRows`), the thread read has answered too.
+   *  The thread rows come from a read of their own, which can land after the asks', so until then
    *  the selection is not settled at all: a `?item=` naming a thread row would read as a row
    *  this list does not hold, which closes the reading view below the column's width and has the
    *  column pick its top row beside the list. */

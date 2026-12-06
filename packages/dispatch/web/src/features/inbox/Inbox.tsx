@@ -197,6 +197,7 @@ import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
+import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
@@ -1561,6 +1562,11 @@ function InboxBody({
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
+  // A list that can hold a thread row (`canListThreadRows`) waits for the thread read before its
+  // column takes a row and before it says it is empty. Until the sign-in read answers the viewer
+  // is nobody, so a selection naming anyone reads as one that drops the threads; no thread read is
+  // out then either (`threads.ready` holds), and the list draws only its skeleton.
+  const threadRowsPending = !threads.ready && canListThreadRows(filters, selection, viewer ?? "");
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1713,7 +1719,7 @@ function InboxBody({
     pane,
     presented,
     region: regionRef,
-    rowsReady: threads.ready,
+    rowsReady: !threadRowsPending,
     snoozeRefused,
     snoozing,
   });
@@ -3672,12 +3678,21 @@ function InboxBody({
     // its column here too: the reader's text is in it. The message takes the keyboard focus a
     // bar's press that leaves no row hands on to it, so the Inbox's keys still work from
     // there.
+    //
+    // While a list that can hold a thread row waits for the thread read (`threadRowsPending`), it
+    // holds the loading skeleton and no message, as its column takes no row until then: that read
+    // starts only once the sign-in read has answered, so it can answer after the asks read, and
+    // saying that nothing needs the reader before it does is a statement the next commit takes
+    // back. A list that can hold none says it is empty at once, rather than waiting for a read
+    // that a refusing server can keep out through two retries.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
-        {emptyMessage === undefined ? null : (
+        {threadRowsPending ? (
+          <LoadingSkeleton label="Loading your inbox" />
+        ) : emptyMessage === undefined ? null : (
           <EmptyState
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
