@@ -38,7 +38,8 @@ var (
 // and written only on the system pool) and main's three tables of the merge window's evaluator,
 // merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
 // (20261129191113), each read and written only on the system pool.
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "pull_request_closes",
+// The fields fill's progress table, priority_members_fields_fill, also uses only the system pool.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
 	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,

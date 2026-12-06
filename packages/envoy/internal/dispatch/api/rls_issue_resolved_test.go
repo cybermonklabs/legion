@@ -108,7 +108,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 	phase := func(name string, source issueListingSource, filled, private bool) {
 		t.Helper()
 		handler, _, served := build()
-		requirePriorityMembersRead(t, served, true, name)
+		requirePriorityMembersRead(t, served, true, true, name)
 		if got := served.issueResolvedFilled(ctx); got != filled {
 			t.Fatalf("%s: the server reads the fill of issue_resolved done = %t, want %t", name, got, filled)
 		}

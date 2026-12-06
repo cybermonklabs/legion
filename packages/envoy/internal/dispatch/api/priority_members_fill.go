@@ -15,20 +15,14 @@ import (
 // statements under it run on the system pool whatever context its caller hands it (plan D3), so
 // the fill reads every issue and writes the whole projection as the owner.
 func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
-	runPriorityMembersFillOn(store.WithSystemWork(ctx), clock.Real(), database)
+	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.PriorityMembersFill)
 }
 
-// runPriorityMembersFillOn is RunPriorityMembersFill with its retry wait on c, so a test can
-// advance a fake clock without waiting wall time.
-func runPriorityMembersFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
-	runUnleasedFill(ctx, c, leasedFill{
-		fill:           database.FillPriorityMembers,
-		done:           database.PriorityMembersFillDone,
-		retry:          unleasedFillRetry,
-		gone:           store.ErrPriorityMembersProgressGone,
-		table:          "priority_members_fill",
-		failedLine:     "dispatch: the priority_members fill failed",
-		doneFailedLine: "dispatch: reading whether the priority_members fill is finished failed",
-		goneLine:       "dispatch: the priority_members fill has no progress row to record its place in, so this process will not try to fill again",
-	})
+// RunPriorityMembersFieldsFill runs store.FillPriorityMembersFields at boot in the background, as
+// RunPriorityMembersFill runs the fill of the membership and for its reasons, until the fill of the
+// fields priority_members stores records itself done in `priority_members_fields_fill`
+// (migration 20261206010102), its progress row is gone, or ctx ends.
+// It marks ctx as the server's own work, as RunPriorityMembersFill does, so the fill uses the system pool.
+func RunPriorityMembersFieldsFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.PriorityMembersFieldsFill)
 }

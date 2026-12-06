@@ -34,6 +34,8 @@
 -- posted to, the passes judged over and the posts tried on the heads of every project's
 -- repositories, read and written only on the system pool by the window's evaluator
 -- (mergewindow.Run).
+-- Nor on priority_members_fields_fill (20261206010102): its boot fill and progress reads use only
+-- the system pool, including api's priorityMembersFieldsFilled.
 --
 -- Postgres gives PUBLIC EXECUTE on each function it makes, so every role may call one. Ten
 -- functions run as their owner (security definer) and write a table: user_threads_record,
@@ -86,7 +88,7 @@ grant usage, select, update on all sequences in schema public to dispatch_app;
 alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_app;
 alter default privileges in schema public grant usage, select, update on sequences to dispatch_app;
 
-revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
+revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.priority_members_fields_fill, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
 revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq, public.merge_window_post_attempts_id_seq from dispatch_app;
 
 revoke execute on function

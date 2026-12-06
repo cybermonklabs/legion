@@ -1475,6 +1475,12 @@ func main() {
 	// background on the system pool with no lease, as the server's own work (systemWork), as
 	// priority_members' does and for the same reasons (api.RunIssueResolvedFill).
 	go api.RunIssueResolvedFill(systemWork, database)
+	// The issue fields priority_members stores on each row (migrations 20261206010100 to
+	// 20261206010102) are filled the same way, on the system pool with a progress row of their own.
+	// The fill updates the rows written before the recompute stored the fields.
+	// The priorities read takes the fields from the table once `priority_members_fields_fill.done`
+	// reads true (api.RunPriorityMembersFieldsFill).
+	go api.RunPriorityMembersFieldsFill(systemWork, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

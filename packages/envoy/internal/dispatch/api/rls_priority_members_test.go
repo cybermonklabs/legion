@@ -69,7 +69,7 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 	srv.asOK(t, "alice", http.MethodPatch, "/api/v1/issues/"+pub1, map[string]any{"advances": []string{priority}}, http.StatusOK)
 
 	fillPriorityMembers(t, database)
-	requirePriorityMembersRead(t, srv.served, true, "the fast-path gate fixture")
+	requirePriorityMembersRead(t, srv.served, true, true, "the fast-path gate fixture")
 
 	readAs := func(login string) (model.Priorities, bool, bool) {
 		t.Helper()
@@ -173,7 +173,7 @@ func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) 
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
 	const private = "PRD01"
 	makeRLSPrivate(t, corpus.database, deps.Events, private)
-	requirePriorityMembersRead(t, served, true, "the list corpus with "+private+" private")
+	requirePriorityMembersRead(t, served, true, true, "the list corpus with "+private+" private")
 	viewer := personViewer(t, corpus.database, rlsOwner)
 	if viewer.ReadsEveryRow() || !viewer.SeesProject(private) {
 		t.Fatalf("%s's viewer reads every row = %t and sees %s = %t, want a viewer off the fast path who sees it",
@@ -384,7 +384,7 @@ func TestRunPriorityMembersFillRunsAsSystemWork(t *testing.T) {
 	// A fresh server over the filled store takes the stored read and matches the walk's answer.
 	recorder := &storetest.StatementRecorder{}
 	fresh := newRLSServer(t, database, rlsServerConfig{requestTracer: recorder})
-	requirePriorityMembersRead(t, fresh.served, true, "the filled store")
+	requirePriorityMembersRead(t, fresh.served, true, false, "the filled store")
 	before := len(recorder.Statements())
 	storedResp := fresh.asOK(t, "alice", http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)
 	var storedBody model.Priorities

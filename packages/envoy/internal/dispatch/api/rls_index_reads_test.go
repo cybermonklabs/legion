@@ -1500,6 +1500,40 @@ var plainIndexConditions = map[string]plainIndexCondition{
 		why: "the start fill of session_projects, which only cmd/dispatch's fillSessionProjects runs, once per database while session_projects_filled holds no row, in a transaction on the system pool; no request reads through it"},
 }
 
+// The priorities read uses these plain indexes, which the sensitive-index catalog does not list.
+// Most fixture issues are not in flight. Each stored member has its own priority, so one id is selective.
+var priorityFieldsIndexFixture = append(slices.Clone(groupCFixture[:2]),
+	fmt.Sprintf(`update issues set status = 'in_progress' where project_key = '%s' and number = %d`, groupCProject, groupCRows),
+	fmt.Sprintf(`insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
+			last_seq, last_event_at, last_event_at_seq)
+		select 'priority-index-' || i.number, i.key, true, false, i.project_key, i.status, i.closed_at, i.claimed_by is not null,
+		       i.last_seq, i.last_event_at, i.last_event_at_seq
+		from issues i where i.project_key = '%s' and i.number < %d`, groupCProject, groupCRows),
+	`analyze projects, issues, priority_members, events, asks`)
+
+// requirePriorityFieldsReadsKeepTheirIndexes is the plain-index inventory of the stored-fields reads and their walking alternatives.
+func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	fast := model.Viewer{Open: true, Sees: []string{groupCProject}}
+	for _, read := range []struct {
+		index, table, at, statement string
+		viewer                      model.Viewer
+	}{
+		{"priority_members_pkey", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"priority_members_pkey", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
+		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
+	} {
+		t.Run(read.index+"/"+read.at, func(t *testing.T) {
+			requireIndexKept(t, database, read.index, sensitiveIndex{table: read.table}, read.at, indexFormKept,
+				&indexExplain{fixture: priorityFieldsIndexFixture, statement: read.statement,
+					arguments: []any{[]string{"priority-index-1"}, []string{}}, viewer: read.viewer}, "")
+		})
+	}
+}
+
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the
 // request store: the api package and the packages its handlers read through on s.deps.Store.
 var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue"}
@@ -1675,6 +1709,9 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		requireIndexKept(t, database, "search_text_versions_item_start", sensitiveIndex{table: "search_text_versions"},
 			"api/search_as_of.go searchAsOfVersions, through store.TextVersions.Holds and dispatch_text_version_later_at",
 			indexFormOwnerLookup, groupALaterVersionAtACut, "")
+	})
+	t.Run("the_priorities_stored_fields_reads_keep_their_indexes", func(t *testing.T) {
+		requirePriorityFieldsReadsKeepTheirIndexes(t, database)
 	})
 	t.Run("a_read_of_a_persons_words_with_a_key_as_a_filter_or_its_indexes_dropped_fails_its_check", func(t *testing.T) {
 		requirePersonWordsControlsFail(t, database)
