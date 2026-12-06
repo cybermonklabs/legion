@@ -68,12 +68,20 @@ func (h *listHub) leaveMarksLocked() {
 }
 
 // intakeMarks takes the relay's mark feed and hands each mark to the views that take marks, until
-// ctx ends. A feed taken marks every view that takes marks first; a feed that closes is taken
-// again; a subscription that fails is tried again after the listener's redial backoff.
+// ctx ends. A feed taken marks every view that takes marks first; a feed that closes is replaced
+// before it is cancelled, keeping the relay's generation running as the delivery hub does
+// (intake). A subscription that fails is tried again after the listener's redial backoff.
 func (h *listHub) intakeMarks(ctx context.Context) {
 	defer h.running.Done()
+	var feed relaySubscription
+	var held bool
+	defer func() {
+		if held {
+			feed.cancel()
+		}
+	}()
 	for attempt := 1; ; {
-		feed, err := h.server.eventRelay.subscribeMarks(ctx, listMarkBuffer)
+		next, err := h.server.eventRelay.subscribeMarks(ctx, listMarkBuffer)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -85,6 +93,10 @@ func (h *listHub) intakeMarks(ctx context.Context) {
 			attempt++
 			continue
 		}
+		if held {
+			feed.cancel()
+		}
+		feed, held = next, true
 		attempt = 1
 		h.markWhere(func(view *listView, kind listKind) bool {
 			if kind.missed != nil {
@@ -94,9 +106,7 @@ func (h *listHub) intakeMarks(ctx context.Context) {
 		})
 		h.moveViewers(ctx, func(kind listKind) bool { return kind.reresolve != nil })
 		h.note(listHubNote{what: "marks taken"})
-		taken := h.applyMarks(ctx, feed.marks)
-		feed.cancel()
-		if !taken {
+		if !h.applyMarks(ctx, feed.marks) {
 			return
 		}
 		h.note(listHubNote{what: "marks closed"})
@@ -122,6 +132,7 @@ func (h *listHub) applyMarks(ctx context.Context, marks <-chan listMark) bool {
 				if ctx.Err() != nil {
 					return false
 				}
+				h.recordMarkLocked(view, mark.ID)
 				return kind.marks(view, mark)
 			})
 			if ctx.Err() != nil {

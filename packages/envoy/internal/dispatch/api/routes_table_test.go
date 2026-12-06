@@ -196,6 +196,7 @@ var testHookNames = []string{
 	"POST /api/v1/live/_test/disconnect",
 	"POST /api/v1/live/_test/rotate",
 	"PUT /api/v1/live/_test/list-settings",
+	"GET /api/v1/live/_test/list-settings",
 	"DELETE /api/v1/live/_test/list-settings",
 	"PUT /api/v1/live/_test/event-holds/{name}",
 	"GET /api/v1/live/_test/event-holds/{name}",

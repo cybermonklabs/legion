@@ -1174,6 +1174,7 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			{http.MethodPost, "/api/v1/live/_test/disconnect"},
 			{http.MethodPost, "/api/v1/live/_test/rotate"},
 			{http.MethodPut, "/api/v1/live/_test/list-settings"},
+			{http.MethodGet, "/api/v1/live/_test/list-settings?reader=person:alice&kind=inbox"},
 			{http.MethodDelete, "/api/v1/live/_test/list-settings"},
 			{http.MethodPut, "/api/v1/live/_test/event-holds/h"},
 			{http.MethodGet, "/api/v1/live/_test/event-holds/h"},

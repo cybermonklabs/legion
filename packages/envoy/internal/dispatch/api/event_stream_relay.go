@@ -26,9 +26,9 @@ import (
 const (
 	// eventRelayCoalesce is how long a notification waits before the relay reads what it
 	// announced. One transaction commonly commits several events (an issue write and its
-	// children's), and the trigger notifies once per statement; Postgres delivers all of a
-	// transaction's notifications at its commit, back to back, so a window of a couple of
-	// milliseconds collapses them into one read, and a longer one only delays the frame. It was
+	// children's); the trigger notifies once per statement, but Postgres folds the identical
+	// empty-payload notifications into one at commit. A window of a couple of milliseconds
+	// coalesces separate commits, and a longer one only delays the frame. It was
 	// 25 ms; under the event horizon every read already pays a reset check and an observation
 	// after the window, and at half the 2026-10-26 load the 25 ms window put a live frame 14 ms
 	// further behind its commit than it was before the horizon (INFRA-636). A notification
@@ -185,9 +185,10 @@ type listMark struct {
 // relayReadAhead is one generation's read ahead of the safe horizon, for its mark subscriptions
 // (subscribeMarks): a list view needs a mark, not an event in id order, so the marks do not wait
 // for the horizon. After each read a commit notification wakes (run), the relay reads, without
-// moving its cursor, the rows above mark and the rows whose ids are in gaps, and marks each at
-// once (readAhead); the ordered feed marks only the events the read ahead did not (publish), so
-// each event marks each mark subscriber once.
+// moving its cursor, one page above mark and the rows whose ids are in gaps, and marks each at
+// once (readAhead). A full page above mark wakes another bounded read, so one notification drains
+// every page of its commit; the ordered feed marks only the events the read ahead did not
+// (publish), so each event marks each mark subscriber once.
 //
 // on is set while a mark subscription stands; mark is M, the highest id it read ahead, which
 // starts at the generation's cursor; gaps is H, the open gaps: ids above the cursor and below M
@@ -595,9 +596,10 @@ func (g *relayGeneration) onConnected() { signal(g.wake) }
 // page the check refuses publishes nothing, and the read's check of the cursor that follows ends
 // the generation.
 //
-// A read a notification woke (checkReset: a commit's, or the catch-up after a LISTEN) is followed
-// by the read ahead (readAhead), while a mark subscription stands; a gap re-read reads nothing
-// ahead, since a commit notifies, so a gap held open costs the shared pool nothing more.
+// A read a notification or a full read-ahead page woke (checkReset: a commit's, the catch-up after
+// a LISTEN, or readAhead's continuation) is followed by the read ahead (readAhead), while a mark
+// subscription stands; a gap re-read alone reads nothing ahead, so a gap held open costs the
+// shared pool nothing more.
 func (r *eventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
 	gaps := eventGapReread{first: r.gapFallback, clock: timers}
@@ -756,6 +758,7 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 		g.stream.Publish(event)
 		if !g.ahead.skip(event.Event.ID) && marking {
 			g.marks.Publish(markOf(event.Event))
+			r.server.listMarks.marksOrdered.Add(1)
 		}
 	}
 	last := page[len(page)-1].Event
@@ -770,8 +773,10 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // every event at or below it, or at or below the cursor, was published by then, so M starts at
 // the higher of the two, and H keeps no gap at or below it. A generation with no mark
 // subscription reads nothing ahead and forgets M, H and what it marked, so the next mark
-// subscription starts again from the cursor. A read that failed is logged and changes nothing:
-// the next notification reads again, and the ordered feed marks what no read ahead found.
+// subscription starts again from the cursor. A page with maxEventReplay rows above its previous
+// M wakes another bounded read, since one transaction's notifications fold into one; filled gaps
+// do not count toward that page size. A read that failed is logged and changes nothing: the next
+// notification reads again, and the ordered feed marks what no read ahead found.
 func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, safe int64) {
 	if ctx.Err() != nil {
 		return
@@ -785,12 +790,14 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 		*ahead = relayReadAhead{}
 		return
 	}
+	r.server.listMarks.readAheadTurns.Add(1)
 	floor := max(cursor, safe)
 	if !ahead.on {
 		*ahead = relayReadAhead{on: true, mark: floor, marked: map[int64]struct{}{}}
 	}
 	ahead.mark = max(ahead.mark, floor)
 	ahead.passed(floor)
+	oldMark := ahead.mark
 	found, err := r.server.readMarksAhead(store.WithTransactionTracking(ctx), ahead.mark, ahead.gaps, cursor, cursorAt)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -804,12 +811,19 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 	if len(found) == 0 {
 		return
 	}
+	above := 0
 	r.mu.Lock()
 	for _, mark := range found {
 		g.marks.Publish(mark)
+		if mark.ID > oldMark {
+			above++
+		}
 	}
 	r.mu.Unlock()
 	counters.marksAhead.Add(int64(len(found)))
+	if above == maxEventReplay {
+		signal(g.wake)
+	}
 }
 
 // readMarksAhead is the read ahead's one statement (readAhead): the marks of the rows with an id
@@ -821,6 +835,7 @@ func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, c
 	if gaps == nil {
 		gaps = []int64{}
 	}
+	s.listMarks.readAheadStatements.Add(1)
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select e.id, e.type, coalesce(e.actor->>'kind', ''), coalesce(e.actor->>'id', ''), e.seq,
 			coalesce(e.issue_key, ''), coalesce(e.artifact_id::text, ''), coalesce(e.project_key, i.project_key, ar.project_key, ''),
@@ -908,18 +923,22 @@ func jsonText(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// The read ahead's counters on /metrics (relayReadAhead): the events it marked ahead of the safe
-// horizon, the rows its statements read, and the open gaps it dropped past the limit, each of
-// whose events the ordered feed marks once the horizon passes it.
+// The list marks' counters on /metrics: read-ahead turns and their bounded statements, the marks
+// handed on ahead or by the ordered feed, the rows read ahead, and the gaps dropped past the
+// limit, whose events the ordered feed marks once the horizon passes them.
 const (
-	listMarksAheadMetric    = "envoy_dispatch_list_marks_ahead_total"
-	listRowsReadAheadMetric = "envoy_dispatch_list_rows_read_ahead_total"
-	listGapsDroppedMetric   = "envoy_dispatch_list_gaps_dropped_total"
+	listReadAheadTurnsMetric      = "envoy_dispatch_list_read_ahead_turns_total"
+	listReadAheadStatementsMetric = "envoy_dispatch_list_read_ahead_statements_total"
+	listMarksOrderedMetric        = "envoy_dispatch_list_marks_ordered_total"
+	listMarksAheadMetric          = "envoy_dispatch_list_marks_ahead_total"
+	listRowsReadAheadMetric       = "envoy_dispatch_list_rows_read_ahead_total"
+	listGapsDroppedMetric         = "envoy_dispatch_list_gaps_dropped_total"
 )
 
-// listMarkCounters are the read ahead's counters; a nil one counts nothing (metrics.Counter.Add).
+// listMarkCounters are the relay's list mark counters; nil counters count nothing (metrics.Counter.Add).
 type listMarkCounters struct {
-	marksAhead, rowsReadAhead, gapsDropped *metrics.Counter
+	readAheadTurns, readAheadStatements, marksOrdered *metrics.Counter
+	marksAhead, rowsReadAhead, gapsDropped            *metrics.Counter
 }
 
 // registerListMarkCounters adds the read ahead's counters to registry and answers them. A nil
@@ -929,6 +948,12 @@ func registerListMarkCounters(registry *metrics.Registry) listMarkCounters {
 		return listMarkCounters{}
 	}
 	return listMarkCounters{
+		readAheadTurns: registry.NewCounter(listReadAheadTurnsMetric,
+			"Relay turns that read ahead of the safe horizon while a list mark subscription stands."),
+		readAheadStatements: registry.NewCounter(listReadAheadStatementsMetric,
+			"Bounded statements attempted for the list views' read-ahead marks."),
+		marksOrdered: registry.NewCounter(listMarksOrderedMetric,
+			"Events the ordered feed marked for the list views that the read ahead had not marked."),
 		marksAhead: registry.NewCounter(listMarksAheadMetric,
 			"Events the event stream relay marked for the list views ahead of the safe horizon, as they committed."),
 		rowsReadAhead: registry.NewCounter(listRowsReadAheadMetric,

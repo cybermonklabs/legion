@@ -808,6 +808,8 @@ type server struct {
 	// listMarks are the event stream relay's counters of its read ahead for the list views' marks
 	// (relayReadAhead); a server a test builds directly counts nothing.
 	listMarks listMarkCounters
+	// listMarkLog records actual per-view mark handoffs only under TestHooksEnabled.
+	listMarkLog *listMarkLog
 
 	natsExit natsExitWait
 
@@ -1295,10 +1297,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		inboxLiveView:              s.inboxKind(),
 	})
 	s.listMarks = registerListMarkCounters(deps.Metrics)
-	if deps.TestHooksEnabled && deps.Store != nil {
-		s.testHooks = startTestHookFanout(s, lifetime)
-	}
 	if deps.TestHooksEnabled {
+		// A reset can arrive as soon as the fanout listener starts.
+		s.listMarkLog = &listMarkLog{events: map[listMarkLogKey][]int64{}}
+		if deps.Store != nil {
+			s.testHooks = startTestHookFanout(s, lifetime)
+		}
 		s.eventHolds = s.startEventHolds(lifetime)
 	}
 	routes := s.routes()

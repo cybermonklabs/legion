@@ -493,6 +493,7 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		s.listSettings.set(call.Settings)
 	case hookListSettingsReset:
 		s.listSettings.reset()
+		s.listMarkLog.reset()
 	case hookQuiesceDocuments:
 		if err := s.deps.Docs.Quiesce(ctx); err != nil {
 			answer := &errorAnswer{header: http.Header{}}

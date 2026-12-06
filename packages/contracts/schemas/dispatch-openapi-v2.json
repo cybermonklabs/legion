@@ -949,6 +949,61 @@
       }
     },
     "/api/v2/_test/live/list-settings": {
+      "get": {
+        "description": "Test hook: {events: string[]} of decimal event IDs actually handed to reader's logical list views of kind on this process since the last list-settings DELETE, in delivery order, before matching row sets. Shared tabs add no copy; duplicate handoffs remain visible. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2TestLiveListSettings",
+        "parameters": [
+          {
+            "name": "reader",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListMarkLogResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      },
       "put": {
         "description": "Test hook: set the list views' settings on every process: {inbox_bound, open_gap_limit, roster_stored}, each optional; the values left out stay as they are.",
         "operationId": "putApiV2TestLiveListSettings",
@@ -999,7 +1054,7 @@
         "x-write-scope": "deployment"
       },
       "delete": {
-        "description": "Test hook: set every list view setting back to its default on every process: inbox_bound 500, open_gap_limit 1000, roster_stored the process's boot setting.",
+        "description": "Test hook: clear the list mark delivery log and set every list view setting back to its default on every process: inbox_bound 500, open_gap_limit 1000, roster_stored the process's boot setting.",
         "operationId": "deleteApiV2TestLiveListSettings",
         "parameters": [
           {
@@ -37430,6 +37485,24 @@
           "state_url",
           "created_by",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ListMarkLogResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "events"
         ],
         "type": "object"
       },

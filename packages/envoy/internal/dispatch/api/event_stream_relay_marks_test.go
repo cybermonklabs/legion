@@ -272,6 +272,86 @@ func TestAListMarkComesAtCommitWhileAnOlderEventWriteStaysOpen(t *testing.T) {
 	release()
 }
 
+// One commit can announce more than a page of events with one notification. Its marks must all
+// arrive before the older writer releases the horizon, not just the first page.
+func TestACommitLargerThanAReadAheadPageMarksEveryEventWhileTheHorizonIsHeld(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createPlainIssue(t, handler, "TEST")
+	reads := reportRelayReads(served.eventRelay)
+	log := newMarkLog(subscribeMarksOn(t, served.eventRelay))
+	testwait.Receive(t, "the relay's initial LISTEN catch-up read, before the one commit", reads)
+
+	release := holdEventWrite(t, database)
+	const count = maxEventReplay + 5
+	last := seedEvents(t, database, issue, count, 0)
+	first := last - count + 1
+	log.awaitAhead(t, last, "the last row of one commit larger than a read-ahead page, while the horizon is held")
+	log.drain(t)
+	for id := first; id <= last; id++ {
+		log.requireOnce(t, "the mark subscriber before the hold ends", id)
+	}
+	if published := relayPublished(served.eventRelay); published >= first {
+		t.Fatalf("the ordered feed published through %d while the hold stood, want below the commit's first event %d", published, first)
+	}
+
+	release()
+	horizontest.PollInProcess(t, "the ordered feed to pass the entire commit", database, func() bool {
+		return relayPublished(served.eventRelay) >= last
+	})
+	log.drain(t)
+	for id := first; id <= last; id++ {
+		log.requireOnce(t, "the mark subscriber after the ordered feed passed", id)
+	}
+}
+
+// A full page queues a separate relay turn, each with one bounded statement. The ordered feed
+// counts only the held event once it commits, not the burst whose marks already came ahead.
+func TestReadAheadCountersCountOneStatementPerTurnAndOrderedMarksOnlyOnce(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry})
+	issue := createPlainIssue(t, handler, "TEST")
+	reads := reportRelayReads(served.eventRelay)
+	log := newMarkLog(subscribeMarksOn(t, served.eventRelay))
+	testwait.Receive(t, "the initial relay turn before counting the burst", reads)
+	const turnsMetric = "envoy_dispatch_list_read_ahead_turns_total"
+	const statementsMetric = "envoy_dispatch_list_read_ahead_statements_total"
+	const orderedMetric = "envoy_dispatch_list_marks_ordered_total"
+	beforeTurns := counterValue(t, registry, turnsMetric)
+	beforeStatements := counterValue(t, registry, statementsMetric)
+	beforeOrdered := counterValue(t, registry, orderedMetric)
+	beforeAhead := counterValue(t, registry, listMarksAheadMetric)
+
+	held, release := holdEventInsert(t, database)
+	const count = maxEventReplay + 5
+	last := seedEvents(t, database, issue, count, 0)
+	log.awaitAhead(t, last, "the burst's second page before the held event commits")
+	testwait.Until(t, "the burst's read-ahead publication to finish counting", func() (int64, bool) {
+		got := counterValue(t, registry, listMarksAheadMetric) - beforeAhead
+		return got, got >= count
+	})
+	for name, want := range map[string]int64{
+		turnsMetric: beforeTurns + 2, statementsMetric: beforeStatements + 2, orderedMetric: beforeOrdered,
+	} {
+		if got := counterValue(t, registry, name); got != want {
+			t.Errorf("after the burst, %s = %d, want %d", name, got, want)
+		}
+	}
+	release()
+	horizontest.PollInProcess(t, "the ordered feed to pass the burst after the held event commits", database, func() bool {
+		return relayPublished(served.eventRelay) >= last
+	})
+	log.drain(t)
+	log.requireOnce(t, "the held event's mark", held)
+	for id := last - count + 1; id <= last; id++ {
+		log.requireOnce(t, "the burst's mark", id)
+	}
+	if got := counterValue(t, registry, orderedMetric); got != beforeOrdered+1 {
+		t.Errorf("ordered marks = %d, want %d: only the held event was not marked ahead", got, beforeOrdered+1)
+	}
+}
+
 // Every event of the log reaches each mark subscriber exactly once: those marked ahead while
 // writes stay open, the open writes once they commit, two of whose gaps (one that never commits)
 // the limit of 1 dropped, and the ones after them. The ordered feed marks none that the read
