@@ -43,16 +43,21 @@ var routeCacheControls = map[string]string{
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
 }
 
-// routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each
+// routesWithTheirOwnValidator are the eight /api/v2 reads that make their own validator: each
 // handler reads its validator from a metadata row or from its own answer and sets it
 // (answerNotModified), and the layer passes that tag through rather than hashing the body, so it
-// is the same tag for each content coding.
+// is the same tag for each content coding. The three thread pages hash the request's parameters
+// with the comment threads' metadata (commentThreadsV2ETag) or with the page's bytes
+// (writeThreadAnswerV2), so their tag is no SHA-256 of the bytes alone.
 var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/reference-targets":       true,
+	"GET /api/v2/artifacts/{id}/comments":      true,
+	"GET /api/v2/issues/{key}/ask-threads":     true,
+	"GET /api/v2/issues/{key}/comment-threads": true,
+	"GET /api/v2/issues/{key}/comments":        true,
+	"GET /api/v2/issues/{key}/events":          true,
+	"GET /api/v2/issues/{key}/message-threads": true,
+	"GET /api/v2/issues/{key}/references":      true,
+	"GET /api/v2/reference-targets":            true,
 }
 
 // conditionalRead sends one GET of the route under test, under gzip where gzip is true and with no
