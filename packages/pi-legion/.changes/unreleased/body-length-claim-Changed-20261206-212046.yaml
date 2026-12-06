@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The worker skill's pull request body reference no longer says that GitHub refuses a body over 65,536 characters.
+    It states no length limit.
+    A long body keeps the proof a check or reviewer needs inline and links background the reader does not need.
+time: 2026-12-06T21:20:46Z
+custom:
+    Issue: body-length-claim
