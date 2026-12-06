@@ -58,7 +58,7 @@ type HolderFacts struct {
 	// the oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt) and
 	// the wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a
 	// role's whose claim nothing will wake; for each claim of it whose start has not reached its
-	// agent's ready (supervise.StartingStates), the moment that start began
+	// agent's ready (supervise.UnreadyStates), the moment that start began
 	// (HolderClaim.StartingSince) and when the task it holds was queued, where it holds one
 	// (HolderClaim.QueuedAt); and the queued time of each task no turn has taken yet that a claim
 	// of the holder holds while its agent is up and in no turn (supervise.SaidReady): a ready or an
@@ -174,7 +174,7 @@ type HolderClaim struct {
 	// (supervise.Claim.Handshake), so it dates no task on its way.
 	QueuedAt time.Time
 	// StartingSince is when the claim's start under way began, for a claim whose start has not
-	// reached its agent's ready (supervise.StartingStates): the moment the claim store recorded its
+	// reached its agent's ready (supervise.UnreadyStates): the moment the claim store recorded its
 	// move into one of those states from a state that is none of them (claims.starting_since). It
 	// is the zero time for a claim in any other state, and for one whose start was under way when
 	// the store first kept the column. The claims a caller holds whole carry no record of it, so

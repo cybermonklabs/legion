@@ -874,13 +874,14 @@ type RequestDeliver struct {
 	// (Delivery.LookID). A start of a look that an older daemon queued, and every other task,
 	// names none.
 	LookID string
-	// RetroRun is the run of the retro after a close this task is of, from the start row that
-	// queued it (record.SuperviseRequest.RetroRun). A phase task, an operator's own and a resume
-	// name none, and leave the retro the claim is serving alone.
+	// RetroRun is the run of the retro of no phase, after the close or beside the merge, this task
+	// is of, from the start row that queued it (record.SuperviseRequest.RetroRun). A phase task, an
+	// operator's own and a resume name none, and leave the retro the claim is serving alone.
 	RetroRun RetroRun
-	// PlanTask is the id of the plan task whose step the task starts, from the start row that
-	// queued it (record.SuperviseRequest.PlanTask), carried onto the delivery (Delivery.PlanTask).
-	// A start of a run with no plan rows, an operator's own task and every other task name none.
+	// PlanTask is the id of the plan task whose step the task starts, or whose retro beside the
+	// merge it is, from the start row that queued it (record.SuperviseRequest.PlanTask), carried
+	// onto the delivery (Delivery.PlanTask). A start of a run with no plan rows, a retro after a
+	// close, an operator's own task and every other task name none.
 	PlanTask string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that
@@ -1244,7 +1245,7 @@ var (
 	// unready is every state of a start under way that has not reached its agent's ready: queued,
 	// launch_uncertain, launching, shim_connected and registered. It is the one statement of the
 	// set: the table's rows read it, and the slots reading and the claim store take it
-	// (StartingStates).
+	// (UnreadyStates, IsStarting).
 	unready = []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered}
 	// gone is where a claim's process has been let go: suspended, failed or retired. It is the one
 	// statement of the set: Claim.Gone reads it in memory, and the store's queries take it as a
@@ -1282,16 +1283,17 @@ func GoneStates() []ClaimState {
 	return slices.Clone(gone)
 }
 
-// IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
-func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
-
-// StartingStates are the states of a claim whose start is under way and has not reached its
-// agent's ready (unready). It is a copy, so no caller changes the table's own set.
-func StartingStates() []ClaimState {
+// UnreadyStates are the states of a claim whose start is under way and has not reached its agent's
+// ready (unready: queued, launch_uncertain, launching, shim_connected, registered). It is a copy,
+// so no caller changes the table's own set.
+func UnreadyStates() []ClaimState {
 	return slices.Clone(unready)
 }
 
-// IsStarting is whether state is one of StartingStates: a start of the claim is under way and its
+// IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
+func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
+
+// IsStarting is whether state is one of UnreadyStates: a start of the claim is under way and its
 // agent has not said it is ready.
 func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
@@ -2421,8 +2423,9 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 //
 // The persisted working state is reported to the daemon (Machine.OnDurableState), because a turn is
 // the one observation that a woken pod's role came back and took work, whether or not the wake
-// carried a delivery for it to confirm: a wake for a notice, a phase-ended message or a hook prompt
-// carries none, and its resume would otherwise never be measured (R5).
+// carried a delivery for it to confirm: a wake for a delivery the daemon publishes to the role
+// (internal/daemon's wakeForDelivery) carries none, and its resume would otherwise never be
+// measured (R5).
 //
 // The question a restart left (askFirst) counts as in flight for every delivery but two. A root
 // architect's task of a run (asksRoot) may be a task nobody has ever sent, held on the claim while

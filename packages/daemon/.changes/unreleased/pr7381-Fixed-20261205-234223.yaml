@@ -3,12 +3,12 @@ body: |-
     Every slot holder that `legion state`, `legion state --json` and the controller's tick notice
     read as `working` carries its time. It is the start of the holder's oldest open turn, else the
     oldest moment at which a start or a task of its roles still on its way was queued or began. A
-    role that a retry or a paced wake starts with no task, no start row in the outbox and no pod
-    resume no longer reads `working` with no time: the claim store now records when a claim's start
-    under way began. A claim's handshake no longer dates a task, which gave an older task's time; a
-    task beside a start of another role is no longer passed over for the newer start; and a claim
-    stored `working` while its session is compacted is in no turn, so it reads by the task it owes
-    and the starts of its role, and `idle` with neither.
+    claim whose start has not reached its agent's ready is dated by the moment that start began
+    (`claims.starting_since`) and by the task it holds, whatever else of its role is on its way. A
+    claim's handshake no longer dates a task, which gave an older task's time; a task beside a
+    start of another role is no longer passed over for the newer start; and a claim stored
+    `working` while its session is compacted is in no turn, so it reads by the task it owes and
+    the starts of its role, and `idle` with neither.
 
     The daemon API entry 20261206033633 (`working-holder-times`) adds that time to the state's
     contract: at the entry and above, `admission.slots` of `legion state --json` carries
@@ -17,10 +17,8 @@ body: |-
     slots line, `admission.slots.line`, which every plugin prints, gives that oldest time at every
     contract.
 
-    The migration `20261205230720_claim_starting_since` adds the column `claims.starting_since`.
-    A start under way at the upgrade reads with no time until it ends. Before a rollback below
-    this release, stop every daemon of the database and run the way back that
-    docs/rollbacks/20261205230720_claim_starting_since.md gives.
+    The change adds no migration: it reads `claims.starting_since` as migration
+    `20261205154717_claim_starting_since` adds it.
 time: 2026-12-05T23:42:23Z
 custom:
     Issue: pr7381

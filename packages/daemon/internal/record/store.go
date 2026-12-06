@@ -733,7 +733,7 @@ var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + " and (t.branch = '' or p.branch = t.branch))"
 
 // issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
-// reads it (standsAtStep, on Issue.WorkingPhase: the phase its hold is from while it is held, else
+// reads it (standsAtStep, on PlacedAt: the phase its hold is from while it is held, else
 // its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
 // awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
 // missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
@@ -1029,7 +1029,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
 	// so its column is not decoded.
-	if standsAtStep(issue.WorkingPhase()) {
+	if standsAtStep(PlacedAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
@@ -1049,7 +1049,8 @@ var (
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
 // issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
-// changed (workflow's moveTask), before its write of the issue.
+// changed (workflow's moveTask), or whose hold for children it has just set or cleared in hand
+// (workflow's readRunning), before its write of the issue.
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
@@ -2178,14 +2179,15 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
 // turn times, the queued time of the task it holds that no turn has confirmed (the pending task's
-// own, never its handshake's, which outlasts its task: supervise.Claim.Handshake), whether it holds
-// a task, when its start under way began (starting_since, which the claim store writes on the move
-// into a state of a start that has not reached its agent's ready, supervise.StartingStates), when
-// it stopped — failed_at for a failed claim, stopped_at, which the claim store writes on the move
-// into suspended or retired, for the other two — and what of its role is on its way: the oldest
-// start of the role the outbox holds, and the wake of a released pod coming back for it.
-// For every role of such an issue that the outbox holds a start of and the project holds no claim
-// of, it reads the issue, the role and the oldest of those starts.
+// own, never its handshake's, which outlasts its task: supervise.Claim.Handshake), when its start
+// under way began (starting_since, which the claim store writes on the move into a state of a
+// start that has not reached its agent's ready, supervise.UnreadyStates, and clears on any other
+// state), whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at,
+// which the claim store writes on the move into suspended or retired, for the other two — and
+// what of its role is on its way: the oldest start of the role the outbox holds, and the wake of a
+// released pod coming back for it. For every role of such an issue that the outbox holds a start
+// of and the project holds no claim of, it reads the issue, the role and the oldest of those
+// starts.
 //
 // A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
@@ -2210,15 +2212,15 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 				and o.issue in (select issue from slots)
 			group by 1, 2)
 		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
-			d.queued_at, s.queued_at, r.at, d.claim_token is not null,
-			case when c.state = 'failed' then c.failed_at else c.stopped_at end, c.starting_since
+			d.queued_at, c.starting_since, s.queued_at, r.at, d.claim_token is not null,
+			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		left join starts s on s.issue = c.issue and s.role = c.role
 		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.role = c.role
 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		where c.project = $1 and c.issue in (select issue from slots)
 		union all
-		select '', s.issue, s.role, '', '', '', null, null, null, s.queued_at, null, false, null, null
+		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null
 		from starts s
 		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
 		project, string(OutboxKindSupervise))
@@ -2229,19 +2231,20 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                                               HolderClaim
-			token, role, state, by                                             string
-			turnStart, turnEnd, queuedAt, startQueued, wake, stopped, starting *time.Time
+			held                                                                    HolderClaim
+			token, role, state, by                                                  string
+			turnStart, turnEnd, queuedAt, startingSince, startQueued, wake, stopped *time.Time
 		)
-		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startQueued,
-			&wake, &held.Pending, &stopped, &starting); err != nil {
+		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startingSince,
+			&startQueued, &wake, &held.Pending, &stopped); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
 		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
 		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
-		held.QueuedAt, held.StartQueuedAt, held.WakeAt = utcOrZero(queuedAt), utcOrZero(startQueued), utcOrZero(wake)
-		held.StoppedAt, held.StartingSince = utcOrZero(stopped), utcOrZero(starting)
+		held.QueuedAt, held.StartingSince = utcOrZero(queuedAt), utcOrZero(startingSince)
+		held.StartQueuedAt, held.WakeAt = utcOrZero(startQueued), utcOrZero(wake)
+		held.StoppedAt = utcOrZero(stopped)
 		claims = append(claims, held)
 	}
 	if err := rows.Err(); err != nil {
@@ -5758,10 +5761,12 @@ var (
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token and role the payload's `role`. A start, a
-// phase-ended message, a hook's words, an update ask and a merge forward's message name the role of
-// the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue message
-// goes to the issue's merger, whose token its executor builds (the daemon's mergeQueueRemoval); a
-// role message names the claim's token itself (record.RoleMessage.Role).
+// phase-ended message, a hook's words, an update ask and a merge forward's message name the role
+// of the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue
+// message goes to the issue's merger, whose token its executor builds (the daemon's
+// mergeQueueRemoval); a role message names the claim's token itself (record.RoleMessage.Role); and
+// the review round cap's prompt names the claim it carries, the worker on its agent's step, which
+// can be another role's claim (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 	switch row.Kind {
 	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
@@ -5772,6 +5777,12 @@ func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
 			return claim.Token(role)
 		}
 		return ""
+	case OutboxKindCapPrompt:
+		payload, err := DecodeOutboxPayload(row)
+		if err != nil {
+			return ""
+		}
+		return payload.(CapPrompt).Claim
 	default:
 		return ""
 	}

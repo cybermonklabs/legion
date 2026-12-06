@@ -471,20 +471,17 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // reading, which dates a stranded claim's `stopped` by it (record.Store.HolderClaims). A claim an
 // earlier release stopped holds none, which reads as a stop the record holds no time for.
 //
-// The write that moves a claim into a state of a start that has not reached its agent's ready
-// (supervise.StartingStates: queued, launch_uncertain, launching, shim_connected, registered) from
-// a state that is none of them stamps starting_since with this write's own time, Postgres's now(),
-// a move between two of them keeps the moment the start began, and every write of a claim in any
-// other state clears it; the insert stamps it where it writes the row in one of them. The states
-// are bound from supervise's own set (startingStates), so the store keeps no list of them. As with
-// stopped_at, a machine's write carries no time of its own for it and supervise.Claim holds none:
-// its one reader is the slots reading, which dates a claim's start under way by it
-// (record.Store.HolderClaims). Every start reaches it through this one write: a spawn, a resume,
-// the boot's relaunch, a relaunch after a death (supervise's relaunchLater), a retry's launch
-// (launchAfter, through launchNow, or waitOnMachine where the pacing holds it) and a paced wake's
-// park of a claim that records no process (waitOnMachine). A claim whose start was under way when
-// an earlier release wrote it holds none until that start ends, which reads as a start the record
-// holds no time for.
+// The write that moves a claim into a state of a start under way that has not reached its agent's
+// ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
+// shim_connected, registered), the states the slots reading dates a claim's start in — from a
+// state that is none of them, or that inserts the claim in one of them, stamps starting_since with
+// this write's own time, Postgres's now(); a move between two of them keeps the moment the claim's
+// start first began, so a launch tried again after a refusal or a death before ready reads as the
+// one start it is; and every write of a claim in any other state clears it. It is taken from SQL
+// on the transition, as stopped_at is, and supervise.Claim holds none: its one reader is the slots
+// reading, which dates a starting claim by it alongside any pending task, start row or wake of its role
+// (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting holds
+// none until its next move into a start.
 //
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
@@ -629,10 +626,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- doc).
 		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
 			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
-		-- When the claim's start under way began, for a claim whose start has not reached its
+		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
-		-- such a state from one that is none, the moment already held on a move between two of
-		-- them, and nothing in any other state (this function's doc).
+		-- one of them from a state that is none of them, the moment already held on a move between
+		-- two of them, and nothing once it is ready, in a turn or stopped (this function's doc).
 		starting_since = case when excluded.state <> all($75::text[]) then null
 			when claims.state = any($75::text[]) then claims.starting_since else now() end,
 		serving_generation = excluded.serving_generation,
@@ -727,7 +724,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.LastDeathAt), instant(c.LastStartFailureAt),
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
-		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), startingStates,
+		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), unreadyStates(),
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -927,14 +924,14 @@ func (s *Store) ClaimUnretired(ctx context.Context, token claim.Token) (bool, er
 // array a query binds: the store names no state of that set itself.
 func runsNothingStates() []string { return claimStateNames(supervise.RunsNothingStates()) }
 
-// startingStates is supervise's set of the states of a start that has not reached its agent's
-// ready (supervise.StartingStates), as the text array upsertClaim binds: the store names no state
-// of that set itself. It is read once, since every claim write binds it.
-var startingStates = claimStateNames(supervise.StartingStates())
-
 // goneStates is supervise's gone set (supervise.GoneStates: suspended, failed, retired), as the
 // text array a query binds: the store names no state of that set itself.
 func goneStates() []string { return claimStateNames(supervise.GoneStates()) }
+
+// unreadyStates is supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain,
+// launching, shim_connected, registered), as the text array a query binds: the store names no
+// state of that set itself.
+func unreadyStates() []string { return claimStateNames(supervise.UnreadyStates()) }
 
 // claimStateNames is states as the text array a query binds.
 func claimStateNames(states []supervise.ClaimState) []string {

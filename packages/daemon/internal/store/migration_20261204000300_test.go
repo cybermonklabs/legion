@@ -68,7 +68,7 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 		t.Fatalf("update pending_task_deliveries set branch before the migration = %v, want the column unknown: the fixture is not the old shape", err)
 	}
 	// The claim goes in through this release's PutClaim, which writes claims.starting_since, the
-	// column the starting time's migration above this one adds (migration_20261205230720_test.go).
+	// column the starting time's migration above this one adds (migration_20261205154717_test.go).
 	// That migration is applied with the seed's schema, and Migrate, which decides each migration on
 	// its own row, then applies this one; neither reads or writes the other's column.
 	all, err := migrations.All()
