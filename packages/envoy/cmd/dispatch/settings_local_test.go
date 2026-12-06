@@ -24,6 +24,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("web dist = %q, %v", dir, err)
 		}
 	},
+	"DISPATCH_RUM_APPLICATION_ID":     rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
+	"DISPATCH_RUM_CLIENT_TOKEN":       rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
+	"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
+	"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 	"DISPATCH_API_V1_END": func(t *testing.T) {
 		// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
 		// ignored; unset or empty, /api/v1 has no end.

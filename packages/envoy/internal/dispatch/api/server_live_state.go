@@ -1,9 +1,14 @@
 package api
 
+import "github.com/sjawhar/envoy/internal/metrics"
+
 // serverLiveState holds live socket subscriptions and their test-hook fanout.
 type serverLiveState struct {
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
 	liveSockets liveSocketSet
+	// agentFrameRelayLatency measures how long a session's published output took to reach the
+	// Dispatch live socket writer.
+	agentFrameRelayLatency *metrics.Histogram
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind

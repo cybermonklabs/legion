@@ -22,7 +22,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
 	deliveryReconcileLeases, intakeLeases, legionIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake
-	settingsWake, legionSettingsWake := wakes.settings, wakes.legionSettings
+	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := natsClient != nil
 	waitIntakes = func() {}
@@ -46,6 +46,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		reconcile.TickEvery(boot.DeliveryReconcileInterval)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	// Every process announces the recorded deploys on their open issues, in batches after each
+	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of

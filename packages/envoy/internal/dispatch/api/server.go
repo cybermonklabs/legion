@@ -937,6 +937,29 @@ func (h *relatedMeaningSlot) release() {
 	h.slots.relatedWork.Release(1)
 }
 
+const (
+	deliveryAcceptSeconds  = "envoy_dispatch_delivery_accept_seconds"
+	agentFrameRelaySeconds = "envoy_dispatch_agent_frame_relay_seconds"
+)
+
+func registerDeliveryAcceptLatency(registry *metrics.Registry) *metrics.Histogram {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewHistogram(
+		deliveryAcceptSeconds, "Seconds from a Dispatch delivery attempt's creation to acceptance.",
+		[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60})
+}
+
+func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogram {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewHistogram(
+		agentFrameRelaySeconds, "Seconds from a session publishing live output to Dispatch relaying it over a live socket.",
+		[]float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
+}
+
 // register is Register, answering the server it mounted, whose delivery hub and event stream
 // relay a test waits out before its database closes. It is also called with an empty Deps, as
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
@@ -975,6 +998,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
+	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

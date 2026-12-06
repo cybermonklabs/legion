@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -288,6 +289,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// RUM holds the dashboard settings and the server-only intake origin, nil when RUM is off.
+	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time

@@ -2,6 +2,8 @@ package api
 
 import (
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // serverDeliveryState holds the delivery hub, the live feed it and every events subscription
@@ -15,6 +17,8 @@ type serverDeliveryState struct {
 	// deliveryHub keeps the open Delivery and Pipeline pages current (LEGION-690); every server
 	// register mounts has one, and only a server a test builds directly (directServer) has none.
 	deliveryHub *deliveryHub
+	// deliveryAcceptLatency measures how long a delivery attempt took to be accepted.
+	deliveryAcceptLatency *metrics.Histogram
 	// eventRelay is the live feed every events subscription and the delivery hub read (INFRA-66),
 	// on every server register mounts: it starts its listening connection on the first of them to
 	// subscribe and stops it with the last.
