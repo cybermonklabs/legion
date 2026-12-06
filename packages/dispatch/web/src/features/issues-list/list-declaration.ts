@@ -1,0 +1,169 @@
+import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+
+import { statusLabel } from "../project/board-model";
+
+export type ListParameter = readonly [key: string, value: string];
+
+/** The page draws its controls from this declaration. Each address word, server parameter and
+ *  control label has one definition here; project, label and login options come from the rows
+ *  and address rather than a second fixed vocabulary. Filters combine with AND. */
+export const controlSet = {
+  view: {
+    key: "view",
+    label: "View",
+    default: "all",
+    options: [
+      { value: "mine", label: "Mine", parameters: [["assignee", "me"]] },
+      { value: "triage", label: "Triage", parameters: [["status", "triage"]] },
+      { value: "pinned", label: "Pinned", parameters: [["pinned", "true"]] },
+      { value: "all", label: "All", parameters: [] },
+    ],
+  },
+  filters: [
+    { key: "project", serverKey: "project", label: "Project", multiple: true },
+    {
+      key: "status",
+      serverKey: "status",
+      label: "Status",
+      multiple: true,
+      options: ISSUE_STATUSES.map((value) => ({ value, label: statusLabel(value) })),
+    },
+    {
+      key: "priority",
+      serverKey: "priority",
+      label: "Priority",
+      multiple: true,
+      options: [
+        { value: "0", label: "P0" },
+        { value: "1", label: "P1" },
+        { value: "2", label: "P2" },
+        { value: "3", label: "P3" },
+        { value: "none", label: "No priority" },
+      ],
+    },
+    { key: "label", serverKey: "label", label: "Has label", multiple: true },
+    { key: "nolabel", serverKey: "without_label", label: "Does not have label", multiple: true },
+    {
+      key: "assignee",
+      serverKey: "assignee",
+      label: "Assignee",
+      multiple: false,
+      presets: [
+        { value: "me", label: "Me" },
+        { value: "none", label: "Unassigned" },
+      ],
+    },
+  ],
+  group: {
+    key: "group",
+    serverKey: "group",
+    label: "Group by",
+    default: "none",
+    options: [
+      { value: "none", label: "Nothing", parameters: [] },
+      { value: "project", label: "Project", parameters: [["group", "project"]] },
+      { value: "status", label: "Status", parameters: [["group", "status"]] },
+      { value: "priority", label: "Priority", parameters: [["group", "priority"]] },
+    ],
+  },
+  sort: {
+    key: "sort",
+    serverKey: "sort",
+    label: "Sort by",
+    default: "rank",
+    options: [
+      { value: "rank", label: "Board order", parameters: [["sort", "rank"]] },
+      { value: "priority", label: "Priority", parameters: [["sort", "priority"]] },
+      { value: "-updated", label: "Last updated", parameters: [["sort", "-updated"]] },
+      { value: "-created", label: "Created", parameters: [["sort", "-created"]] },
+    ],
+  },
+} as const;
+
+export type ListView = (typeof controlSet.view.options)[number]["value"];
+export type ListGrouping = (typeof controlSet.group.options)[number]["value"];
+export type ListSort = (typeof controlSet.sort.options)[number]["value"];
+export type ListFilter = (typeof controlSet.filters)[number];
+
+/** The complete view of the address, including defaults. Mine and Triage expose their fixed
+ *  control values here too, but the address omits those redundant filters. */
+export interface ListAddress {
+  readonly view: ListView;
+  readonly project: readonly string[];
+  readonly status: readonly string[];
+  readonly priority: readonly string[];
+  readonly label: readonly string[];
+  readonly nolabel: readonly string[];
+  readonly assignee: string;
+  readonly group: ListGrouping;
+  readonly sort: ListSort;
+}
+
+export const defaultListAddress: ListAddress = {
+  view: controlSet.view.default,
+  project: [],
+  status: [],
+  priority: [],
+  label: [],
+  nolabel: [],
+  assignee: "",
+  group: controlSet.group.default,
+  sort: controlSet.sort.default,
+};
+
+/** Filters are sets: their spelling and the cache key do not depend on selection order. Known
+ *  vocabularies drop unknown words; free-valued filters keep every nonempty value. */
+export function listFilterValues(filter: ListFilter, values: readonly string[]): string[] {
+  return [...new Set(values)]
+    .filter(
+      (value) =>
+        value !== "" &&
+        (!("options" in filter) || filter.options.some((option) => option.value === value))
+    )
+    .sort();
+}
+
+/** A view's fixed filters, shared by its controls, address grammar and page parameters. */
+export function fixedListFilters(view: ListView): Partial<ListAddress> {
+  const parameters = controlSet.view.options.find((option) => option.value === view)?.parameters;
+  const fixed: { assignee?: string; status?: readonly string[] } = {};
+  for (const [key, value] of parameters ?? []) {
+    if (key === "assignee") fixed.assignee = value;
+    if (key === "status") fixed.status = [value];
+  }
+  return fixed;
+}
+
+/** The identity of one list, in canonical server-parameter order. View presets occupy their
+ *  filter's slot, not an extra OR value. The page bound is part of that identity; offset is not. */
+export function listParameters(address: ListAddress): ListParameter[] {
+  const effective = { ...address, ...fixedListFilters(address.view) };
+  const parameters: ListParameter[] = [];
+  for (const filter of controlSet.filters) {
+    const value = effective[filter.key];
+    const values = typeof value === "string" ? (value === "" ? [] : [value]) : value;
+    for (const one of listFilterValues(filter, values)) parameters.push([filter.serverKey, one]);
+  }
+  const view = controlSet.view.options.find((option) => option.value === address.view);
+  for (const parameter of view?.parameters ?? []) {
+    if (!controlSet.filters.some((filter) => filter.serverKey === parameter[0])) {
+      parameters.push(parameter);
+    }
+  }
+  parameters.push(
+    ...(controlSet.group.options.find((option) => option.value === address.group)?.parameters ??
+      []),
+    ...(controlSet.sort.options.find((option) => option.value === address.sort)?.parameters ?? []),
+    ["limit", "100"]
+  );
+  return parameters;
+}
+
+/** GET /api/v2/issues reads one 100-row page; the same ordered pairs identify its query. */
+export function listPageParameters(address: ListAddress, offset: number): ListParameter[] {
+  return [...listParameters(address), ["offset", String(offset)]];
+}
+
+export function issuesListQueryKey(address: ListAddress, offset: number) {
+  return ["issues-list", listParameters(address), offset] as const;
+}
