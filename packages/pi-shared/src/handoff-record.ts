@@ -289,7 +289,8 @@ export function stepCopy(
   return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
 }
 
-/** The inverse of workspace.Location, followed by the daemon's task branch naming rule. */
+/** The shim's adoptionDir: map a review clone through workspace.IssueWorkspace before TaskDir,
+ * but keep the pane's own copy for the issue's branch. */
 function taskDir(
   workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
@@ -301,13 +302,15 @@ function taskDir(
   const repository = path.basename(repositoryDir);
   const name = own.issue.toLowerCase();
   const stateDir = path.dirname(path.dirname(ownerDir));
+  const issueWorkspace = path.join(stateDir, "workspaces", owner, repository, name);
   if (
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(owner) ||
     !/^[A-Za-z0-9._-]{1,100}$/.test(repository) ||
     repository === "." ||
     repository === ".." ||
     repository.endsWith(".git") ||
-    path.join(stateDir, "workspaces", owner, repository, name) !== workspace
+    (issueWorkspace !== workspace &&
+      path.join(stateDir, "reviews", owner, repository, name) !== workspace)
   ) {
     throw new Error(
       `LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`
@@ -326,7 +329,7 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
-  return `${workspace}.${part}`;
+  return `${issueWorkspace}.${part}`;
 }
 
 function stepWorkspace(

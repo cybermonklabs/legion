@@ -98,28 +98,36 @@ test("the step's working copy agrees with the daemon fixture", () => {
   const { cases } = daemonFixture("task-dirs.json") as {
     cases: { name: string; workspace: string; branch: string; dir?: string; refused?: boolean }[];
   };
-  for (const row of cases) {
-    const copy = () =>
-      stepCopy(
-        { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
-        {
-          phase: "implementing",
-          tasks: [
-            {
-              agent: "worker",
-              state: "running",
-              phase: "implementing",
-              ...(row.branch === "" ? {} : { branch: row.branch }),
-            },
-          ],
-        },
-        "legion-widgets-widgets-42-worker"
-      );
-    if (row.refused) {
-      expect(copy, row.name).toThrow();
-    } else {
-      if (row.dir === undefined) throw new Error(`${row.name} has no expected directory`);
-      expect(copy().workspace, row.name).toBe(row.dir);
+  for (const [agent, phase] of [
+    ["worker", "implementing"],
+    ["reviewer", "reviewing"],
+  ] as const) {
+    for (const row of cases) {
+      const copy = () =>
+        stepCopy(
+          { LEGION_WORKSPACE: row.workspace, LEGION_ISSUE: "WIDGETS-42" },
+          {
+            phase: "implementing",
+            tasks: [
+              {
+                agent,
+                state: "running",
+                phase,
+                ...(row.branch === "" ? {} : { branch: row.branch }),
+              },
+            ],
+          },
+          `legion-widgets-widgets-42-${agent}`
+        );
+      if (row.refused) {
+        expect(copy, row.name).toThrow();
+      } else {
+        if (row.dir === undefined) throw new Error(`${row.name} has no expected directory`);
+        const step = copy();
+        expect(step.workspace, row.name).toBe(row.dir);
+        expect(step.bookmark, row.name).toBe(row.branch || "legion/WIDGETS-42");
+        expect(step.phase, row.name).toBe(phase);
+      }
     }
   }
 });

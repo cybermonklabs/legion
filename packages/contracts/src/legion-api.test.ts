@@ -5310,3 +5310,18 @@ test("sign_off, retry_or_escalate and request_backward_move take an optional non
     expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
   }
 });
+
+test("claim actions take an optional non-empty planTask naming the task of the role's step", () => {
+  const base = { grantId: "grant-208", issue: "LEGION-209", role: "implementer" };
+  for (const claim of [undefined, "legion-legion-legion-209-implementer-2"]) {
+    const request = { ...base, ...(claim === undefined ? {} : { claim }) };
+    expect(LegionClaimRequest.parse(request)).toEqual(request);
+    expect(LegionClaimRequest.parse({ ...request, planTask: "b" })).toEqual({
+      ...request,
+      planTask: "b",
+    });
+    for (const planTask of ["", 7]) {
+      expect(LegionClaimRequest.safeParse({ ...request, planTask }).success).toBeFalse();
+    }
+  }
+});

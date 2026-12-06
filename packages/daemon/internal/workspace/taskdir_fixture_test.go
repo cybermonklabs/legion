@@ -21,10 +21,12 @@ type taskDirCase struct {
 	Refused   bool   `json:"refused,omitempty"`
 }
 
-// TestTheTaskDirFixture keeps the plugins' directory derivation tied to the daemon's TaskDir.
+// TestTheTaskDirFixture keeps the plugins' directory derivation tied to the shim's adoptionDir:
+// IssueWorkspace before TaskDir, retaining a reviewer's own clone on the issue's own branch.
 func TestTheTaskDirFixture(t *testing.T) {
 	t.Parallel()
 	const workspace = "/state/workspaces/acme/widgets/widgets-42"
+	const review = "/state/reviews/acme/widgets/widgets-42"
 	const own = "legion/WIDGETS-42"
 	fixture := struct {
 		Cases []taskDirCase `json:"cases"`
@@ -36,6 +38,11 @@ func TestTheTaskDirFixture(t *testing.T) {
 		{Name: "a give past nine", Workspace: workspace, Branch: own + ".b.10"},
 		{Name: "a slug of digits and a hyphen", Workspace: workspace, Branch: own + ".t-0a"},
 		{Name: "a slug of forty characters", Workspace: workspace, Branch: own + "." + strings.Repeat("s", 40)},
+		{Name: "a reviewer with no branch", Workspace: review},
+		{Name: "a reviewer on the issue's own branch", Workspace: review, Branch: own},
+		{Name: "a reviewer on a slug's first give", Workspace: review, Branch: own + ".b"},
+		{Name: "a reviewer on a slug's second give", Workspace: review, Branch: own + ".b.2"},
+		{Name: "a reviewer on a give past nine", Workspace: review, Branch: own + ".b.10"},
 		{Name: "a slug of forty-one characters", Workspace: workspace, Branch: own + "." + strings.Repeat("s", 41)},
 		{Name: "a branch of another issue", Workspace: workspace, Branch: "legion/WIDGETS-43.b"},
 		{Name: "a branch of no issue", Workspace: workspace, Branch: "main"},
@@ -58,11 +65,23 @@ func TestTheTaskDirFixture(t *testing.T) {
 		{Name: "a working copy of a name GitHub refuses", Workspace: "/state/workspaces/acme/wid gets/widgets-42", Branch: own + ".b"},
 		{Name: "a working copy of a name ending in .git", Workspace: "/state/workspaces/acme/widgets.git/widgets-42", Branch: own + ".b"},
 		{Name: "the working copy of an issue in another repository", Workspace: "/state/workspaces/acme/gadgets/widgets-42", Branch: own + ".b"},
+		{Name: "a review clone in upper case", Workspace: "/state/reviews/acme/widgets/WIDGETS-42", Branch: own + ".b"},
+		{Name: "a review clone with a trailing slash", Workspace: review + "/", Branch: own + ".b"},
+		{Name: "a review clone of an owner GitHub refuses", Workspace: "/state/reviews/-acme/widgets/widgets-42", Branch: own + ".b"},
+		{Name: "a review clone of a name GitHub refuses", Workspace: "/state/reviews/acme/wid gets/widgets-42", Branch: own + ".b"},
+		{Name: "a review clone of a name ending in .git", Workspace: "/state/reviews/acme/widgets.git/widgets-42", Branch: own + ".b"},
+		{Name: "a review clone on another issue's branch", Workspace: review, Branch: "legion/WIDGETS-43.b"},
+		{Name: "a review branch that leaves the directory", Workspace: review, Branch: own + ".d/../x"},
+		{Name: "a review path that traverses a directory", Workspace: "/state/reviews/acme/widgets/../widgets/widgets-42", Branch: own + ".b"},
 	}}
 	var refused int
 	for i := range fixture.Cases {
 		row := &fixture.Cases[i]
-		dir, err := TaskDir(row.Workspace, row.Branch)
+		issue := IssueWorkspace(row.Workspace)
+		dir, err := TaskDir(issue, row.Branch)
+		if err == nil && dir == issue {
+			dir = row.Workspace
+		}
 		if err != nil {
 			row.Refused = true
 			refused++
