@@ -59,13 +59,6 @@ func run(port string) error {
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 		return fmt.Errorf("PORT=%q is not a port number 1-65535, which names the socket to ask", port)
 	}
-	// F8: temporary fault, reverted in the next commit. An exclusive claim directory for port that a
-	// successful exec never removes, so a restarted container cannot claim the port again.
-	claim := "/tmp/envoy-heldport-" + port
-	if err := os.Mkdir(claim, 0o700); err != nil {
-		return fmt.Errorf("claim %s: %w", claim, err)
-	}
-	defer os.Remove(claim)
 	fd, err := receive(socketPrefix+port, receiveTimeout)
 	if err != nil {
 		return err
