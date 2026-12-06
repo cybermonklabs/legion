@@ -33,10 +33,14 @@ func capture(t *testing.T) *lockedBuffer {
 	return logged
 }
 
-// line is the one access-log line logged holds.
+// line is the one access-log line logged holds. A request that wrote none leaves every field a row
+// reads off its line UNKNOWN, and the row fails saying so.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
 	lines := accesslogtest.Lines(logged.String())
+	if len(lines) == 0 {
+		t.Fatalf("UNKNOWN: the request wrote no access-log line (msg=%q), so no field of its line can be read", Message)
+	}
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}

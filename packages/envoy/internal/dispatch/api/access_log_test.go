@@ -507,7 +507,8 @@ func requirePageFields(t *testing.T, line string, want map[string]string) {
 }
 
 // awaitSocketLine waits for the line of the socket route names, which the socket writes once it
-// has closed, and answers it.
+// has closed, and answers it. While no line names the route, every field the row reads off it is
+// UNKNOWN, which is the reading the wait prints if it gives up.
 func awaitSocketLine(t *testing.T, logged *logBuffer, route string) string {
 	t.Helper()
 	return testwait.Until(t, "the line of the "+route+" socket, once it closed", func() (string, bool) {
@@ -516,7 +517,7 @@ func awaitSocketLine(t *testing.T, logged *logBuffer, route string) string {
 				return line, true
 			}
 		}
-		return "", false
+		return "UNKNOWN: no access-log line names route=" + route + ", so no field of the socket's line can be read", false
 	})
 }
 
@@ -584,6 +585,9 @@ func TestWebRequestHeadersDoNotChangeCaller(t *testing.T) {
 				t.Errorf("the issue alice created is recorded as created by %+v, want the user alice", issue.CreatedBy)
 			}
 			lines := accessLines(t, logged)
+			if len(lines) < 2 {
+				t.Fatalf("UNKNOWN: two requests wrote %d access-log lines, so no field of a line that is missing can be read:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
 			if len(lines) != 2 {
 				t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 			}
