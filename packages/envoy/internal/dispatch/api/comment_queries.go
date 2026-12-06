@@ -76,7 +76,9 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // and so does the key the answer is kept under, which carries the validator. A validator one
 // reader was given is no other reader's, so it is never answered 304 nor written the bytes kept
 // for another reader. The rest of the answer - each reply's block, the mentions and the delivery
-// attempts - is still read as everyReader, as every reader was answered it before.
+// attempts - is still read as everyReader, as every reader was answered it before. A page of
+// threads reads the scopes of its own threads' comments alone (readCommentThreadPageBasis), so
+// its validator costs what the page holds, whatever the issue holds.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
@@ -105,7 +107,13 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var key listAnswerKey
 	ownerHeld := false
 	if !atCut {
-		basis, err := s.readCommentListBasis(r.Context(), owner)
+		var basis commentListBasis
+		var err error
+		if page == nil {
+			basis, err = s.readCommentListBasis(r.Context(), owner)
+		} else {
+			basis, err = s.readCommentThreadPageBasis(r.Context(), *owner.IssueKey, artifactFilter, *page)
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -161,57 +169,129 @@ type commentListBasis struct {
 	watermark int64     // the list's own counter, which every write the list shows raises
 	lastSeq   int64     // the newest event sequence of the list's owner
 	createdAt time.Time // an issue's, which tells it from every other issue to hold its key
-	// scopes is what the document of each of the owner's comments is decided from, for every
+	// scopes is what the document of each comment the answer holds is decided from, for every
 	// reader (refs.CommentListScopeEvidence): each input of each comment's scope walk and the
 	// newest record of each visibility it tests, so a change to any of them - one no event and no
 	// comment write records, as a node's visibility written with no event is - moves the
-	// validator, whether the answer named that document or not. Empty for an owner with no
-	// comment.
+	// validator, whether the answer named that document or not. A whole list reads it for every
+	// comment of its owner (readCommentListBasis), and a page for the comments it answers alone
+	// (readCommentPageBasis, readCommentThreadPageBasis). Empty for an answer with no comment.
 	scopes    string
 	ownerHeld bool
 }
 
-// issueCommentListBasisQuery and artifactCommentListBasisQuery are readCommentListBasis'
-// statements for an issue's list and a document's, each with the scope evidence of the owner's
-// comments (refs.CommentListScopeEvidence), built once rather than per read.
-var (
-	issueCommentListBasisQuery = `
+// issueCommentListBasis is the basis statement of an issue's comment list, the issue's key bound at
+// $1: the list's watermark, the issue's last_seq and created_at, whether a row holds the issue, and
+// the scope evidence of the comments where names (refs.CommentListScopeEvidence), opened by with,
+// the common table expressions where reads, or nothing. artifactCommentListBasis is the same for a
+// document's list, the document's id bound at $1.
+func issueCommentListBasis(with, where string) string {
+	return with + `
 			select coalesce((select seq from comment_watermarks where issue_key = $1), 0),
 			       coalesce(i.last_seq, 0), i.created_at, i.key is not null,
-			       coalesce(` + refs.CommentListScopeEvidence(`c.issue_key = $1`) + `, '')
+			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
 			from (values (1)) as one(x) left join issues i on i.key = $1
 		`
-	artifactCommentListBasisQuery = `
+}
+
+func artifactCommentListBasis(with, where string) string {
+	return with + `
 			select coalesce((select seq from comment_watermarks where artifact_id = $1), 0),
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
 			       exists(select 1 from artifacts where id = $1),
-			       coalesce(` + refs.CommentListScopeEvidence(`c.artifact_id = $1::uuid`) + `, '')
+			       coalesce(` + refs.CommentListScopeEvidence(where) + `, '')
 		`
+}
+
+// commentPageWith is the common table expression comment_page of a /api/v2 page of the comments
+// ownerIs holds (commentPageV2): their ids, narrowed by $2 to the comments anchored in one document
+// where it names one, oldest first, from offset $4 and at most $3 of them - a limit of 0 being
+// none - as readOwnerComments reads the list and pageOf cuts it.
+func commentPageWith(ownerIs string) string {
+	return `
+			with comment_page as (
+			  select id from comments
+			  where ` + ownerIs + ` and ($2 = '' or anchor->>'artifact_id' = $2)
+			  order by created_at, id
+			  limit nullif($3, 0) offset $4
+			)`
+}
+
+// issueCommentListBasisQuery and artifactCommentListBasisQuery are readCommentListBasis'
+// statements for an issue's whole list and a document's, each with the scope evidence of every
+// comment of the owner, all of which the list answers. The other three are those of a page, each
+// with the evidence of the comments the page answers alone, inside the same one statement, so a
+// page's validator costs what the page holds, whatever its owner holds; each comment's evidence
+// walks its whole chain of replies (refs.ScopeEvidence), so a chain above the page still moves it:
+//
+//   - issueCommentPageBasisQuery and artifactCommentPageBasisQuery, readCommentPageBasis' for a
+//     /api/v2 page, bound as the owner, the artifact filter, the limit and the offset: the comments
+//     of comment_page (commentPageWith);
+//   - commentThreadPageBasisQuery, readCommentThreadPageBasis' for a page of an issue's comment
+//     threads, bound as commentThreadPageQuery is (threadPage.commentArgs): the threads that
+//     statement's own selection picks (commentThreadsWith, selectThreadPage), and each comment of
+//     them, its root and every reply, as readCommentThreadPage reads them.
+//
+// Each is built once rather than per read.
+var (
+	issueCommentListBasisQuery    = issueCommentListBasis(``, `c.issue_key = $1`)
+	artifactCommentListBasisQuery = artifactCommentListBasis(``, `c.artifact_id = $1::uuid`)
+	issueCommentPageBasisQuery    = issueCommentListBasis(commentPageWith(`issue_key = $1`), `c.id in (select id from comment_page)`)
+	artifactCommentPageBasisQuery = artifactCommentListBasis(commentPageWith(`artifact_id = $1::uuid`), `c.id in (select id from comment_page)`)
+	commentThreadPageBasisQuery   = issueCommentListBasis(commentThreadsWith+`,
+ thread_page (root, last_activity_at, total) as (`+selectThreadPage+`
+ )`, `c.issue_key = $1 and c.ask_id is null and (c.id = any(array(select root::uuid from thread_page))
+			or c.reply_to = any(array(select root::uuid from thread_page)))`)
 )
 
-// readCommentListBasis reads a comment list's basis in one statement. Each counter reads 0 and
-// the stamp the zero time where no row answers - an owner nothing has written carries no counter,
-// a document has no stamp, and a key no issue holds answers the empty list rather than a refusal,
-// as this route has always done - so a list never written and one whose owner does not exist are
-// one case in the answer. They are two for the server's own keeping: the empty list of an owner no
-// row holds is kept under no key, since that key is the path the caller spelled
-// (writeListAnswer). The issue's row is read once, joined to a one-row table so that a key no
-// issue holds still answers a row. The scopes of the owner's comments are read in the same
-// statement (commentListBasis.scopes), so the validator costs no statement more.
+// readCommentListBasis reads, in one statement, the basis of a list that answers every comment of
+// its owner. Each counter reads 0 and the stamp the zero time where no row answers - an owner
+// nothing has written carries no counter, a document has no stamp, and a key no issue holds
+// answers the empty list rather than a refusal, as this route has always done - so a list never
+// written and one whose owner does not exist are one case in the answer. They are two for the
+// server's own keeping: the empty list of an owner no row holds is kept under no key, since that
+// key is the path the caller spelled (writeListAnswer). The issue's row is read once, joined to a
+// one-row table so that a key no issue holds still answers a row. The scopes of the owner's
+// comments are read in the same statement (commentListBasis.scopes), so the validator costs no
+// statement more.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
-	var query, value string
 	switch {
 	case owner.IssueKey != nil:
-		query, value = issueCommentListBasisQuery, *owner.IssueKey
+		return s.queryCommentListBasis(ctx, issueCommentListBasisQuery, *owner.IssueKey)
 	case owner.ArtifactID != nil:
-		query, value = artifactCommentListBasisQuery, *owner.ArtifactID
-	default:
-		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return s.queryCommentListBasis(ctx, artifactCommentListBasisQuery, *owner.ArtifactID)
 	}
+	return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+}
+
+// readCommentPageBasis is readCommentListBasis for the /api/v2 page query asks for of owner's
+// comments, artifactFilter keeping one document's where it names one (commentPageV2): the same
+// counters and stamp, and the scopes of the page's comments alone, in the same one statement.
+func (s *server) readCommentPageBasis(ctx context.Context, owner owner, artifactFilter string, query pageQuery) (commentListBasis, error) {
+	switch {
+	case owner.IssueKey != nil:
+		return s.queryCommentListBasis(ctx, issueCommentPageBasisQuery, *owner.IssueKey, artifactFilter, query.Limit, query.Offset)
+	case owner.ArtifactID != nil:
+		return s.queryCommentListBasis(ctx, artifactCommentPageBasisQuery, *owner.ArtifactID, artifactFilter, query.Limit, query.Offset)
+	}
+	return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+}
+
+// readCommentThreadPageBasis is readCommentListBasis for one page of the issue key's comment
+// threads, artifactFilter keeping the threads whose root is anchored in one document where it
+// names one (readCommentThreadPage): the same counters and stamp, and the scopes of the comments
+// of the page's threads alone, in the same one statement.
+func (s *server) readCommentThreadPageBasis(ctx context.Context, key, artifactFilter string, page threadPage) (commentListBasis, error) {
+	return s.queryCommentListBasis(ctx, commentThreadPageBasisQuery, page.commentArgs(key, artifactFilter)...)
+}
+
+// queryCommentListBasis runs query, one of the comment lists' basis statements, with args, and
+// reads its one row.
+func (s *server) queryCommentListBasis(ctx context.Context, query string, args ...any) (commentListBasis, error) {
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.scopes); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&basis.watermark, &basis.lastSeq, &createdAt, &basis.ownerHeld, &basis.scopes); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.createdAt = timeOrZero(createdAt)

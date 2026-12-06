@@ -633,9 +633,9 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 // issueCommentsV2ETag is commentListETag for one page of an issue's /api/v2 comment list for who:
 // the issue, its created_at (so an issue key recycled across resets never shares a validator with
 // the issue that held it before, as commentListETag hashes it), the artifact= scope, the list's
-// watermark and the issue's event sequence, who's credential and the scopes of the issue's
-// comments (writeReaderScopes), and the page, under a line naming the version, so no validator one
-// version gave matches the other's answer.
+// watermark and the issue's event sequence, who's credential and the scopes of the comments the
+// page answers (readCommentPageBasis, writeReaderScopes), and the page, under a line naming the
+// version, so no validator one version gave matches the other's answer.
 func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
@@ -648,9 +648,10 @@ func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 // /api/v1/issues/{key}/comments answers (answerCommentList), its validator read first, under a
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
-// own statement says whether the issue is there (readCommentListBasis), as an issue's event log
-// reads it (listIssueEventsV2), and only the page it answers is hydrated. Each comment names its
-// document for the caller, so the validator and the kept answer are the caller's own
+// own statement says whether the issue is there (readCommentPageBasis), as an issue's event log
+// reads it (listIssueEventsV2), and reads the scopes of the page's comments alone, so it costs what
+// the page holds, whatever the issue holds; only the page it answers is hydrated. Each comment names
+// its document for the caller, so the validator and the kept answer are the caller's own
 // (answerCommentList).
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -661,7 +662,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := issueOwner(key)
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	basis, err := s.readCommentPageBasis(r.Context(), owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
