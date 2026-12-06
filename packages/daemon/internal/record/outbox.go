@@ -2995,12 +2995,13 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 
 // MergeForwardWorker is the worker of issue at the phase at, the role that works it there
 // (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
-// names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
-// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
-// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
-// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
-// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
-// role.
+// names, or the role phase.RoleFor gives at where no step runs there; of a copy of issue read for
+// one task, that task's own running step there), and whether step of a merge forward, a hold or a
+// landed, goes to it (MergeForwardReaches). It is the one rule the workflow addresses the hold and
+// the landed by (workflow's mergeForward, heldWorker, which the start's hold and the completion
+// fence read, and mergeForwardLanded), each on the copy of the issue read for the task whose pull
+// request the ask is of, and a row of either is validated against (validateOutboxPayload): each
+// goes to the worker of the phase it names, and to no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
 	worker := issue.WorkerAt(at)
 	return worker, MergeForwardReaches(step, worker)

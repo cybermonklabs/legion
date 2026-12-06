@@ -80,6 +80,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/outbox.go", fn: "MergeForwardWorker"}: {calls: 1, tests: []string{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
+	// Whether any running step goes by task, which reads the row of each task's pull request
+	// (FillIdleClaimsFrom), and the step the claim's agent runs, whose task's copy of the issue and
+	// pull request the claim's merge-forward hold is read on (idleHoldOf).
+	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {calls: 1, tests: []string{
+		"TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask", "TestTheIdleViewReadsTheMergingTasksPullRequest"}},
+	{file: "internal/record/record.go", fn: "idleHoldOf"}: {calls: 1, tests: []string{
+		"TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask", "TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{

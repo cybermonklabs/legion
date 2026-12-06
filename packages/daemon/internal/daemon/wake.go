@@ -838,9 +838,11 @@ const (
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
 // view reads them (record.FillIdleClaims), the entry the phases row of the step c works stands on
 // (its task's own row and phase where claims go by task, workedStep), whether that row records its
-// completion, whether a merge forward of the issue's pull request holds its role
-// (at step, read of issue's running steps, the worker the hold reaches: record.MergeForwardHolds)
-// and whether that pull request is merged while the issue stands in merging. It answers those
+// completion, whether a merge forward holds its role (record.MergeForwardHolds, read on the copy of
+// the issue for the task of the step c works and on that task's pull request where claims go by
+// task, record.FillIdleClaims, the hold the owed route and the workflow read for that task's agent;
+// at step the worker the hold reaches is the role of that task's running step) and whether the
+// pull request of the task that merges is merged while the issue stands in merging. It answers those
 // facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
 // (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
 // run and the entry it last served and its update round, and the task it holds, of either kind,
@@ -866,7 +868,7 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 	if err != nil || !works {
 		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
-	facts := []pods.IdleClaim{{Role: c.Role}}
+	facts := []pods.IdleClaim{{Token: c.Token, Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
 	// The facts are read at the phase of the step c works (workedStep), which can differ from the
 	// issue's phase where claims go by task.

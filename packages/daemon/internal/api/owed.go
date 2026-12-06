@@ -247,7 +247,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     planner, the tester, the reviewer or the merger of the phase the issue stands in, or at step
 //     the role of the running step (record.MergeForwardWorker), for an ask of the implementer
 //     made after implementing, in that phase or carried into it, one that records no asked role
-//     included, and not once the implementer was told the ask is withdrawn.
+//     included, and not once the implementer was told the ask is withdrawn. Of a plan of several
+//     tasks the ask is the one on the pull request of the claim's own task and the worker is that
+//     task's (handoffPosition reads the issue for that task), never another task's at the same step.
 //     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
 //     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches

@@ -111,8 +111,12 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast"},
 	{file: "internal/projection/project.go", fn: "Project"}: {reads: []string{"ProjectionPullRequests"}, class: eachTask,
 		test: "TestTheStateServesEachTaskOfAnIssue"},
-	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {reads: []string{"MergePullRequestRow"}, class: theMerge,
-		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
+	// The hold of each claim is read on the pull request of its own task's step where steps run by
+	// task (record.idleHoldOf), and whether the issue's merge is merged on the row among them of the
+	// task that merges, or on MergePullRequestRow where no step runs by task
+	// (TestTheIdleViewReadsTheMergingTasksPullRequest holds that read).
+	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {reads: []string{"TaskPullRequestRows", "MergePullRequestRow"}, class: itsAgent,
+		test: "TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingTaskStart"}: {reads: []string{"scopePullRequest"}, class: itsScope,
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope,

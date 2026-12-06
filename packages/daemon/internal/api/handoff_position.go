@@ -177,11 +177,15 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				// (record.StandingOfTask), on the line that task walks, read from the plan as the
 				// workflow reads it (walkOfTask): a task whose agent runs no step, a late report, a
 				// step that waits or a stopped task among them, stands where its own place puts it.
-				// An issue whose plan holds one task is keyed and judged where it stands itself, as
-				// before tasks, wherever its task stands.
+				// The copy is read for that task (record.Issue.ViewTask), as the workflow's is, so the
+				// worker a merge forward of the task's pull request holds is that task's own
+				// (record.MergeForwardHolds, the owed route's), never another task's at the same
+				// phase. An issue whose plan holds one task is keyed and judged where it stands
+				// itself, as before tasks, wherever its task stands.
 				if len(stored.Tasks) > 1 {
 					standing := *issue
 					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
+					standing.ViewTask = task.Task
 					pos.issue = &standing
 				}
 			}

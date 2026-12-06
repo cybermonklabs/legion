@@ -1298,10 +1298,14 @@ func (i *Issue) TaskStartStep(task string) (RunningStep, bool) {
 // (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
 // there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
 // other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
-// the plan names, or none.
+// the plan names, or none. Of a copy of the issue read for one task (ViewTask), whose running steps
+// are still every task's, it reads that task's running step there alone, and phase.RoleFor's role
+// of p where that task runs none: two tasks can each stand at a step of its own role at once, and
+// the worker of one task's place is never the other task's (MergeForwardWorker, whose hold and
+// landed message of one task's pull request reach that task's worker alone).
 func (i Issue) WorkerAt(p phase.Phase) claim.Role {
 	for _, step := range i.Running {
-		if step.Phase == p {
+		if step.Phase == p && (i.ViewTask == "" || step.Task == i.ViewTask) {
 			return step.Role
 		}
 	}
@@ -5081,18 +5085,20 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // running steps issue carries (Issue.Running: those the idle view read with the issue,
 // IssueStanding, or the issue's own): the entry its role's phases row stands on and whether that
 // row records a completion (PhaseRowOf, PhaseRow.Entry, PhaseRow.Completed), zero and false where
-// the role has no row, whether a merge forward of the pull request of the issue's task that merges
-// holds the role (MergeForwardHolds, whose worker at step is the role of the running step there),
-// and whether that pull request is merged while issue stands in merging (MergedInMerging): the
-// merge of an issue is the work of the task that merges, and a merged pull request of another of
-// its tasks finishes no merging. Those are the facts the idle release's reminder hold reads beside
-// each claim (workflow's IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of
-// the one claim it would arm a backstop for (internal/daemon's getsBackstop). It reads them through
-// tx, the caller's own transaction, in two statements whatever the number of claims: the issue's
-// phases rows, and the row of the pull request of its task that merges alone, read with the tasks
-// of its plan (Store.MergePullRequestRow), since it writes nothing back and reads none of what that
-// pull request remembers of its settled heads, as the completion route's position reads them
-// (api's handoffPosition). The store's idle view calls it through the reader the daemon hands it
+// the role has no row, whether a merge forward holds the role (MergeForwardHolds, whose worker at
+// step is the role of the running step there), read on the claim's own task (idleHoldOf), and
+// whether the pull request of the issue's task that merges is merged while issue stands in merging
+// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
+// request of another of its tasks finishes no merging. Those are the facts the idle release's
+// reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones a
+// backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
+// getsBackstop). It reads them through tx, the caller's own transaction, in two statements whatever
+// the number of claims: the issue's phases rows, and the rows of its pull requests alone, read with
+// the tasks of its plan: the row of its task that merges (Store.MergePullRequestRow) where no
+// running step of issue goes by task, and the row of each task (Store.TaskPullRequestRows), the one
+// that merges among them, where one does. It writes nothing back and reads none of what a pull
+// request remembers of its settled heads, as the completion route's position reads them (api's
+// handoffPosition). The store's idle view calls it through the reader the daemon hands it
 // (store.IdleRecords), since that package cannot import this one.
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, claims []pods.IdleClaim) error {
 	rows, err := store.Phases(ctx, tx, issue.Key)
@@ -5104,18 +5110,49 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 
 // FillIdleClaimsFrom fills the facts for claims using phase rows already read in tx.
 func FillIdleClaimsFrom(ctx context.Context, store Store, tx pgx.Tx, issue Issue, rows []PhaseRow, claims []pods.IdleClaim) error {
-	pr, err := store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
+	var prs []PullRequest
+	var merge *PullRequest
+	var err error
+	if slices.ContainsFunc(issue.Running, func(step RunningStep) bool { return step.ClaimsByTask }) {
+		if prs, err = store.TaskPullRequestRows(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+		if at := slices.IndexFunc(prs, PullRequest.Merges); at >= 0 {
+			merge = &prs[at]
+		}
+	} else if merge, err = store.MergePullRequestRow(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	merged := MergedInMerging(pr, issue.Phase)
+	merged := MergedInMerging(merge, issue.Phase)
 	for i := range claims {
 		row := PhaseRowOf(rows, claims[i].Role)
 		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, issue.Phase, claims[i].Role)
+		held, pr := idleHoldOf(issue, prs, merge, claims[i].Token)
+		claims[i].MergeForwardHeld = MergeForwardHolds(pr, held, held.Phase, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil
+}
+
+// idleHoldOf is the copy of issue and the pull request that a merge forward's hold of the claim
+// token is read on (FillIdleClaimsFrom), so the idle view and a backstop read it as the workflow
+// and the owed route read it for the claim's own task. Where the claim's agent runs a step of issue
+// whose claims go by task (Issue.StepOfAgent, RunningStep.ClaimsByTask: a plan of several tasks),
+// it is the copy of issue read for that step's task (Issue.ViewTask), standing at that step's
+// phase, and that task's pull request among prs (PullRequest.Task), nil where it has none: another
+// task's ask holds no step of this one. Otherwise it is issue itself and merge, the pull request of
+// the task that merges, as for a plan of one task and a run with no plan rows.
+func idleHoldOf(issue Issue, prs []PullRequest, merge *PullRequest, token claim.Token) (Issue, *PullRequest) {
+	_, agent, _ := token.Cut()
+	step, runs := issue.StepOfAgent(agent)
+	if !runs || !step.ClaimsByTask {
+		return issue, merge
+	}
+	issue.ViewTask, issue.Phase = step.Task, step.Phase
+	if at := slices.IndexFunc(prs, func(pr PullRequest) bool { return pr.Task == step.Task }); at >= 0 {
+		return issue, &prs[at]
+	}
+	return issue, nil
 }
 
 // Lingers says whether the root lingers after its close: its linger deadline is set, and

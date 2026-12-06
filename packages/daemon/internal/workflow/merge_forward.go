@@ -384,15 +384,24 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // claimReady's one read), not that of the task that merges, read as its row alone among each task's
 // (record.Store.TaskPullRequestRows), since nothing here writes it back. The hold is read on the
 // scope of that task (scopeOrStanding, noPlanScope for a run with no plan rows), so it reaches the
-// claim of that task's step of role (holdStartedWorker).
+// claim of that task's step of role (holdStartedWorker), and only where role is the worker a hold
+// reaches on that task's copy of the issue (mergeForwardWorker: at step, the role of that task's own
+// step, never another task's at the same phase).
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) error {
 	if !record.InWorkflow(issue) {
 		return nil
 	}
-	// Only the worker a hold of the phase reaches can be held, which the issue alone says, so the
-	// pull request is read for that worker alone.
-	if worker, reaches := e.mergeForwardWorker(issue, record.StandsAt(issue), record.MergeForwardHold); !reaches || worker != role {
+	// Only the worker a hold reaches where its task stands can be held, so the pull request is read
+	// for that worker alone. A copy read for one task, a plan of one task and a run with no plan rows
+	// say which worker that is before anything is read; the issue itself, of a plan of several tasks,
+	// which a ready hands here, says it only once the task of the agent of token is read.
+	reaches := func(of record.Issue) bool {
+		worker, held := e.mergeForwardWorker(of, record.StandsAt(of), record.MergeForwardHold)
+		return held && worker == role
+	}
+	early := issue.ViewTask != "" || !record.ClaimsByTask(stored)
+	if early && !reaches(issue) {
 		return nil
 	}
 	if stored != nil && token == "" {
@@ -412,15 +421,18 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return err
 	}
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
 	held := noPlanScope(issue)
 	if stored != nil {
 		if held, err = scopeOrStanding(issue, stored, task); err != nil {
 			return err
 		}
+	}
+	if !early && !reaches(held.issue) {
+		return nil
+	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return err
 	}
 	return e.holdStartedWorker(ctx, tx, held, pullRequestOfTaskIn(prs, task), workers)
 }
