@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,6 +107,57 @@ func TestReplayMergeGroupRepeatsPRBuildWork(t *testing.T) {
 	}
 }
 
+func TestReplayReportBuildMinutesPerMergedChange(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("merged=%v", merged), func(t *testing.T) {
+			rp := buildFixture(t)
+			pr, mg := rp.Runs[0], rp.Runs[0]
+			pr.Event, pr.Merged = eventPullRequest, false
+			mg.ID, mg.Start, mg.Merged = 2, pr.Start.Add(1000*time.Second), merged
+			rp.Runs = []Run{pr, mg}
+			res := replayResult(t, rp)
+			var out strings.Builder
+			res.Print(&out, rp.Graph)
+			_, table, ok := strings.Cut(out.String(), "build-action runner work per merged change in minutes (separate from test seconds):\n")
+			if !ok {
+				t.Fatal("report has no build runner-minute table")
+			}
+			table, _, _ = strings.Cut(table, "\n\n")
+			for _, p := range []writePath{pathCold, pathUpload, pathPerTest} {
+				wantExecuted, wantRepeated, wantRunner := 0.0, 0.0, 0.0
+				if merged {
+					wantExecuted, wantRepeated = 200.0/60, 100.0/60
+					wantRunner = 740.0 / 60
+					if p == pathCold {
+						wantRunner = 1040.0 / 60
+					}
+				}
+				if got := res.RunnerMinutesPerMerged(p); !near(got, wantRunner) {
+					t.Errorf("%s: total runner-minutes %v, want %v", p, got, wantRunner)
+				}
+				found := false
+				for _, line := range strings.Split(table, "\n") {
+					values, matches := strings.CutPrefix(line, "  "+pathLabel(p))
+					if !matches {
+						continue
+					}
+					var executed, repeated float64
+					if n, err := fmt.Sscanf(values, "%f %f", &executed, &repeated); err != nil || n != 2 {
+						continue // The per-run detail is not a per-merged table row.
+					}
+					found = true
+					if !near(executed, wantExecuted) || !near(repeated, wantRepeated) {
+						t.Errorf("%s: build runner-minutes %v, %v; want %v, %v", p, executed, repeated, wantExecuted, wantRepeated)
+					}
+				}
+				if !found {
+					t.Errorf("%s: no numeric build row in:\n%s", p, table)
+				}
+			}
+		})
+	}
+}
+
 func TestReplayBuildDependenciesUseJobCores(t *testing.T) {
 	for _, tc := range []struct {
 		cores int
@@ -178,10 +230,7 @@ func TestReplayExecutedBuildMetricProvenance(t *testing.T) {
 		logs := NewLogs()
 		executed := false
 		for _, shape := range shapes {
-			l, err := execlog.ReadFile(filepath.Join("..", "..", "testdata", "bazel", shape, "execution-log.binpb.zst"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			l := capturedLog(t, shape)
 			logs.Add(l, archX86, "ci")
 			executed = executed || shape == "cold"
 		}
@@ -201,7 +250,6 @@ func TestReplayExecutedBuildMetricProvenance(t *testing.T) {
 }
 
 // nativeCapture puts unmodified captured streams under the producer's invocation directories.
-// No generated fixture is committed and no test asserts the bytes of these links.
 func nativeCapture(t *testing.T, root, configuration, shape string) {
 	t.Helper()
 	inv := filepath.Join(root, configuration+"-0000")
@@ -209,7 +257,7 @@ func nativeCapture(t *testing.T, root, configuration, shape string) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"bep.json", "execution-log.binpb.zst"} {
-		source, err := filepath.Abs(filepath.Join("..", "..", "testdata", "bazel", shape, name))
+		source, err := filepath.Abs(capturedFile(shape, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,10 +336,7 @@ func TestReplayCancellationKeepsOnlyCompletedBuildActions(t *testing.T) {
 func TestReplayBuildProducersUseArtifactPathsNotContentAlone(t *testing.T) {
 	for _, collision := range []string{"build_output", "source_input"} {
 		t.Run(collision, func(t *testing.T) {
-			log, err := execlog.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "variants", "baseline", "execution-log.binpb.zst"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			log := capturedLog(t, "variants", "baseline")
 			consumer := log.TestSpawns("//:inputs_test")[0]
 			var digest *execlog.Digest
 			if collision == "build_output" {

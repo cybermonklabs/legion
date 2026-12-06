@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 // The fixtures: tools/bazelci/testdata/replay holds real ci.yaml runs as `gh api` printed them
@@ -36,6 +38,19 @@ func capturedGraph(t *testing.T) *Graph {
 		t.Fatal(err)
 	}
 	return g
+}
+
+func capturedFile(parts ...string) string {
+	return filepath.Join(append([]string{"..", "..", "testdata", "bazel"}, parts...)...)
+}
+
+func capturedLog(t *testing.T, parts ...string) *execlog.Log {
+	t.Helper()
+	log, err := execlog.ReadFile(capturedFile(append(parts, "execution-log.binpb.zst")...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return log
 }
 
 // capturedRuns returns the runs of a capture with the ids given, in that order, each mapped to
@@ -73,12 +88,14 @@ func ciJob(name, arch string, cores int, fixed float64, labels ...string) Job {
 	return Job{Name: name, Arch: arch, Cores: cores, Fixed: fixed, Groups: []Group{{Configuration: "ci", Command: "test", Labels: labels}}}
 }
 
-// writeShardPlan writes a shard plan in the shape bazel-shards plan writes it, at plan under a
-// directory of the test's own, and each label file at its path from the plan's directory. It
-// returns the plan's path.
+// writeShardPlan writes a shard-plan envelope and each label file at its path relative to the
+// plan's directory. It returns the plan's path.
 func writeShardPlan(t *testing.T, plan string, labels map[string]string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "shard-plan")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for path, body := range labels {
 		full := filepath.Join(dir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -123,10 +140,7 @@ func twoBuilds(t *testing.T, s float64) (upload, perTest float64) {
 		Changes: 60,
 		Upload:  300,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	return res.Path(pathUpload).Run(buildPR6713).RanAgain, res.Path(pathPerTest).Run(buildPR6713).RanAgain
 }
 
@@ -169,17 +183,16 @@ func TestReplayTwoBuildsInFlight(t *testing.T) {
 	}
 }
 
-func TestReplayColdAndWarmMinutes(t *testing.T) {
-	// Three merge-group builds in flight, each built on the one ahead: the first edits
-	// pass_test.sh, the second fail_test.sh, the third timeout_test.sh. Each build requests the
-	// three tests: fail (100 s) then pass (200 s) on one x86-64 core, timeout (400 s) on one arm64
-	// core; each job's fixed cost is 120 s and the changes job's 60 s.
+// threeBuildReplay has three merge-group builds in flight. Each changes one test's inputs.
+// The jobs run fail (100 s), pass (200 s) and timeout (400 s) on two one-core runners.
+func threeBuildReplay(t *testing.T) *Replay {
+	t.Helper()
 	runs := capturedRuns(t, "runs-merge_group.json", []int64{buildPR6948, buildPR6713, buildPR6762}, []map[string]string{
 		{"pass_test.sh": "6948"},
 		{"pass_test.sh": "6948", "fail_test.sh": "6713"},
 		{"pass_test.sh": "6948", "fail_test.sh": "6713", "timeout_test.sh": "6762"},
 	})
-	rp := &Replay{
+	return &Replay{
 		Runs:  runs,
 		Graph: capturedGraph(t),
 		Jobs: []Job{
@@ -190,10 +203,10 @@ func TestReplayColdAndWarmMinutes(t *testing.T) {
 		Changes: 60,
 		Upload:  600,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+}
+
+func TestReplayColdAndWarmMinutes(t *testing.T) {
+	res := replayResult(t, threeBuildReplay(t))
 	if res.Merged != 3 {
 		t.Fatalf("%d merged changes, want 3", res.Merged)
 	}
@@ -231,8 +244,7 @@ func TestReplayColdAndWarmMinutes(t *testing.T) {
 
 func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	// One merge-group build whose change edits fail_test.sh, pass_test.sh and timeout_test.sh,
-	// which reach two shards. The plan, in the shape bazel-shards plan writes it, and the fixed
-	// costs come from their files.
+	// which reach two shards. The shard-plan envelope and fixed costs come from their files.
 	plan := writeShardPlan(t, `{
   "head": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
   "ci_base_sha": "0d51350de0ac78891abaf81b031eafd95655e418",
@@ -312,10 +324,7 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 		Changes: c.changes(),
 		Upload:  c.Upload,
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	// Analysis is already inside start-to-first-action: changes 45 s, then fixed costs
 	// 100 s (x86) and 70 s (arm). The x86 shard runs fail and pass together until 445 s;
 	// the arm shard runs timeout from 115 to 615 s and is the longest job.
@@ -366,10 +375,7 @@ func TestReplayHeldBackSuitesOnlyInMergeGroups(t *testing.T) {
 	if got := labels(rp.requested(mg)); got != "//:fail_test //:pass_test //:timeout_test" {
 		t.Errorf("the merge-group build requests %s, want every target", got)
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	// Cold: the pull-request run executes 300 s and starts no job for the held-back target alone
 	// (60 + 420 runner-seconds); the merge-group build executes 700 s (60 + 420 + 520).
 	cold := res.Path(pathCold)

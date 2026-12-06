@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,13 +21,19 @@ import (
 func ranVariant(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
-	nativePair(t, dir, testdata("bazel", "cold", "bep.json"), testdata("bazel", "variants", name, "execution-log.binpb.zst"))
-	log, err := execlog.ReadFile(filepath.Join(dir, "execution-log.binpb.zst"))
+	data, err := os.ReadFile(testdata("bazel", "variants", name, "execution-log.binpb.zst"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := fmt.Sprintf("{\"id\":{\"started\":{}},\"started\":{\"uuid\":%q}}\n", log.Invocation.ID)
-	if err := os.WriteFile(filepath.Join(dir, "bep.json"), []byte(data), 0o644); err != nil {
+	log, err := execlog.Read(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "execution-log.binpb.zst"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	started := fmt.Sprintf("{\"id\":{\"started\":{}},\"started\":{\"uuid\":%q}}\n", log.Invocation.ID)
+	if err := os.WriteFile(filepath.Join(dir, "bep.json"), []byte(started), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -188,9 +195,7 @@ func TestRanDiffCanonicalOrderAndEnvironmentPrivacy(t *testing.T) {
 				ids = append(ids, packed[:size])
 				packed = packed[size:]
 			}
-			for left, right := 0, len(ids)-1; left < right; left, right = left+1, right-1 {
-				ids[left], ids[right] = ids[right], ids[left]
-			}
+			slices.Reverse(ids)
 			fields[i] = ranBytesField(5, bytes.Join(ids, nil))
 		}
 		return fields

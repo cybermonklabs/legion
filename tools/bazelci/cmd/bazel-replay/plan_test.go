@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
 func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
@@ -57,10 +55,7 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	rp := &Replay{Jobs: p.Jobs, Graph: capturedGraph(t), Runs: capturedRuns(t, "runs-merge_group.json", []int64{buildPR3729}, []map[string]string{{"BUILD.bazel": "changed"}})}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	for name, requests := range map[string]int64{"shard-x86-64-1": 2, "shard-arm64-1": 1, "browser-alone": 1, "lint": 2} {
 		if cost := res.Path(pathCold).Jobs[name]; cost == nil || cost.Reads != requests || cost.Misses != requests {
 			t.Errorf("job %s: requests %+v, want %d misses", name, cost, requests)
@@ -77,10 +72,10 @@ func TestShardPlanReadsEntriesGroupsAndRelativeLabels(t *testing.T) {
 	}
 }
 
-func TestShardPlanRejectsTheObsoleteSyntheticFormat(t *testing.T) {
-	path := writeShardPlan(t, `{"jobs":[{"name":"shard-x64-0","architecture":"x86_64","targets":["//:pass_test"]}]}`, map[string]string{"empty.txt": ""})
+func TestShardPlanRejectsAJobsEnvelope(t *testing.T) {
+	path := writeShardPlan(t, `{"jobs":[{"name":"shard-x64-0","architecture":"x86_64","targets":["//:pass_test"]}]}`, nil)
 	if _, err := ReadShardPlan(path); err == nil || !strings.Contains(err.Error(), `unknown field "jobs"`) {
-		t.Fatalf("obsolete format: %v", err)
+		t.Fatalf("jobs envelope: %v", err)
 	}
 }
 
@@ -123,10 +118,7 @@ func TestReplayPreservesConfiguredOccurrences(t *testing.T) {
 		Times: Times{configs[0]: {100}, configs[1]: {300}, configs[2]: {50}},
 		Sizes: Sizes{configs[0]: {{Blobs: 1, Bytes: 10}}, configs[1]: {{Blobs: 2, Bytes: 20}}, configs[2]: {{Blobs: 3, Bytes: 30}}},
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	if len(res.Targets) != 4 || len(res.Untimed) != 1 || res.Targets[res.Untimed[0]].Configuration != "unmeasured" {
 		t.Fatalf("configured targets or missing profile lost: %+v", res)
 	}
@@ -154,10 +146,7 @@ func TestReplayUsesCanonicalActionKeysAcrossProfiles(t *testing.T) {
 		t.Run(tc.variant, func(t *testing.T) {
 			logs := NewLogs()
 			for i, variant := range []string{"baseline", tc.variant} {
-				log, err := execlog.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "variants", variant, "execution-log.binpb.zst"))
-				if err != nil {
-					t.Fatal(err)
-				}
+				log := capturedLog(t, "variants", variant)
 				logs.Add(log, archX86, []string{"first", "second"}[i])
 			}
 			first, second := Configured{archX86, "first", "//:inputs_test"}, Configured{archX86, "second", "//:inputs_test"}
@@ -171,10 +160,7 @@ func TestReplayUsesCanonicalActionKeysAcrossProfiles(t *testing.T) {
 			rp := &Replay{Runs: capturedRuns(t, "runs-merge_group.json", []int64{buildPR3729}, []map[string]string{{"inputs_test.sh": "changed"}}), Graph: capturedGraph(t), Logs: logs,
 				Jobs: []Job{{Name: "shard-x86-64-1", Arch: archX86, Cores: 2, Groups: []Group{{"first", "test", []string{first.Label}}, {"second", "test", []string{second.Label}}}}}, Times: Times{first: {10}, second: {20}},
 			}
-			res, err := rp.Run()
-			if err != nil {
-				t.Fatal(err)
-			}
+			res := replayResult(t, rp)
 			want := float64(30)
 			if tc.shared {
 				want = 10
@@ -202,10 +188,7 @@ func TestReplayRunsOrderedGroupsWithExclusiveBarriers(t *testing.T) {
 		}}},
 		Times: Times{{archX86, "first", "//:fail_test"}: {100}, {archX86, "first", "//:pass_test"}: {300}, {archX86, "first", "//:timeout_test"}: {50}, {archX86, "second", "//:flaky_test"}: {60}, {archX86, "second", "//:sharded_test"}: {60}},
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	cold := res.Path(pathCold)
 	if r := cold.Run(buildPR3729); r.Wall != 590 || r.Runner != 590 {
 		t.Fatalf("group barriers or fixed costs: %+v", r)
@@ -223,10 +206,7 @@ func TestReplayRunsOrderedGroupsWithExclusiveBarriers(t *testing.T) {
 func TestReplayAttributesConfiguredBuildActions(t *testing.T) {
 	logs := NewLogs()
 	for i, variant := range []string{"baseline", "data-file"} {
-		log, err := execlog.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "variants", variant, "execution-log.binpb.zst"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		log := capturedLog(t, "variants", variant)
 		logs.Add(log, archX86, []string{"first-build", "second-build"}[i])
 	}
 	first, second := Configured{archX86, "first-build", "//:datadir"}, Configured{archX86, "second-build", "//:datadir"}
@@ -240,10 +220,7 @@ func TestReplayAttributesConfiguredBuildActions(t *testing.T) {
 			{Name: "browser-alone", Arch: archX86, Cores: 2, Groups: []Group{{second.Configuration, "build", []string{second.Label}}}},
 		},
 	}
-	res, err := rp.Run()
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := replayResult(t, rp)
 	if res.Builds != 2 || len(res.Untimed) != 0 {
 		t.Fatalf("build measurements: %+v", res)
 	}

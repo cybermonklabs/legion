@@ -16,7 +16,8 @@ import (
 )
 
 // Times holds each configured test target's seconds by shard (index 0 is shard 1): the sum of
-// its attempts' testAttemptDuration over Bazel's runs of that shard.
+// its attempts' testAttemptDuration over Bazel's runs of that shard. NaN marks a shard that no
+// stream measured.
 type Times map[Configured][]float64
 
 // resultsRead says what ReadResults read.
@@ -33,8 +34,8 @@ type resultsRead struct {
 // --architecture) to the replay's.
 var manifestArchitectures = map[string]string{"x64": archX86, "arm64": archArm}
 
-// ReadResults reads every bep.json under dir (the downloaded bazel-results-* or bazel-kept-*
-// artifacts) with tools/bazelci/bep, and the manifest.json and execution-log.binpb.zst beside each
+// ReadResults reads every bep.json under dir (the downloaded bazel-results-* artifacts) with
+// tools/bazelci/bep, and the manifest.json and execution-log.binpb.zst beside each
 // (the latter with tools/bazelci/execlog), each as the measurements of one configuration of jobs
 // on one architecture (streamContext).
 //
@@ -214,8 +215,8 @@ func ReadResults(dir string, jobs []Job) (Times, Sizes, *Logs, resultsRead, erro
 // streamContext returns the architecture and the configuration of the plan whose tests the
 // stream of the invocation directory dir ran. An invocation's provenance names its configuration
 // as its invocation token, <configuration>-<ordinal>: a results artifact's manifest (m) records
-// that token and the runner's architecture, and bazel-shards run names the directory of each
-// invocation's build events with it. Bazel's configuration id in the build events is a hash of
+// that token and the runner's architecture. A native invocation directory must use that token
+// as its name. Bazel's configuration id in the build events is a hash of
 // its options, which no name of the plan matches, so it is not read. The architecture is the
 // manifest's, or else the one architecture the plan runs that configuration on. It refuses a
 // directory whose provenance names no planned configuration, or no architecture where the plan

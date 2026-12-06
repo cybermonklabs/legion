@@ -652,7 +652,6 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 // and directories also share maxRunPayloadFiles. It writes and reads no invocation-id.txt over
 // maxInvocationIDBytes (payloadSkip).
 func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
-	terminal := u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
 	var cached []*job
 	var listed int64
 	for _, j := range jobs {
@@ -662,7 +661,7 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 		case j.pair.cache != nil:
 			cached = append(cached, j)
 			listed += j.pair.cache.SizeInBytes
-		case terminal:
+		case u.attemptFailed():
 			for _, inv := range j.invocations {
 				u.missing = append(u.missing, github.CachePrefix+j.pair.results.Suffix+"/"+inv.name)
 			}
@@ -681,8 +680,16 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
 		}
-		n, over, err := payloadSize(archive, payloadUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files})
+		r, in, err := openArchive(archive, maxRunPayloadFiles)
+		var n payloadUsage
+		var over bool
+		if err == nil {
+			n, over = payloadSize(r, payloadUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files})
+		}
 		if over {
+			if err := in.Close(); err != nil {
+				return errors.Join(err, os.Remove(archive))
+			}
 			u.problem("the run's cache artifacts exceed their extraction bounds (%d bytes of entries and blobs or %d files and directories), %s passing them: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), maxRunPayloadFiles, c.Name)
 			for _, taken := range cached[:i] {
 				if err := os.RemoveAll(taken.dir); err != nil {
@@ -701,15 +708,17 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 		// the extraction keeps one of their files.
 		children := map[string]bool{}
 		if err == nil {
-			total.bytes += n.bytes
-			total.files += n.files
+			total.add(n)
 			skip := func(name string, size uint64) (bool, string) {
 				if invocation, _, ok := invocationMember(name); ok {
 					children[invocation] = true
 				}
 				return payloadSkip(name, size)
 			}
-			refusals, err = extract(archive, dir, extraction{skip: skip, maxFiles: maxRunPayloadFiles})
+			refusals, err = extractFrom(r, dir, extraction{skip: skip, maxFiles: maxRunPayloadFiles})
+		}
+		if in != nil {
+			err = errors.Join(err, in.Close())
 		}
 		if rerr := os.Remove(archive); rerr != nil {
 			return errors.Join(err, rerr)
@@ -728,11 +737,15 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 		for _, why := range refusals {
 			u.logf("%s in %s", why, c.Name)
 		}
-		if err := u.takeInvocations(j, children, terminal); err != nil {
+		if err := u.takeInvocations(j, children); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (u *uploader) attemptFailed() bool {
+	return u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
 }
 
 // takeInvocations pairs the invocation directories of a job's extracted cache artifact, children,
@@ -741,7 +754,7 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 // whose invocation-id.txt is not, one whose results partner was refused, and one the results do
 // not hold, which it names. An invocation of the results with no directory in the cache artifact
 // has no payload, as one of a job with no cache artifact.
-func (u *uploader) takeInvocations(j *job, children map[string]bool, terminal bool) error {
+func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
 	c := j.pair.cache
 	byName := map[string]*invocationFacts{}
 	for _, inv := range j.invocations {
@@ -770,7 +783,7 @@ func (u *uploader) takeInvocations(j *job, children map[string]bool, terminal bo
 	for _, inv := range j.invocations {
 		switch {
 		case children[inv.name]:
-		case terminal:
+		case u.attemptFailed():
 			u.missing = append(u.missing, c.Name+"/"+inv.name)
 		default:
 			u.problem("the results artifact %s holds the invocation %s, and its cache artifact %s holds none, and attempt %d ended %s: no pass of that invocation is uploaded", j.pair.results.Name, inv.name, c.Name, u.o.attempt, u.att.Conclusion)

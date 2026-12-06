@@ -424,9 +424,10 @@ type jobRun struct {
 	ready       float64
 	// Cursors skip actions already taken; blocked dependencies may require a later scan.
 	firstUnit, firstBuild, buildsLeft int
-	// builds holds 0 for a pending build, 1 for running, 2 for completed or served.
-	// It spans groups, just like the local action cache in one runner job.
-	builds map[int32]uint8
+	// slot is the plan's immutable lookup from build spawn to dense per-run state.
+	slot map[int32]int32
+	// builds holds 0 for pending, 1 for running, 2 for completed or served, across groups.
+	builds []uint8
 	// busy counts the workers that run a unit, parked those that wait for them to end (for an
 	// exclusive unit's turn, or for the next group), and active those not retired.
 	busy, parked, active int
@@ -518,6 +519,7 @@ type groupUnits struct {
 type jobUnits struct {
 	job    *Job
 	groups []groupUnits
+	slot   map[int32]int32
 }
 
 // plan returns the jobs a run of event starts, and the seconds of the tests it requests.
@@ -528,7 +530,7 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 	}
 	for ji := range s.rp.Jobs {
 		var groups []groupUnits
-		built := map[int32]bool{}
+		slot := map[int32]int32{}
 		for gi, targets := range s.groups[ji] {
 			var plain, exclusive []unit
 			var requested []Configured
@@ -555,15 +557,15 @@ func (s *sim) plan(event string) (jobs []jobUnits, testSeconds float64) {
 				g.setup = s.logs.setup[profile{s.rp.Jobs[ji].Arch, s.rp.Jobs[ji].Groups[gi].Configuration}]
 			}
 			for _, b := range s.logs.builds(requested) {
-				if !built[b] {
-					built[b] = true
+				if _, exists := slot[b]; !exists {
+					slot[b] = int32(len(slot))
 					g.builds = append(g.builds, b)
 				}
 			}
 			groups = append(groups, g)
 		}
 		if len(groups) > 0 {
-			jobs = append(jobs, jobUnits{&s.rp.Jobs[ji], groups})
+			jobs = append(jobs, jobUnits{&s.rp.Jobs[ji], groups, slot})
 		}
 	}
 	return jobs, testSeconds
@@ -597,13 +599,8 @@ func (s *sim) run(runs []*Run, targets int) PathResult {
 		rs.res.TestSeconds = p.testSeconds
 		for _, ju := range p.jobs {
 			jr := &jobRun{job: ju.job, groups: ju.groups, start: rs.start + s.rp.Changes, active: max(ju.job.Cores, 1),
-				served: map[int32]bool{}, fetched: map[string]bool{}, builds: map[int32]uint8{}}
+				served: map[int32]bool{}, fetched: map[string]bool{}, slot: ju.slot, builds: make([]uint8, len(ju.slot))}
 			rs.left++
-			for _, g := range ju.groups {
-				for _, b := range g.builds {
-					jr.builds[b] = 0
-				}
-			}
 			for range jr.active {
 				s.push(&event{t: jr.start + ju.job.Fixed, run: rs, job: jr})
 			}
@@ -777,10 +774,10 @@ func (s *sim) pick(e *event) {
 			j.firstUnit++
 		}
 		for i := j.firstUnit; i < len(g.units); i++ {
-			u := g.units[i]
 			if j.taken[i] {
 				continue
 			}
+			u := &g.units[i]
 			if u.exclusive && (j.busy > 0 || !buildsDone) {
 				break
 			}
@@ -793,18 +790,18 @@ func (s *sim) pick(e *event) {
 			j.parked++
 			return
 		}
-		u := g.units[selected]
+		u := &g.units[selected]
 		j.taken[selected], j.next = true, j.next+1
 		if u.acs == 0 {
 			continue
 		}
 		ck := cacheKey{entry: u.entry, key: s.runKeys(rs)[u.label]}
 		// A fork has no remote cache.
-		if !rs.run.Fork && s.lookup(j.job.Name, ck, u, t) {
+		if !rs.run.Fork && s.lookup(j.job.Name, ck, *u, t) {
 			continue
 		}
 		s.fetch(j, u.deps)
-		*e = event{done: true, run: rs, job: j, unit: u, ck: ck, began: t, t: t + u.seconds}
+		*e = event{done: true, run: rs, job: j, unit: *u, ck: ck, began: t, t: t + u.seconds}
 		if rs.run.Event == eventMergeGroup && s.path != pathCold {
 			first, ok := s.firstMG[ck]
 			e.again = ok && first < rs.start
@@ -819,7 +816,7 @@ func (s *sim) pick(e *event) {
 
 func (j *jobRun) depsReady(deps []dep) bool {
 	for _, d := range deps {
-		if state, needed := j.builds[d.producer]; needed && state != 2 {
+		if slot, needed := j.slot[d.producer]; needed && j.builds[slot] != 2 {
 			return false
 		}
 	}
@@ -836,13 +833,14 @@ func (s *sim) build(e *event) bool {
 	jc, c := s.out.Jobs[j.job.Name], &s.out.Cost
 	builds := j.groups[j.group].builds
 	for {
-		for j.firstBuild < len(builds) && j.builds[builds[j.firstBuild]] != 0 {
+		for j.firstBuild < len(builds) && j.builds[j.slot[builds[j.firstBuild]]] != 0 {
 			j.firstBuild++
 		}
 		progress := false
 		for _, b := range builds[j.firstBuild:] {
+			slot := j.slot[b]
 			sp := &s.logs.spawns[b]
-			if j.builds[b] != 0 || !j.depsReady(sp.deps) {
+			if j.builds[slot] != 0 || !j.depsReady(sp.deps) {
 				continue
 			}
 			ck := cacheKey{entry: -1 - b, key: s.runKeys(rs)[s.spawnLabel[b]]}
@@ -850,7 +848,7 @@ func (s *sim) build(e *event) bool {
 				jc.Reads++
 				c.Reads++
 				if s.hit(ck, t) {
-					j.served[b], j.builds[b] = true, 2
+					j.served[b], j.builds[slot] = true, 2
 					j.buildsLeft--
 					progress = true
 					jc.Downloaded += actionResultBytes
@@ -861,7 +859,7 @@ func (s *sim) build(e *event) bool {
 				c.Misses++
 			}
 			s.fetch(j, sp.deps)
-			j.builds[b] = 1
+			j.builds[slot] = 1
 			*e = event{done: true, isBuild: true, build: b, run: rs, job: j, ck: ck, began: t, t: t + sp.seconds,
 				again: rs.run.Event == eventMergeGroup && rs.run.PR > 0 && s.prBuilt[prBuildKey{rs.run.PR, ck}]}
 			s.start(e)
@@ -915,19 +913,13 @@ func (s *sim) done(e *event) {
 			rs.res.BuildRepeatedPR += secs
 		}
 		if !e.cut {
-			j.builds[e.build] = 2
+			j.builds[j.slot[e.build]] = 2
 			j.buildsLeft--
 			if rs.run.Event == eventPullRequest && rs.run.PR > 0 {
 				s.prBuilt[prBuildKey{rs.run.PR, e.ck}] = true
 			}
 			if !rs.run.Fork && rs.run.Event != eventPullRequest {
-				switch s.path {
-				case pathPerTest:
-					s.storeBuild(e.ck, e.build, e.t)
-					s.write(e.ck, e.t)
-				case pathUpload, pathCold:
-					rs.pending = append(rs.pending, pending{ck: e.ck, build: e.build})
-				}
+				s.publish(rs, pending{ck: e.ck, build: e.build}, e.t)
 			}
 		}
 	} else {
@@ -937,18 +929,32 @@ func (s *sim) done(e *event) {
 			rs.res.RanAgain += secs
 		}
 		if !e.cut && !rs.run.Fork {
-			switch s.path {
-			case pathPerTest:
-				s.store(e.ck, e.unit, e.t)
-				s.write(e.ck, e.t)
-			case pathUpload, pathCold:
-				rs.pending = append(rs.pending, pending{ck: e.ck, u: e.unit, build: -1})
-			}
+			s.publish(rs, pending{ck: e.ck, u: e.unit, build: -1}, e.t)
 		}
 	}
 	s.wake(rs, j, e.t)
 	*e = event{t: e.t, run: rs, job: j}
 	s.push(e)
+}
+
+// publish writes a completed entry immediately or queues it for the run's upload.
+// Callers decide whether the run may publish the entry.
+func (s *sim) publish(rs *runState, p pending, at float64) {
+	switch s.path {
+	case pathPerTest:
+		s.storePending(p, at)
+		s.write(p.ck, at)
+	case pathUpload, pathCold:
+		rs.pending = append(rs.pending, p)
+	}
+}
+
+func (s *sim) storePending(p pending, at float64) {
+	if p.build >= 0 {
+		s.storeBuild(p.ck, p.build, at)
+	} else {
+		s.store(p.ck, p.u, at)
+	}
 }
 
 // lookup is a job's bazel-remote reading a test's entries from the bucket at time t: one request
@@ -1062,11 +1068,7 @@ func (s *sim) runEnded(rs *runState) {
 	rs.res.Wall = end - rs.start
 	// The upload job writes after the run ends. Under the cold path no run reads what it writes.
 	for _, p := range rs.pending {
-		if p.build >= 0 {
-			s.storeBuild(p.ck, p.build, end)
-		} else {
-			s.store(p.ck, p.u, end)
-		}
+		s.storePending(p, end)
 		if s.path == pathUpload {
 			s.write(p.ck, end+s.rp.Upload)
 		}

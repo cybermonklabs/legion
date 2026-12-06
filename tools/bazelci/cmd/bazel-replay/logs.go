@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,7 +16,8 @@ type Logs struct {
 	spawns []spawnRec
 	byID   map[string]int32
 	// setup is invocation start to first action, not analysis added to that interval.
-	setup   map[profile]float64
+	setup map[profile]float64
+	// streams holds profiles with at least one execution log that is not cut short.
 	streams map[profile]bool
 	// tests holds each configured target's test spawns (the test and, where the test writes
 	// none, the spawn that writes its test.xml).
@@ -62,24 +62,33 @@ type runfileOrigin struct {
 	priority int
 }
 
+const (
+	prioritySymlink = iota + 1
+	priorityArtifact
+	priorityRootSymlink
+)
+
 // runfileOrigins uses the decoder's recorded artifact identities, not content equality, to
 // resolve files under runfiles trees. Match the decoder's override order: root symlinks,
 // artifacts, then symlinks. Directory mappings also apply to files below their paths.
 func runfileOrigins(inputs []execlog.Input) map[string]runfileOrigin {
-	origins := map[string]runfileOrigin{}
+	var origins map[string]runfileOrigin
 	for _, in := range inputs {
 		priority := 0
 		switch in.Kind {
 		case execlog.InputRunfilesSymlink:
-			priority = 1
+			priority = prioritySymlink
 		case execlog.InputRunfilesArtifact:
-			priority = 2
+			priority = priorityArtifact
 		case execlog.InputRunfilesRootSymlink:
-			priority = 3
+			priority = priorityRootSymlink
 		default:
 			continue
 		}
 		if priority > origins[in.Path].priority {
+			if origins == nil {
+				origins = map[string]runfileOrigin{}
+			}
 			origins[in.Path] = runfileOrigin{in.Target, priority}
 		}
 	}
@@ -93,7 +102,7 @@ func inputArtifact(in execlog.Input, origins map[string]runfileOrigin) artifact 
 	for p := in.Path; len(origins) > 0 && p != ""; {
 		if origin := origins[p]; origin.priority > best.priority {
 			best, prefix = origin, p
-			if best.priority == 3 {
+			if best.priority == priorityRootSymlink {
 				break
 			}
 		}
@@ -125,13 +134,6 @@ func NewLogs() *Logs {
 
 var shardPath = regexp.MustCompile(`/shard_(\d+)_of_\d+/`)
 
-// inputKeyed says each spawn of log can have an input key: the conditions that
-// (*execlog.Log).InputKey checks of a log, read here once, so that Add expands each spawn's
-// inputs once, for its key and for its deps.
-func inputKeyed(log *execlog.Log) bool {
-	return len(log.Unknown) == 0 && log.Invocation != nil && log.Invocation.HashFunctionName == "SHA-256"
-}
-
 // Add reads one invocation's log, whose spawns ran in configuration on arch. A spawn's entry is
 // named by its input key (execlog.InputKey: its arguments, environment, platform and inputs):
 // spawns with one key are one entry, kept once, whichever log or configuration ran them, and
@@ -141,14 +143,16 @@ func inputKeyed(log *execlog.Log) bool {
 func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 	p := profile{arch, configuration}
 	l.streams[p] = l.streams[p] || log.Cut == nil
-	keyed := inputKeyed(log)
+	keyed := log.KeyError() == nil
 	// The spawn that made each artifact path and digest, by its place in the log (the last,
 	// where several did). Identical content at a different path is not this artifact.
 	producer := map[artifact]int{}
+	outputHashes := map[string]bool{}
 	for i := range log.Spawns {
 		for _, o := range log.Spawns[i].OutputFiles {
 			if o.Digest != nil {
 				producer[artifact{o.Path, o.Digest.Hash}] = i
+				outputHashes[o.Digest.Hash] = true
 			}
 		}
 	}
@@ -171,7 +175,7 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 				key = k
 			}
 		}
-		id := "k" + key
+		id := key
 		if key == "" {
 			first := strconv.Itoa(s.Entry)
 			if len(s.Outputs) > 0 {
@@ -190,11 +194,13 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 		idx := int32(len(l.spawns))
 		rec := spawnRec{key: key, label: s.TargetLabel, test: s.Mnemonic == execlog.TestRunnerMnemonic, shard: 1, deps: []dep{}}
 		rec.measure(s)
-		for _, o := range s.Outputs {
-			if m := shardPath.FindStringSubmatch(o); m != nil {
-				// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
-				if n, err := strconv.ParseInt(m[1], 10, 32); err == nil {
-					rec.shard = int32(n)
+		if rec.test {
+			for _, o := range s.Outputs {
+				if m := shardPath.FindStringSubmatch(o); m != nil {
+					// Parsed to 32 bits, so a number past an int32 is refused rather than cut short.
+					if n, err := strconv.ParseInt(m[1], 10, 32); err == nil {
+						rec.shard = int32(n)
+					}
 				}
 			}
 		}
@@ -214,9 +220,9 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 			}
 		}
 		origins := runfileOrigins(parts.Inputs)
-		taken := map[artifact]bool{}
+		var taken map[artifact]bool
 		for _, in := range parts.Inputs {
-			if in.Digest == nil {
+			if in.Digest == nil || !outputHashes[in.Digest.Hash] {
 				continue
 			}
 			a := inputArtifact(in, origins)
@@ -224,6 +230,9 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 				continue
 			}
 			if p, ok := producer[a]; ok && p != i && log.Spawns[p].Mnemonic != execlog.TestRunnerMnemonic {
+				if taken == nil {
+					taken = map[artifact]bool{}
+				}
 				taken[a] = true
 				made = append(made, input{idx, p, blob{in.Path, in.Digest.Hash, in.Digest.SizeBytes}})
 			}
@@ -248,28 +257,36 @@ func (l *Logs) Add(log *execlog.Log, arch, configuration string) {
 			l.tests[c] = append(l.tests[c], idx)
 		}
 	}
+	// Generation stamps let every target reuse the same traversal and closure markers.
+	seen, needed := make([]int, len(l.spawns)), make([]int, len(l.spawns))
+	generation := 0
 	for c, start := range roots {
-		need := map[int32]bool{}
+		generation++
 		for _, n := range l.needs[c] {
-			need[n] = true
+			needed[n] = generation
 		}
-		stack := slices.Clone(start)
-		seen := map[int32]bool{}
+		stack := start
 		for len(stack) > 0 {
 			s := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			if seen[s] {
+			if seen[s] == generation {
 				continue
 			}
-			seen[s] = true
+			seen[s] = generation
 			if !l.spawns[s].test {
-				need[s] = true
+				needed[s] = generation
 			}
 			for _, d := range l.spawns[s].deps {
 				stack = append(stack, d.producer)
 			}
 		}
-		l.needs[c] = slices.Sorted(maps.Keys(need))
+		need := l.needs[c][:0]
+		for i, stamp := range needed {
+			if stamp == generation {
+				need = append(need, int32(i))
+			}
+		}
+		l.needs[c] = need
 	}
 }
 
@@ -297,11 +314,17 @@ func (l *Logs) testSpawns(c Configured, shard int32) []int32 {
 // builds returns the build spawns the configured targets need.
 func (l *Logs) builds(targets []Configured) []int32 {
 	var out []int32
+	seen := make([]bool, len(l.spawns))
 	for _, c := range targets {
-		out = append(out, l.needs[c]...)
+		for _, n := range l.needs[c] {
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return out
 }
 
 // entryName names the cache entry of a configured target's test shard whose test spawns are

@@ -12,8 +12,7 @@ import (
 
 // Job is one job of a run after the change: one entry of the shard plan's shard, browser or lint
 // matrix. After its fixed cost (from its start to Bazel's first action, analysis included) it runs
-// its groups one after another, as bazel-shards run does, each on as many workers as its runner
-// has cores.
+// its groups one after another, each on as many workers as its runner has cores.
 type Job struct {
 	// Name is the entry's matrix and the entry's name (shard-x86-64-1, browser-alone), or the
 	// matrix alone where the entry is named after it (lint). The fixed costs and the output
@@ -61,9 +60,9 @@ type ShardPlan struct {
 	Jobs []Job
 }
 
-// planFile is the --shard-plan file as bazel-shards plan writes it: the package doc of
-// tools/bazelci/cmd/bazel-shards gives each field. The replay reads the three matrices. It
-// declares the other fields so that a field the producer does not write is refused.
+// planFile is the --shard-plan JSON envelope. Shard, Browser and Lint hold the ordered job
+// matrices. The remaining fields record planning provenance and timing, not replayed work.
+// All fields are declared so the strict decoder can refuse unknown fields.
 type planFile struct {
 	Head              string        `json:"head"`
 	CIBaseSHA         string        `json:"ci_base_sha"`
@@ -112,9 +111,9 @@ func readJSON(path string, v any) error {
 }
 
 // ReadShardPlan reads a --shard-plan file and the label file of each of its groups. A label file
-// is relative to the plan's directory, and its count of labels must be the group's count, as
-// bazel-shards run reads them. A configured target that the plan holds twice is refused. One
-// label in two configurations, or on both architectures, is two configured targets.
+// is relative to the plan's directory, and its count of labels must be the group's count.
+// A configured target that the plan holds twice is refused. One label in two configurations,
+// or on both architectures, is two configured targets.
 func ReadShardPlan(path string) (*ShardPlan, error) {
 	var f planFile
 	if err := readJSON(path, &f); err != nil {
@@ -218,7 +217,8 @@ func eachLine(path string, fn func(n int, fields []string) error) error {
 // fixedCost is one job's entry of the --fixed-costs file.
 type fixedCost struct {
 	StartToFirstAction float64 `json:"start_to_first_action_seconds"`
-	Analysis           float64 `json:"analysis_seconds"`
+	// Analysis is accepted and ignored: already inside start_to_first_action_seconds.
+	Analysis float64 `json:"analysis_seconds"`
 }
 
 // FixedCosts is the --fixed-costs file:

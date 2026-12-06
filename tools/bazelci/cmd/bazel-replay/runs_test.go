@@ -71,12 +71,12 @@ func TestRunsReadTheCapturedPages(t *testing.T) {
 }
 
 func TestTimesReadTheCapturedBuildEvents(t *testing.T) {
-	// D keeps each invocation under <configuration>-<ordinal>. These captured streams keep
+	// Each native invocation directory uses <configuration>-<ordinal>. These captured streams keep
 	// their separate profiles, even where cold and remote-hit ran the same Bazel label.
 	dir := t.TempDir()
 	var groups []Group
 	for _, shape := range []string{"cold", "sharded", "flaky", "remote-hit"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", shape, "bep.json"))
+		data, err := os.ReadFile(capturedFile(shape, "bep.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func TestResultsIdentifyMissingAndAmbiguousProvenance(t *testing.T) {
 			if err := os.Mkdir(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "cold", "bep.json"))
+			data, err := os.ReadFile(capturedFile("cold", "bep.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

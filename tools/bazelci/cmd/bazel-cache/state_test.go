@@ -30,7 +30,7 @@ func flipRun(t *testing.T, h *harness, id int64, name string, attempt int) resul
 		created = t0.Add(2*time.Hour + 10*time.Minute)
 	}
 	h.gh.addRun(runSpec{id: id, event: "merge_group", branch: "gh-readonly-queue/main/pr-1-" + strings.Repeat("0", 40), attempts: attempts})
-	h.gh.addPair(id, stage(t, uploads, name, id, attempt), created)
+	h.gh.addJob(id, stage(t, uploads, name, id, attempt).job, created)
 	return h.upload(id, attempt, "workflow_run")
 }
 
@@ -172,7 +172,7 @@ func TestPassPausedBetweenReadAndWrite(t *testing.T) {
 	hold := h.fake.HoldNext(func(name string) bool { return name == bucket.Shared.AC(d) })
 	passed := make(chan result, 1)
 	h.gh.addRun(runSpec{id: 481, event: "merge_group", branch: "gh-readonly-queue/main/pr-1-" + strings.Repeat("0", 40), attempts: oneAttempt("success")})
-	h.gh.addPair(481, stage(t, uploads, "flip-pass", 481, 1), t0.Add(10*time.Minute))
+	h.gh.addJob(481, stage(t, uploads, "flip-pass", 481, 1).job, t0.Add(10*time.Minute))
 	go func() { passed <- h.upload(481, 1, "workflow_run") }()
 	select {
 	case <-hold.Reached():

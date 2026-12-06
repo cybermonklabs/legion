@@ -151,7 +151,12 @@ func extract(src, dst string, x extraction) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer in.Close()
+	refusals, err := extractFrom(r, dst, x)
+	return refusals, errors.Join(err, in.Close())
+}
+
+// extractFrom checks and extracts an archive whose caller owns the reader's lifetime.
+func extractFrom(r *zip.Reader, dst string, x extraction) ([]string, error) {
 	var refusals []string
 	// member is one regular file to write, and its path under dst.
 	type member struct {
@@ -308,21 +313,22 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	return false, ""
 }
 
+// payloadUsage counts extracted object bytes and distinct files and directories.
 type payloadUsage struct {
 	bytes uint64
 	files int
+}
+
+func (u *payloadUsage) add(n payloadUsage) {
+	u.bytes += n.bytes
+	u.files += n.files
 }
 
 // payloadSize bounds what extraction of one job's cache archive would write against the run's
 // remaining room. The byte total covers entries and blobs; the path count also covers each
 // invocation-id.txt and directories. It stops at the first exceeded bound, so neither sum can
 // wrap.
-func payloadSize(src string, room payloadUsage) (payloadUsage, bool, error) {
-	r, in, err := openArchive(src, maxRunPayloadFiles)
-	if err != nil {
-		return payloadUsage{}, false, err
-	}
-	defer in.Close()
+func payloadSize(r *zip.Reader, room payloadUsage) (payloadUsage, bool) {
 	var used payloadUsage
 	created := make(archivePaths)
 	for _, f := range r.File {
@@ -335,17 +341,17 @@ func payloadSize(src string, room payloadUsage) (payloadUsage, bool, error) {
 		}
 		used.files = created.add(name)
 		if used.files > room.files {
-			return used, true, nil
+			return used, true
 		}
 		if payloadMember(name) {
 			// used.bytes stays within room.bytes, so the subtraction cannot wrap.
 			if size > room.bytes-used.bytes {
-				return used, true, nil
+				return used, true
 			}
 			used.bytes += size
 		}
 	}
-	return used, false, nil
+	return used, false
 }
 
 var errNoEntry = errors.New("no such entry in the cache payload")

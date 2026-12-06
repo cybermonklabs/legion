@@ -15,7 +15,7 @@ import (
 )
 
 func TestArchivePreflightPreservesBoundedZIPShapes(t *testing.T) {
-	base := emptyMemberZIP(t, 2)
+	base := zipWithFiles(t, t.TempDir(), 2)
 	end := len(base) - 22
 	gap := append(bytes.Clone(base[:end]), bytes.Repeat([]byte{0}, 80)...)
 	gap = append(gap, base[end:]...)
@@ -66,7 +66,7 @@ func TestArchivePreflightPreservesBoundedZIPShapes(t *testing.T) {
 // archive/zip accepts these forged counts modulo 65536, and reads beyond a forged size. The
 // preflight must count the headers actually present at either directory-start candidate instead.
 func TestArchivePreflightCountsForgedDirectories(t *testing.T) {
-	data := zipDeclaredCount(t, emptyMemberZIP(t, 65537), 1, false)
+	data := zipDeclaredCount(t, zipWithFiles(t, t.TempDir(), 65537), 1, false)
 	for _, shape := range []string{"plain", "prepended", "gap before end", "false size"} {
 		t.Run(shape, func(t *testing.T) {
 			archive := bytes.Clone(data)
@@ -91,10 +91,10 @@ func TestArchivePreflightCountsForgedDirectories(t *testing.T) {
 	}
 }
 
-// A forged high count can itself drive archive/zip's preallocation. Both consumers must check it
-// before calling the standard library, even when its low 16 bits match the actual member count.
+// A forged high count can itself drive archive/zip's preallocation. Results extraction and the
+// cache reader must check it before indexing, even when its low 16 bits match the real count.
 func TestArchivePreflightPrecedesBothReaders(t *testing.T) {
-	data := zipDeclaredCount(t, emptyMemberZIP(t, 2), 1<<32|2, true)
+	data := zipDeclaredCount(t, zipWithFiles(t, t.TempDir(), 2), 1<<32|2, true)
 	if r, err := zip.NewReader(bytes.NewReader(data), int64(len(data))); err != nil || len(r.File) != 2 {
 		t.Fatalf("the forged high count is not accepted by archive/zip: %v", err)
 	}
@@ -103,7 +103,10 @@ func TestArchivePreflightPrecedesBothReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, extractErr := extract(src, filepath.Join(t.TempDir(), "out"), extraction{maxFiles: 10})
-	_, _, payloadErr := payloadSize(src, payloadUsage{bytes: maxRunBlobBytes, files: maxRunPayloadFiles})
+	_, in, payloadErr := openArchive(src, maxRunPayloadFiles)
+	if in != nil {
+		in.Close()
+	}
 	for _, err := range []error{extractErr, payloadErr} {
 		if err == nil || isLocal(err) {
 			t.Errorf("archive with a forged high count returned %v, want a content refusal", err)
@@ -112,7 +115,7 @@ func TestArchivePreflightPrecedesBothReaders(t *testing.T) {
 }
 
 func TestArchivePreflightPreservesReadFailures(t *testing.T) {
-	data := emptyMemberZIP(t, 1000)
+	data := zipWithFiles(t, t.TempDir(), 1000)
 	end := len(data) - 22
 	directory := int64(binary.LittleEndian.Uint32(data[end+16:]))
 	reader := zipReadFailure{ReaderAt: bytes.NewReader(data), offset: directory}
@@ -148,7 +151,7 @@ func TestArchivePreflightFindsTheEndRecordArchiveZipFinds(t *testing.T) {
 		{"signature in the last 21 bytes", []byte("abcPK\x05\x06tail"), true, 2, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			data := emptyMemberZIP(t, 2)
+			data := zipWithFiles(t, t.TempDir(), 2)
 			data = binary.LittleEndian.AppendUint16(data[:len(data)-2], uint16(len(c.comment)))
 			data = append(data, c.comment...)
 			std, stdErr := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -239,8 +242,8 @@ func TestArchivePreflightBoundsDirectoryBytes(t *testing.T) {
 				}
 				t.Fatalf("two members with long metadata returned %v, want a content refusal", err)
 			}
-			// Three members and paths (the root and two files) leave only the directory's
-			// 768 bytes to refuse the extraction.
+			// Two members create three paths (the root and two files); the central directory
+			// exceeds its 768-byte budget.
 			dst := filepath.Join(t.TempDir(), "out")
 			if _, err := extract(src, dst, extraction{maxFiles: 3}); err == nil || isLocal(err) {
 				t.Errorf("extract of two members with long metadata returned %v, want a content refusal", err)
@@ -262,21 +265,6 @@ func (r zipReadFailure) ReadAt(p []byte, off int64) (int, error) {
 		return 0, syscall.EIO
 	}
 	return r.ReaderAt.ReadAt(p, off)
-}
-
-func emptyMemberZIP(t *testing.T, count int) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for i := range count {
-		if _, err := zw.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("file%06d", i), Method: zip.Store}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
 }
 
 // zipDeclaredCount keeps the real directory but replaces its end records with a chosen count.
