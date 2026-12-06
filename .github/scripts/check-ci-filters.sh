@@ -708,7 +708,6 @@
 # the pinned version. The engine therefore resolves the toolchain first, once per module
 # directory and GOWORK, under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
-#
 # A formal model's test module outside the root workspace needs a temporary go.work. The
 # table reads the workspace and module directives with Go's file editors and writes the
 # highest required Go version itself, so writing the workspace does not need that toolchain.

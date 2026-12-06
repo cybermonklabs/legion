@@ -152,8 +152,8 @@ function PaletteOption({
     <ReferenceHostIs host="control">
       <div
         aria-selected={active}
-        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${borderDefault} ${
-          active ? selectedCardBorder : ""
+        className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
+          active ? selectedCardBorder : borderDefault
         }`}
         id={id}
         onClick={onSelect}
