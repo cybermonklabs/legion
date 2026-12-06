@@ -139,7 +139,7 @@ var (
 // server of the CLI's own build. A read command reads what the other server wrote just before it.
 func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
+	// PLANTED FAULT FD: deleted dispatchSlots.reserve(t, 2) so take refuses the second process start in a parallel test
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
