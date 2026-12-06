@@ -301,3 +301,188 @@ func TestAcceptSuggestionWithAnInlineFormulaContinuesTheTextblock(t *testing.T) 
 		t.Fatalf("the accept left %q, want %q", rendered, want)
 	}
 }
+
+// mathBuilds is a build that may only read math and one that creates it, for a row that must
+// hold on both.
+var mathBuilds = []struct {
+	name     string
+	creating bool
+}{{"reading build", false}, {"creating build", true}}
+
+// onMathBuild sets the build a row runs on, until the row ends.
+func onMathBuild(t *testing.T, creating bool) {
+	t.Helper()
+	if creating {
+		t.Cleanup(pmdoc.CreateStagedForTest())
+	}
+}
+
+// parseHoldingMath is markdown's tree as a build that creates math reads it.
+func parseHoldingMath(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// seedHoldingMath is a test service whose document holds markdown's tree, math included.
+func seedHoldingMath(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Placeholder.\n")
+	seeded := parseHoldingMath(t, markdown)
+	restore := pmdoc.CreateStagedForTest()
+	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return seeded })
+	restore()
+	return service, artifactID
+}
+
+// requireAnchor requires tree's markType anchor id to quote quote.
+func requireAnchor(t *testing.T, tree *pmdoc.Node, markType, id, quote string) {
+	t.Helper()
+	if _, got, found := pmdoc.FindMark(tree, markType, id); !found || got != quote {
+		rendered, _ := pmdoc.Render(tree)
+		t.Fatalf("anchor %s quotes %q (found %t) in %q, want %q", id, got, found, rendered, quote)
+	}
+}
+
+// A replace whose `with` holds an inline formula, over text inside an open comment, is taken, and
+// the comment stays around what it wrote, the formula included: the anchor goes on the formula
+// itself, never on its source, which carries no mark. Where the `with` is blocks, the comment
+// goes on the first paragraph's formula, as it goes on that paragraph's text.
+func TestApplyOperationReplaceWithAFormulaInsideACommentKeepsTheComment(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	comment := pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.Attrs{"by": "user:alice", "id": "c1"}}
+	for _, build := range mathBuilds {
+		for _, row := range []struct{ name, with, quote string }{
+			{"a formula", "$y$", "y it"},
+			{"text around a formula", "see $y$ now", "see y now it"},
+			{"a list holding a formula", "- $y$\n- two", "y"},
+		} {
+			t.Run(build.name+"/"+row.name, func(t *testing.T) {
+				tree := parseHoldingMath(t, "Before $a \\, b + x_1$ after it ends.\n")
+				// The comment covers "after it".
+				paragraph := tree.Children[0]
+				paragraph.Children = append(paragraph.Children[:2],
+					&pmdoc.Node{Type: "text", Text: " "},
+					&pmdoc.Node{Type: "text", Text: "after it", Marks: []pmdoc.Mark{comment}},
+					&pmdoc.Node{Type: "text", Text: " ends."},
+				)
+				onMathBuild(t, build.creating)
+				next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "after", With: row.with})
+				if err != nil {
+					t.Fatalf("replace with %q inside the comment: %v", row.with, err)
+				}
+				requireAnchor(t, next, "proofComment", "c1", row.quote)
+				pmdoc.Walk(next, func(node *pmdoc.Node) bool {
+					if node.Type == "math_inline" && pmdoc.TextContent(node) == "y" && !pmdoc.HasMark(node, "proofComment") {
+						t.Errorf("the written formula carries no comment: %+v", node)
+					}
+					return true
+				})
+			})
+		}
+	}
+}
+
+// A comment by quote over text that holds an inline formula's whole source goes on the formula with
+// the text, and its anchor quotes the span whole. One over part of a formula's source, or over a
+// display formula's source, is refused naming the formula, and the document keeps no mark of it.
+func TestMarkQuoteOverAnInlineFormula(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, "Before $a \\, b + x_1$ after.\n\n$$\nq_2 + y\n$$\n")
+			onMathBuild(t, build.creating)
+			const whole = "Before a \\, b + x_1 after"
+			anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: "c1", By: bob}, whole, nil)
+			if err != nil || anchored.Quote != whole {
+				t.Fatalf("a comment over %q anchors %+v, %v; want that quote", whole, anchored, err)
+			}
+			tree := liveTree(t, service, artifactID)
+			requireAnchor(t, tree, "proofComment", "c1", whole)
+			for _, row := range []struct{ quote, words string }{
+				{"a \\, b", `inside the source of the inline formula "a \\, b + x_1"`},
+				{"q_2 + y", `in the source of the display formula "q_2 + y"`},
+			} {
+				_, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: "refused", By: bob}, row.quote, nil)
+				if err == nil || !strings.Contains(err.Error(), row.words) || strings.Contains(err.Error(), "front matter") {
+					t.Errorf("a comment over %q = %v, want a refusal saying %q", row.quote, err, row.words)
+				}
+				if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkComment), "refused"); found {
+					t.Errorf("the refused comment over %q is in the document", row.quote)
+				}
+			}
+		})
+	}
+}
+
+// A suggestion over text, an inline formula and more text, made by quote or in the editor (which
+// marks the formula itself), is accepted over its whole span. One accepted with a formula over text
+// inside an open comment leaves the comment around what it wrote, the formula included.
+func TestAcceptSuggestionOverAnInlineFormula(t *testing.T) {
+	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	session := model.Actor{Kind: "session", ID: "s1"}
+	suggestion := pmdoc.Mark{Type: string(MarkSuggestion), Attrs: pmdoc.Attrs{"by": "session:s1", "id": "s1", "kind": "replace"}}
+	for _, build := range mathBuilds {
+		t.Run(build.name+"/made by quote", func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, "Before $a \\, b + x_1$ after.\n")
+			onMathBuild(t, build.creating)
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: session}, "Before a \\, b + x_1 after", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := joinedAcceptSuggestion(service, artifactID, "s1", "Plain", alice); err != nil {
+				t.Fatal(err)
+			}
+			if got := liveTree(t, service, artifactID); !got.Equal(parseHoldingMath(t, "Plain.\n")) {
+				rendered, _ := pmdoc.Render(got)
+				t.Fatalf("the accept left %q, want %q", rendered, "Plain.\n")
+			}
+		})
+		t.Run(build.name+"/made in the editor", func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, "Before $a \\, b + x_1$ after.\n")
+			restore := pmdoc.CreateStagedForTest()
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				paragraph := tree.Children[0]
+				paragraph.Children = []*pmdoc.Node{
+					{Type: "text", Text: "Before ", Marks: []pmdoc.Mark{suggestion}},
+					{Type: "math_inline", Marks: []pmdoc.Mark{suggestion}, Children: paragraph.Children[1].Children},
+					{Type: "text", Text: " after", Marks: []pmdoc.Mark{suggestion}},
+					{Type: "text", Text: "."},
+				}
+				return tree
+			})
+			restore()
+			onMathBuild(t, build.creating)
+			requireAnchor(t, liveTree(t, service, artifactID), string(MarkSuggestion), "s1", "Before a \\, b + x_1 after")
+			if err := joinedAcceptSuggestion(service, artifactID, "s1", "Plain", alice); err != nil {
+				t.Fatal(err)
+			}
+			if got := liveTree(t, service, artifactID); !got.Equal(parseHoldingMath(t, "Plain.\n")) {
+				rendered, _ := pmdoc.Render(got)
+				t.Fatalf("the accept left %q, want %q", rendered, "Plain.\n")
+			}
+		})
+		t.Run(build.name+"/a formula inside a comment", func(t *testing.T) {
+			service, artifactID := seedHoldingMath(t, "Before $a \\, b + x_1$ after it ends.\n")
+			onMathBuild(t, build.creating)
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: "c1", By: alice}, "after it", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: session}, "after", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := joinedAcceptSuggestion(service, artifactID, "s1", "$y$", alice); err != nil {
+				t.Fatalf("accept a formula inside the comment: %v", err)
+			}
+			requireAnchor(t, liveTree(t, service, artifactID), string(MarkComment), "c1", "y it")
+		})
+	}
+}

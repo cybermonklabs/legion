@@ -6,11 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 )
+
+// mathBuilds is a build that may only read math and one that creates it, for a row that must
+// hold on both.
+var mathBuilds = []struct {
+	name     string
+	creating bool
+}{{"reading build", false}, {"creating build", true}}
 
 func mathFixtures(t *testing.T) []fixture {
 	t.Helper()
@@ -500,6 +508,166 @@ func TestSpliceWritesAnInlineFormulaIntoTheTextblockItLandsIn(t *testing.T) {
 			}
 			if markdown, err := Render(out); err != nil || markdown != row.want {
 				t.Fatalf("Splice wrote %q, %v; want %q", markdown, err, row.want)
+			}
+		})
+	}
+}
+
+// The editor stores a mark that covers a whole inline formula on the formula, and the formula's
+// source carries none: the mark covers the formula's whole span, one run whose text is its source.
+// An anchor over text, a formula and more text reads as one span with one quote; one on the
+// formula alone quotes its source; a range beside the formula inside the anchor is covered by it;
+// and a table row whose only marked run is a formula names that formula's anchor.
+func TestFindMarkReadsAnInlineFormulaAsOneRun(t *testing.T) {
+	suggestion := Mark{Type: "proofSuggestion", Attrs: Attrs{"by": "user:alice", "id": "s1", "kind": "replace"}}
+	comment := Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": "c1"}}
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	formula := func(source string, marks ...Mark) *Node {
+		return &Node{Type: "math_inline", Marks: marks, Children: mathText(source)}
+	}
+	ids := func(marks []Mark) []string {
+		var named []string
+		for _, mark := range marks {
+			named = append(named, mark.Attrs["id"].(string))
+		}
+		slices.Sort(named)
+		return named
+	}
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				restore := CreateStagedForTest()
+				defer restore()
+			}
+			// "Before " is 1..8, the formula 8..11 with its source at 9, " after" 11..17.
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+				text("Before ", suggestion), formula("x", suggestion, comment), text(" after", suggestion), text("."),
+			}}}}
+			EnsureBlockIDs(doc)
+			if err := doc.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if r, quote, found := FindMark(doc, "proofSuggestion", "s1"); !found || r != (Range{From: 1, To: 17}) || quote != "Before x after" {
+				t.Errorf("the suggestion over text, a formula and text reads %+v %q (found %t), want {1 17} %q", r, quote, found, "Before x after")
+			}
+			if spans := MarkSpans(doc, "proofSuggestion", "s1"); !slices.Equal(spans, []Range{{From: 1, To: 17}}) {
+				t.Errorf("the suggestion's spans = %+v, want one span {1 17}", spans)
+			}
+			if r, quote, found := FindMark(doc, "proofComment", "c1"); !found || r != (Range{From: 8, To: 11}) || quote != "x" {
+				t.Errorf("the comment on the formula alone reads %+v %q (found %t), want {8 11} %q", r, quote, found, "x")
+			}
+			want := []Marked{{MarkRef: MarkRef{Type: "proofSuggestion", ID: "s1"}, By: "user:alice"}, {MarkRef: MarkRef{Type: "proofComment", ID: "c1"}, By: "user:bob"}}
+			if listed := ListMarks(doc); !slices.Equal(listed, want) {
+				t.Errorf("ListMarks = %+v, want %+v", listed, want)
+			}
+			if covering := ids(AnchorMarksCovering(doc, Range{From: 12, To: 15})); !slices.Equal(covering, []string{"s1"}) {
+				t.Errorf("a range in the text after the formula is covered by %v, want the suggestion", covering)
+			}
+			if covering := ids(AnchorMarksCovering(doc, Range{From: 8, To: 11})); !slices.Equal(covering, []string{"c1", "s1"}) {
+				t.Errorf("the formula's range is covered by %v, want the comment and the suggestion", covering)
+			}
+			if covering := ids(AnchorMarksCovering(doc, Range{From: 1, To: 17})); !slices.Equal(covering, []string{"s1"}) {
+				t.Errorf("the whole span is covered by %v, want the suggestion", covering)
+			}
+
+			restore := CreateStagedForTest()
+			table, err := Parse("| h |\n| --- |\n| $x$ |\n| y |\n")
+			restore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cell := table.Children[0].Children[1].Children[0].Children[0]
+			cell.Children[0].Marks = []Mark{comment}
+			id, _ := table.Children[0].Attrs[BlockIDAttr].(string)
+			if marks, err := TableRowMarks(table, id, 1); err != nil || !slices.Equal(marks, []MarkRef{{Type: "proofComment", ID: "c1"}}) {
+				t.Errorf("the row holding the commented formula names %+v, %v; want the comment", marks, err)
+			}
+		})
+	}
+}
+
+// A mark written over a span that holds an inline formula's whole source goes on the formula, as
+// the editor writes it, and reads back over the formula's whole span; Unmark takes it off again. A
+// mark asked for over part of a formula's source, or in a display formula's source, is refused
+// naming the formula, and writes nothing.
+func TestMarkRangeOnAnInlineFormula(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			restore := CreateStagedForTest()
+			doc, err := Parse("Before $a \\, b + x_1$ after.\n\n$$\nq_2 + y\n$$\n")
+			if err != nil {
+				restore()
+				t.Fatal(err)
+			}
+			state := crdt.New()
+			frag := state.GetXmlFragment("prosemirror")
+			writeUpdate(t, state, frag, doc)
+			restore()
+			if build.creating {
+				restore := CreateStagedForTest()
+				defer restore()
+			}
+			mark := func(quote, id string) error {
+				t.Helper()
+				r, err := FindQuote(doc, quote, nil, nil)
+				if err != nil {
+					t.Fatalf("find %q: %v", quote, err)
+				}
+				state.Transact(func(txn *crdt.Transaction) {
+					err = MarkRange(txn, frag, r, Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": id}})
+				})
+				return err
+			}
+			read := func() *Node {
+				t.Helper()
+				tree, err := Read(frag)
+				if err != nil {
+					t.Fatalf("read: %v", err)
+				}
+				return tree
+			}
+			// "Before " is 1..8, the formula 8..22 with its source at 9..21, " after" 22..28.
+			for _, row := range []struct {
+				quote, id string
+				want      Range
+			}{
+				{"Before a \\, b + x_1 after", "c1", Range{From: 1, To: 28}},
+				{"a \\, b + x_1", "c2", Range{From: 8, To: 22}},
+			} {
+				if err := mark(row.quote, row.id); err != nil {
+					t.Fatalf("mark %q: %v", row.quote, err)
+				}
+				if r, quote, found := FindMark(read(), "proofComment", row.id); !found || r != row.want || quote != row.quote {
+					t.Errorf("the comment marked over %q reads %+v %q (found %t), want %+v and that quote", row.quote, r, quote, found, row.want)
+				}
+			}
+			for _, row := range []struct {
+				quote, words, place string
+			}{
+				{"a \\, b", `inside the source of the inline formula "a \\, b + x_1"`, "the source of an inline formula"},
+				{"q_2 + y", `in the source of the display formula "q_2 + y"`, "the source of a display formula"},
+			} {
+				err := mark(row.quote, "refused")
+				var notAllowed *MarkNotAllowedError
+				if !errors.As(err, &notAllowed) || !errors.Is(err, ErrMarkNotAllowed) || !strings.Contains(err.Error(), row.words) || notAllowed.Place() != row.place {
+					t.Errorf("a comment over %q = %v, want ErrMarkNotAllowed saying %q in %q", row.quote, err, row.words, row.place)
+				}
+				if _, _, found := FindMark(read(), "proofComment", "refused"); found {
+					t.Errorf("the refused comment over %q was written", row.quote)
+				}
+			}
+			for _, id := range []string{"c1", "c2"} {
+				state.Transact(func(txn *crdt.Transaction) { err = Unmark(txn, frag, "proofComment", id) })
+				if err != nil {
+					t.Fatalf("unmark %s: %v", id, err)
+				}
+				if _, _, found := FindMark(read(), "proofComment", id); found {
+					t.Errorf("comment %s is still in the document after Unmark", id)
+				}
+			}
+			if after := read(); !after.Equal(doc) {
+				rendered, _ := Render(after)
+				t.Errorf("after both comments were taken off the document reads %q, want it as it was", rendered)
 			}
 		})
 	}

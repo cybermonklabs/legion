@@ -278,7 +278,8 @@ func marksInNodes(nodes []*Node) []MarkRef {
 	var marks []MarkRef
 	var visit func(*Node)
 	visit = func(node *Node) {
-		if node.Type == "text" {
+		// An inline formula carries its marks itself, its source none (markRuns).
+		if node.Type == "text" || node.Type == "math_inline" {
 			for _, mark := range node.Marks {
 				if !strings.HasPrefix(mark.Type, "proof") && mark.Type != "dispatchAsk" {
 					continue
