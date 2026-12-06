@@ -56,9 +56,10 @@ const (
 // StartedAt is when the run first started: its own first phase, or the first phase of an issue
 // beneath it, or the start of its retro step where the record held no row of the run then (the
 // record a release before wrote of a run that runs at the release), or, where the record held
-// merges of the issue's set at that start while the run had no start, the earliest time GitHub
-// made one (MergeMadeAt), so each merge the run counted then stays a merge of the run (workflow's
-// runStart). RetroStartedAt is when a retro step of the run
+// merges of the issue's set at that start while the run had no start, the earliest known merged_at
+// among them, so each merge the run counted then stays a merge of the run (workflow's runStart).
+// A merge with no merged_at counts at any start and does not move it.
+// RetroStartedAt is when a retro step of the run
 // first started, whatever its result and whether before the close or after, and nil while none
 // has. OpenedAt, BoundAt, Agent and Entry belong to the retro after a close: OpenedAt is when the
 // close opened it, BoundAt is RetroAfterCloseBound after the retro step's start, Agent is the

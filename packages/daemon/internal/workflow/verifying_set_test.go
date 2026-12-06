@@ -323,10 +323,10 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 // The head's last change is a bound below the merge's time, not that time, so the event records #43
 // merged, LEGION-209 stands where it stood, and its architect is told of that merge outside merging
 // (`pr-merged`). The run then reaches merging, and the entry into merging moves LEGION-209 into
-// verifying on #43's merge: the leave weighs it by the row's 09:30 (record.MergeMadeAt), before the
-// run's start, so it finds no merge of the run and takes the merge the issue's snapshot names, which
-// the event wrote and the record holds merged (heldSnapshotMerge). The read of its checks opens the
-// check of #43 at merge-43, and the architect is told of no merge of an earlier run.
+// verifying on #43's merge: the leave counts the same unknown-time merge as its event
+// (madeInRun), without substituting the older head update or requiring the snapshot fallback.
+// The read of its checks opens the check of #43 at merge-43, and the architect is told of no merge
+// of an earlier run.
 //
 // The faults it catches: a read or a merge event that records the merge of an earlier run, of a
 // row the record holds open or closed, under which the row stands merged for every reader of a
@@ -581,10 +581,9 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 // main records every merge, among them an own merge GitHub made while the run had no start, and
 // writes the start at the first phase, after it, while this release writes that start no later
 // than the merge (runStart) and records no merge that GitHub's own time places before the run
-// (earlierRunChange, earlierRunCause), a change of no known time counting in the run. The one other
-// such merge is one an event recorded with no merged_at, which the leave weighs by the row's
-// head_updated_at (record.MergeMadeAt) before the run's start (the fourth row of
-// TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying). An issue that runs at the release keeps
+// (earlierRunChange, earlierRunCause). A merge with no merged_at instead counts directly in the
+// run, without substituting head_updated_at or requiring the snapshot fallback (the fourth row
+// of TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying). An issue that runs at the release keeps
 // its work and its phase (dispatch://INFRA-5910 D10; decisions
 // dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4,
 // dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee and

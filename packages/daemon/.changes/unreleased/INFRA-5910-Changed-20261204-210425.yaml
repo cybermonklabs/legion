@@ -22,14 +22,17 @@ body: |-
     run began, the issue's own included (a run with no start, one that left before its first phase
     or one the release before recorded with none, counts its own merge whenever GitHub made it, and
     a merge it counted so stays its merge once its start is written, at its first phase or at the
-    start of its retro: that start is written no later than the second of the merge, so the entry
-    into `merging` on it moves the issue into `verifying` as before), and the read of its checks
+    start of its retro: for a known merge time, that start is written no later than the second of
+    the merge, so the entry into `merging` on it moves the issue into `verifying` as before), and the read of its checks
     there opens the check of that merge and starts its first look; a later merge of the set,
     recorded while the issue waits in
     `verifying`, takes its place, and a merge of an earlier run moves the issue into no `verifying`
     and sets back no architect's `done` on a child. A person's `done` opens the check of the same
-    choice. An issue that runs at the release keeps its work and its phase: where its record holds
-    its own merge, recorded by the release before, that GitHub made before the run's start that
+    choice. A merge with no `merged_at` counts at the leave as its event does, even without a
+    recorded run start; its older head update cannot place it before the run and does not lower
+    the run's first start. Ordering still uses `HeadUpdatedAt` for a legacy merged row with no
+    `merged_at`. An issue that runs at the release keeps its work and its phase: where its record
+    holds its own merge, recorded by the release before, that GitHub made before the run's start that
     release wrote, the entry into `merging` on it, or the boot's sweep, moves the issue into
     `verifying` on that merge, as before, and its check is of that merge, a `done` included, which
     opens the check of the merge the issue's snapshot names where the record still holds its pull
@@ -53,7 +56,7 @@ body: |-
     at any later one, the boot's included, until a read finds the pull request open, opens no check
     and holds no close of the next run. The merge a clear keeps as the issue's merge is the newest
     merge of its pull requests by GitHub's merge time, the task's own breaking a tie only, and a clear
-    never moves it back to an earlier merge, so a next change starts from the merge its checks read;
+    never moves it back to an earlier merge, so a next change starts from the snapshot its clear keeps;
     the merge a next change follows is recorded by its repository beside its number (migration
     20261206031656_next_change_follows_repo adds `issues.next_change_follows_repo`), so the change's
     own pull request is not taken for a linked merge of another repository that has its number. The

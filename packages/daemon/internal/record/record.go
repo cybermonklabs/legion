@@ -2219,11 +2219,12 @@ func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {
 	return pr.HeadUpdatedAt.After(other.HeadUpdatedAt) || pr.HeadUpdatedAt.Equal(other.HeadUpdatedAt) && pr.Number > other.Number
 }
 
-// MergeMadeAt is when GitHub made the merge of pr, by which the merges of an issue's set are
-// ordered (CompareMergeTimes) and placed in a run (workflow's madeInRun): GitHub's merge time
-// (MergedAt), which a merge event and a read of a link carry alike, and for a row that holds none,
-// one an earlier release's read of a link wrote, the moment GitHub last changed the pull request as
-// the record holds it (HeadUpdatedAt); zero where it holds neither.
+// MergeMadeAt is the time by which the merges of an issue's set are ordered (CompareMergeTimes):
+// GitHub's merge time (MergedAt), which a merge event and a read of a link carry alike, and for a
+// row that holds none, one an earlier release's read of a link wrote, the moment GitHub last
+// changed the pull request as the record holds it (HeadUpdatedAt); zero where it holds neither.
+// This legacy fallback orders merges only: workflow's madeInRun places a merge in a run by
+// MergedAt alone, since the head's last update gives no merge time.
 func MergeMadeAt(pr *PullRequest) time.Time {
 	if pr.MergedAt.IsZero() {
 		return pr.HeadUpdatedAt

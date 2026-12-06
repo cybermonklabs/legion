@@ -619,9 +619,9 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // head_updated_at the row holds is when GitHub last changed the pull request before the merge, a
 // bound below the merge's time and not that time, so a head pushed before the run began says
 // nothing of when GitHub merged it, and a merge event with no merged_at is of the run, as a close
-// event with no updated_at is (earlierRunChange). A leave still weighs the row this writes by
-// record.MergeMadeAt, which takes that head_updated_at where the row holds no merged_at
-// (checkMergeAtLeave). A redelivered merge changes nothing.
+// event with no updated_at is (earlierRunChange). A leave uses the same eligibility rule
+// (madeInRun), without substituting head_updated_at for an absent merged_at; the legacy fallback
+// remains for ordering merges (record.MergeMadeAt). A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -1049,18 +1049,17 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // the run; the start a run's first phase, or its retro step where the record holds no row of the
 // run, writes is one at which each merge of the set the record holds then counts, which the run
 // counted while it had no start (runStart), the issue's own among them.
-// So a merge in hand that counts for no leave (madeInRun) is one of two: a merged row a release
-// before this one wrote (main records every merge, an own merge GitHub made while the run had no
-// start among them, and writes the start at the first phase, after it, and this release cannot
-// tell that merge from one GitHub made before the run's re-entry), or a merge an event recorded
-// with no merged_at, which the leave weighs by the row's head_updated_at (record.MergeMadeAt),
-// before the run's start. An issue that runs at the release keeps its work and its phase
-// (dispatch://INFRA-5910 D10; decisions
+// So a merge in hand that counts for no leave (madeInRun) is a merged row a release before this
+// one wrote (main records every merge, an own merge GitHub made while the run had no start among
+// them, and writes the start at the first phase, after it, and this release cannot tell that merge
+// from one GitHub made before the run's re-entry), with a known merged_at before the run's start.
+// A merge with no merged_at counts directly, without the snapshot fallback. An issue that runs at
+// the release keeps its work and its phase (dispatch://INFRA-5910 D10; decisions
 // dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4 and
-// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so main's rule decides both,
+// dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so main's rule decides there,
 // by the rule every leave reads: the merge the issue's snapshot names, where the record holds its
-// row merged (checkMergeAtLeave, heldSnapshotMerge), which is the merge main or the event recorded
-// and so pr; and where no snapshot names one, a row a release before the snapshot wrote, pr itself.
+// row merged (checkMergeAtLeave, heldSnapshotMerge), which is the merge main recorded and so pr;
+// and where no snapshot names one, a row a release before the snapshot wrote, pr itself.
 // The move into verifying is on that merge, so the read of its checks there opens its check, and
 // a leave from verifying before that read opens it, as on main.
 //

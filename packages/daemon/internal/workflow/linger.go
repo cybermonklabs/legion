@@ -515,14 +515,12 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // record holds no start of counts the issue's own merge whenever GitHub made it, as before this
 // release, and a merge it counted then stays its merge once its first phase, or its retro step where
 // the record holds no row of the run, writes the start, at which that merge counts (runStart). So a
-// leave finds no merge of the run where the issue holds a merged row only over a merged row a
-// release before this one wrote, of a merge GitHub made before the start that release wrote, or
-// over a merge an event recorded with no merged_at, which this read weighs by the row's
-// head_updated_at (record.MergeMadeAt), before the run's start. An
-// issue that runs at the release keeps its work and its phase (dispatch://INFRA-5910 D10), so
-// main's rule decides there, and the merge of the leave is the one the issue's snapshot names
-// (heldSnapshotMerge), the merge that main's move or the event took; the move into verifying at a
-// merge in hand reads it here too (closeMerged). The issue's own merge, the pull request of its
+// leave finds no merge of the run where the issue holds a merged row a release before this one
+// wrote, of a merge GitHub made before the start that release wrote. An issue that runs at the
+// release keeps its work and its phase (dispatch://INFRA-5910 D10), so main's rule decides there,
+// and the merge of the leave is the one the issue's snapshot names (heldSnapshotMerge), the merge
+// that main's move took; the move into verifying at a merge in hand reads it here too
+// (closeMerged). The issue's own merge, the pull request of its
 // task that merges (record.Store.MergePullRequestRow), counts whatever its base, so a stacked
 // merge keeps its path (checkPathAtClose). Any other pull request
 // of the set that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
@@ -582,13 +580,13 @@ func (e *Engine) checkMergeAtLeave(ctx context.Context, tx pgx.Tx, issue record.
 // reader of whether the run merged, reader naming the one that asks: the leave, which opens the
 // check of that merge where it finds no merge of the run (checkMergeAtLeave), and the door of an
 // architect's done on a child and of close_root, which counts the issue's own merge where the
-// snapshot names it (mergedThisGeneration). Two rows reach it: a merged row a release before this
-// one wrote, and a merge an event recorded with no merged_at (a change of no known time counts in
-// the run, earlierRunChange), which madeInRun weighs by the row's head_updated_at
-// (record.MergeMadeAt), before the run's start. Main's rule decides both (D10): main took that
-// merge as the issue's, so the leave opens its check and the door sets back an architect's done, as
-// on main. The limit is the rule of an earlier run's merge: a clear keeps the merge of the rows it
-// deletes as the snapshot (clearPullRequests), so after a rerun the snapshot can name the run
+// snapshot names it (mergedThisGeneration). A merged row a release before this one wrote reaches
+// it where GitHub made the merge before the start that release wrote of the run. Main's rule
+// decides there (D10): main took that merge as the issue's, so the leave opens its check and the
+// door sets back an architect's done, as on main. An absent merged_at instead counts in the run
+// directly (madeInRun), without this fallback. The limit is the rule of an earlier run's merge: a
+// clear keeps the merge of the rows it deletes as the snapshot (clearPullRequests), so after a
+// rerun the snapshot can name the run
 // before's merge, whose row is gone, and a run that merged nothing neither opens a check of it nor
 // closes by its checks.
 func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snapshot *record.PullRequest, reader string) *record.PullRequest {
@@ -604,17 +602,15 @@ func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snap
 // runStart is the start a run the record holds no row of (record.Store.RunRetro) takes at started:
 // at the first phase of the issue or of an issue beneath it (markRunStarted), or at the start of its
 // retro step, where the record a release before this one wrote of a run that runs at the release
-// holds no row of it (markRunStartedAtRetro). It is the earliest of started and the time GitHub made
-// each merge of its set of pull requests (pullRequestSet) that the record holds, by which a leave
-// places that merge in or out of the run (record.MergeMadeAt, madeInRun): its merged_at, else the
-// row's head_updated_at, as for a merge an event recorded with no merged_at; a merge of neither is
-// of the run whatever the start. A merge moves the start only where the one rule of the run places
-// it before started (madeBeforeStart, changedInRun's comparison), so each of those merges counts at
-// the start this answers.
+// holds no row of it (markRunStartedAtRetro). It is the earliest of started and GitHub's known
+// merged_at of each merge of its set of pull requests (pullRequestSet) that the record holds. A
+// merge moves the start only where the one rule of the run places it before started
+// (madeBeforeStart, changedInRun's comparison), so each of those merges counts at the start this
+// answers. A merge with no merged_at counts at any start (madeInRun); its head_updated_at is not
+// its merge time and does not move the start.
 // Each of those merges is one the run counted while it had no start: no fact records a merge that
 // changedInRun does not count, neither a merge event (earlierRunChange) nor the read of a link
-// (earlierRunCause), save a merge event with no merged_at, since a change of no known time counts in
-// the run; and each clear of a generation deletes every row that is not open
+// (earlierRunCause), and each clear of a generation deletes every row that is not open
 // (record.Store.ClearGeneration). So each stays a merge of the run once the start is written
 // (decision dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a): the issue's own,
 // which a run with no start counts whenever GitHub made it, is the merge the entry into merging,
@@ -629,7 +625,7 @@ func (e *Engine) runStart(ctx context.Context, tx pgx.Tx, issue record.Issue, st
 		if set[at].State != record.PullRequestMerged {
 			continue
 		}
-		if made := record.MergeMadeAt(&set[at]); madeBeforeStart(made, started) {
+		if made := set[at].MergedAt; madeBeforeStart(made, started) {
 			started = made
 		}
 	}
@@ -681,10 +677,11 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 // madeInRun says whether the merge of pr counts for a leave of issue's run at its generation
 // (checkMergeAtLeave), own saying whether pr is the issue's own merge
 // (record.Store.MergePullRequestRow), and run being the start the record holds of the run
-// (record.Store.RunRetro, nil for none): whether GitHub made it in the run (changedInRun), at its
-// merge time (record.MergeMadeAt).
+// (record.Store.RunRetro, nil for none): whether GitHub made it in the run (changedInRun), by its
+// merged_at alone, as its event places it (earlierRunChange). An absent merged_at counts even in a
+// run with no recorded start, whatever the phase; the head's last update gives no merge time.
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
-	return changedInRun(record.MergeMadeAt(pr), own, issue, run)
+	return changedInRun(pr.MergedAt, own, issue, run)
 }
 
 // changedInRun is the one rule of whether a change GitHub made to a pull request of issue's set at
@@ -692,11 +689,10 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 // for a leave (madeInRun), a merge or a close that the read of a link finds (earlierRunCause), and
 // a merge whose event finds the pull request open or closed in the record, or a close whose event
 // finds it open (earlierRunChange), each of which records nothing of a pull request this answers
-// false for. An event of no known time (a merge with no merged_at, a close with no updated_at) is
-// of the run before this is asked (earlierRunChange), in a run with no start too, and the leave
-// weighs a merge so recorded by the row's head_updated_at (record.MergeMadeAt). own says whether
-// the pull request is the issue's own (record.Store.MergePullRequestRow), and run is the start the
-// record holds of the run (record.Store.RunRetro, nil for none). Where the record holds a
+// false for. A change of no known time is of the run, in a run with no start too, as its event
+// decides before this is asked (earlierRunChange). own says whether the pull request is the issue's
+// own (record.Store.MergePullRequestRow), and run is the start the record holds of the run
+// (record.Store.RunRetro, nil for none). Where the record holds a
 // start (record.RunRetro.StartedAt, written at the run's first phase or the first phase of an issue
 // beneath it, or at its retro step's start where a release before wrote no start of it, and carried
 // with a handed-over orphan's run, record.Store.CarryRunRetro, so a carried child's run starts where
@@ -705,16 +701,20 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 // (merged_at, closed_at, updated_at, and the head_updated_at the record takes from it) to the
 // second, and the record holds the start to the microsecond, so a change GitHub made in the second
 // the run began cannot be placed before the start, and is of the run. Any other change is of the
-// run, the own pull request's as any other (dispatch://INFRA-5910 D6), and so is a change of no
-// known time, since nothing says it is older than the run. A run the record holds no start of, one
-// that left before its first phase, or one a release before recorded with none until its retro step
-// starts, counts the own merge whenever GitHub made it, as before this release. It counts any other
-// change only past the phases where no run has begun work
-// (closableAtPhase: admitted, or waiting on a person): a rerun that leaves before its first phase,
-// and a first run closed at admitted, open no check of a linked merge GitHub made before them. A
-// merge of the set that a leave weighs and that a run with no start counted stays the run's: the
+// run, the own pull request's as any other (dispatch://INFRA-5910 D6). A change of no known time
+// always counts, since nothing says it is older than the run. For a change of known time, a run
+// the record holds no start of, one that left before its first phase, or one a release before
+// recorded with none until its retro step starts, counts the own merge whenever GitHub made it,
+// as before this release. It counts any other known-time change only past the phases where no
+// run has begun work (closableAtPhase: admitted, or waiting on a person): a rerun that leaves
+// before its first phase, and a first run closed at admitted, open no check of a linked merge of
+// known time GitHub made before them. A merge of the set that a leave weighs and that a run with
+// no start counted stays the run's: the
 // start its first phase, or its retro step, writes counts that merge (runStart).
 func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunRetro) bool {
+	if made.IsZero() {
+		return true
+	}
 	if run == nil {
 		return own || !closableAtPhase(issue.Phase)
 	}
