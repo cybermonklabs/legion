@@ -33,8 +33,11 @@ func mathPropertySources() []string {
 		// A `%` on a line that a line ending follows, a `%` on the last line, and an escaped one.
 		"a % b", "50% off", "x%", "a % note\nb", "a%c\nb", "x\n%c", "%c\nx", "x %c\n", "%\n",
 		"a%c\r\nb", "a%c\rb", "a\\%\nb", "a\\\\%c\nb", "x %c\\\ny", "%$\nx$", "a\\|b % c\nd",
+		"\\text{a%c\nb}", "\\alpha%c\nb", "\\\\alpha%c\nb", "\\alpha%c\r\n@b",
 		// Dollars paired in a text group and in math, and one left over.
 		"\\text{if $x>0$}", "\\text{$a$ and $b$}", "\\text{$a\\$b$}", "a$b$c", "$a$ $b$ $",
+		// A control space that ends the source, after an odd run of backslashes and an even one.
+		"\\\t", "x\\\\\\ ", "x\\\\ ", "x\\   ", "x\\ %c\n", "a\n\\\n",
 	}
 	random := rand.New(rand.NewSource(2768))
 	alphabet := []string{"a", "x", "1", " ", "\\", "$", "{", "}", "_", "^", "\n", "`", "|", "*", "&", "\t"}
@@ -107,9 +110,22 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"x\\", false, "x"},
 		{"x\\\\", false, "x\\\\"},
 		{"x\\\\\\", false, "x\\\\"},
-		{"x\\ ", false, "x"},
 		{"x \\", false, "x"},
 		{"x\\\\ ", false, "x\\\\"},
+		// A control space that ends the source, a backslash ending an odd run and then a space, a
+		// tab or a line ending, is written `\space`; a backslash then other whitespace is not one.
+		{"x\\ ", false, "x\\space"},
+		{" \\ ", false, "\\space"},
+		{"\\\t", false, "\\space"},
+		{"\t\\\t", false, "\\space"},
+		{"x\\   ", false, "x\\space"},
+		{"x\\\r", false, "x\\space"},
+		{"xx\\\n", false, "xx\\space"},
+		{"a\n\\\n", false, "a \\space"},
+		{"x\\\\\\ ", false, "x\\\\\\space"},
+		{"x\\ \\", false, "x\\space"},
+		{"x\\\u00a0", false, "x"},
+		{"\\text{x\\ }", false, "\\text{x\\ }"},
 		{"a$b", false, "a\\$b"},
 		{"a\\$b", false, "a\\$b"},
 		{"a\\\\$b", false, "a\\\\\\$b"},
@@ -119,7 +135,7 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"\\$", false, "\\$"},
 		{"\\", false, ""},
 		{" ", false, ""},
-		{" \\ ", false, ""},
+		{"\\ x", false, "\\ x"},
 		{"\\\\", false, "\\\\"},
 		{"a b", false, "a b"},
 		{"\ufeffx\u200b", false, "\ufeffx\u200b"},
@@ -136,27 +152,43 @@ func mathCanonicalRows() []mathCanonicalRow {
 		{"a % b", false, "a % b"},
 		{"50% off", false, "50% off"},
 		{"x%", false, "x%"},
-		// A `%` on a line that a line ending follows is dropped with the rest of that line, and the
-		// line ending is written as a space, CRLF and CR too.
+		// A `%` on a line that a line ending follows is dropped with the rest of that line and that
+		// line ending, CRLF as one and CR too; the next line's leading whitespace stays.
 		{"a % note\nb", false, "a b"},
-		{"a%c\nb", false, "a b"},
-		{"a%c\r\nb", false, "a b"},
-		{"a%c\rb", false, "a b"},
-		{"a%1\nb%2\nc", false, "a b c"},
+		{"a%c\nb", false, "ab"},
+		{"a%c\r\nb", false, "ab"},
+		{"a%c\rb", false, "ab"},
+		{"a%c\n\nb", false, "a b"},
+		{"a%c\n  b", false, "a  b"},
+		{"a%1\nb%2\nc", false, "abc"},
 		{"%c\nx", false, "x"},
 		{"x %c\n", false, "x"},
 		{"%\n", false, ""},
 		{"x %c\\\ny", false, "x y"},
 		{"x\\ %c\ny", false, "x\\ y"},
+		{"x\\ %c\n", false, "x\\space"},
 		{"%$\nx$", false, "x\\$"},
+		{"\\text{a%c\nb}", false, "\\text{ab}"},
+		{"\\text{%c\nx}", false, "\\text{x}"},
+		{"\\text{%\n}", false, "\\text{}"},
+		{"\\text{a %c\n b}", false, "\\text{a  b}"},
+		// A control word the comment's line ending would join to a letter keeps a space before it.
+		{"\\alpha%c\nb", false, "\\alpha b"},
+		{"\\alpha%c\r\n@b", false, "\\alpha @b"},
+		{"\\alpha%c\n b", false, "\\alpha b"},
+		{"\\alpha%1\n%2\nb", false, "\\alpha b"},
+		{"\\alpha%c\n1", false, "\\alpha1"},
+		{"\\\\alpha%c\nb", false, "\\\\alphab"},
 		// A `%` on the last line of a source of more lines is kept.
 		{"x\n%c", false, "x %c"},
-		{"a%1\nb%2", false, "a b%2"},
+		{"a%1\nb%2", false, "ab%2"},
 		// A `%` after an odd run of backslashes is escaped and kept; one after an even run is not.
 		{"a\\%\nb", false, "a\\% b"},
 		{"a\\%c\nb", false, "a\\%c b"},
-		{"a\\%b%c\nd", false, "a\\%b d"},
-		{"a\\\\%c\nb", false, "a\\\\ b"},
+		{"a\\%b%c\nd", false, "a\\%bd"},
+		{"\\text{a\\%b%c\nd}", false, "\\text{a\\%bd}"},
+		{"a\\\\%c\nb", false, "a\\\\b"},
+		{"\\text{a\\\\%c\nb}", false, "\\text{a\\\\b}"},
 		// The dollars no backslash escapes are paired from left to right, the last written `\$`
 		// where their number is odd.
 		{"a$b$c", false, "a\\(b\\)c"},

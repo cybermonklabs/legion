@@ -41,11 +41,6 @@
       "canonical": "x\\\\"
     },
     {
-      "source": "x\\ ",
-      "cell": false,
-      "canonical": "x"
-    },
-    {
       "source": "x \\",
       "cell": false,
       "canonical": "x"
@@ -54,6 +49,66 @@
       "source": "x\\\\ ",
       "cell": false,
       "canonical": "x\\\\"
+    },
+    {
+      "source": "x\\ ",
+      "cell": false,
+      "canonical": "x\\space"
+    },
+    {
+      "source": " \\ ",
+      "cell": false,
+      "canonical": "\\space"
+    },
+    {
+      "source": "\\\t",
+      "cell": false,
+      "canonical": "\\space"
+    },
+    {
+      "source": "\t\\\t",
+      "cell": false,
+      "canonical": "\\space"
+    },
+    {
+      "source": "x\\   ",
+      "cell": false,
+      "canonical": "x\\space"
+    },
+    {
+      "source": "x\\\r",
+      "cell": false,
+      "canonical": "x\\space"
+    },
+    {
+      "source": "xx\\\n",
+      "cell": false,
+      "canonical": "xx\\space"
+    },
+    {
+      "source": "a\n\\\n",
+      "cell": false,
+      "canonical": "a \\space"
+    },
+    {
+      "source": "x\\\\\\ ",
+      "cell": false,
+      "canonical": "x\\\\\\space"
+    },
+    {
+      "source": "x\\ \\",
+      "cell": false,
+      "canonical": "x\\space"
+    },
+    {
+      "source": "x\\ ",
+      "cell": false,
+      "canonical": "x"
+    },
+    {
+      "source": "\\text{x\\ }",
+      "cell": false,
+      "canonical": "\\text{x\\ }"
     },
     {
       "source": "a$b",
@@ -101,9 +156,9 @@
       "canonical": ""
     },
     {
-      "source": " \\ ",
+      "source": "\\ x",
       "cell": false,
-      "canonical": ""
+      "canonical": "\\ x"
     },
     {
       "source": "\\\\",
@@ -188,22 +243,32 @@
     {
       "source": "a%c\nb",
       "cell": false,
-      "canonical": "a b"
+      "canonical": "ab"
     },
     {
       "source": "a%c\r\nb",
       "cell": false,
-      "canonical": "a b"
+      "canonical": "ab"
     },
     {
       "source": "a%c\rb",
       "cell": false,
+      "canonical": "ab"
+    },
+    {
+      "source": "a%c\n\nb",
+      "cell": false,
       "canonical": "a b"
+    },
+    {
+      "source": "a%c\n  b",
+      "cell": false,
+      "canonical": "a  b"
     },
     {
       "source": "a%1\nb%2\nc",
       "cell": false,
-      "canonical": "a b c"
+      "canonical": "abc"
     },
     {
       "source": "%c\nx",
@@ -231,9 +296,64 @@
       "canonical": "x\\ y"
     },
     {
+      "source": "x\\ %c\n",
+      "cell": false,
+      "canonical": "x\\space"
+    },
+    {
       "source": "%$\nx$",
       "cell": false,
       "canonical": "x\\$"
+    },
+    {
+      "source": "\\text{a%c\nb}",
+      "cell": false,
+      "canonical": "\\text{ab}"
+    },
+    {
+      "source": "\\text{%c\nx}",
+      "cell": false,
+      "canonical": "\\text{x}"
+    },
+    {
+      "source": "\\text{%\n}",
+      "cell": false,
+      "canonical": "\\text{}"
+    },
+    {
+      "source": "\\text{a %c\n b}",
+      "cell": false,
+      "canonical": "\\text{a  b}"
+    },
+    {
+      "source": "\\alpha%c\nb",
+      "cell": false,
+      "canonical": "\\alpha b"
+    },
+    {
+      "source": "\\alpha%c\r\n@b",
+      "cell": false,
+      "canonical": "\\alpha @b"
+    },
+    {
+      "source": "\\alpha%c\n b",
+      "cell": false,
+      "canonical": "\\alpha b"
+    },
+    {
+      "source": "\\alpha%1\n%2\nb",
+      "cell": false,
+      "canonical": "\\alpha b"
+    },
+    {
+      "source": "\\alpha%c\n1",
+      "cell": false,
+      "canonical": "\\alpha1"
+    },
+    {
+      "source": "\\\\alpha%c\nb",
+      "cell": false,
+      "canonical": "\\\\alphab"
     },
     {
       "source": "x\n%c",
@@ -243,7 +363,7 @@
     {
       "source": "a%1\nb%2",
       "cell": false,
-      "canonical": "a b%2"
+      "canonical": "ab%2"
     },
     {
       "source": "a\\%\nb",
@@ -258,12 +378,22 @@
     {
       "source": "a\\%b%c\nd",
       "cell": false,
-      "canonical": "a\\%b d"
+      "canonical": "a\\%bd"
+    },
+    {
+      "source": "\\text{a\\%b%c\nd}",
+      "cell": false,
+      "canonical": "\\text{a\\%bd}"
     },
     {
       "source": "a\\\\%c\nb",
       "cell": false,
-      "canonical": "a\\\\ b"
+      "canonical": "a\\\\b"
+    },
+    {
+      "source": "\\text{a\\\\%c\nb}",
+      "cell": false,
+      "canonical": "\\text{a\\\\b}"
     },
     {
       "source": "a$b$c",

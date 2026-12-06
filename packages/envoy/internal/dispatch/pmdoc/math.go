@@ -258,24 +258,31 @@ func readDropsFormula(source string) bool {
 // CanonicalInlineSource is the one form of an inline formula's source: what every writer writes
 // between its dollars and what Go's read of a document gives, so that it reads back as itself;
 // cell is whether the formula stands in a table cell. The browser editor's math.ts holds the same
-// rule (canonicalInlineSource). A `%` that no backslash escapes, after an even run of them or
-// none, on a line that a line ending follows inside the source, is dropped with the rest of that
-// line, as TeX drops a comment; the line ending stays, and a `%` on the last line, so every `%`
-// of a source on one line, is kept. Then whitespace at either end is dropped: the White_Space
-// characters (unicode.IsSpace) that both parsers' dollar rules refuse right after an opening `$`
-// and right before a closing one. A backslash that ends the source and escapes nothing, the last
-// of an odd run, is dropped: it would escape the closing `$`. A line ending inside it, LF or CR (a
-// CRLF is both), the line endings both parsers read, is written with the whitespace around it as
-// one space: an inline formula's dollars hold one line. The `$` signs that no backslash escapes
-// would close the formula: they are paired from left to right, each pair written `\(` and `\)`,
-// which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and the last, where their
-// number is odd, written `\$`. In a table cell a `|` that ends an odd run of backslashes is
-// written, with that last backslash, `\Vert`, and a space after it where a letter or `@` follows,
-// which KaTeX reads into a control word: a cell writes each `|` of a source `\|` and reads one
-// backslash off each again (unescapeTablePipes), and `\\|` ends the cell in both parsers, so `\|`
-// has no other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed
-// point, and a source whose canonical form is empty is an empty formula (emptyMathInline).
-// testdata/math-canonical-source.json holds its rows for the browser's test of the same rule.
+// rule (canonicalInlineSource), and testdata/math-canonical-source.json holds the rows both are
+// held to.
+//
+// A `%` that no backslash escapes, after an even run of them or none, on a line that a line
+// ending follows inside the source, is dropped with the rest of that line and that line ending (a
+// CRLF is one), as TeX reads a comment: the next line's leading whitespace stays, and one space is
+// written where a control word (a backslash ending an odd run, then letters or `@`) would
+// otherwise run into a letter or `@` the next line starts with. A `%` on the last line, and so
+// every `%` of a source on one line, is kept. Then whitespace at either end is dropped: the
+// White_Space characters (unicode.IsSpace) that both parsers' dollar rules refuse right after an
+// opening `$` and right before a closing one. A control space that ends the source, a backslash
+// ending an odd run and then a space, a tab or a line ending, is written `\space`, which KaTeX
+// draws as it draws that control space; any other backslash that ends the source and escapes
+// nothing, the last of an odd run, is dropped: it would escape the closing `$`. Each other line
+// ending inside it, LF or CR (a CRLF is both), the line endings both parsers read, is written with
+// the whitespace around it as one space: an inline formula's dollars hold one line. The `$` signs
+// that no backslash escapes would close the formula: they are paired from left to right, each
+// pair written `\(` and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`,
+// and the last, where their number is odd, written `\$`. In a table cell a `|` that ends an odd
+// run of backslashes is written, with that last backslash, `\Vert`, and a space after it where a
+// letter or `@` follows, which KaTeX reads into a control word: a cell writes each `|` of a source
+// `\|` and reads one backslash off each again (unescapeTablePipes), and `\\|` ends the cell in
+// both parsers, so `\|` has no other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The
+// rule is its own fixed point, and a source whose canonical form is empty is an empty formula
+// (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
 	source = canonicalLineSource(source)
 	if cell && strings.Contains(source, "|") {
@@ -298,7 +305,7 @@ func cellVerts(source string) string {
 		}
 		out.WriteString(source[written : index-1])
 		out.WriteString(`\Vert`)
-		if next := index + 1; next < len(source) && ('a' <= source[next] && source[next] <= 'z' || 'A' <= source[next] && source[next] <= 'Z' || source[next] == '@') {
+		if next := index + 1; next < len(source) && controlWordLetter(source[next]) {
 			out.WriteByte(' ')
 		}
 		written = index + 1
@@ -373,7 +380,8 @@ func canonicalLineSource(source string) string {
 }
 
 // withoutComments is source with each `%` that no backslash escapes, on a line that a line ending
-// (LF or CR) follows, dropped with the rest of that line up to the line ending, which stays
+// (LF, CR or CRLF) follows, dropped with the rest of that line and that line ending, and a space
+// written where a control word would otherwise run into a letter the next line starts with
 // (CanonicalInlineSource). A `%` on the last line is kept.
 func withoutComments(source string) string {
 	var out strings.Builder
@@ -387,19 +395,41 @@ func withoutComments(source string) string {
 		if end < 0 {
 			break
 		}
+		next := index + end + 1
+		if source[next-1] == '\r' && next < len(source) && source[next] == '\n' {
+			next++
+		}
 		if !changed {
 			changed = true
 			out.Grow(len(source))
 		}
 		out.WriteString(source[written:index])
-		written = index + end
-		index = written
+		if next < len(source) && controlWordLetter(source[next]) && endsInControlWord(out.String()) {
+			out.WriteByte(' ')
+		}
+		written = next
+		index = next - 1
 	}
 	if !changed {
 		return source
 	}
 	out.WriteString(source[written:])
 	return out.String()
+}
+
+// controlWordLetter reports whether KaTeX reads char into a control word: an ASCII letter or `@`.
+func controlWordLetter(char byte) bool {
+	return 'a' <= char && char <= 'z' || 'A' <= char && char <= 'Z' || char == '@'
+}
+
+// endsInControlWord reports whether text ends in a control word: a backslash that ends an odd run
+// of them, then one or more letters (controlWordLetter).
+func endsInControlWord(text string) bool {
+	start := len(text)
+	for start > 0 && controlWordLetter(text[start-1]) {
+		start--
+	}
+	return start < len(text) && oddBackslashesBefore(text, start)
 }
 
 // unescapedDollars is how many `$` of source no backslash escapes: those after an even run of
@@ -423,15 +453,20 @@ func unescapedDollars(source string) int {
 }
 
 // trimInlineSource is source with the whitespace at either end and an ending backslash that
-// escapes nothing taken off, until neither is left: `x \` loses its backslash, then its space.
-// Escaping a dollar adds neither, so the canonical form's ends are these.
+// escapes nothing taken off, until neither is left, and an ending control space written `\space`:
+// `x \` loses its backslash, then its space, and `x\ ` is `x\space`. Escaping a dollar adds
+// neither, so the canonical form's ends are these.
 func trimInlineSource(source string) string {
+	source = strings.TrimLeftFunc(source, unicode.IsSpace)
 	for {
-		source = strings.TrimFunc(source, unicode.IsSpace)
-		if !oddBackslashesBefore(source, len(source)) {
-			return source
+		end := len(strings.TrimRightFunc(source, unicode.IsSpace))
+		if !oddBackslashesBefore(source, end) {
+			return source[:end]
 		}
-		source = source[:len(source)-1]
+		if end < len(source) && strings.IndexByte(" \t\n\r", source[end]) >= 0 {
+			return source[:end] + "space"
+		}
+		source = source[:end-1]
 	}
 }
 

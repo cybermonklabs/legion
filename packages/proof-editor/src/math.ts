@@ -38,27 +38,36 @@ const whiteSpace = /\p{White_Space}/u;
 const whitespace = (code: Code): boolean =>
   code !== null && (code < 0 || whiteSpace.test(String.fromCodePoint(code)));
 const ending = (code: Code): boolean => code === null || code === -3 || code === -4 || code === -5;
+// A character KaTeX reads into a control word.
+const controlWordLetter = /[A-Za-z@]/;
 
 /**
  * The one form of an inline formula's source: what the Markdown writer writes between its
  * dollars, and what Go's read of a document gives (pmdoc's CanonicalInlineSource holds the same
  * rule, and its testdata/math-canonical-source.json the rows both are held to); `cell` is whether
- * the formula stands in a table cell. A `%` no backslash escapes, after an even run of them or
- * none, on a line that a line ending follows inside the source, is dropped with the rest of that
- * line, as TeX drops a comment; the line ending stays, and a `%` on the last line, so every `%` of
- * a source on one line, is kept. Then White_Space at either end is dropped, which the dollar rules
- * refuse beside a dollar; a backslash that ends the source and escapes nothing, the last of an odd
- * run, is dropped, since it would escape the closing `$`; a line ending inside it, LF or CR (a
- * CRLF is both), the line endings both parsers read, is written with the whitespace around it as
- * one space, since an inline formula's dollars hold one line; and the `$` signs no backslash
- * escapes, which would close the formula, are paired from left to right, each pair written `\(`
- * and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and the last, where
- * their number is odd, written `\$`. In a table cell a `|` that ends an odd run of backslashes is
- * written, with that last backslash, `\Vert`, and a space after it where a letter or `@` follows,
- * which KaTeX reads into a control word: a cell writes each `|` of a source `\|` and reads one
- * backslash off each again, and `\\|` ends the cell in both parsers, so `\|` has no other spelling
- * there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point, and a source
- * whose canonical form is empty is an empty formula. The live editor keeps a source as typed.
+ * the formula stands in a table cell.
+ *
+ * A `%` no backslash escapes, after an even run of them or none, on a line that a line ending
+ * follows inside the source, is dropped with the rest of that line and that line ending (a CRLF is
+ * one), as TeX reads a comment: the next line's leading whitespace stays, and one space is written
+ * where a control word (a backslash ending an odd run, then letters or `@`) would otherwise run
+ * into a letter or `@` the next line starts with. A `%` on the last line, and so every `%` of a
+ * source on one line, is kept. Then White_Space at either end is dropped, which the dollar rules
+ * refuse beside a dollar; a control space that ends the source, a backslash ending an odd run and
+ * then a space, a tab or a line ending, is written `\space`, which KaTeX draws as it draws that
+ * control space; any other backslash that ends the source and escapes nothing, the last of an odd
+ * run, is dropped, since it would escape the closing `$`; each other line ending inside it, LF or
+ * CR (a CRLF is both), the line endings both parsers read, is written with the whitespace around
+ * it as one space, since an inline formula's dollars hold one line; and the `$` signs no
+ * backslash escapes, which would close the formula, are paired from left to right, each pair
+ * written `\(` and `\)`, which KaTeX reads as it reads a pair of dollars inside `\text{…}`, and
+ * the last, where their number is odd, written `\$`. In a table cell a `|` that ends an odd run of
+ * backslashes is written, with that last backslash, `\Vert`, and a space after it where a letter
+ * or `@` follows, which KaTeX reads into a control word: a cell writes each `|` of a source `\|`
+ * and reads one backslash off each again, and `\\|` ends the cell in both parsers, so `\|` has no
+ * other spelling there, and KaTeX draws `\Vert` as it draws `\|`. The rule is its own fixed point,
+ * and a source whose canonical form is empty is an empty formula. The live editor keeps a source
+ * as typed.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
   const trimmed = trimInlineSource(withoutComments(source));
@@ -91,7 +100,7 @@ export function canonicalInlineSource(source: string, cell = false): string {
       paired++;
       written = index + 1;
     } else if (char === "|" && cell && backslashes % 2 === 1) {
-      const space = /[A-Za-z@]/.test(trimmed.charAt(index + 1)) ? " " : "";
+      const space = controlWordLetter.test(trimmed.charAt(index + 1)) ? " " : "";
       canonical += `${trimmed.slice(written, index - 1)}\\Vert${space}`;
       written = index + 1;
     }
@@ -101,26 +110,41 @@ export function canonicalInlineSource(source: string, cell = false): string {
   return canonical === "" ? trimmed : canonical + trimmed.slice(written);
 }
 
+/** How many backslashes run right before `text[at]`. */
+function backslashesBefore(text: string, at: number): number {
+  let run = 0;
+  while (text.charCodeAt(at - 1 - run) === 92) run++;
+  return run;
+}
+
 /**
- * `source` with each `%` no backslash escapes, on a line that a line ending (LF or CR) follows,
- * dropped with the rest of that line up to the line ending, which stays. A `%` on the last line
+ * `source` with each `%` no backslash escapes, on a line that a line ending (LF, CR or CRLF)
+ * follows, dropped with the rest of that line and that line ending, and a space written where a
+ * control word would otherwise run into a letter the next line starts with. A `%` on the last line
  * is kept.
  */
 function withoutComments(source: string): string {
   let kept = "";
   let written = 0;
   for (let index = source.indexOf("%"); index >= 0; index = source.indexOf("%", index + 1)) {
-    let run = 0;
-    while (source.charCodeAt(index - 1 - run) === 92) run++;
-    if (run % 2 === 1) continue;
-    let end = index;
-    while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
-    if (end === source.length) break;
+    if (backslashesBefore(source, index) % 2 === 1) continue;
+    let next = index;
+    while (next < source.length && source[next] !== "\n" && source[next] !== "\r") next++;
+    if (next === source.length) break;
+    next += source.startsWith("\r\n", next) ? 2 : 1;
     kept += source.slice(written, index);
-    written = end;
-    index = end;
+    if (controlWordLetter.test(source.charAt(next)) && endsInControlWord(kept)) kept += " ";
+    written = next;
+    index = next - 1;
   }
   return written === 0 ? source : kept + source.slice(written);
+}
+
+/** Whether `text` ends in a control word: a backslash ending an odd run, then letters or `@`. */
+function endsInControlWord(text: string): boolean {
+  let start = text.length;
+  while (start > 0 && controlWordLetter.test(text.charAt(start - 1))) start--;
+  return start < text.length && backslashesBefore(text, start) % 2 === 1;
 }
 
 /** How many `$` of `source` no backslash escapes: those after an even run of them, or none. */
@@ -134,17 +158,22 @@ function unescapedDollars(source: string): number {
   return count;
 }
 
-/** `source` without edge whitespace and an ending backslash that escapes nothing, until neither. */
+/**
+ * `source` without edge whitespace and an ending backslash that escapes nothing, until neither,
+ * with an ending control space written `\space`: `x \` is `x`, and `x\ ` is `x\space`.
+ */
 function trimInlineSource(source: string): string {
   let start = 0;
-  let end = source.length;
+  while (start < source.length && whiteSpace.test(source.charAt(start))) start++;
+  let rest = source.length;
   for (;;) {
-    while (start < end && whiteSpace.test(source.charAt(start))) start++;
+    let end = rest;
     while (end > start && whiteSpace.test(source.charAt(end - 1))) end--;
-    let run = 0;
-    while (run < end - start && source.charCodeAt(end - 1 - run) === 92) run++;
-    if (run % 2 === 0) return source.slice(start, end);
-    end--;
+    if (backslashesBefore(source, end) % 2 === 0) return source.slice(start, end);
+    if (end < rest && " \t\n\r".includes(source.charAt(end))) {
+      return `${source.slice(start, end)}space`;
+    }
+    rest = end - 1;
   }
 }
 
