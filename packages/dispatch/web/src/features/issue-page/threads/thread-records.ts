@@ -83,9 +83,9 @@ interface RecordFields {
   /** Every write of the record, oldest first. */
   readonly writes: readonly RecordWrite[];
   /** Each actor who wrote in the record, once by kind and id, in the order of their first write:
-   *  the authors of its writes, and for the first record of a thread a page row answers in its
-   *  rows' form (`replies=row`, dispatch://INFRA-6935 S9), every author the row names, since the
-   *  row holds its newest replies alone. The row's names, avatars and "+N" draw them, and Mine and
+   *  the authors of its writes, and, when a page row omits earlier replies (`replies=row`), every
+   *  author the row names for its first record. A source that holds every reply keeps each
+   *  quoted-reply record's own authors. The row's names, avatars and "+N" draw them, and Mine and
    *  With keep a record by them. */
   readonly authors: readonly Actor[];
   /** How many replies of the record stand before every reply it holds, which the read it came
@@ -294,7 +294,9 @@ function fieldsOf<P extends Post>(
   const own = writes.map((write) => write.author);
   return {
     authors: distinctActors(
-      first && shared.extent.authors !== undefined ? [...shared.extent.authors, ...own] : own
+      first && shared.extent.earlier > 0 && shared.extent.authors !== undefined
+        ? [...shared.extent.authors, ...own]
+        : own
     ),
     earlier: first ? shared.extent.earlier : 0,
     id: part.id,
