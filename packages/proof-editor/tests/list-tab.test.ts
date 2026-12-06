@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
+import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 
-import { withMarksEditor } from "./marks-editor";
+import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
+import { withDomGlobals } from "./paste";
+import { type Room, withTwoEditors } from "./two-editors";
 
 for (const markdown of [
   "9. Parent\n   1. Child\n10. Target\n",
@@ -78,5 +82,137 @@ test("Shift+Tab restarts an adopted ordered list and one undo restores the docum
       expect(view.state.selection.empty).toBe(true);
     },
     { proofMarks: false }
+  );
+});
+
+const SHARED = { awareness: true, undo: "shared" } as const;
+
+/** A list item's words, and the words of the item it is nested under (null at the first level). */
+type Item = [words: string, parent: string | null];
+
+function itemsOf(doc: Node): Item[] {
+  const items: Item[] = [];
+  const walk = (node: Node, parent: string | null): void => {
+    node.forEach((child) => {
+      if (child.type.name === "list_item") {
+        const words = child.firstChild?.textContent ?? "";
+        items.push([words, parent]);
+        walk(child, words);
+      } else {
+        walk(child, parent);
+      }
+    });
+  };
+  walk(doc, null);
+  return items;
+}
+
+function pressKey(view: EditorView, chord: Parameters<typeof keyEvent>[0]): KeyboardEvent {
+  const event = keyEvent(chord);
+  // The checkbox plugin checks the browser's global constructor during DOM dispatch.
+  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
+  return event;
+}
+
+function placeAfter(view: EditorView, word: string): void {
+  let caret = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text === word) caret = pos + word.length;
+  });
+  view.dom.focus();
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+}
+
+/** One shared Undo by the writer; the reader then shows the same items. */
+function undoTo({ alice, bob, sync }: Room, expected: Item[]): void {
+  expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
+  sync();
+  for (const view of [alice, bob]) expect(itemsOf(view.state.doc)).toEqual(expected);
+}
+
+for (const spaced of [false, true]) {
+  test(`shared Undo reverses Tab and Shift-Tab one key at a time, pressed ${spaced ? "further apart than Yjs's capture time" : "at once"}`, async () => {
+    const flat: Item[] = [
+      ["A", null],
+      ["B", "A"],
+      ["C", null],
+      ["D", null],
+    ];
+    const nested: Item[] = [
+      ["A", null],
+      ["B", "A"],
+      ["C", null],
+      ["D", "C"],
+    ];
+    await withTwoEditors(
+      "- A\n  - B\n- C\n- D\n",
+      (room) => {
+        const { alice } = room;
+        placeAfter(alice, "D");
+        expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
+        expect(itemsOf(alice.state.doc)).toEqual(nested);
+        // Yjs groups a writer's edits within 500 ms into one step unless something closes it.
+        if (spaced) setSystemTime(Date.now() + 1000);
+        try {
+          expect(pressKey(alice, "Shift-Tab").defaultPrevented).toBe(true);
+          expect(itemsOf(alice.state.doc)).toEqual(flat);
+          undoTo(room, nested);
+          undoTo(room, flat);
+        } finally {
+          setSystemTime();
+        }
+      },
+      SHARED
+    );
+  });
+}
+
+test("shared Undo reverses Tab pressed right after typing and keeps the typing", async () => {
+  await withTwoEditors(
+    "- A\n- B\n",
+    (room) => {
+      const { alice } = room;
+      placeAfter(alice, "B");
+      typeText(alice, "x");
+      expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
+      expect(itemsOf(alice.state.doc)).toEqual([
+        ["A", null],
+        ["Bx", "A"],
+      ]);
+      undoTo(room, [
+        ["A", null],
+        ["Bx", null],
+      ]);
+      undoTo(room, [
+        ["A", null],
+        ["B", null],
+      ]);
+    },
+    SHARED
+  );
+});
+
+test("shared Undo reverses typing right after Tab before the Tab", async () => {
+  await withTwoEditors(
+    "- A\n- B\n",
+    (room) => {
+      const { alice } = room;
+      placeAfter(alice, "B");
+      expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
+      typeText(alice, "x");
+      expect(itemsOf(alice.state.doc)).toEqual([
+        ["A", null],
+        ["Bx", "A"],
+      ]);
+      undoTo(room, [
+        ["A", null],
+        ["B", "A"],
+      ]);
+      undoTo(room, [
+        ["A", null],
+        ["B", null],
+      ]);
+    },
+    SHARED
   );
 });

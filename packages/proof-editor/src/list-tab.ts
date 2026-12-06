@@ -19,6 +19,7 @@ import { yUndoPluginKey } from "y-prosemirror";
 import { maxBlockNesting } from "./block-nesting";
 import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { readThePage } from "./progressive-build";
+import { dispatchAsOwnUndoStep, EditorUndoManager } from "./shared-undo";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
   if (typeof shortcuts === "string") return shortcuts === key ? [] : shortcuts;
@@ -287,10 +288,18 @@ export const listTabPlugin = $prose((ctx) => {
         if (!tr.docChanged) return true;
         // A description is imported just before the first edit. Never merge that import or
         // another list key into this key's undo step, in either of the editor's undo managers.
+        // Shared Undo's manager ignores `stopCapturing` outside Undo and Redo, so there the key
+        // is dispatched as its own step in both histories, apart from typing on either side, as
+        // a table action is. Otherwise `stopCapturing` closes the Yjs step on each side of the
+        // key, and `closeHistory` starts the key's ProseMirror step.
         const undo = yUndoPluginKey.getState(state)?.undoManager;
-        undo?.stopCapturing();
-        view.dispatch(closeHistory(tr));
-        undo?.stopCapturing();
+        if (undo instanceof EditorUndoManager) {
+          dispatchAsOwnUndoStep(view, tr);
+        } else {
+          undo?.stopCapturing();
+          view.dispatch(closeHistory(tr));
+          undo?.stopCapturing();
+        }
         return true;
       },
     },
