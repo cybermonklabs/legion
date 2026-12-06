@@ -1172,8 +1172,7 @@ echo "Case: release.yaml's worker_image_release names the image on the release f
 # checkout leaves it. That the job has the checkout is check-release-credentials.sh's rule 6, not
 # a text match here.
 workflow="$script_dir/../workflows/release.yaml"
-# workflow_job <job>: the job's lines in $workflow, from its key to the next job's, whose id may
-# hold digits and hyphens after its first character.
+# workflow_job <job>: the job's lines in $workflow, from its key to the next job's.
 workflow_job() {
   awk -v job="  $1:" '
     $0 == job { in_job = 1; next }
@@ -1258,13 +1257,18 @@ print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]].get("if", ""))
 }
 # attest_gate <condition>: "held" where the condition has no || at its top level and
 # needs.worker_image_attest.result == 'success' is one of its top-level conjuncts, so it is false
-# whenever that call did not succeed; else what it lacks. The split is workflow_conditions.py's,
+# whenever that call did not succeed; else why not. The split is workflow_conditions.py's,
 # the one check-release-credentials.sh reads an if: with.
 attest_gate() {
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
 import sys
-from workflow_conditions import top_level_conjuncts
-conjuncts, term = top_level_conjuncts(sys.argv[1]), sys.argv[2]
+from workflow_conditions import ConditionError, top_level_conjuncts
+try:
+    conjuncts = top_level_conjuncts(sys.argv[1])
+except ConditionError as error:
+    print("invalid condition: " + str(error))
+    sys.exit(0)
+term = sys.argv[2]
 if conjuncts is None:
     print("an || at its top level")
 elif term not in conjuncts:
@@ -1287,6 +1291,23 @@ check "  nor worker_image_attest's success grouped with an || true" \
     "no top-level conjunct needs.worker_image_attest.result == 'success'")"
 check "  while an || inside parentheses, as publish's success-or-failure is, leaves it held" \
   "$(is "$(attest_gate "always() && (needs.publish.result == 'success' || needs.publish.result == 'failure') && needs.worker_image_attest.result == 'success'")" held)"
+check "  parentheses around the whole condition leave it held" \
+  "$(is "$(attest_gate "($release_if)")" held)"
+check "  and nested whole parentheses leave it held" \
+  "$(is "$(attest_gate "(($release_if))")" held)"
+check "  whole parentheses do not hide an || bypass" \
+  "$(is "$(attest_gate "((always() && needs.worker_image_attest.result == 'success') || true)")" "an || at its top level")"
+split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && needs.worker_image_attest.result == 'success' }}"
+check "  separate template expressions are refused with their own diagnostic, not a traceback" \
+  "$(is "$(attest_gate "$split_expressions" 2>&1)" "invalid condition: template delimiters outside a single-quoted literal")"
+for delimiter in "\${{" '}}'; do
+  check "  an unquoted $delimiter is refused with the template diagnostic" \
+    "$(is "$(attest_gate "always() $delimiter && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+done
+for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
+  check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
+    "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
+done
 # step_at <name>: the line of that step's `- name:` in the job's lines, or nothing where it has none.
 step_at() { grep -nFx -- "      - name: $1" <<<"$release_job" | cut -d: -f1 || true; }
 verify_at=$(step_at "Verify the image's attestation")

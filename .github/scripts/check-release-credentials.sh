@@ -89,9 +89,10 @@
 #    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
 #    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
 #    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around a
-#    conjunct dropped; their order and any other conjunct decide nothing. The split into top-level
-#    terms is workflow_conditions.py's, beside this script.
+#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
+#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
+#    Unquoted template delimiters left after wrapper removal are refused. The split into
+#    top-level terms is workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -159,7 +160,7 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
-from workflow_conditions import top_level_conjuncts
+from workflow_conditions import ConditionError, top_level_conjuncts
 
 
 class LineLoader(yaml.SafeLoader):
@@ -897,7 +898,11 @@ def check_workflow_run(path: Path, jobs: Mapping) -> None:
                     f"and no code of it runs where the job's credentials are",
                 )
         line = job.lines.get("if", job_line)
-        conjuncts = top_level_conjuncts(job.get("if"))
+        try:
+            conjuncts = top_level_conjuncts(job.get("if"))
+        except ConditionError as error:
+            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
+            continue
         if conjuncts is None:
             problem(
                 path, line,

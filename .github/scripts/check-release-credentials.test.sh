@@ -937,6 +937,16 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+echo "case: the promoter's if: combines separate template expressions instead of one condition"
+root=$(fixture candidate-split-expressions)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{ true }} && ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the unquoted template delimiters at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'
 
