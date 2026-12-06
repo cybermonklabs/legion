@@ -338,12 +338,13 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The schema files the Bun tests of //packages/proof-editor read by relative path, named in
-# their data.
+# The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
+# the schema files, and the fixture table tests/live-headless-parity.test.ts holds the editor's
+# reading to.
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]),
+    srcs = glob(["schema/**"]) + ["testdata/fixtures.json"],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 

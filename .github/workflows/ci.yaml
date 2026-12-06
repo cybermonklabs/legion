@@ -221,7 +221,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
         timeout-minutes: 3
         # A dispatch that names migration-base is measured against that commit, as its
         # envoy-go-build and text-checks are: the script reads the input from this variable alone.
@@ -240,14 +240,15 @@ jobs:
         run: mkdir -p "$RUNNER_TEMP/event-fields" && bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
       # How this run answers: two-builds, every-job, no-workspace, bazel-version, workflow or
       # query. A failure here means the job cannot answer, which the answer step reads from its
-      # outcome.
+      # outcome. BASE is the base step's commit alone, on a merge group main's commit under it.
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Decide how this run answers
         id: plan
         continue-on-error: true
         timeout-minutes: 1
         env:
           EVENT_FIELDS: ${{ runner.temp }}/event-fields/event-fields.json
-          BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          BASE: ${{ steps.base.outputs.sha }}
           HEAD: ${{ github.sha }}
           EVERY_JOB: ${{ steps.scope.outputs.every_job }}
           TWO_BUILDS_ALONE: ${{ steps.scope.outputs.two_builds_alone }}
