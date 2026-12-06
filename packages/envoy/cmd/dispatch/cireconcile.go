@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,6 +94,9 @@ func (r *registeredInstance) get() string {
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
+//
+// After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
+// runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
@@ -131,6 +135,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
+		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
 }
 

@@ -101,7 +101,8 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // so no message and no timer reads the row. A nil settingsWake reads it once.
 //
 // attributor is the process's Attributor. Intake attributes each pull request and keys its head
-// row with it.
+// row with it, and reads each completed CI-results run with a reader of CI-results runs
+// (NewCIResults) on pool and github, the intake's App client.
 //
 // The returned stop, called once ctx is cancelled, waits for both intakes' Runs and the cache's,
 // closes both clients, then waits for a hand-back finalizer each Run left behind. A Run can return
