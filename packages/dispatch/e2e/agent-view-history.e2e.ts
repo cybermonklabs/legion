@@ -776,6 +776,7 @@ const socketRebuilds = [
 ] as const;
 
 for (const rebuild of socketRebuilds) {
+  // SLOW(>=2s): a real socket reconnect, the new replay and the kept turns' render must finish.
   test(`${rebuild.name} keeps every turn the view showed, in order, with no line between them @phone`, async ({
     browser,
   }, testInfo) => {
