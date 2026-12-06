@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for `.github/workflows/ci.yaml#changes` outputs, jobs, run-name, concurrency and step
-# gates, through ci_router_outputs.py, which evaluates this repository's own ci.yaml as GitHub
+# gates, through ci_router_outputs.py, which evaluates this repository's own ci.yaml, and the file
+# its changes job calls for its steps (.github/workflows/ci-job-ci-filters.yaml), as GitHub
 # would: on a pull-request push the sixteen slow suites' outputs are false whatever their paths or
 # labels say (no `lane:` label and no `full-ci` label turns any of them on). On an approval's
 # pull_request_review run (large-pr-lanes.yaml), every output reads as a merge group's with the
@@ -43,6 +44,10 @@ outputs_of() {
   [ "$rc" -eq 0 ] && printf '%s\n' "$out" | sort || echo "ERROR(exit $rc)"
 }
 outputs() { outputs_of "$repo/.github/workflows/ci.yaml" "$@"; }
+# host: the file ci.yaml's changes job calls, which holds that job's steps and outputs; host_of
+# <ci.yaml>: that file beside a ci.yaml, as each tree a case builds holds it.
+host="$repo/.github/workflows/ci-job-ci-filters.yaml"
+host_of() { echo "${1%/ci.yaml}/ci-job-ci-filters.yaml"; }
 # value <outputs text> <name>: one output's value.
 value() { sed -n "s/^$2=//p" <<<"$1"; }
 # others_equal <outputs> <baseline> <name>...: true when every output but those named reads as
@@ -142,11 +147,12 @@ PY
 }
 
 # copy_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a copy of this repository's
-# ci.yaml and ci-job-test.yaml under <dir>, the one named <file> with each <text> replaced by its
-# <replacement>, in order (replace_once); echoes the copy's ci.yaml. It is the one way a case here
-# changes a workflow. A <text> that the file does not hold exactly once, after the pairs before it, a
-# replacement that is its own text, and a <file> that is neither workflow stop the harness, naming
-# the file and the text, since a case run over an unchanged copy would test ci.yaml as it is.
+# workflows under <dir>, the one named <file> with each <text> replaced by its <replacement>, in
+# order (replace_once); echoes the copy's ci.yaml. The changes job's text is ci-job-ci-filters.yaml's,
+# the file ci.yaml's changes job calls. It is the one way a case here changes a workflow. A <text>
+# that the file does not hold exactly once, after the pairs before it, a replacement that is its own
+# text, and a <file> that is no workflow stop the harness, naming the file and the text, since a
+# case run over an unchanged copy would test the workflows as they are.
 copy_with() {
   local dir=$1 file=$2
   shift 2
@@ -160,11 +166,11 @@ copy_with() {
   echo "$dir/.github/workflows/ci.yaml"
 }
 
-echo "case: a copy of ci.yaml that keeps lane:test on test fails the labelled pull-request case"
-if broken=$(copy_with "$work/lane-test-back" ci.yaml \
+echo "case: a copy of ci-job-ci-filters.yaml that keeps lane:test on test fails the labelled pull-request case"
+if broken=$(copy_with "$work/lane-test-back" ci-job-ci-filters.yaml \
   "test: \${{ steps.scope.outputs.test && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.test || 'false' }}" \
   "test: \${{ steps.scope.outputs.test && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:test')) && steps.filter.outputs.test || 'false' }}"); then
-  check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
+  check "the copy differs from ci-job-ci-filters.yaml" "$(is "$(cmp -s "$(host_of "$broken")" "$host" && echo same)" "")"
   check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
   check "lane:test turns test on in the broken copy" \
     "$(is "$(not_value "$broken" false --event pull_request --label lane:test | tr '\n' ' ')" "test ")"
@@ -351,7 +357,7 @@ for pair in "no file:$work/no-such-filters.yaml" "a directory:$work" \
 done
 
 echo "case: a statement step that reads another file than the paths filter is refused by the case"
-broken=$(copy_with "$work/statement-other-file" ci.yaml \
+broken=$(copy_with "$work/statement-other-file" ci-job-ci-filters.yaml \
   'FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml' 'FILTERS_FILE: ${{ runner.temp }}/ci-filters.computed.yaml')
 statement_of "$broken" pull_request
 check "statement_of stops with 3" "$(is "$said_status" 3)"
@@ -371,12 +377,12 @@ check "  and all ${#held[@]} say their paths matched" \
   "$(is "$(lines_with ": does not run on this head: its paths matched$held_back_text")" "${#held[@]}")"
 
 echo "case: a step handed the wrong facts says what the outputs do not, and the case fails on it"
-broken=$(copy_with "$work/statement-wrong-step" ci.yaml \
+broken=$(copy_with "$work/statement-wrong-step" ci-job-ci-filters.yaml \
   'FILTER: ${{ toJSON(steps.filter.outputs) }}' 'FILTER: ${{ toJSON(steps.scope.outputs) }}')
 statement_of "$broken" merge_group
 check "a step reading another step's outputs: lines that are not their outputs are named" \
   "$(contains "$(lines_hold "$merge_group_outputs")" '^envoy-go-race: the line says')"
-if broken=$(copy_with "$work/statement-every-job" ci.yaml \
+if broken=$(copy_with "$work/statement-every-job" ci-job-ci-filters.yaml \
   'SCOPE: ${{ toJSON(steps.scope.outputs) }}' 'SCOPE: '\''{"every_job":"true","envoy_go_race":"true"}'\'''); then
   statement_of "$broken" pull_request
   check "a step told every job runs on a pull request: lines that are not their outputs are named" \
@@ -384,7 +390,7 @@ if broken=$(copy_with "$work/statement-every-job" ci.yaml \
 else
   check "copy_with found SCOPE in the statement step" false
 fi
-if broken=$(copy_with "$work/statement-pr-runs" ci.yaml \
+if broken=$(copy_with "$work/statement-pr-runs" ci-job-ci-filters.yaml \
   "envoy_smoke: \${{ steps.scope.outputs.envoy_smoke && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_smoke || 'false' }}" \
   "envoy_smoke: \${{ steps.scope.outputs.envoy_smoke && 'true' || (github.event_name != 'pull_request' || github.event_name == 'pull_request') && steps.filter.outputs.envoy_smoke || 'false' }}"); then
   statement_of "$broken" pull_request
@@ -416,7 +422,7 @@ echo "case: a run over the computed header leaves no bytecode beside the script"
 # it alone, so a harness started with bytecode off cannot pass the check for the script.
 bytecode_tree="$work/statement-no-bytecode"
 mkdir -p "$bytecode_tree/.github/workflows"
-cp "$ci_yaml" "$bytecode_tree/.github/workflows/"
+cp "$ci_yaml" "$host" "$bytecode_tree/.github/workflows/"
 left=$(unset PYTHONDONTWRITEBYTECODE
   statement_of "$bytecode_tree/.github/workflows/ci.yaml" pull_request
   echo "exit $said_status, $([ -e "$bytecode_tree/.github/scripts/__pycache__" ] && echo a || echo no) __pycache__")
@@ -424,10 +430,10 @@ check "a run in a fresh copy with PYTHONDONTWRITEBYTECODE unset: the script exit
   "$(is "$left" "exit 0, no __pycache__")"
 
 echo "case: an output whose event term is broken stays in the set and fails the merge-group case"
-if broken=$(copy_with "$work/no-event" ci.yaml \
+if broken=$(copy_with "$work/no-event" ci-job-ci-filters.yaml \
   "github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_race || 'false'" \
   "github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.filter.outputs.envoy_go_race || 'false'"); then
-  check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
+  check "the copy differs from ci-job-ci-filters.yaml" "$(is "$(cmp -s "$(host_of "$broken")" "$host" && echo same)" "")"
   check "the set keeps all ${#held[@]}" "$(is "$(held_of "$broken" | wc -l)" "${#held[@]}")"
   check "a merge group leaves exactly envoy_go_race off" \
     "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "envoy_go_race ")"
@@ -436,10 +442,10 @@ else
 fi
 
 echo "case: an output that reads the labels through the whole pull request is refused, never missed"
-broken=$(copy_with "$work/whole-pr" ci.yaml \
+broken=$(copy_with "$work/whole-pr" ci-job-ci-filters.yaml \
   "steps.filter.outputs.envoy_smoke" \
   "contains(toJSON(github.event.pull_request), 'envoy_smoke')")
-check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
+check "the copy differs from ci-job-ci-filters.yaml" "$(is "$(cmp -s "$(host_of "$broken")" "$host" && echo same)" "")"
 set +e
 err=$("$script_dir/ci_router_outputs.py" "$broken" --filters "$filters" --event pull_request 2>&1 >/dev/null)
 status=$?
@@ -455,8 +461,9 @@ selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(filter_verdicts|match
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
-# How many outputs select a job, read from the file itself, so a case that reads fewer fails.
-n_selecting=$(python3 -c 'import sys, yaml; outs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]; print(len([k for k in outs if k not in ("filter_verdicts", "matched_filters", "ref_is_main", "requested_jobs", "refusal")]))' "$ci")
+# How many outputs select a job, read from the changes job's own file, so a case that reads fewer
+# fails.
+n_selecting=$(python3 -c 'import sys, yaml; outs = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]; print(len([k for k in outs if k not in ("filter_verdicts", "matched_filters", "ref_is_main", "requested_jobs", "refusal")]))' "$host")
 mapfile -t names < <(python3 -c 'import sys, yaml; print("\n".join(yaml.safe_load(open(sys.argv[1]))))' "$filters")
 old=1111111111111111111111111111111111111111
 new=2222222222222222222222222222222222222222
@@ -581,7 +588,7 @@ check "two-builds-previous on main: scope exits 1" "$(is "$status" 2)"
 check "  naming why" "$(contains "$said" 'step scope exited 1: ::error::two-builds-previous runs the two-build job alone')"
 
 echo "case: a two-build output without its flag term, or a filter step that runs, fails the two-build case"
-if broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
+if broken=$(copy_with "$work/two-builds-no-go-term" ci-job-ci-filters.yaml \
   "steps.scope.outputs.dispatch_two_builds_go && 'true' || steps.filter.outputs.dispatch_two_builds_go" \
   "steps.filter.outputs.dispatch_two_builds_go"); then
   got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/tags/legion-envoy-v1.2.3 --input two-builds-previous="$old" --verdicts false)
@@ -589,7 +596,7 @@ if broken=$(copy_with "$work/two-builds-no-go-term" ci.yaml \
 else
   check "copy_with found dispatch_two_builds_go flag term" false
 fi
-if broken=$(copy_with "$work/two-builds-filter-runs" ci.yaml \
+if broken=$(copy_with "$work/two-builds-filter-runs" ci-job-ci-filters.yaml \
   "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}" \
   "if: \${{ !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs }}"); then
   got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --input two-builds-previous="$old" --verdicts true)
@@ -684,7 +691,7 @@ else
   check "copy_with found two-builds-previous concurrency term" false
 fi
 echo "case: an output that lost its filter fails the all-filters merge-group case"
-if broken=$(copy_with "$work/output-no-filter" ci.yaml "typecheck: \${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}" "typecheck: \${{ steps.scope.outputs.typecheck }}"); then
+if broken=$(copy_with "$work/output-no-filter" ci-job-ci-filters.yaml "typecheck: \${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}" "typecheck: \${{ steps.scope.outputs.typecheck }}"); then
   queued=$(outputs_of "$broken" --event merge_group --verdicts true)
   check "every filter true: a merge group then leaves exactly typecheck off" "$(is "$(off_of "$queued")" "typecheck ")"
 else
@@ -692,7 +699,7 @@ else
 fi
 
 echo "case: an output still forced on every dispatch fails the refusal case"
-if broken=$(copy_with "$work/output-every-dispatch" ci.yaml "typecheck: \${{ steps.scope.outputs.typecheck" "typecheck: \${{ github.event_name == 'workflow_dispatch'"); then
+if broken=$(copy_with "$work/output-every-dispatch" ci-job-ci-filters.yaml "typecheck: \${{ steps.scope.outputs.typecheck" "typecheck: \${{ github.event_name == 'workflow_dispatch'"); then
   got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --verdicts false)
   check "a refused dispatch of a branch then selects exactly typecheck" "$(is "$(on_of "$got")" "typecheck ")"
   check "  which a merge group with the same verdicts does not" \
@@ -714,7 +721,7 @@ check "a scheduled run then keys on its commit, the group a dispatch of main at 
 echo "case: a generation step handed no merge base fails the branch and pull-request cases"
 # The generation step's own line: the restore of the base's cached filters names the same
 # expression in its `if:` and its key.
-broken=$(copy_with "$work/no-merge-base" ci.yaml \
+broken=$(copy_with "$work/no-merge-base" ci-job-ci-filters.yaml \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha }}')
 check "a pull request then hands the generation no base" \
@@ -723,14 +730,14 @@ check "  while a merge group still hands its own" \
   "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base")" "filters-base=$merge_base")"
 
 echo "case: a generation step that reads the pull request event's base fails the pull-request case"
-broken=$(copy_with "$work/event-base" ci.yaml \
+broken=$(copy_with "$work/event-base" ci-job-ci-filters.yaml \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || steps.base.outputs.sha }}')
 check "a pull request then hands the generation the event's older base" \
   "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$event_base")"
 
 echo "case: a base step that runs on no pull request fails the pull-request case"
-if broken=$(copy_with "$work/base-no-pull-request" ci.yaml \
+if broken=$(copy_with "$work/base-no-pull-request" ci-job-ci-filters.yaml \
   "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}" \
   "if: \${{ github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"); then
   check "a pull request then hands the generation no base" \
@@ -740,7 +747,7 @@ else
 fi
 
 echo "case: a base step that runs on no approval's run fails the approval case"
-if broken=$(copy_with "$work/base-no-review" ci.yaml \
+if broken=$(copy_with "$work/base-no-review" ci-job-ci-filters.yaml \
   "if: \${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}" \
   "if: \${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}"); then
   check "an approval's run then hands the generation no base" \
@@ -752,7 +759,7 @@ fi
 echo "case: a base step that runs on every dispatch fails the dispatch-of-main case"
 # edited-migrations-base.sh exits 2 on a dispatch of main that names no migration-base, which would
 # fail the changes job of every bypass check.
-if broken=$(copy_with "$work/base-every-dispatch" ci.yaml "github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs" \
+if broken=$(copy_with "$work/base-every-dispatch" ci-job-ci-filters.yaml "github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs" \
   "github.event_name == 'workflow_dispatch'"); then
   check "a dispatch of main then runs the base step" \
     "$(is "$(generate_step_of "$broken" --event workflow_dispatch --ref refs/heads/main --base "$merge_base")" "filters-base=$merge_base")"
@@ -773,9 +780,9 @@ base_step=$(cat <<'YAML'
 YAML
 )
 generate_run='        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
-if broken=$(copy_with "$work/base-after-generation" ci.yaml "$base_step"$'\n' "" \
+if broken=$(copy_with "$work/base-after-generation" ci-job-ci-filters.yaml "$base_step"$'\n' "" \
   "$generate_run"$'\n' "$generate_run"$'\n'"$base_step"$'\n'); then
-  check "ci.yaml's order: a pull request hands the generation the base" \
+  check "ci-job-ci-filters.yaml's order: a pull request hands the generation the base" \
     "$(is "$(generate_step_of "$ci" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=$merge_base")"
   check "the base step after the generation: a pull request hands it no base" \
     "$(is "$(generate_step_of "$broken" --event pull_request --base "$merge_base" --pull-base "$event_base")" "filters-base=")"
@@ -805,10 +812,10 @@ steps_of() {
 echo "case: the changes job keeps main's 40 minutes"
 check "changes' timeout-minutes and JOB_TIMEOUT_MINUTES are 40" \
   "$(is "$(step_limits_of "$ci" --event pull_request | sed -n 1p)" "job changes: timeout-minutes=40 JOB_TIMEOUT_MINUTES=40")"
-if broken=$(copy_with "$work/changes-45" ci.yaml \
+if broken=$(copy_with "$work/changes-45" ci-job-ci-filters.yaml \
   "    timeout-minutes: 40"$'\n' "    timeout-minutes: 45"$'\n' \
   "JOB_TIMEOUT_MINUTES: 40 " "JOB_TIMEOUT_MINUTES: 45 "); then
-  check "a ci.yaml copy whose changes limit is 45 fails the row" \
+  check "a ci-job-ci-filters.yaml copy whose changes limit is 45 fails the row" \
     "$(is "$(step_limits_of "$broken" --event pull_request | sed -n 1p)" "job changes: timeout-minutes=45 JOB_TIMEOUT_MINUTES=45")"
 else
   check "copy_with found changes' 40 minutes" false
@@ -843,40 +850,60 @@ check "a request: no statement either" \
 check "a refusal: the same steps" \
   "$(is "$(steps_of "$(step_limits_of "$ci" --event workflow_dispatch --ref refs/heads/feature)")" "${limits_start}${limits_generate}sum adds up")"
 
+# router_tree <dir> <job> [<jobs>]: a tree under <dir> in this repository's shape: its ci.yaml's
+# changes job calls ci-job-ci-filters.yaml beside it, as `job: changes`, and <jobs> follow it (more
+# jobs of ci.yaml, at their indent); that file's changes job is `if: inputs.job == 'changes'` and
+# <job>, the job's keys at their indent, and the file hands on each output of the job as the
+# workflow_call output of the same name. Echoes the tree's ci.yaml.
+router_tree() {
+  local dir=$1 job=$2 jobs=${3:-}
+  mkdir -p "$dir/.github/workflows"
+  printf 'jobs:\n  changes:\n    uses: ./.github/workflows/ci-job-ci-filters.yaml\n    with:\n      job: changes\n%s' "$jobs" \
+    > "$dir/.github/workflows/ci.yaml"
+  python3 - "$dir/.github/workflows/ci-job-ci-filters.yaml" "$job" <<'PY'
+import sys
+
+import yaml
+
+path, job = sys.argv[1:3]
+outputs = list((yaml.safe_load("changes:\n" + job)["changes"] or {}).get("outputs") or {})
+handed = "".join(f"      {name}:\n        value: ${{{{ jobs.changes.outputs.{name} }}}}\n" for name in outputs)
+open(path, "w").write("on:\n  workflow_call:\n    inputs:\n      job:\n        type: string\n        required: true\n"
+                      + "    outputs:" + ("\n" + handed if outputs else " {}\n")
+                      + "jobs:\n  changes:\n    if: inputs.job == 'changes'\n" + job.rstrip("\n") + "\n")
+PY
+  echo "$dir/.github/workflows/ci.yaml"
+}
+
 echo "case: an expression this reader does not model is refused, never read as false"
-mkdir -p "$work/.github/workflows"
 printf 'f: []\n' > "$work/filters.yaml"
-cat > "$work/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
+unmodelled_wf=$(router_tree "$work" "$(cat <<'YAML'
     outputs:
       x: ${{ github.actor == 'someone' && 'true' || 'false' }}
 YAML
+)")
 set +e
-err=$("$script_dir/ci_router_outputs.py" "$work/.github/workflows/ci.yaml" --filters "$work/filters.yaml" --event pull_request 2>&1 >/dev/null)
+err=$("$script_dir/ci_router_outputs.py" "$unmodelled_wf" --filters "$work/filters.yaml" --event pull_request 2>&1 >/dev/null)
 status=$?
 set -e
 check "exits 2" "$(is "$status" 2)"
 check "names the output and the context" "$(contains "$err" 'output x: context github.actor is outside the modelled contexts')"
 
 echo "case: format() writes its values in, reads a doubled brace as one, and refuses a brace it cannot read"
-mkdir -p "$work/format/.github/workflows" "$work/format-brace/.github/workflows"
-cat > "$work/format/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
+format_wf=$(router_tree "$work/format" "$(cat <<'YAML'
     outputs:
       x: ${{ format('{{{0}}}-{1}-{0}', github.event_name, 2) }}
 YAML
+)")
 check "each value written in, each doubled brace one brace" \
-  "$(is "$("$script_dir/ci_router_outputs.py" "$work/format/.github/workflows/ci.yaml" --filters "$work/filters.yaml" --event schedule)" "x={schedule}-2-schedule")"
-cat > "$work/format-brace/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
+  "$(is "$("$script_dir/ci_router_outputs.py" "$format_wf" --filters "$work/filters.yaml" --event schedule)" "x={schedule}-2-schedule")"
+format_brace_wf=$(router_tree "$work/format-brace" "$(cat <<'YAML'
     outputs:
       x: ${{ format('{0}-{1}', github.event_name) }}
 YAML
+)")
 set +e
-err=$("$script_dir/ci_router_outputs.py" "$work/format-brace/.github/workflows/ci.yaml" --filters "$work/filters.yaml" --event schedule 2>&1 >/dev/null)
+err=$("$script_dir/ci_router_outputs.py" "$format_brace_wf" --filters "$work/filters.yaml" --event schedule 2>&1 >/dev/null)
 status=$?
 set -e
 check "a number past the values given exits 2" "$(is "$status" 2)"
@@ -889,15 +916,13 @@ check "  naming the output and the brace" "$(contains "$err" "output x: format o
 # line as \r or \n. A case that must fail on a broken model runs a copy of it with one exact text
 # changed (model_copy), and holds that copy to the exact wrong answer it then gives, so a copy that
 # merely crashes passes none of them.
-# record_workflow <dir> <run>: a workflow under <dir> whose changes job has one step, id w, that
-# runs <run>, and three outputs: whole (toJSON of w's x), before (w's y) and later (w's z); echoes it.
+# record_workflow <dir> <run>: a tree under <dir> whose changes job (router_tree) has one step, id w,
+# that runs <run>, and three outputs: whole (toJSON of w's x), before (w's y) and later (w's z);
+# echoes its ci.yaml.
 record_workflow() {
   local dir=$1 run=$2
-  mkdir -p "$dir/.github/workflows"
-  {
+  router_tree "$dir" "$(
     cat <<'YAML'
-jobs:
-  changes:
     outputs:
       whole: ${{ toJSON(steps.w.outputs.x) }}
       before: ${{ steps.w.outputs.y }}
@@ -907,8 +932,7 @@ jobs:
         run: |
 YAML
     sed 's/^/          /' <<<"$run"
-  } > "$dir/.github/workflows/ci.yaml"
-  echo "$dir/.github/workflows/ci.yaml"
+  )"
 }
 # read_records <model> <workflow> <argument>...: the outputs of that workflow as <model> reads them
 # for a pull request, empty when it refuses (its stderr goes to $work/records.err).
@@ -1012,10 +1036,7 @@ check "--fail-step beside --changes-result exits 2" "$(is "$status" 2)"
 check "  saying so" "$(contains "$err" '^ci_router_outputs: --fail-step cannot be used beside --changes-result')"
 
 echo "case: after a failed step, each later step is skipped unless its if: holds a status function that admits a failed job"
-mkdir -p "$work/record-later/.github/workflows"
-cat > "$work/record-later/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
+later_wf=$(router_tree "$work/record-later" "$(cat <<'YAML'
     outputs:
       plain: ${{ steps.plain.outputs.v }}
       always: ${{ steps.always.outputs.v }}
@@ -1036,8 +1057,9 @@ jobs:
         if: ${{ success() }}
         run: echo v=ran >> "$GITHUB_OUTPUT"
 YAML
+)")
 check "a step with no if:, and one with success(), are skipped; one with always(), and one with failure(), run" \
-  "$(is "$(read_records "$self_model" "$work/record-later/.github/workflows/ci.yaml" --fail-step first)" \
+  "$(is "$(read_records "$self_model" "$later_wf" --fail-step first)" \
     $'plain=\nalways=ran\nfailure=ran\nsuccess=')"
 
 # steps_of <workflow> <argument>...: each step of the test job gated on what the changes job hands
@@ -1161,7 +1183,7 @@ got=$(steps --event pull_request --verdicts false --verdict test=true --verdict 
 check "while the test job runs none of its harnesses on guide_layout" "$(is "$(running "$got")" "")"
 
 echo "case: a list that is not all on a run that selects every job skips every step it gates there"
-if broken=$(copy_with "$work/no-all" ci.yaml \
+if broken=$(copy_with "$work/no-all" ci-job-ci-filters.yaml \
   "matched_filters: \${{ steps.scope.outputs.matched_filters ||" \
   "matched_filters: \${{ steps.scope.outputs.matched_filters && '[]' ||"); then
   got=$(steps_of "$broken" --event workflow_dispatch --ref refs/heads/main --verdicts false)
@@ -1173,7 +1195,7 @@ else
 fi
 
 echo "case: a list still all on every dispatch fails the refusal case"
-if broken=$(copy_with "$work/list-every-dispatch" ci.yaml \
+if broken=$(copy_with "$work/list-every-dispatch" ci-job-ci-filters.yaml \
   "matched_filters: \${{ steps.scope.outputs.matched_filters" \
   "matched_filters: \${{ github.event_name == 'workflow_dispatch' && 'all' || steps.scope.outputs.matched_filters"); then
   got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature "${two[@]}")
@@ -1184,14 +1206,15 @@ fi
 # When the filters cannot be computed, ci-filters-generate.sh hands the paths filter a fallback
 # file whose every filter is '**', named from the changes job's outputs. No step's filter read out
 # of the list is among them, so the list must be `all` there, which the script's every_filter output
-# makes it. The fallback here is the real script's, over this repository's ci.yaml, in a tree whose
-# check-ci-filters.sh fails on purpose, as one whose go cannot run does.
+# makes it. The fallback here is the real script's, over this repository's ci.yaml and the file its
+# changes job calls, in a tree whose check-ci-filters.sh fails on purpose, as one whose go cannot
+# run does.
 fallback_tree="$work/fallback-tree"
 mkdir -p "$fallback_tree/.github/scripts" "$fallback_tree/.github/workflows"
 cp "$script_dir/ci-filters-generate.sh" "$fallback_tree/.github/scripts/"
 printf '#!/bin/sh\necho "check-ci-filters.sh: failing on purpose" >&2\nexit 1\n' > "$fallback_tree/.github/scripts/check-ci-filters.sh"
 chmod +x "$fallback_tree/.github/scripts/check-ci-filters.sh"
-cp "$repo/.github/workflows/ci.yaml" "$fallback_tree/.github/workflows/ci.yaml"
+cp "$repo/.github/workflows/ci.yaml" "$host" "$fallback_tree/.github/workflows/"
 : > "$work/fallback.out"
 GITHUB_OUTPUT="$work/fallback.out" CI_FILTERS_BASE='' \
   "$fallback_tree/.github/scripts/ci-filters-generate.sh" "$work/fallback.yaml" >/dev/null 2>&1 || true
@@ -1202,6 +1225,32 @@ fallen() {
   "$script_dir/ci_router_outputs.py" "$workflow" --filters "$work/fallback.yaml" \
     --step-outputs generate="$work/fallback.out" "$@" | sort
 }
+# The filters a fallback file must name: every steps.filter.outputs.<name> the changes job reads, in
+# the file ci.yaml's changes job calls, but changes, the action's own list. ci.yaml itself reads
+# none since the job's steps moved, so a ci-filters-generate.sh that took the names from it would
+# write no file on a failed computation and keep the computed filters on a FORCED run.
+host_filter_names=$(python3 -c '
+import json, re, sys, yaml
+job = yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]
+print("\n".join(sorted(set(re.findall(r"steps\.filter\.outputs\.([A-Za-z0-9_-]+)", json.dumps(job))) - {"changes"})))' "$host")
+# every_path_names <filters file>: the names of the file's filters, one a line, sorted, when each
+# filter is exactly '**'; `unreadable`, or `not every path: <name>` for the first that is not, else.
+every_path_names() {
+  python3 -c '
+import sys, yaml
+try:
+    filters = yaml.safe_load(open(sys.argv[1])) or {}
+except (OSError, yaml.YAMLError):
+    sys.exit(print("unreadable"))
+wide = [name for name in sorted(filters) if filters[name] != ["**"]]
+print(f"not every path: {wide[0]}" if wide else "\n".join(sorted(filters)))' "$1"
+}
+echo "case: a computation that fails falls open over every filter the changes job reads, in the file it calls"
+check "the changes job reads filters (it reads $(grep -c . <<<"$host_filter_names"))" \
+  "$(is "$(($(grep -c . <<<"$host_filter_names") > 40))" 1)"
+check "the fail-open file names each of them, every one matching every path" \
+  "$(is "$(every_path_names "$work/fallback.yaml")" "$host_filter_names")"
+check "  and its step output says every_filter=true" "$(is "$(cat "$work/fallback.out")" "every_filter=true")"
 
 echo "case: on a merge group whose filters fell open, every step gated on the list runs"
 check "the script wrote a fail-open file" "$(contains "$(head -1 "$work/fallback.yaml")" '^# FAIL-OPEN: ')"
@@ -1224,13 +1273,13 @@ check "a refusal whose filter generation fell back publishes no matched_filters"
   "$(is "$(value "$got" matched_filters)" "")"
 
 echo "case: a list that reads no fall-open term skips every step it gates on a fallback file, and one without the refusal term publishes all on a refusal"
-if broken=$(copy_with "$work/no-fall-open" ci.yaml " || !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all'" ""); then
+if broken=$(copy_with "$work/no-fall-open" ci-job-ci-filters.yaml " || !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all'" ""); then
   got=$(fallen "$broken" --event merge_group --steps test)
   check "without the fall-open term: none of them runs" "$(is "$(running "$got")" "")"
 else
   check "copy_with found matched_filters fall-open term" false
 fi
-if broken=$(copy_with "$work/no-refusal-guard" ci.yaml "!steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all'" "steps.generate.outputs.every_filter == 'true' && 'all'"); then
+if broken=$(copy_with "$work/no-refusal-guard" ci-job-ci-filters.yaml "!steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all'" "steps.generate.outputs.every_filter == 'true' && 'all'"); then
   got=$(fallen "$broken" --event workflow_dispatch --ref refs/heads/feature)
   check "without the refusal term: a refusal whose generation fell back publishes all" "$(is "$(value "$got" matched_filters)" all)"
 else
@@ -1286,10 +1335,10 @@ check "full-ci on the pull request turns on no suite its paths did not select" \
   "$(is "$(not_value "$repo/.github/workflows/ci.yaml" false --event pull_request_review --verdicts false --label full-ci | tr '\n' ' ')" "")"
 
 echo "case: an output whose event term also excludes pull_request_review fails the approval case"
-if broken=$(copy_with "$work/merge-group-only" ci.yaml \
+if broken=$(copy_with "$work/merge-group-only" ci-job-ci-filters.yaml \
   "github.event_name != 'pull_request' && steps.filter.outputs.pi_legion" \
   "github.event_name != 'pull_request' && github.event_name != 'pull_request_review' && steps.filter.outputs.pi_legion"); then
-  check "the copy differs from ci.yaml" "$(is "$(cmp -s "$broken" "$repo/.github/workflows/ci.yaml" && echo same)" "")"
+  check "the copy differs from ci-job-ci-filters.yaml" "$(is "$(cmp -s "$(host_of "$broken")" "$host" && echo same)" "")"
   check "a merge group still turns it on" "$(is "$(not_value "$broken" true --event merge_group | tr '\n' ' ')" "")"
   check "an approval's run differs from the merge group's on exactly pi_legion" \
     "$(is "$(review_differs "$broken" --verdicts true)" "pi_legion=false ")"
@@ -1323,7 +1372,7 @@ except Exception as error:
 }
 engine="$work/engine-does-not-import"
 mkdir -p "$engine/.github/workflows" "$engine/.github/scripts"
-cp "$repo/.github/workflows/ci.yaml" "$engine/.github/workflows/"
+cp "$repo/.github/workflows/ci.yaml" "$host" "$engine/.github/workflows/"
 cp "${verdicts_modules[@]/#/$script_dir/}" "$engine/.github/scripts/"
 # The copy imports before the break is planted, so a module verdicts_modules leaves out fails
 # here, by name, rather than as the break.
@@ -1345,12 +1394,13 @@ check "  no suite's line says its paths matched" "$(is "$(lines_with 'its paths 
 check "  and all ${#held[@]} say the widening is UNKNOWN" \
   "$(is "$(lines_with 'whether that filter was widened to every path is UNKNOWN')" "${#held[@]}")"
 
-# generated_tree <dir>: a tree holding the real ci-filters-generate.sh and ci.yaml, whose
-# check-ci-filters.sh writes this run's computed filters, so the script goes on to read its base.
+# generated_tree <dir>: a tree holding the real ci-filters-generate.sh, ci.yaml and the file its
+# changes job calls, whose check-ci-filters.sh writes this run's computed filters, so the script
+# goes on to read its base.
 generated_tree() {
   mkdir -p "$1/.github/scripts" "$1/.github/workflows"
   cp "$script_dir/ci-filters-generate.sh" "$1/.github/scripts/"
-  cp "$repo/.github/workflows/ci.yaml" "$1/.github/workflows/ci.yaml"
+  cp "$repo/.github/workflows/ci.yaml" "$host" "$1/.github/workflows/"
   printf '#!/bin/sh\ncp "%s" "$2" && : > "$2.inputs"\n' "$filters" > "$1/.github/scripts/check-ci-filters.sh"
   chmod +x "$1/.github/scripts/check-ci-filters.sh"
 }
@@ -1361,6 +1411,9 @@ GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_S
   "$work/forced-all-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-all.yaml" >/dev/null 2>&1 || true
 check "the script wrote an every-filter FORCED file for a base it cannot read" \
   "$(contains "$(head -1 "$work/forced-all.yaml")" '^# FORCED: every filter matches every path: the base commit 0123456789abcdef0123456789abcdef01234567 cannot be read')"
+check "  every filter the changes job reads, in the file it calls, matching every path in the file the filter step reads" \
+  "$(is "$(every_path_names "$work/forced-all.yaml")" "$host_filter_names")"
+check "  while the computed filters stand beside it" "$(is "$(cmp -s "$work/forced-all.computed.yaml" "$filters" && echo same)" same)"
 statement_of "$ci_yaml" pull_request --filters-file "$work/forced-all.yaml"
 check "  on it the script exits 0" "$(is "$said_status" 0)"
 check "  every line is its output" "$(is "$(lines_hold "$baseline")" "")"
@@ -1696,6 +1749,71 @@ for jid in sorted(jobs):
 PY
 }
 
+# The scope step reads the dispatch's job through the caller's `with:` (dispatch-job), since inside
+# the called file `inputs.job` is that file's own selector, `changes`, wherever the dispatch names
+# one: a request of text-checks on an open pull request's branch, naming all four values, selects
+# text-checks' closure (this harness's own walk), and a copy whose scope step reads inputs.job
+# refuses it, the request then naming the router.
+echo "case: a request on an open pull request's branch reaches the scope step as the dispatch's job, not the file's selector"
+on_pr_request=(--event workflow_dispatch --ref refs/heads/legion/INFRA-7684 --sha "$pr_head"
+  --pulls "$fixtures/pulls-one.json" --pull "$fixtures/pull-one.json" --input job=text-checks
+  --input pull-request=7154 --input head-sha="$pr_head" --input issue=INFRA-7843 --input check=c-text-checks-at-head)
+text_checks_closure=$(yq_inventory_plan "$ci" "$repo/.github/wait-in-place-producers.yaml" | awk -F'\t' '$1 == "text-checks" { print $2 " " }')
+got=$(outputs "${on_pr_request[@]}")
+check "the walk gives text-checks a closure ($text_checks_closure)" "$(is "$([ -n "$text_checks_closure" ] && echo yes)" yes)"
+check "requested_jobs is text-checks' closure" \
+  "$(is "$(jq -r '.[]' <<<"$(value "$got" requested_jobs)" 2>/dev/null | sort | tr '\n' ' ')" "$text_checks_closure")"
+check "  and refusal is empty" "$(is "$(value "$got" refusal)" "")"
+if broken=$(copy_with "$work/scope-reads-selector" ci-job-ci-filters.yaml \
+  'JOB: ${{ inputs.dispatch-job }}' 'JOB: ${{ inputs.job }}'); then
+  got=$(outputs_of "$broken" "${on_pr_request[@]}")
+  check "a scope step reading inputs.job refuses the request: requested_jobs is []" "$(is "$(value "$got" requested_jobs)" '[]')"
+  check "  naming changes, the file's selector, as the job requested" \
+    "$(contains "$(value "$got" refusal)" '^job changes cannot be requested: it is the router, which every run has$')"
+else
+  check "copy_with found the scope step's JOB" false
+fi
+
+# A change to the file ci.yaml's changes job calls that touches none of that job's lines selects
+# what a change to ci.yaml alone selects, since every gate that names ci.yaml names that file too
+# (CI_SELF). The verdicts of each one-file diff are read off this run's computed filters with the
+# paths filter's own model (workflow_paths.PathsFilter, under the filter step's
+# some-with-excludes): both match every filter but dispatch_references, kept by hand, and give the
+# same outputs and the same jobs on a pull request, the slow suites held back, and on a merge
+# group. A CI_SELF that left the file out would match fewer filters for it, and start fewer jobs.
+# diff_verdicts <file>: `--verdict` and `<filter>=<true|false>`, one a line, for each filter of the
+# computed filters, true where the filter matches <file>.
+diff_verdicts() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$filters" "$1" <<'PY'
+import sys
+
+import yaml
+from workflow_paths import PathsFilter
+
+filters = yaml.safe_load(open(sys.argv[1]))
+for name, patterns in filters.items():
+    print(f"--verdict\n{name}={str(PathsFilter(patterns, 'some-with-excludes').covers(sys.argv[2])).lower()}")
+PY
+}
+# matched_of <verdict argument>...: the filters those arguments say true, sorted, a space after each.
+matched_of() { printf '%s\n' "$@" | sed -n 's/=true$//p' | sort | tr '\n' ' '; }
+# same_read <a> <b>: true when the two texts are equal and neither is a refusal of the reader.
+same_read() { [ "$1" = "$2" ] && [[ $1 != *ERROR* ]] && echo true || echo false; }
+echo "case: a change to the changes job's file alone selects what a change to ci.yaml alone selects"
+mapfile -t host_diff < <(diff_verdicts .github/workflows/ci-job-ci-filters.yaml)
+mapfile -t ci_diff < <(diff_verdicts .github/workflows/ci.yaml)
+check "ci.yaml alone matches every filter but dispatch_references" \
+  "$(is "$(matched_of "${ci_diff[@]}")" "$(printf '%s\n' "${names[@]}" | grep -vx dispatch_references | sort | tr '\n' ' ')")"
+check "ci-job-ci-filters.yaml alone matches the same filters" "$(is "$(matched_of "${host_diff[@]}")" "$(matched_of "${ci_diff[@]}")")"
+for event in pull_request merge_group; do
+  check "$event: the two diffs give the same outputs" \
+    "$(same_read "$(outputs --event "$event" "${host_diff[@]}")" "$(outputs --event "$event" "${ci_diff[@]}")")"
+  check "$event: and start the same jobs" \
+    "$(same_read "$(jobs_ci --event "$event" "${host_diff[@]}")" "$(jobs_ci --event "$event" "${ci_diff[@]}")")"
+done
+check "a pull request changing the changes job's file alone holds every slow suite back" \
+  "$(is "$(not_value "$ci" false --event pull_request "${host_diff[@]}" | tr '\n' ' ')" "")"
+
 no_dispatch_reason='its `if:` admits no workflow_dispatch'
 run_jobs_inventory() {
   local workflow=$1 producers=$2
@@ -1800,11 +1918,36 @@ else
 fi
 
 # Build the router fixture copy: adds exempt-report, own-report, flag-cancelled,
-# pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml.
+# pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml, and
+# the outputs own_report and flag_cancelled to the changes job of the copy of ci-job-ci-filters.yaml
+# and to that file's workflow_call outputs, which ci.yaml reads.
 router_fixture_copy() {
   local dir=$1
   mkdir -p "$dir/.github/workflows"
   cp "$repo/.github/workflows/"*.yaml "$dir/.github/workflows/"
+  python3 - "$host" "$(host_of "$dir/.github/workflows/ci.yaml")" <<'PY' || return 1
+import sys
+body = open(sys.argv[1]).read()
+job_needle = "    outputs:\n      # why, for each output below with a hold term"
+job_add = (
+    "    outputs:\n"
+    "      own_report: ${{ steps.scope.outputs.own_report && 'true' || steps.filter.outputs.own_report }}\n"
+    "      flag_cancelled: ${{ steps.scope.outputs.flag_cancelled && 'true' || steps.filter.outputs.flag_cancelled }}\n"
+    "      # why, for each output below with a hold term"
+)
+call_needle = "    outputs:\n      typecheck:\n"
+call_add = (
+    "    outputs:\n"
+    "      own_report:\n        value: ${{ jobs.changes.outputs.own_report }}\n"
+    "      flag_cancelled:\n        value: ${{ jobs.changes.outputs.flag_cancelled }}\n"
+    "      typecheck:\n"
+)
+for needle, repl in ((job_needle, job_add), (call_needle, call_add)):
+    if body.count(needle) != 1:
+        sys.exit(f"router_fixture_copy: ci-job-ci-filters.yaml holds {needle!r} {body.count(needle)} times")
+    body = body.replace(needle, repl)
+open(sys.argv[2], "w").write(body)
+PY
   python3 - "$ci" "$dir/.github/workflows/ci.yaml" <<'PY'
 import sys
 body = open(sys.argv[1]).read()
@@ -1816,16 +1959,9 @@ exempt_add = (
     '      "pr-report",\n'
     '      "references-report",\n'
 )
-outputs_needle = "    outputs:\n"
-outputs_add = (
-    "    outputs:\n"
-    "      own_report: ${{ steps.scope.outputs.own_report && 'true' || steps.filter.outputs.own_report }}\n"
-    "      flag_cancelled: ${{ steps.scope.outputs.flag_cancelled && 'true' || steps.filter.outputs.flag_cancelled }}\n"
-)
-for needle, repl in ((exempt_needle, exempt_add), (outputs_needle, outputs_add)):
-    if body.count(needle) != 1:
-        sys.exit(f"router_fixture_copy: ci.yaml holds {needle!r} {body.count(needle)} times")
-    body = body.replace(needle, repl)
+if body.count(exempt_needle) != 1:
+    sys.exit(f"router_fixture_copy: ci.yaml holds {exempt_needle!r} {body.count(exempt_needle)} times")
+body = body.replace(exempt_needle, exempt_add)
 lines = body.splitlines(keepends=True)
 at = lines.index("  ci-ok:\n")
 while lines[at - 1].startswith("  #"):
@@ -2094,8 +2230,33 @@ echo "case: a scheduled run whose schedule step failed before its write matches 
 check "schedule (fail-step schedule, kept-outputs none)" \
   "$(is "$(jobs_ci --event schedule --fail-step schedule --kept-outputs none 2>/dev/null || echo ERROR)" "$base_sched_fault")"
 
+# The steps whose faults these cases plant are the called file's, and the jobs and the verdict's
+# name that read their outputs are ci.yaml's: each fault reaches ci.yaml through the call as it did
+# when the steps stood in ci.yaml. The verdict's name is its `name:`, which reads ref_is_main.
+echo "case: a fault of a step of the changes job, in the file it calls, reaches ci.yaml as at the base"
+check "a scheduled run whose checkout fails still starts tool-fallback and tool-fallback-arm" \
+  "$(is "$(tr ' ' '\n' <<<"$(jobs_ci --event schedule --fail-step checkout)" | grep -Ex 'tool-fallback(-arm)?' | tr '\n' ' ')" \
+    "tool-fallback tool-fallback-arm ")"
+ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
+check "ci.yaml names its verdict by ref_is_main" "$(is "$(yq '.jobs["ci-ok"].name' "$ci")" "$ciok_name")"
+# verdict_name <outputs>: the verdict's name on a workflow_dispatch with those outputs.
+verdict_name() { if [ "$(value "$1" ref_is_main)" = true ]; then echo ci-ok; else echo 'ci-ok (dispatch)'; fi; }
+for step in schedule checkout scope; do
+  check "a dispatch of main whose step $step fails after the ref step still names its verdict ci-ok" \
+    "$(is "$(verdict_name "$(outputs --event workflow_dispatch --ref refs/heads/main --fail-step "$step")")" ci-ok)"
+done
+if broken=$(copy_with "$work/ref-never-main" ci-job-ci-filters.yaml \
+  'then echo is_main=true; else' 'then echo is_main=false; else'); then
+  check "a ref step that never writes is_main=true names that verdict ci-ok (dispatch)" \
+    "$(is "$(verdict_name "$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/main --fail-step checkout)")" 'ci-ok (dispatch)')"
+else
+  check "copy_with found the ref step's test" false
+fi
+check "a request off main whose changes fails at its checkout starts no work job" \
+  "$(is "$(jobs_ci --event workflow_dispatch --ref refs/heads/feature --input job=text-checks --fail-step checkout)" "changes ci-ok ")"
+
 echo "case: negative controls on the schedule step and dispatch fault guards fail their cases"
-if broken=$(copy_with "$work/tf-no-schedule" ci.yaml \
+if broken=$(copy_with "$work/tf-no-schedule" ci-job-ci-filters.yaml \
   "tool_fallback: \${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}" \
   "tool_fallback: \${{ steps.scope.outputs.tool_fallback && 'true' || steps.filter.outputs.tool_fallback }}"); then
   check "tool_fallback not reading schedule starts neither fallback when checkout fails on schedule" \
@@ -2103,7 +2264,7 @@ if broken=$(copy_with "$work/tf-no-schedule" ci.yaml \
 else
   check "copy_with found tool_fallback schedule term" false
 fi
-if broken=$(copy_with "$work/tf-reads-ref-outcome" ci.yaml \
+if broken=$(copy_with "$work/tf-reads-ref-outcome" ci-job-ci-filters.yaml \
   "steps.schedule.outputs.every_job" "(github.event_name == 'schedule' && steps.ref.outcome == 'success')"); then
   check "tool_fallback reading steps.ref.outcome starts both fallbacks when schedule failed before its write" \
     "$(is "$(jobs_of "$broken" --event schedule --fail-step schedule --kept-outputs none)" "$base_sched_fault_fb")"
@@ -2283,11 +2444,7 @@ check "negative (step gates off): dispatch-two-builds diff names the Go step and
   "$(is "$(grep -cFx 'dispatch-two-builds/Two-build tests of the Dispatch server' <<<"$dtb_no_gates")|$(grep -cFx 'dispatch-two-builds-same/<job>' <<<"$dtb_no_gates")" "1|1")"
 
 echo "case: --all-steps refuses a non-literal strategy.matrix and an unmodelled context"
-mkdir -p "$work/all-steps-expr-matrix/.github/workflows" "$work/all-steps-bad-ctx/.github/workflows"
-cat > "$work/all-steps-expr-matrix/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
-    outputs: {}
+matrix_wf=$(router_tree "$work/all-steps-expr-matrix" "    outputs: {}" "$(cat <<'YAML'
   sample:
     strategy:
       matrix: ${{ fromJSON('{"a":[1]}') }}
@@ -2295,24 +2452,23 @@ jobs:
       - name: s
         run: echo hi
 YAML
+)")
 set +e
-err=$("$self_model" "$work/all-steps-expr-matrix/.github/workflows/ci.yaml" --filters "$work/filters.yaml" --event merge_group --all-steps sample 2>&1 >/dev/null)
+err=$("$self_model" "$matrix_wf" --filters "$work/filters.yaml" --event merge_group --all-steps sample 2>&1 >/dev/null)
 status=$?
 set -e
 check "non-literal strategy.matrix exits 2" "$(is "$status" 2)"
 check "  naming non-literal strategy.matrix" "$(contains "$err" 'non-literal strategy\.matrix')"
-cat > "$work/all-steps-bad-ctx/.github/workflows/ci.yaml" <<'YAML'
-jobs:
-  changes:
-    outputs: {}
+bad_ctx_wf=$(router_tree "$work/all-steps-bad-ctx" "    outputs: {}" "$(cat <<'YAML'
   sample:
     steps:
       - name: s
         if: github.actor == 'bot'
         run: echo hi
 YAML
+)")
 set +e
-err=$("$self_model" "$work/all-steps-bad-ctx/.github/workflows/ci.yaml" --filters "$work/filters.yaml" --event merge_group --all-steps sample 2>&1 >/dev/null)
+err=$("$self_model" "$bad_ctx_wf" --filters "$work/filters.yaml" --event merge_group --all-steps sample 2>&1 >/dev/null)
 status=$?
 set -e
 check "unmodelled context under --all-steps exits 2" "$(is "$status" 2)"

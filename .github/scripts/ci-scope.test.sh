@@ -8,9 +8,11 @@
 # refuses, with `requested_jobs=[]` and a `refusal` that names the cause, exiting 0 either way.
 #
 # Each case runs the script in a fixture root of its own, as the step runs it: the workflow under
-# test at .github/workflows/ci.yaml, a producers file at .github/wait-in-place-producers.yaml,
-# .github/scripts as a link to this directory (or to a directory of links with one file a changed
-# copy), a .git whose detached HEAD file holds the checked-out commit, and the stand-in gh of
+# test at .github/workflows/ci.yaml, the file its changes job calls for its steps and outputs
+# (the ci-job-ci-filters.yaml beside the workflow under test) beside it, a producers file at
+# .github/wait-in-place-producers.yaml, .github/scripts as a link to this directory (or to a
+# directory of links with one file a changed copy), a .git whose detached HEAD file holds the
+# checked-out commit, and the stand-in gh of
 # testdata/ci-scope first on PATH (its README says what it answers), with the scope step's `env:`
 # names and the runner's variables set and nothing else of this shell's environment. The harness
 # reads both record forms of $GITHUB_OUTPUT itself, as the runner does.
@@ -99,11 +101,12 @@ PY
 }
 
 # scope [NAME=value]...: runs .github/scripts/ci-scope.sh once, as the scope step runs it, in a fresh
-# fixture root (WORKFLOW, PRODUCERS and SCRIPTS name what goes in it; an empty PRODUCERS puts no
-# producers file there). Each NAME=value sets one variable of the step's environment over the
-# defaults below, a dispatch of a branch that no open pull request has as its head; CHECKOUT=<sha>
-# sets the checked-out commit (default GITHUB_SHA). Sets status, said (stdout), err (stderr),
-# outputs (records of $GITHUB_OUTPUT), calls (the stand-in gh's log) and root.
+# fixture root (WORKFLOW, the ci-job-ci-filters.yaml beside it, PRODUCERS and SCRIPTS name what goes
+# in it; an empty PRODUCERS puts no producers file there). Each NAME=value sets one variable of the
+# step's environment over the defaults below, a dispatch of a branch that no open pull request has
+# as its head; CHECKOUT=<sha> sets the checked-out commit (default GITHUB_SHA). Sets status, said
+# (stdout), err (stderr), outputs (records of $GITHUB_OUTPUT), calls (the stand-in gh's log) and
+# root.
 scope() {
   local arg name checkout
   local -A env=(
@@ -127,6 +130,7 @@ scope() {
   root=$(mktemp -d "$work/root.XXXXXX")
   mkdir -p "$root/.github/workflows" "$root/.git/objects" "$root/.git/refs" "$root/_bin" "$root/_temp" "$root/_tmp"
   cp "$WORKFLOW" "$root/.github/workflows/ci.yaml"
+  cp "${WORKFLOW%/*}/ci-job-ci-filters.yaml" "$root/.github/workflows/ci-job-ci-filters.yaml"
   [ -z "$PRODUCERS" ] || cp "$PRODUCERS" "$root/.github/wait-in-place-producers.yaml"
   ln -s "$SCRIPTS" "$root/.github/scripts"
   ln -s "$fixtures/gh" "$root/_bin/gh"
@@ -323,13 +327,14 @@ for event in pull_request merge_group pull_request_review; do
 done
 
 # flags_of <workflow>: every flag of its changes job, an output whose expression reads its own
-# filter's verdict, sorted, a space after each; read here, not through the selector.
+# filter's verdict, sorted, a space after each; read here, not through the selector, off the
+# ci-job-ci-filters.yaml beside <workflow>, the file its changes job calls.
 flags_of() {
-  yq -o=json '.jobs.changes.outputs' "$1" | jq -r 'to_entries[] | .key as $name
+  yq -o=json '.jobs.changes.outputs' "${1%/*}/ci-job-ci-filters.yaml" | jq -r 'to_entries[] | .key as $name
     | select(.value | tostring | test("steps\\.filter\\.outputs\\.\($name)(?![A-Za-z0-9_-])")) | $name' | sort | tr '\n' ' '
 }
 ci_flags=$(flags_of "$ci")
-check "the test reads flags off ci.yaml (it finds $(wc -w <<<"$ci_flags"))" "$(is "$([ "$(wc -w <<<"$ci_flags")" -gt 40 ] && echo many)" many)"
+check "the test reads flags off ci-job-ci-filters.yaml (it finds $(wc -w <<<"$ci_flags"))" "$(is "$([ "$(wc -w <<<"$ci_flags")" -gt 40 ] && echo many)" many)"
 
 echo "case: a scheduled run and a dispatch of exactly refs/heads/main select every job"
 every="$(printf '%s\n' $ci_flags every_job matched_filters | sort | tr '\n' ' ')"
@@ -554,11 +559,12 @@ check "job=text-checks writes go_notices and dispatch_two_builds_go true" \
 check "and requested_jobs is [\"text-checks\"] alone" "$(is "$(out requested_jobs)" '["text-checks"]')"
 
 # fixture_copy <dir>: a copy of ci.yaml with the jobs of testdata/ci-scope/fixture-jobs.yaml before
-# its ci-ok job, exempt-report in its CI_OK_EXEMPT and the output exempt_report in its changes job in
-# the flag shape; echoes its path.
+# its ci-ok job and exempt-report in its CI_OK_EXEMPT, beside a copy of ci-job-ci-filters.yaml with
+# the output exempt_report in its changes job in the flag shape, handed on as the workflow_call
+# output of that name; echoes the copy of ci.yaml.
 fixture_copy() {
   mkdir -p "$1/.github/workflows"
-  python3 - "$ci" "$fixtures/fixture-jobs.yaml" "$1/.github/workflows/ci.yaml" <<'PY'
+  python3 - "$ci" "$fixtures/fixture-jobs.yaml" "$1/.github/workflows/ci.yaml" <<'PY' || return 1
 import sys
 
 ci, jobs, out = sys.argv[1:4]
@@ -568,12 +574,25 @@ while lines[at - 1].startswith("  #"):
     at -= 1
 lines[at:at] = open(jobs).read().splitlines(keepends=True) + ["\n"]
 body = "".join(lines)
+text, new = '      "dispatch-references",\n', '      "dispatch-references",\n      "exempt-report",\n'
+if body.count(text) != 1:
+    sys.exit(f"fixture_copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
+open(out, "w").write(body.replace(text, new))
+PY
+  python3 - "${ci%/*}/ci-job-ci-filters.yaml" "$1/.github/workflows/ci-job-ci-filters.yaml" <<'PY' || return 1
+import sys
+
+host, out = sys.argv[1:3]
+body = open(host).read()
 for text, new in [
-    ('      "dispatch-references",\n', '      "dispatch-references",\n      "exempt-report",\n'),
-    ("    outputs:\n", "    outputs:\n      exempt_report: ${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}\n"),
+    ("    outputs:\n      # why, for each output below with a hold term",
+     "    outputs:\n      exempt_report: ${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}\n"
+     "      # why, for each output below with a hold term"),
+    ("    outputs:\n      typecheck:\n",
+     "    outputs:\n      exempt_report:\n        value: ${{ jobs.changes.outputs.exempt_report }}\n      typecheck:\n"),
 ]:
     if body.count(text) != 1:
-        sys.exit(f"fixture_copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
+        sys.exit(f"fixture_copy: ci-job-ci-filters.yaml holds {text!r} {body.count(text)} times, not once")
     body = body.replace(text, new)
 open(out, "w").write(body)
 PY
@@ -612,6 +631,7 @@ for job in ("tool-fallback", "tool-fallback-arm"):
     body = body.replace(text, f"  {job}:\n    needs: changes\n")
 open(sys.argv[2], "w").write(body)
 PY
+cp "${ci%/*}/ci-job-ci-filters.yaml" "${no_needs%/*}/"
 printf '%s\n' 'tool-fallback: [ci-images]' 'tool-fallback-arm: [ci-images]' > "$work/fallback-producers.yaml"
 # fallback <job> <workflow> <producers>: true when a request of <job> over that workflow and
 # producers file is accepted with the closure <job> and ci-images alone.
@@ -854,7 +874,7 @@ PY
 }
 
 echo "case: on main, on a pull request and on a request, a script that fails fails the scope step"
-step_run=$(yq '.jobs.changes.steps[] | select(.id == "scope") | .run' "$ci")
+step_run=$(yq '.jobs.changes.steps[] | select(.id == "scope") | .run' "${ci%/*}/ci-job-ci-filters.yaml")
 check "the scope step runs .github/scripts/ci-scope.sh" "$(is "$step_run" .github/scripts/ci-scope.sh)"
 failing=$(scripts_with "$work/scripts-failing" ci-scope.sh $'shopt -s inherit_errexit\n' $'shopt -s inherit_errexit\nfalse\n')
 for run in "GITHUB_REF=refs/heads/main IS_MAIN=true" "GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/7154/merge" "JOB=text-checks"; do

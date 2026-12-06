@@ -90,211 +90,22 @@ jobs:
   # why: ci.md#what-the-changes-job-selects-and-the-two-terms-each-job-carries
   changes:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-    runs-on: ubuntu-24.04-arm
-    # why: ci-job-changes.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own
-    timeout-minutes: 40
-    env:
-      JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: ci.md#why-the-routers-permissions-block-holds-those-two-scopes
     permissions:
       contents: read
       actions: read
       checks: write
       pull-requests: read
-    outputs:
-      # why, for each output below with a hold term: .github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
-      typecheck: ${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}
-      test: ${{ steps.scope.outputs.test && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.test || 'false' }}
-      # why: ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      tooling_checks: ${{ steps.scope.outputs.tooling_checks && 'true' || steps.filter.outputs.tooling_checks }}
-      # why: ci.md#why-the-daemons-go-suite-has-an-output-of-its-own
-      daemon_go_tests: ${{ steps.scope.outputs.daemon_go_tests && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.daemon_go_tests || 'false' }}
-      # why: ci.md#why-the-plugin-pack-has-an-output-of-its-own
-      plugin_pack: ${{ steps.scope.outputs.plugin_pack && 'true' || steps.filter.outputs.plugin_pack }}
-      # why: ci.md#why-the-step-models-chain-is-a-job-of-its-own
-      step_models_chain: ${{ steps.scope.outputs.step_models_chain && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.step_models_chain || 'false' }}
-      # why: ci.md#why-the-private-name-port-harness-has-an-output-of-its-own
-      private_names_port: ${{ steps.scope.outputs.private_names_port && 'true' || steps.filter.outputs.private_names_port }}
-      # why: ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
-      sessions_script: ${{ steps.scope.outputs.sessions_script && 'true' || steps.filter.outputs.sessions_script }}
-      # The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list
-      # of the filters that matched, out of which each harness step and the guides' layout step
-      # read their own; `all` on a run that selects every job, on a request and when the filters
-      # fell open, but never on a refused request.
-      # why: ci.md#one-list-for-the-test-jobs-step-gates
-      matched_filters: ${{ steps.scope.outputs.matched_filters || !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}
-      # why: ci.md#why-the-docs-output-is-selected-like-any-other
-      docs: ${{ steps.scope.outputs.docs && 'true' || steps.filter.outputs.docs }}
-      worker_image: ${{ steps.scope.outputs.worker_image && 'true' || steps.filter.outputs.worker_image }}
-      browser_image: ${{ steps.scope.outputs.browser_image && 'true' || steps.filter.outputs.browser_image }}
-      # why: ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-      merge_window_image: ${{ steps.scope.outputs.merge_window_image && 'true' || steps.filter.outputs.merge_window_image }}
-      contracts: ${{ steps.scope.outputs.contracts && 'true' || steps.filter.outputs.contracts }}
-      test_fixtures: ${{ steps.scope.outputs.test_fixtures && 'true' || steps.filter.outputs.test_fixtures }}
-      conflicts_script: ${{ steps.scope.outputs.conflicts_script && 'true' || steps.filter.outputs.conflicts_script }}
-      broker_client: ${{ steps.scope.outputs.broker_client && 'true' || steps.filter.outputs.broker_client }}
-      envoy_client: ${{ steps.scope.outputs.envoy_client && 'true' || steps.filter.outputs.envoy_client }}
-      pi_shared: ${{ steps.scope.outputs.pi_shared && 'true' || steps.filter.outputs.pi_shared }}
-      pi_envoy: ${{ steps.scope.outputs.pi_envoy && 'true' || steps.filter.outputs.pi_envoy }}
-      pi_legion: ${{ steps.scope.outputs.pi_legion && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.pi_legion || 'false' }}
-      # why: ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      pi_legion_build: ${{ steps.scope.outputs.pi_legion_build && 'true' || steps.filter.outputs.pi_legion_build }}
-      dispatch_ui: ${{ steps.scope.outputs.dispatch_ui && 'true' || steps.filter.outputs.dispatch_ui }}
-      # why: ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser: ${{ steps.scope.outputs.dispatch_browser && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_browser || 'false' }}
-      # why: ci.md#the-browser-suites-two-outputs-one-per-lane
-      dispatch_browser_pr: ${{ steps.scope.outputs.dispatch_browser_pr && 'true' || steps.filter.outputs.dispatch_browser_pr }}
-      # why: ci.md#the-reference-rows-preview-job
-      dispatch_references: ${{ steps.scope.outputs.dispatch_references && 'true' || steps.filter.outputs.dispatch_references }}
-      claude_envoy: ${{ steps.scope.outputs.claude_envoy && 'true' || steps.filter.outputs.claude_envoy }}
-      envoy_go: ${{ steps.scope.outputs.envoy_go && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go || 'false' }}
-      # why: ci.md#why-envoy-gos-build-and-checks-come-back-on-every-push
-      envoy_go_build: ${{ steps.scope.outputs.envoy_go_build && 'true' || steps.filter.outputs.envoy_go_build }}
-      envoy_go_checks: ${{ steps.scope.outputs.envoy_go_checks && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_checks || 'false' }}
-      envoy_infra_go: ${{ steps.scope.outputs.envoy_infra_go && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_infra_go || 'false' }}
-      # why: ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push
-      envoy_infra_build: ${{ steps.scope.outputs.envoy_infra_build && 'true' || steps.filter.outputs.envoy_infra_build }}
-      text_checks: ${{ steps.scope.outputs.text_checks && 'true' || steps.filter.outputs.text_checks }}
-      envoy_go_race: ${{ steps.scope.outputs.envoy_go_race && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_race || 'false' }}
-      envoy_go_race_api: ${{ steps.scope.outputs.envoy_go_race_api && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_race_api || 'false' }}
-      envoy_go_claim_model: ${{ steps.scope.outputs.envoy_go_claim_model && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_claim_model || 'false' }}
-      envoy_go_race_docs: ${{ steps.scope.outputs.envoy_go_race_docs && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_go_race_docs || 'false' }}
-      dispatch_memory: ${{ steps.scope.outputs.dispatch_memory && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_memory || 'false' }}
-      dispatch_multiprocess: ${{ steps.scope.outputs.dispatch_multiprocess && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_multiprocess || 'false' }}
-      # why: ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
-      dispatch_two_builds: ${{ steps.scope.outputs.dispatch_two_builds && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.dispatch_two_builds || 'false' }}
-      # why: ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
-      dispatch_two_builds_go: ${{ steps.scope.outputs.dispatch_two_builds_go && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
-      listener_server_change: ${{ steps.scope.outputs.listener_server_change && 'true' || steps.filter.outputs.listener_server_change }}
-      broker_multiprocess: ${{ steps.scope.outputs.broker_multiprocess && 'true' || steps.filter.outputs.broker_multiprocess }}
-      airlock_lean: ${{ steps.scope.outputs.airlock_lean && 'true' || steps.filter.outputs.airlock_lean }}
-      envoy_smoke: ${{ steps.scope.outputs.envoy_smoke && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_smoke || 'false' }}
-      envoy_e2e_local: ${{ steps.scope.outputs.envoy_e2e_local && 'true' || steps.filter.outputs.envoy_e2e_local }}
-      envoy_session_stall: ${{ steps.scope.outputs.envoy_session_stall && 'true' || steps.filter.outputs.envoy_session_stall }}
-      envoy_refill: ${{ steps.scope.outputs.envoy_refill && 'true' || steps.filter.outputs.envoy_refill }}
-      go_notices: ${{ steps.scope.outputs.go_notices && 'true' || steps.filter.outputs.go_notices }}
-      ci_filters: ${{ steps.scope.outputs.ci_filters && 'true' || steps.filter.outputs.ci_filters }}
-      ci_images: ${{ steps.scope.outputs.ci_images && 'true' || steps.filter.outputs.ci_images }}
-      # A scheduled run's schedule step writes every_job before the checkout, so on a scheduled run
-      # whose checkout or a later step fails the two fallbacks still start, as they did when the
-      # scope step stood there.
-      # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      tool_fallback: ${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}
-      proof_sdk_offline: ${{ steps.scope.outputs.proof_sdk_offline && 'true' || steps.filter.outputs.proof_sdk_offline }}
-      # why: ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-hold-term
-      filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
-      # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-      ref_is_main: ${{ steps.ref.outputs.is_main }}
-      # The closure of an accepted request, a JSON list of job ids, or [] on a refused one; empty on
-      # every run that is no request. The scope step's value alone.
-      requested_jobs: ${{ steps.scope.outputs.requested_jobs }}
-      # Why a request was refused.
-      refusal: ${{ steps.scope.outputs.refusal }}
-    steps:
-      # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-      - name: Read whether this run's ref is exactly refs/heads/main
-        id: ref
-        timeout-minutes: 1
-        run: if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"
-      # Before the checkout, so a scheduled run whose checkout fails still starts both fallbacks.
-      # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - name: Read whether this run is the daily one
-        id: schedule
-        timeout-minutes: 1
-        run: '[ "$GITHUB_EVENT_NAME" != schedule ] || echo every_job=true >> "$GITHUB_OUTPUT"'
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
-      # why: ci-caches.md#the-two-entries-the-changes-job-restores
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 3
-        with:
-          path: .git
-          key: changes-git-${{ runner.os }}-${{ runner.arch }}
-      # why: ci.md#the-changes-job-computes-its-filters-when-it-runs
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        with:
-          persist-credentials: false
-      # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
-      # why: ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
-      # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - name: Read what a scheduled run or a dispatch selects
-        id: scope
-        timeout-minutes: 5
-        env:
-          JOB: ${{ inputs.job }}
-          PULL_REQUEST: ${{ inputs.pull-request }}
-          HEAD_SHA: ${{ inputs.head-sha }}
-          ISSUE: ${{ inputs.issue }}
-          CHECK: ${{ inputs.check }}
-          TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
-          IS_MAIN: ${{ steps.ref.outputs.is_main }}
-          GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
-        run: .github/scripts/ci-scope.sh
-      # why: ci.md#the-changes-job-computes-its-filters-when-it-runs (no Go cache)
-      - name: Install the Go packages/daemon/go.mod names
-        continue-on-error: true
-        timeout-minutes: 3
-        run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
-      - name: Setup Bun
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: ./.github/actions/setup-bun
-      - name: Install dependencies
-        continue-on-error: true
-        timeout-minutes: 3
-        run: bun install --frozen-lockfile
-      # why: ci.md#the-commit-a-change-is-measured-against
-      - name: Find the commit this run's change is measured against
-        id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
-        timeout-minutes: 3
-        run: |
-          sha=$(.github/scripts/edited-migrations-base.sh)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The base's filters as the push of that commit to main computed them, which the generation
-      # reads rather than generating the base tree again.
-      # why: ci-caches.md#the-two-entries-the-changes-job-restores
-      - if: github.event.merge_group.base_sha || steps.base.outputs.sha
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        timeout-minutes: 3
-        with:
-          path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
-      - name: Compute every filter from what each job reads
-        id: generate
-        timeout-minutes: 9
-        env:
-          CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
-          CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
-        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
-      - name: Keep the filters this run computed
-        timeout-minutes: 3
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ci-filters
-          path: ${{ runner.temp }}/ci-filters.computed.yaml
-          retention-days: 7
-      # why: ci.md#what-the-filter-step-diffs-on-a-dispatched-run
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: filter
-        timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
-        with:
-          predicate-quantifier: some-with-excludes
-          filters: ${{ runner.temp }}/ci-filters.yaml
-      # why: ci.md#the-changes-job-says-what-decided-each-slow-suite
-      - name: Say what decided each slow suite on this run
-        if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          SCOPE: ${{ toJSON(steps.scope.outputs) }}
-          FILTER: ${{ toJSON(steps.filter.outputs) }}
-          FILTERS_FILE: ${{ runner.temp }}/ci-filters.yaml
-        run: .github/scripts/lane-verdicts.py
+    uses: ./.github/workflows/ci-job-ci-filters.yaml
+    with:
+      # why: ci.md#two-jobs-that-call-one-file
+      job: changes
+      dispatch-job: ${{ inputs.job }}
+      pull-request: ${{ inputs.pull-request }}
+      head-sha: ${{ inputs.head-sha }}
+      issue: ${{ inputs.issue }}
+      check: ${{ inputs.check }}
+      two-builds-previous: ${{ inputs.two-builds-previous }}
 
   # Reads the whole tree, so it runs on every non-draft run, also when `changes` failed; on a
   # dispatch only after `changes` succeeded, and on a request only when it names lint.
@@ -950,6 +761,8 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-ci-filters.yaml
     with:
+      # why: ci.md#two-jobs-that-call-one-file
+      job: ci-filters
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: ci.md#what-the-proof-editors-offline-proof-shows

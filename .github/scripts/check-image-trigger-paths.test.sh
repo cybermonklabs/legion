@@ -2907,6 +2907,82 @@ run_check "$root"
 check "another file no build reads is still refused" "$(is "$status" 1)"
 check "  and named" "$(contains "$out" 'jobs.changes filter worker_image) matches packages/other/readme.md, which no image build reads')"
 
+# The router's shape this repository has: ci.yaml's changes job calls ci-job-ci-filters.yaml, which
+# holds its paths-filter step and hands on worker_image as a workflow_call output. A gate kept by
+# hand names both files, as it names the workflow whose trigger it is (CI_SELF names ci.yaml and
+# that file), so the reverse check passes over the file that holds the router as it passes over
+# that workflow; any other workflow file the filter names is still refused.
+# ci_router_called <root> <filter>: that shape, its worker_image filter <filter> under
+# predicate-quantifier: some-with-excludes, beside a workflow file no build reads, other.yaml.
+ci_router_called() {
+  local root=$1 gate=$2
+  ci_router "$root" "$gate" some-with-excludes
+  python3 - "$root/.github/workflows/ci.yaml" <<'PY'
+import sys
+
+path = sys.argv[1]
+body = open(path).read()
+start = body.index("    runs-on: ubuntu-24.04\n", body.index("  changes:\n"))
+end = body.index("  worker-image:\n")
+call = "    uses: ./.github/workflows/ci-job-ci-filters.yaml\n    with:\n      job: changes\n"
+open(path, "w").write(body[:start] + call + body[end:])
+PY
+  cat > "$root/.github/workflows/ci-job-ci-filters.yaml" <<'YAML'
+name: CI job ci-filters
+on:
+  workflow_call:
+    inputs:
+      job:
+        type: string
+        required: true
+    outputs:
+      worker_image:
+        value: ${{ jobs.changes.outputs.worker_image }}
+jobs:
+  changes:
+    if: inputs.job == 'changes'
+    runs-on: ubuntu-24.04
+    outputs:
+      worker_image: ${{ steps.filter.outputs.worker_image }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: .github/ci-filters.yaml
+YAML
+  cat > "$root/.github/workflows/other.yaml" <<'YAML'
+name: Other
+on: [workflow_dispatch]
+jobs:
+  other:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo other
+YAML
+}
+
+echo "case: a router that calls the file holding its steps, its file named beside ci.yaml by a gate kept by hand"
+root=$(fixture router-called-own-files)
+ci_router_called "$root" "$excluding_inputs
+  - '.github/workflows/ci.yaml'
+  - '.github/workflows/ci-job-ci-filters.yaml'"
+run_check "$root"
+check "a filter naming ci.yaml and the router's file passes" "$(is "$status" 0)"
+check "  and the filter is still held to the build's files" \
+  "$(contains "$out" 'jobs.changes filter worker_image): matches only files its image builds read')"
+root=$(fixture router-called-other-file)
+ci_router_called "$root" "$excluding_inputs
+  - '.github/workflows/ci.yaml'
+  - '.github/workflows/other.yaml'"
+run_check "$root"
+check "a filter naming another workflow file in the router's file's place is refused" "$(is "$status" 1)"
+check "  naming that file" \
+  "$(contains "$out" 'jobs.changes filter worker_image) matches .github/workflows/other.yaml, which no image build reads')"
+
 # The file a paths-filter step names is read where the action reads it, and one that is not
 # there, or is there and refuses the open, is refused naming it, never read as a gate with no
 # filter.
