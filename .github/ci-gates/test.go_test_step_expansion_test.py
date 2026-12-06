@@ -5,6 +5,7 @@ HARNESS_SUBJECTS = [
     (".github/workflows/ci.yaml", "the module's documents() reads the router before following its called workflows"),
     (f"{SCRIPTS}/audited_scripts.py", "the readings of the scripts a step runs and reading_of, which the module imports and its AUDITED_SCRIPTS case reads the digests of"),
     (f"{SCRIPTS}/go_test_step_exceptions.py", "the declared exceptions, which the module imports and its EXCEPTIONS case reads"),
+    (f"{SCRIPTS}/ci_ts_programs.py", "its standalone-readers case imports it with audited_scripts.py and go_test_step_exceptions.py, and checks that its PROGRAMS, loaded from the gate files, need only standard-library imports"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model that engine imports"),
     (f"{SCRIPTS}/go_build_tags.py", "the Go build-tag module that engine imports"),
     (".github/workflows/ci-job-envoy-go-race-docs.yaml", "its one-step case reads this file's own go test line, the wrapper one"),
