@@ -139,7 +139,9 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 // A section whose body, the blocks that move taken out, still holds an ask block - one the
 // document's block index does not hold yet, which no move takes - is left where it is: a
 // conversion of it would take that block out of the document and write it nowhere (R6, R8). The
-// next pass, once the index holds the block, moves it and converts the section.
+// next pass, once the index holds the block, moves it and converts the section. So is a section
+// about one answered ask whose block a deleted document of the issue holds, until that document's
+// restore (planRestating): the step writes nothing into a deleted document (readState).
 //
 // A restore alone converts only a section that holds a block it moves, so no section is left
 // holding nothing but its heading, and it writes no decision, since only the conversion's case
@@ -230,6 +232,12 @@ func (r *issueRestore) planSection(ctx context.Context, converted *convertedSect
 func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSection, ask string, body []*pmdoc.Node, unplaced unplacedSection) error {
 	document, blockID, stands := r.askBlockOf(ask)
 	if !stands {
+		// A deleted document's blocks stand again at its restore, so the section waits for it
+		// here, unconverted: a decision made of it now would read the ask's block as gone.
+		if row := r.rows[ask]; row.BlockArtifactID != nil && r.deleted[*row.BlockArtifactID] {
+			converted.fate = r.leftUnlessRestoring(unplaced.held)
+			return nil
+		}
 		unplaced.cause = unplacedNoBlock
 		return r.planUnplaced(ctx, converted, body, unplaced)
 	}

@@ -502,6 +502,50 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 	}
 }
 
+// TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes: an issue's decisions.md that the
+// decisions step has not yet moved into the spec, in each shape decisions_documents() selects -
+// one that plays the role decisions, and one with no role under the slug decisions-md, as a build
+// older than the role stored it - is refused 409 ARTIFACT_NOT_DELETABLE by both deletes, the
+// refusal saying the step has not yet moved it into the spec, and stays live with no
+// artifact.removed appended. The routes of this release refuse a new decisions.md, so each is
+// seeded below them. Once the step has converted and retired it (docs.RetireDocument), the delete
+// takes it: 204, and its row is marked deleted.
+func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "OWED")
+	for _, shape := range []struct {
+		what string
+		role bool
+	}{
+		{"a decisions.md that plays the decisions role", true},
+		{"a decisions.md with no role under the slug decisions-md", false},
+	} {
+		issue := issueIn(t, handler, "OWED", "Decided in "+shape.what)
+		decisions := seedDecisionsDocument(t, database, documents, issue, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
+		if !shape.role {
+			if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, decisions); err != nil {
+				t.Fatalf("clear the stored role of %s: %v", shape.what, err)
+			}
+		}
+		for _, version := range []string{"v1", "v2"} {
+			requireMarkWriteRefused(t, "delete "+shape.what+" at /api/"+version,
+				dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+decisions, nil, "alice"),
+				http.StatusConflict, apicode.ArtifactNotDeletable.V1Name(), "the decisions step has not yet moved it into the spec")
+		}
+		requireLive(t, database, decisions)
+		if removals := documentMarkEvents(t, database, "artifact.removed", decisions); len(removals) != 0 {
+			t.Fatalf("%s holds the artifact.removed events %+v after the refusals, want none", shape.what, removals)
+		}
+
+		retireTestDocument(t, database, decisions)
+		removedDocument(t, handler, decisions)
+		requireDeletedBy(t, database, decisions, "user", "alice")
+	}
+}
+
 // TestTheDeleteRefusesAFile: an image, a file and a file of an agent's conversation are no
 // document, so both deletes and both restores refuse each 400 ARTIFACT_KIND_MISMATCH, and each
 // stays as it was.

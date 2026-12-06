@@ -66,8 +66,12 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // room's lock, so a delete it refuses waits for no lock a room's batch, a compaction or a snapshot
 // holds: a file, an image and a file of an agent's conversation, which are no document
 // (deletedNotDocumentRefusal), and the issue's primary document and a document that plays a role
-// (documentNotDeletableRefusal). A document already deleted is answered 204 there too, with
-// nothing written and no event appended: the first delete's mark and event stand.
+// (documentNotDeletableRefusal). A decisions document the decisions step still owes
+// (decisions_documents(), migration 20261117093337) is refused 409 ARTIFACT_NOT_DELETABLE too: the
+// step reads such a document at its next pass whatever its mark, so a delete would put the deleted
+// words in the spec, and once the step has converted and retired it the delete takes it. A
+// document already deleted is answered 204 there too, with nothing written and no event appended:
+// the first delete's mark and event stand.
 //
 // Every lock the delete waits for after the owner's lock waits at most
 // artifactRemovalLockTimeout: the room's, and each lock its reads and its writes take. A wait past
@@ -113,6 +117,17 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	// kept for one release: decisions-step
+	var owedToTheStep bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from decisions_documents() where id = $1)`, artifact.ID).Scan(&owedToTheStep); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read whether the decisions step owes %s: %w", artifact.ID, err))
+		return
+	}
+	if owedToTheStep {
+		s.writeHandlerError(w, r, errorf(apicode.ArtifactNotDeletable,
+			"artifact %s (%s) is not deletable: the decisions step has not yet moved it into the spec", artifact.Slug, artifact.Name))
 		return
 	}
 	if artifact.DeletedAt != nil {

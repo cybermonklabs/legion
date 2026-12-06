@@ -298,11 +298,14 @@ type issueRestore struct {
 	answered map[string]bool
 	// specBlocks is every block id the spec's block index holds.
 	specBlocks map[string]bool
-	// documents is every document of the issue that stands, by id, and askBlocks the block id of
-	// each ask block each one holds, as its block index holds it: where an answered ask a section
-	// restates stands when the restore does not write it (askBlockOf).
+	// documents is every document of the issue that stands, neither deleted nor retired, by id,
+	// and askBlocks the block id of each ask block each one holds, as its block index holds it:
+	// where an answered ask a section restates stands when the restore does not write it
+	// (askBlockOf). deleted is the id of each document of the issue its delete marked and no
+	// retirement retired, whose blocks stand again at its restore (planRestating).
 	documents map[string]issueDocument
 	askBlocks map[string]map[string]bool
+	deleted   map[string]bool
 	restores  []*restoredBlock
 	// declined is each answered ask the pass neither returns nor moves, a person having removed its
 	// block (removalOf, nodeRemoval), and removed every ask of the issue a person removed: one whose
@@ -536,6 +539,13 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 // rollback edits into a version before reading the asks' stored answers and removals,
 // the standing documents, every block of the spec, and every document's ask blocks.
 //
+// A document its delete marked is outside the step until its restore, as a retired one is for
+// good: neither the documents nor the ask blocks read here hold it, so the step writes no reading,
+// no pointer and no version into a document whose restore is to bring it back as it was deleted.
+// The id of each such document is read beside them (deleted), so a section about an answered ask
+// whose block one of them holds stays in the decisions document, unconverted, until that restore
+// (planRestating), and the step still owes it meanwhile.
+//
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
 	rows, err := r.tx.Query(ctx, `
@@ -600,7 +610,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	}
 	documents, err := r.tx.Query(ctx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		order by a.created_at, a.id
 	`, r.issue)
 	if err != nil {
@@ -619,10 +629,25 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err := documents.Err(); err != nil {
 		return fmt.Errorf("read the documents of %s: %w", r.issue, err)
 	}
+	deleted, err := r.tx.Query(ctx, `
+		select a.id::text from artifacts a
+		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is not null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+	`, r.issue)
+	if err != nil {
+		return fmt.Errorf("read the deleted documents of %s: %w", r.issue, err)
+	}
+	deletedIDs, err := pgx.CollectRows(deleted, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the deleted documents of %s: %w", r.issue, err)
+	}
+	r.deleted = make(map[string]bool, len(deletedIDs))
+	for _, id := range deletedIDs {
+		r.deleted[id] = true
+	}
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
+		where a.issue_key = $1 and a.kind = 'doc' and a.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
 	`, r.issue, r.spec.id)
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
