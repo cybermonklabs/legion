@@ -1275,7 +1275,7 @@ export const chartBar = {
  *  stands on (`SURFACE`) in each scheme. By WCAG relative luminance from the hex values, the focus
  *  colour's sky-600 (#0084d1) reads 4.02:1 on the light card's white (#ffffff), and its sky-400
  *  (#00bcff) 8.18:1 on the dark card's slate-900 (#0f172b): the pair the "focus ring on surface"
- *  check above holds at 3:1. The accent it replaces, sky-500 (#00a6f4), reads 2.71:1 on white.
+ *  check above holds at 3:1.
  *  Each point's value is written above it and in the table under the chart, so the fills register
  *  no check of their own.
  *
