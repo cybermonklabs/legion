@@ -332,7 +332,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
-		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 		if err != nil {
 			return err
 		}

@@ -1,8 +1,9 @@
 // The facts of the delivery pages' e2e fixture that `e2e/delivery-seed.ts` writes into Postgres:
-// the settings row, the timeline's issue, pull requests and deploy runs, and the Pipeline page's
-// runs and pull requests. Data only, with no import, so the stubbed layer's builders read the same
-// facts the seed writes without loading the harness (`e2e/stub/answers/`). acme/widgets-shaped
-// placeholders throughout (AGENTS.md: "This repository is public").
+// the settings row, the timeline's issue, pull requests and deploy runs, the Pipeline page's runs
+// and pull requests, and the deploy from the route each of the two records before its first
+// merge. Data only, with no import, so the stubbed layer's builders read the same facts the seed
+// writes without loading the harness (`e2e/stub/answers/`). acme/widgets-shaped placeholders
+// throughout (AGENTS.md: "This repository is public").
 
 /** Who the fixture's rows name as their writer. */
 export const SEED_ACTOR = { kind: "system", id: "e2e-seed" } as const;
@@ -54,6 +55,33 @@ export const PULL_REPO = "acme/widgets";
 export const PULL_AUTHOR = "octocat";
 export const pullUrl = (number: number): string => `https://github.com/${PULL_REPO}/pull/${number}`;
 export const runUrl = (id: number): string => `https://github.com/${PULL_REPO}/actions/runs/${id}`;
+
+/** A deploy of the deploy repository from the route (`POST /api/v2/deploys`), which ships
+ *  nothing: its program, its commit and when it deployed. */
+export interface RouteDeploy {
+  readonly program: string;
+  readonly commit_sha: string;
+  readonly deployed_at: string;
+}
+
+/** The route's deploy a day before `firstMerge`, a fixture's first merge in milliseconds since
+ *  the epoch. A pull request merged before its repository's first recorded deploy, of any source,
+ *  reads deployed all the same but counts no lead time to production
+ *  (delivery.PullRequestDeploy.LeadTimed), so a fixture whose lead times a page reads records one
+ *  before its first merge, as the Go fixtures' recordDeployBefore (api/delivery_deployed_test.go)
+ *  does. A route's deploy has no run, so neither the attribution `e2e/delivery-seed.ts` writes nor
+ *  the timeline's deploys, which are runs, read it. Its program is not the timeline's `delivery`,
+ *  and it deployed before every merge, so no pull request's attribution can take it. Its commit is
+ *  `commit` in hexadecimal, padded with zeros to 40 (deploys_commit_sha_check), as the Go fixture
+ *  writes its own; each fixture gives its own commit and time, since review-seed.ts and the docs
+ *  harness seed two of these fixtures into one database. */
+export function routeDeployADayBefore(firstMerge: number, commit: number): RouteDeploy {
+  return {
+    program: "widgets",
+    commit_sha: commit.toString(16).padStart(40, "0"),
+    deployed_at: new Date(firstMerge - 24 * 60 * 60_000).toISOString(),
+  };
+}
 
 /** The timeline's one issue: ACME-1, a P0 nobody claimed. */
 export const TIMELINE_ISSUE = {
@@ -161,6 +189,13 @@ export const TIMELINE_RUNS: readonly TimelineRun[] = [
     ],
   },
 ];
+
+/** The timeline's deploy from the route, the day before #1's merge, its first, so #1 counts its
+ *  lead time. */
+export const TIMELINE_ROUTE_DEPLOY = routeDeployADayBefore(
+  Math.min(...TIMELINE_PULLS.map((pull) => Date.parse(pull.merged_at))),
+  0xea
+);
 
 /** The window `/delivery` is opened on to see the timeline's rows, as a query string without the
  *  leading "?": it spans the day that fixture writes its pull requests and runs in. It is read
@@ -323,3 +358,10 @@ export const PIPELINE_PULLS: readonly DeliveryPull[] = [
     issue_key: null,
   },
 ];
+
+/** The Pipeline page's deploy from the route, the day before #11's 07:10 merge, its first, so #11
+ *  counts its merge-to-production time. */
+export const PIPELINE_ROUTE_DEPLOY = routeDeployADayBefore(
+  Math.min(...PIPELINE_PULLS.map((pull) => Date.parse(pull.merged_at))),
+  0xec
+);
