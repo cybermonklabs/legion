@@ -71,7 +71,6 @@ type documentViewState struct {
 	editors   *int
 }
 
-// start is sub's document_start frame at state.
 func (state documentViewState) start(sub string) LiveDocumentStart {
 	return LiveDocumentStart{
 		Type: "document_start", Sub: sub, Token: state.token, Unsettled: state.unsettled,
@@ -79,7 +78,6 @@ func (state documentViewState) start(sub string) LiveDocumentStart {
 	}
 }
 
-// change is sub's document frame at state.
 func (state documentViewState) change(sub string) LiveDocumentFrame {
 	return LiveDocumentFrame{
 		Type: "document", Sub: sub, Token: state.token, Unsettled: state.unsettled,
