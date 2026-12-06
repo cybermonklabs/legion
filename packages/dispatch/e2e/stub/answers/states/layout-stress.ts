@@ -59,6 +59,14 @@ const ISSUE_KEYS = [
 const ANSWERED = { limit: "50", offset: "0" };
 
 export const LAYOUT_STRESS_READS: readonly LayoutStressIdRead[] = [
+  read("parentIssueKey", (ids) => `/api/v1/issues/${ids.issue}`, "/parent"),
+  ...[2, 6217, 6218, 6219, 6220].map((number) =>
+    read(
+      `childCore${number}`,
+      (ids) => `/api/v1/issues/${ids.issue}`,
+      `/children/[key=CORE-${number}]/key`
+    )
+  ),
   ...ISSUE_KEYS.map((key) =>
     read(`spec${keyName(key)}`, `/api/v1/issues/${key}`, "/primary_artifact_id")
   ),
@@ -197,6 +205,12 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     deliveryQuery: "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
     inboxApproval: "7fe17dba-705a-46ad-90a1-94428c0dfe89",
     issue: "CORE-1",
+    parentIssueKey: "CORE-6216",
+    childCore2: "CORE-2",
+    childCore6217: "CORE-6217",
+    childCore6218: "CORE-6218",
+    childCore6219: "CORE-6219",
+    childCore6220: "CORE-6220",
     issueArtifactSlug: "requirements-md",
     machine: "build-host",
     person: "alice",
@@ -311,6 +325,20 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     standDownObserver: "4a186210-87ba-4801-abd9-99e568829528",
     headSeqCore1: "21",
   },
+  relations: (ids) => ({
+    ancestors: {
+      [ids.issue]: [ids.parentIssueKey],
+      ...Object.fromEntries(
+        [
+          ids.childCore2,
+          ids.childCore6217,
+          ids.childCore6218,
+          ids.childCore6219,
+          ids.childCore6220,
+        ].map((key) => [key, [ids.issue, ids.parentIssueKey]])
+      ),
+    },
+  }),
   scene: (ids): LayoutSeed => ({
     agentArtifactSlug: ids.agentArtifactSlug,
     agentSession: ids.agentSession,

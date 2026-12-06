@@ -26,6 +26,11 @@ export const inboxApprovalLayoutRows: readonly RowSpec[] = [
       "layout-stress-unknown-summary",
       "layout-stress-inbox",
       "layout-stress-issue",
+      // The wide pane can settle on the first decision before the row opens the approval.
+      "layout-stress-issue-spec",
+      "layout-stress-issue-spec-text",
+      "layout-stress-issue-spec-blocks",
+      "layout-stress-issue-asks",
       "layout-stress-approval-spec",
       "layout-stress-approval-verification",
       "layout-stress-approval-spec-version",

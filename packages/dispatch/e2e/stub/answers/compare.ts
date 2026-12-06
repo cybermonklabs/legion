@@ -382,9 +382,10 @@ export function observedRead(server: ServerAnswer): ObservedRead {
 
 /** Every field of a read: `status`, and each leaf of its body by JSON pointer (an empty object or
  *  array is a leaf), each with its value as JSON. */
-function fieldsOf(read: ObservedRead): Map<string, string> {
+function fieldsOf(read: ObservedRead, varies: readonly string[]): Map<string, string> {
   const fields = new Map<string, string>([["status", String(read.status)]]);
   const walk = (value: unknown, pointer: string): void => {
+    if (varies.includes(pointer)) return;
     if (Array.isArray(value) && value.length > 0) {
       for (const [index, item] of value.entries()) walk(item, `${pointer}/${index}`);
     } else if (jsonType(value) === "object" && Object.keys(value as object).length > 0) {
@@ -406,15 +407,17 @@ export interface FieldChanges {
   readonly volatile: readonly string[];
 }
 
-/** D7's count of a read before and after a write: a field that differs between the two reads
- *  before the write is volatile and not counted (an `as_of` time), and every other field counts,
- *  a minted one included. A field one read has and another lacks differs. */
+/** D7's count of a read before and after a write: fields under `varies` are not counted.
+ *  A field that differs between the two reads before the write is volatile and not counted
+ *  (an `as_of` time). Every other field counts, a minted one included.
+ *  A field one read has and another lacks differs. */
 export function fieldChanges(
   before: readonly [ObservedRead, ObservedRead],
-  after: ObservedRead
+  after: ObservedRead,
+  varies: readonly string[] = []
 ): FieldChanges {
-  const [first, second] = [fieldsOf(before[0]), fieldsOf(before[1])];
-  const last = fieldsOf(after);
+  const [first, second] = [fieldsOf(before[0], varies), fieldsOf(before[1], varies)];
+  const last = fieldsOf(after, varies);
   const changed: string[] = [];
   const volatile: string[] = [];
   for (const field of new Set([...first.keys(), ...second.keys(), ...last.keys()])) {

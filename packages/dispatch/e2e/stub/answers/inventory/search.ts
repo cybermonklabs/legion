@@ -6,6 +6,8 @@
  *  mints per search; each hit's snippet is the server's highlighted headline, and its tree is the
  *  reading `pmdoc.DisplaySnippetJSON` gives it (`texts.json`). The shell's reads, the one project
  *  and the empty agent list are the smoke, layout and theme families'. */
+import { everyBuildReadsSearch } from "@legion/contracts";
+
 import { issueAsks } from "../builders/asks";
 import { commentThread, issueComments } from "../builders/comments";
 import {
@@ -15,7 +17,7 @@ import {
   issueMessages,
   issueSubscribers,
 } from "../builders/issues";
-import { searchOpenedHit, searchResults } from "../builders/search";
+import { searchOpenedHit, searchResults, searchUnnarrowed } from "../builders/search";
 import { defineGetEntry } from "../get-entry";
 import { searchGroupState, searchPhoneState, searchState } from "../states/search";
 import { displayTree, textWithTree } from "../trees";
@@ -72,7 +74,7 @@ function commentHit(ids: IdMap) {
 }
 
 /** What a search's answer carries beside its hits, the record's id among them. */
-function answerParts(total: number, searchId: string) {
+function answerParts(total: number, searchId: string, keywords: boolean) {
   return {
     total,
     reachable: total,
@@ -82,6 +84,7 @@ function answerParts(total: number, searchId: string) {
     query: { operators: [], broadened: false },
     filters: {},
     search_id: searchId,
+    ...(keywords ? {} : { degraded: "embedder_unavailable" as const }),
   };
 }
 
@@ -96,64 +99,94 @@ function hitCompare(place: number) {
   ] as const;
 }
 
-export const searchTermResults = defineGetEntry(searchState, {
-  id: "search-term-results",
-  answer: (ids) =>
-    searchResults({
-      results: [issueHit(ids), documentHit(ids), commentHit(ids)],
-      ...answerParts(3, "62f87919-1cec-498e-891a-0987f45281d9"),
-    }),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-    ...hitCompare(0),
-    ...hitCompare(1),
-    ...hitCompare(2),
-  ],
-  minted: ["/search_id", "/took_ms"],
-  path: "/api/v1/search/results",
-  query: { q: "astrolabe", keywords_only: "true" },
-});
+function termSearch(keywords: boolean) {
+  const query = { q: "astrolabe", ...(keywords ? { keywords_only: "true" } : {}) };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(searchState, {
+    id: keywords ? "search-term-results" : "search-term-whole",
+    answer: (ids) =>
+      build({
+        results: [issueHit(ids), documentHit(ids), commentHit(ids)],
+        ...answerParts(3, "62f87919-1cec-498e-891a-0987f45281d9", keywords),
+      }),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...hitCompare(0),
+      ...hitCompare(1),
+      ...hitCompare(2),
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: ["/search_id", "/took_ms"],
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
 
-export const searchMissingResults = defineGetEntry(searchState, {
-  id: "search-missing-results",
-  answer: () => searchResults(answerParts(0, "b22afecd-51b2-4ff9-9c88-904e19672e02")),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-  ],
-  minted: ["/search_id", "/took_ms"],
-  path: "/api/v1/search/results",
-  query: { q: "zzqqxx", keywords_only: "true" },
-});
+export const searchTermResults = termSearch(true);
+export const searchTermWhole = termSearch(false);
 
-export const searchGroupResults = defineGetEntry(searchGroupState, {
-  id: "search-group-results",
-  answer: (ids) =>
-    searchResults({
-      results: [
-        {
-          kind: "issue",
-          owner: { kind: "issue", key: ids.issue, title: "Conversation view", status: "triage" },
-          issue: { key: ids.issue, title: "Conversation view", status: "triage" },
-          id: ids.issue,
-          snippet: "<mark>Conversation</mark> view",
-          snippet_tree: displayTree("search-group-snippet"),
-          rank: 0.00819672131147541,
-          href: `/issues/${ids.issue}`,
-        },
-      ],
-      ...answerParts(1, "f01c3dae-82fb-474b-93b2-c47aea50a536"),
-    }),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-    ...hitCompare(0),
-  ],
-  minted: ["/search_id", "/took_ms"],
-  path: "/api/v1/search/results",
-  query: { q: "conversation", keywords_only: "true" },
-});
+function missingSearch(keywords: boolean) {
+  const query = { q: "zzqqxx", ...(keywords ? { keywords_only: "true" } : {}) };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(searchState, {
+    id: keywords ? "search-missing-results" : "search-missing-whole",
+    answer: () => build(answerParts(0, "b22afecd-51b2-4ff9-9c88-904e19672e02", keywords)),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: ["/search_id", "/took_ms"],
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
+
+export const searchMissingResults = missingSearch(true);
+export const searchMissingWhole = missingSearch(false);
+
+function groupSearch(keywords: boolean) {
+  const query = { q: "conversation", ...(keywords ? { keywords_only: "true" } : {}) };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(searchGroupState, {
+    id: keywords ? "search-group-results" : "search-group-whole",
+    answer: (ids) =>
+      build({
+        results: [
+          {
+            kind: "issue",
+            owner: { kind: "issue", key: ids.issue, title: "Conversation view", status: "triage" },
+            issue: { key: ids.issue, title: "Conversation view", status: "triage" },
+            id: ids.issue,
+            snippet: "<mark>Conversation</mark> view",
+            snippet_tree: displayTree("search-group-snippet"),
+            rank: 0.00819672131147541,
+            href: `/issues/${ids.issue}`,
+          },
+        ],
+        ...answerParts(1, "f01c3dae-82fb-474b-93b2-c47aea50a536", keywords),
+      }),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...hitCompare(0),
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: ["/search_id", "/took_ms"],
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
+
+export const searchGroupResults = groupSearch(true);
+export const searchGroupWhole = groupSearch(false);
 
 const ASK_ANSWERED = "2026-12-04T18:11:47.887321Z";
 
@@ -186,30 +219,40 @@ function askHit(ids: IdMap) {
 
 /** The phone row's search: the issue, the ask, the spec and the comment, in the order of their
  *  scores, which no two of them share, and the record the opened hit names. */
-export const searchPhoneResults = defineGetEntry(searchPhoneState, {
-  id: "search-phone-results",
-  answer: (ids) =>
-    searchResults({
-      results: [issueHit(ids), askHit(ids), documentHit(ids), commentHit(ids)],
-      ...answerParts(4, ids.searchRecordId),
-    }),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-    ...hitCompare(0),
-    ...hitCompare(1),
-    ...hitCompare(2),
-    ...hitCompare(3),
-    { kind: "value", pointer: "/results/1/ask/state" },
-    { kind: "value", pointer: "/results/1/ask/answer/selected" },
-    { kind: "value", pointer: "/results/1/ask/answer/text" },
-    { kind: "value", pointer: "/results/1/ask/answer/text_tree" },
-    { kind: "value", pointer: "/results/1/ask/answer/selected_trees" },
-  ],
-  minted: ["/search_id", "/took_ms", "/results/1/ask/answer/at"],
-  path: "/api/v1/search/results",
-  query: { q: "astrolabe", keywords_only: "true" },
-});
+function phoneSearch(keywords: boolean) {
+  const query = { q: "astrolabe", ...(keywords ? { keywords_only: "true" } : {}) };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(searchPhoneState, {
+    id: keywords ? "search-phone-results" : "search-phone-whole",
+    answer: (ids) =>
+      build({
+        results: [issueHit(ids), askHit(ids), documentHit(ids), commentHit(ids)],
+        ...answerParts(4, ids.searchRecordId, keywords),
+      }),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...hitCompare(0),
+      ...hitCompare(1),
+      ...hitCompare(2),
+      ...hitCompare(3),
+      { kind: "value", pointer: "/results/1/ask/state" },
+      { kind: "value", pointer: "/results/1/ask/answer/selected" },
+      { kind: "value", pointer: "/results/1/ask/answer/text" },
+      { kind: "value", pointer: "/results/1/ask/answer/text_tree" },
+      { kind: "value", pointer: "/results/1/ask/answer/selected_trees" },
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: ["/search_id", "/took_ms", "/results/1/ask/answer/at"],
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
+
+export const searchPhoneResults = phoneSearch(true);
+export const searchPhoneWhole = phoneSearch(false);
 
 /** The comment hit the phone row opens, at its rank in the search's answer. */
 export const searchPhoneOpenedHit = defineHttpEntry(searchPhoneState, {
@@ -454,9 +497,13 @@ export const searchPhoneCommentIssueSubscribers = defineGetEntry(searchPhoneStat
 
 export const searchInventory: readonly InventoryEntry[] = [
   searchTermResults,
+  searchTermWhole,
   searchMissingResults,
+  searchMissingWhole,
   searchGroupResults,
+  searchGroupWhole,
   searchPhoneResults,
+  searchPhoneWhole,
   searchPhoneOpenedHit,
   searchPhoneComment,
   searchPhoneCommentIssue,

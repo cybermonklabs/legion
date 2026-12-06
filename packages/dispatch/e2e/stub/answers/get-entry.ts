@@ -35,6 +35,7 @@ export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswe
     readonly answer: (ids: Ids) => A;
     readonly compare: readonly [AnswerComparison, ...AnswerComparison[]];
     readonly minted?: readonly string[];
+    readonly varies?: readonly string[];
     readonly path: string | ((ids: Ids) => string);
     readonly query?: Query | ((ids: Ids) => Query);
     /** Who sends the read; the reader `alice` unless the row's claim is another's. */
@@ -48,6 +49,7 @@ export function defineGetEntry<Ids extends IdMap, Scene, A extends StubHttpAnswe
     answer: def.answer,
     compare: def.compare,
     minted: def.minted ?? [],
+    varies: def.varies,
     request: (ids) => {
       const query = typeof def.query === "function" ? def.query(ids) : def.query;
       return {

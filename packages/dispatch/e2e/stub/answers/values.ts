@@ -493,6 +493,17 @@ async function checkInventoryEntry(
 /** Runs Phase 2: D7 (1)'s named-read proofs for every 2xx write entry in the inventory. */
 async function runWritesTableProofs(harness: StateHarness): Promise<boolean> {
   let ok = true;
+  // The table names route templates, not inventory entries. Use the request-local fields
+  // declared by the inventory's GET entries of each template, never their minted fields.
+  const variesByRoute = new Map<string, readonly string[]>();
+  for (const entry of inventory) {
+    if (entry.kind !== "http" || entry.varies === undefined) continue;
+    const answer = entry.answer(stateById(entry.state).fixed);
+    if (answer.method !== "GET") continue;
+    variesByRoute.set(answer.route, [
+      ...new Set([...(variesByRoute.get(answer.route) ?? []), ...entry.varies]),
+    ]);
+  }
   for (const entry of inventory) {
     if (entry.kind !== "http") continue;
     const state = statesById.get(entry.state);
@@ -501,7 +512,8 @@ async function runWritesTableProofs(harness: StateHarness): Promise<boolean> {
     if (ans.method === "GET" || ans.status < 200 || ans.status >= 300) {
       continue;
     }
-    ok = (await attempt(`table ${entry.id}`, () => proveWrite(harness, entry))) && ok;
+    ok =
+      (await attempt(`table ${entry.id}`, () => proveWrite(harness, entry, variesByRoute))) && ok;
   }
   return ok;
 }
@@ -509,7 +521,11 @@ async function runWritesTableProofs(harness: StateHarness): Promise<boolean> {
 /** D7 (1) for one write entry: in a fresh reset and the entry's own state, before any other
  *  request is sent there, each read the table names for the write is read twice, the write is
  *  sent, and each read is read again. A named read whose counted fields did not change fails. */
-async function proveWrite(harness: StateHarness, entry: HttpInventoryEntry): Promise<boolean> {
+async function proveWrite(
+  harness: StateHarness,
+  entry: HttpInventoryEntry,
+  variesByRoute: ReadonlyMap<string, readonly string[]>
+): Promise<boolean> {
   let ok = true;
   const { api } = harness;
   const state = stateById(entry.state);
@@ -594,7 +610,7 @@ async function proveWrite(harness: StateHarness, entry: HttpInventoryEntry): Pro
       principal: req.principal,
     });
     const after = observedRead(afterRes.raw.server);
-    const diff = fieldChanges(item.before, after);
+    const diff = fieldChanges(item.before, after, variesByRoute.get(item.template));
     if (diff.changed.length === 0) {
       console.log(
         `FAIL table ${entry.id} ${req.method} ${req.path} -> GET ${item.path}: no counted field changed (volatile: [${diff.volatile.join(", ")}])`
@@ -685,6 +701,7 @@ async function checkRow(harness: StateHarness, check: RowCheck): Promise<boolean
   const beforeReads: Array<{
     readonly req: HttpEntryRequest;
     readonly url: string;
+    readonly varies?: readonly string[];
     readonly before: readonly [ObservedRead, ObservedRead];
   }> = [];
   for (const getEntry of check.gets) {
@@ -694,6 +711,7 @@ async function checkRow(harness: StateHarness, check: RowCheck): Promise<boolean
     beforeReads.push({
       req: getReq,
       url: r1.url,
+      varies: getEntry.varies,
       before: [observedRead(r1.raw.server), observedRead(r2.raw.server)],
     });
   }
@@ -713,6 +731,7 @@ async function checkRow(harness: StateHarness, check: RowCheck): Promise<boolean
     const afterRes = await sendHttp(api, item.req);
     reads.push({
       url: item.url,
+      varies: item.varies,
       before: item.before,
       after: observedRead(afterRes.raw.server),
     });

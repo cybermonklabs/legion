@@ -126,6 +126,9 @@ export interface HttpInventoryEntry<
   A extends StubHttpAnswer = StubHttpAnswer,
 > extends InventoryEntryBase {
   readonly kind: "http";
+  /** Fields answered anew on each request, with no stored state (a read's own timing).
+   *  The row check and table proof do not count changes under these JSON pointers. */
+  readonly varies?: readonly string[];
   readonly answer: (ids: Ids) => A;
   readonly request: (ids: Ids) => HttpEntryRequest;
 }
@@ -156,6 +159,7 @@ export function defineHttpEntry<Ids extends IdMap, Scene, A extends StubHttpAnsw
     readonly answer: (ids: Ids) => A;
     readonly compare: readonly [AnswerComparison, ...AnswerComparison[]];
     readonly minted: readonly string[];
+    readonly varies?: readonly string[];
     readonly request: (ids: Ids) => HttpEntryRequest;
   }
 ): HttpInventoryEntry<IdMap, A> {
@@ -165,6 +169,7 @@ export function defineHttpEntry<Ids extends IdMap, Scene, A extends StubHttpAnsw
     state: state.id,
     compare: def.compare,
     minted: def.minted,
+    varies: def.varies,
     answer: (ids) => def.answer(ids as Ids),
     request: (ids) => def.request(ids as Ids),
   };

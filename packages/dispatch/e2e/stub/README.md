@@ -13,6 +13,13 @@ served, `bun run e2e:stub:inventory` prints every entry with its route, status a
 file that still declares its `test` with `stubbed(seed)` replays the answers
 `bun run e2e:stub:record` recorded under `e2e/__recordings__/`.
 
+The value test's row check and table proof compare reads before and after a write.
+An HTTP inventory entry can declare `varies`, the JSON pointers of fields answered anew for
+each request with no stored state, such as a search's `/took_ms`.
+Neither check counts changes under those pointers, even when two earlier reads agree.
+Other fields still count, including `minted` fields such as a stored `updated_at`.
+Row-check failures list the fields that changed.
+
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition

@@ -1102,6 +1102,7 @@ function rolloutSearch(
       ...hitsCompare(count),
     ],
     minted: ["/search_id", "/took_ms"],
+    varies: ["/took_ms"],
     path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
     query,
   });

@@ -8,13 +8,15 @@
  *  empty architecture sources and the empty lists of `CORE-1` are the smoke, keyboard, theme,
  *  layout, strikethrough and polish families' entries, which name no id of a state
  *  (`rows/keyboard-palette.ts`). */
+import { everyBuildReadsSearch } from "@legion/contracts";
+
 import { askThread, issueAsks } from "../builders/asks";
 import { projectArtifacts } from "../builders/documents";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueSummary, issuesList } from "../builders/issues";
 import { architectureSources, projectArchitecture, projects } from "../builders/projects";
 import { references } from "../builders/references";
-import { searchResults, searchResultsFailed } from "../builders/search";
+import { searchResults, searchResultsFailed, searchUnnarrowed } from "../builders/search";
 import { defineGetEntry } from "../get-entry";
 import {
   ARCHITECTURE_REPO,
@@ -226,7 +228,7 @@ export const keyboardPalettePanelsReferences = defineGetEntry(keyboardPaletteSta
 });
 
 /** What a search answers beside its hits; the record's id and the time it took are the server's. */
-function searchParts(total: number) {
+function searchParts(total: number, keywords: boolean) {
   return {
     total,
     reachable: total,
@@ -236,61 +238,92 @@ function searchParts(total: number) {
     query: { operators: [], broadened: false },
     filters: {},
     search_id: "9853791f-1f53-4332-bf2e-d970c1cbec9d",
+    ...(keywords ? {} : { degraded: "embedder_unavailable" as const }),
   };
 }
 
 const SEARCH_MINTED = ["/search_id", "/took_ms"];
 
-/** The keyword search the palette sends as the row types "astrolabe" on the project page: the one
- *  issue whose title holds the word. */
-export const keyboardPaletteAstrolabeKeywords = defineGetEntry(keyboardPaletteState, {
-  id: "keyboard-palette-astrolabe-keywords",
-  answer: (ids) => {
-    const issue = { key: ids.astrolabe, title: "Astrolabe calibration", status: "triage" } as const;
-    return searchResults({
-      results: [
-        {
-          kind: "issue",
-          owner: { kind: "issue", ...issue },
-          issue,
-          id: ids.astrolabe,
-          snippet: "<mark>Astrolabe</mark> calibration",
-          snippet_tree: displayTree("keyboard-palette-astrolabe-snippet"),
-          rank: 0.00819672131147541,
-          href: `/issues/${ids.astrolabe}`,
-        },
-      ],
-      ...searchParts(1),
-    });
-  },
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-    { kind: "value", pointer: "/results/0/kind" },
-    { kind: "value", pointer: "/results/0/id" },
-    { kind: "value", pointer: "/results/0/owner" },
-    { kind: "value", pointer: "/results/0/snippet" },
-    { kind: "value", pointer: "/results/0/snippet_tree" },
-  ],
-  minted: SEARCH_MINTED,
-  path: "/api/v1/search/results",
-  query: { q: "astrolabe", number_project: "CORE", keywords_only: "true" },
-});
+/** Both tiers of "astrolabe" on the project page: the one issue whose title holds the word. */
+function astrolabeSearch(keywords: boolean) {
+  const query = {
+    q: "astrolabe",
+    number_project: "CORE",
+    ...(keywords ? { keywords_only: "true" } : {}),
+  };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(keyboardPaletteState, {
+    id: keywords ? "keyboard-palette-astrolabe-keywords" : "keyboard-palette-astrolabe-whole",
+    answer: (ids) => {
+      const issue = {
+        key: ids.astrolabe,
+        title: "Astrolabe calibration",
+        status: "triage",
+      } as const;
+      return build({
+        results: [
+          {
+            kind: "issue",
+            owner: { kind: "issue", ...issue },
+            issue,
+            id: ids.astrolabe,
+            snippet: "<mark>Astrolabe</mark> calibration",
+            snippet_tree: displayTree("keyboard-palette-astrolabe-snippet"),
+            rank: 0.00819672131147541,
+            href: `/issues/${ids.astrolabe}`,
+          },
+        ],
+        ...searchParts(1, keywords),
+      });
+    },
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      { kind: "value", pointer: "/results/0/kind" },
+      { kind: "value", pointer: "/results/0/id" },
+      { kind: "value", pointer: "/results/0/owner" },
+      { kind: "value", pointer: "/results/0/snippet" },
+      { kind: "value", pointer: "/results/0/snippet_tree" },
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: SEARCH_MINTED,
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
 
-/** The keyword search the palette sends 150 ms after the row types "operations" on an issue of
- *  `CORE`, if the row has not picked the project by then: no issue, document or comment holds the
- *  word, and a project is no hit of the search. */
-export const keyboardPaletteOperationsKeywords = defineGetEntry(keyboardPaletteState, {
-  id: "keyboard-palette-operations-keywords",
-  answer: () => searchResults(searchParts(0)),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-  ],
-  minted: SEARCH_MINTED,
-  path: "/api/v1/search/results",
-  query: { q: "operations", number_project: "CORE", keywords_only: "true" },
-});
+export const keyboardPaletteAstrolabeKeywords = astrolabeSearch(true);
+export const keyboardPaletteAstrolabeWhole = astrolabeSearch(false);
+
+/** The search of "operations" on an issue of `CORE`: no issue, document or comment holds the
+ *  word, and a project is no hit of the search. Both tiers can run before the row picks it. */
+function operationsSearch(keywords: boolean) {
+  const query = {
+    q: "operations",
+    number_project: "CORE",
+    ...(keywords ? { keywords_only: "true" } : {}),
+  };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(keyboardPaletteState, {
+    id: keywords ? "keyboard-palette-operations-keywords" : "keyboard-palette-operations-whole",
+    answer: () => build(searchParts(0, keywords)),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: SEARCH_MINTED,
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
+
+export const keyboardPaletteOperationsKeywords = operationsSearch(true);
+export const keyboardPaletteOperationsWhole = operationsSearch(false);
 
 /** A project's documents no issue holds: `CORE` has none. */
 export const keyboardPaletteCoreDocuments = defineGetEntry(keyboardPaletteState, {
@@ -615,19 +648,31 @@ export const keyboardPaletteInboxIssueEventsHead = defineGetEntry(keyboardPalett
   query: { limit: "1", order: "desc" },
 });
 
-/** The keyword search the palette sends 150 ms after the row types "open the row" over the
- *  Inbox, if the row has not run the Open row by then: nothing holds those words. */
-export const keyboardPaletteInboxOpenTheRowKeywords = defineGetEntry(keyboardPaletteInboxState, {
-  id: "keyboard-palette-inbox-open-the-row-keywords",
-  answer: () => searchResults(searchParts(0)),
-  compare: [
-    { kind: "value", pointer: "/total" },
-    { kind: "length", pointer: "/results" },
-  ],
-  minted: SEARCH_MINTED,
-  path: "/api/v1/search/results",
-  query: { q: "open the row", keywords_only: "true" },
-});
+/** Both tiers of "open the row" over the Inbox, if the row has not run the Open row by
+ *  their 150 ms and 500 ms waits: nothing holds those words. */
+function openTheRowSearch(keywords: boolean) {
+  const query = { q: "open the row", ...(keywords ? { keywords_only: "true" } : {}) };
+  const unnarrowed = everyBuildReadsSearch(query);
+  const build = unnarrowed ? searchUnnarrowed : searchResults;
+  return defineGetEntry(keyboardPaletteInboxState, {
+    id: keywords
+      ? "keyboard-palette-inbox-open-the-row-keywords"
+      : "keyboard-palette-inbox-open-the-row-whole",
+    answer: () => build(searchParts(0, keywords)),
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "length", pointer: "/results" },
+      ...(keywords ? [] : [{ kind: "value", pointer: "/degraded" } as const]),
+    ],
+    minted: SEARCH_MINTED,
+    varies: ["/took_ms"],
+    path: unnarrowed ? "/api/v1/search" : "/api/v1/search/results",
+    query,
+  });
+}
+
+export const keyboardPaletteInboxOpenTheRowKeywords = openTheRowSearch(true);
+export const keyboardPaletteInboxOpenTheRowWhole = openTheRowSearch(false);
 
 /** The one issue of the board and the list states, as the project's issue reads list it. */
 function oneIssueList(ids: IdMap, title: string, created: string) {
@@ -878,7 +923,9 @@ export const keyboardPaletteInventory: readonly InventoryEntry[] = [
   ),
   keyboardPalettePanelsReferences,
   keyboardPaletteAstrolabeKeywords,
+  keyboardPaletteAstrolabeWhole,
   keyboardPaletteOperationsKeywords,
+  keyboardPaletteOperationsWhole,
   keyboardPaletteCoreDocuments,
   keyboardPaletteOpsDocuments,
   keyboardPaletteOpsIssues,
@@ -894,6 +941,7 @@ export const keyboardPaletteInventory: readonly InventoryEntry[] = [
   keyboardPaletteInboxIssueEventsFirst,
   keyboardPaletteInboxIssueEventsHead,
   keyboardPaletteInboxOpenTheRowKeywords,
+  keyboardPaletteInboxOpenTheRowWhole,
   keyboardPaletteBoardIssues,
   keyboardPaletteBoardOpenIssues,
   ...boardPage.page,

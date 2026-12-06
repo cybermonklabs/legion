@@ -242,7 +242,7 @@ describe("the row check (plan section 5)", () => {
       table: tableWithout((changed) => changed.route === "/api/v1/issues/{key}/comments"),
     });
     expect(result.failures).toEqual([
-      `row ${FILE} › ${rowA}: POST ${write.url} changes ${comments}, which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${rowA}: POST ${write.url} changes ${comments} (fields: ["","/0/id","/0/body"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 
@@ -285,6 +285,43 @@ describe("the row check (plan section 5)", () => {
     expect(result.reads).toEqual([
       { url: replies, changed: [], volatile: ["/as_of"], guarded: false },
     ]);
+  });
+
+  test("RC11: a request-local field that agrees twice before the write is excluded only when varies names it", () => {
+    const url = `${ORIGIN}/api/v1/search/results?q=astrolabe&keywords_only=true`;
+    const write = postComment("CORE-1", "Looks right.");
+    const updatedAt = "2026-12-04T10:00:00Z";
+    const search = changedRead(
+      url,
+      { results: [], took_ms: 11, updated_at: updatedAt },
+      { results: [], took_ms: 15, updated_at: updatedAt }
+    );
+    const check = (observed: RowCheckRead) =>
+      judgeRowCheck({
+        file: FILE,
+        title: rowA,
+        write,
+        answer: created,
+        relations: {},
+        reads: [observed],
+      });
+    expect(check({ ...search, varies: ["/took_ms"] })).toEqual({
+      failures: [],
+      reads: [{ url, changed: [], volatile: [], guarded: false }],
+    });
+    expect(check(search).failures).toEqual([
+      `row ${FILE} › ${rowA}: POST ${write.url} changes ${url} (fields: ["/took_ms"]), which e2e/stub/answers/writes.ts does not name`,
+    ]);
+    const updated = {
+      ...search,
+      varies: ["/took_ms"],
+      after: read(200, { results: [], took_ms: 15, updated_at: "2026-12-04T10:05:00Z" }),
+    };
+    const updatedResult = check(updated);
+    expect(updatedResult.reads[0]?.changed).toEqual(["/updated_at"]);
+    expect(updatedResult.failures).toHaveLength(1);
+    const nested = changedRead(url, { timing: { ms: 11 } }, { timing: { ms: 15, calls: 2 } });
+    expect(check({ ...nested, varies: ["/timing"] }).failures).toEqual([]);
   });
 
   test("RC5: a row whose only writes are refused (401, 404) asks for no check", () => {
@@ -333,10 +370,10 @@ describe("the row check (plan section 5)", () => {
       })
     );
     expect(onComment?.failures).toEqual([
-      `row ${FILE} › ${twoWrites.title}: POST ${comment.url} changes ${projectsUrl}, which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${twoWrites.title}: POST ${comment.url} changes ${projectsUrl} (fields: ["","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
     expect(onSnooze?.failures).toEqual([
-      `row ${FILE} › ${twoWrites.title}: PUT ${snooze.url} changes ${projectsUrl}, which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${twoWrites.title}: PUT ${snooze.url} changes ${projectsUrl} (fields: ["","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 
@@ -359,7 +396,7 @@ describe("the row check (plan section 5)", () => {
       }).failures;
     expect(check({ ancestors: { "CORE-2": ["CORE-1"] } })).toEqual([]);
     expect(check({})).toEqual([
-      `row ${FILE} › a comment on a child @pr: POST ${write.url} changes ${parent}, which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › a comment on a child @pr: POST ${write.url} changes ${parent} (fields: ["/children/0/active_at"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 
@@ -386,7 +423,7 @@ describe("the row check (plan section 5)", () => {
       Object.values(changed.bind).some((binding) => binding.kind === "bodyCitations")
     );
     expect(check(withoutCitations)).toEqual([
-      `row ${FILE} › a citing comment @pr: POST ${write.url} changes ${cited}, which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › a citing comment @pr: POST ${write.url} changes ${cited} (fields: ["/referenced_by_count"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 

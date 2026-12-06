@@ -74,6 +74,8 @@ export function rowChecks(
  *  after it. */
 export interface RowCheckRead {
   readonly url: string;
+  /** Fields answered anew on each request, which the inventory excludes from the count. */
+  readonly varies?: readonly string[];
   readonly before: readonly [ObservedRead, ObservedRead];
   readonly after: ObservedRead;
 }
@@ -114,9 +116,10 @@ export function rowCheckFailure(
   file: string,
   title: string,
   write: GuardRequest,
-  getUrl: string
+  getUrl: string,
+  changed: readonly string[]
 ): string {
-  return `row ${rowKey(file, title)}: ${write.method.toUpperCase()} ${write.url} changes ${getUrl}, which e2e/stub/answers/writes.ts does not name`;
+  return `row ${rowKey(file, title)}: ${write.method.toUpperCase()} ${write.url} changes ${getUrl} (fields: ${JSON.stringify(changed)}), which e2e/stub/answers/writes.ts does not name`;
 }
 
 /** Judges one check from its reads: a GET whose counted fields changed across the write, and
@@ -129,11 +132,11 @@ export function judgeRowCheck(input: RowCheckInput): RowCheckResult {
   const failures: string[] = [];
   const reads: RowCheckReadResult[] = [];
   for (const read of input.reads) {
-    const { changed, volatile } = fieldChanges(read.before, read.after);
+    const { changed, volatile } = fieldChanges(read.before, read.after, read.varies);
     const guarded = guard.judge({ method: "GET", url: read.url }).kind === "refuse";
     reads.push({ url: read.url, changed, volatile, guarded });
     if (changed.length > 0 && !guarded) {
-      failures.push(rowCheckFailure(input.file, input.title, input.write, read.url));
+      failures.push(rowCheckFailure(input.file, input.title, input.write, read.url, changed));
     }
   }
   return { failures, reads };

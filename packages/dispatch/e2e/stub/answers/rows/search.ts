@@ -25,12 +25,14 @@ const INBOX = [
   "layout-projects",
 ];
 
+// Every query can reach the bar's 500 ms full tier while assertions or a screenshot run.
+
 export const searchRows: readonly RowSpec[] = [
   {
     file: FILE,
     title: "the rail Search control opens the palette and Escape returns focus to it @pr",
     state: "search",
-    entries: [...INBOX, "search-term-results"],
+    entries: [...INBOX, "search-term-results", "search-term-whole"],
   },
   {
     file: FILE,
@@ -43,6 +45,7 @@ export const searchRows: readonly RowSpec[] = [
       "smoke-me-state",
       "theme-architecture-sources",
       "search-phone-results",
+      "search-phone-whole",
       "search-phone-opened-hit",
       "search-phone-comment",
       "search-phone-comment-issue",
@@ -61,12 +64,12 @@ export const searchRows: readonly RowSpec[] = [
     file: FILE,
     title: "no results and short queries are stated, not silent @pr",
     state: "search",
-    entries: [...INBOX, "search-missing-results"],
+    entries: [...INBOX, "search-missing-results", "search-missing-whole"],
   },
   {
     file: FILE,
     title: "each palette group is named by its owner row @pr",
     state: "search-group",
-    entries: [...INBOX, "search-group-results"],
+    entries: [...INBOX, "search-group-results", "search-group-whole"],
   },
 ];
