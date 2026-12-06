@@ -569,7 +569,8 @@ export async function runCodexEnvoyStandby(
   }
 }
 
-/** A dead, unreaped Linux process can still report its old start time. Its command is gone. */
+/** Whether app server `codexPid`, started at `started`, still runs. Its command is read too: a
+ *  dead, unreaped Linux process can still report its old start time. Its command is gone. */
 function appServerRuns(codexPid: number, started: string): boolean {
   return processStarted(codexPid) === started && sharedAppServer(codexPid)
 }

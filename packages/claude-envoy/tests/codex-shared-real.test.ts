@@ -50,6 +50,8 @@ const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
 const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
+/** A Held run: each separate standby (`--codex-standby`) waits until the app server has exited. */
+const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 480_000
 const peer = `codex-shared-peer-${process.pid}`
@@ -103,8 +105,12 @@ let client: ReturnType<typeof createEnvoyClient>
 let market = ""
 let sharedMcp = false
 let legacyCli = false
+/** Codex 0.173.0 runs each loaded thread's SessionEnd before the shared app server exits. */
+let sessionEndBeforeExit = false
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
+/** Each DELETE of a session that a plugin process sends to the listener. */
+const deleteLog = join(work, "deletes.jsonl")
 const hookLog = join(work, "hooks.jsonl")
 const hookErrors = join(work, "hook.stderr")
 const titleLog = join(work, "title-requests.jsonl")
@@ -558,6 +564,23 @@ function launches(standby = false) {
   return launchRows().filter((row) => row.standby === standby)
 }
 
+/** A DELETE of session `session` that plugin process `pid` sent to the listener at `at`. */
+interface SessionDelete {
+  readonly pid: number
+  readonly standby: boolean
+  readonly session: string
+  readonly instance: string | null
+  readonly at: number
+}
+
+function deleteRows() {
+  if (!existsSync(deleteLog)) return []
+  return readFileSync(deleteLog, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as SessionDelete)
+}
+
 async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
   const launched = await until(
     what,
@@ -750,8 +773,9 @@ async function stopDaemon(home: Home) {
   if (failures.length > 0) throw new AggregateError(failures, "native daemon cleanup failed")
 }
 
-// The `stopped` case's stop measures when the shared app server exits.
-// A server still running at the bound is Codex's own hang, which the check reads as UNKNOWN.
+// The `stopped` case's stop measures when the shared app server exits, and reads both rosters the
+// moment it reads that exit. A server still running at the bound is Codex's own hang, which the
+// check reads as UNKNOWN.
 async function stopAppServer(home: Home, appServer: number) {
   const known = teardownProcess(appServer)
   if (known === undefined) throw new Error(`shared app server ${appServer} is not running`)
@@ -780,10 +804,11 @@ async function stopAppServer(home: Home, appServer: number) {
     await Bun.sleep(20)
   }
   const exitedAt = Date.now()
+  const atExit = await roster()
   console.log(
     `shared app server ${appServer} exited ${elapsed(startedAt, exitedAt)} s after daemon stop, at ${exitedAt}`,
   )
-  return { startedAt, exitedAt }
+  return { startedAt, exitedAt, atExit }
 }
 
 async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
@@ -1083,6 +1108,7 @@ async function setup() {
   const version = (await checked([codex, "--version"])).trim()
   sharedMcp = version === "codex-cli 0.172.0" || version === "codex-cli 0.173.0"
   legacyCli = version === "codex-cli 0.164.0"
+  sessionEndBeforeExit = version === "codex-cli 0.173.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
@@ -1195,6 +1221,20 @@ process.stderr.write = (data, ...args) => {
   appendFileSync(${JSON.stringify(serverLog)}, data);
   return stderr(data, ...args);
 };
+// Each DELETE of a session sent to the listener, with the plugin process that sent it. The log
+// never changes the request: any error in it is ignored.
+const fetchOnce = globalThis.fetch;
+globalThis.fetch = Object.assign((input, init) => {
+  try {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const session = /[/]v1[/]sessions[/]([^/]+)$/.exec(url.pathname)?.[1];
+    if ((init?.method ?? (input instanceof Request ? input.method : "GET")) === "DELETE" && session !== undefined) {
+      appendFileSync(${JSON.stringify(deleteLog)}, JSON.stringify({ pid: process.pid, standby: process.argv[2] === "--codex-standby", session: decodeURIComponent(session), instance: url.searchParams.get("client_instance_id"), at: Date.now() }) + "\\n");
+    }
+  } catch {}
+  return fetchOnce(input, init);
+}, fetchOnce);
+${held ? HELD_STANDBY : ""}
 `,
   )
   wrapBundle(
@@ -1209,7 +1249,33 @@ process.stderr.write = (data, ...args) => {
 };
 `,
   )
+  if (held) {
+    console.log(
+      "Held: each separate standby (--codex-standby) waits until the shared app server has exited before it does anything else",
+    )
+  }
 }
+
+/** The Held change to the built plugin: a separate standby (`--codex-standby <app server pid>
+ *  <app server start>`) waits until that app server has exited before it does anything else. The
+ *  app server has exited when its stat cannot be read, names another start (field 22, as
+ *  `processStarted` reads it), or its command line is empty (a zombie). It is no child of the
+ *  standby, so /proc, read every 50 ms, is its only exit signal. */
+const HELD_STANDBY = `
+if (process.argv[2] === "--codex-standby") {
+  const appServer = "/proc/" + process.argv[3];
+  const running = () => {
+    try {
+      const stat = readFileSync(appServer + "/stat", "utf8");
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === process.argv[4] &&
+        readFileSync(appServer + "/cmdline", "utf8") !== "";
+    } catch {
+      return false;
+    }
+  };
+  while (running()) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+`
 
 function wrapBundle(plugin: string, name: string, observe: string) {
   const entry = join(plugin, "dist", `${name}.js`)
@@ -1217,9 +1283,10 @@ function wrapBundle(plugin: string, name: string, observe: string) {
   // Keep the script as Bun's entry point so the hook's import.meta.main test remains true.
   writeFileSync(
     entry,
-    `import { appendFileSync as fixtureAppendFileSync } from "node:fs";
+    `import { appendFileSync as fixtureAppendFileSync, readFileSync as fixtureReadFileSync } from "node:fs";
 {
 const appendFileSync = fixtureAppendFileSync;
+const readFileSync = fixtureReadFileSync;
 ${observe}
 }
 ${bundle}`,
@@ -1234,9 +1301,19 @@ function hookCalls(): { event: string; at: number }[] {
     .map((line) => JSON.parse(line))
 }
 
-const scenarios: { name: string; run: () => Promise<void> }[] = []
+/** Why a run that passed every check did not drive the path it exists for: the check reads its
+ *  marker as UNKNOWN and attempts the run again. */
+interface Unknown {
+  readonly marker: "CODEX_SHARED_ORDER_UNKNOWN" | "CODEX_SHARED_HELD_UNKNOWN"
+  readonly reason: string
+}
 
-function scenario(name: string, run: () => Promise<void>) {
+// biome-ignore lint/suspicious/noConfusingVoidType: a scenario that can read no UNKNOWN returns nothing.
+type Run = () => Promise<void | readonly Unknown[]>
+
+const scenarios: { name: string; run: Run }[] = []
+
+function scenario(name: string, run: Run) {
   scenarios.push({ name, run })
 }
 
@@ -1702,6 +1779,7 @@ scenario("ephemeral-first", () =>
 
 // `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
 // must leave both rosters, and every plugin process, standbys included, must exit before teardown.
+// The result says whether any thread was still listed when the app server's exit was read.
 async function stopAndCheck(home: Home, appServer: number, threads: readonly string[]) {
   const livePlugins = () => [...livePluginLaunches(), ...livePluginLaunches(true)]
   const named = livePlugins().map((row) => {
@@ -1714,16 +1792,44 @@ async function stopAndCheck(home: Home, appServer: number, threads: readonly str
   console.log(`live plugin processes before daemon stop: ${JSON.stringify(named)}`)
   const before = hookCalls().length
   const stop = await stopAppServer(home, appServer)
-  await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))
-  await until(
-    "every plugin process of the case to exit",
-    stop.exitedAt + bound,
-    () => livePlugins().length === 0 || undefined,
-  )
-  expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
-  console.log(
-    `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
-  )
+  let listedAtExit = false
+  for (const id of threads) {
+    const lists = [
+      ...(stop.atExit.listener.some((row) => row.session_id === id) ? ["GET /v1/sessions"] : []),
+      ...(stop.atExit.agents.some((row) => row.session_id === id) ? ["GET /api/v1/agents"] : []),
+    ]
+    if (lists.length > 0) listedAtExit = true
+    console.log(
+      `${id} at the app server's exit: ${lists.length === 0 ? "listed in neither list" : `still listed in ${lists.join(" and ")}`}`,
+    )
+  }
+  try {
+    await Promise.all(threads.map((id) => absent(id, stop.exitedAt)))
+    await until(
+      "every plugin process of the case to exit",
+      stop.exitedAt + bound,
+      () => livePlugins().length === 0 || undefined,
+    )
+    expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
+    console.log(
+      `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
+    )
+  } finally {
+    // Which plugin process sent each thread's DELETE, and when, relative to the exit.
+    const deletes = deleteRows()
+    for (const id of threads) {
+      const sent = deletes.filter((row) => row.session === id)
+      if (sent.length === 0) console.log(`${id}: no plugin process sent a DELETE of its session`)
+      for (const { pid, standby, at } of sent) {
+        const by = standby ? `standby ${pid} (--codex-standby)` : `plugin server ${pid}`
+        console.log(
+          at < stop.exitedAt
+            ? `${id}: DELETE by ${by}, an ordinary unload, ${elapsed(at, stop.exitedAt)} s before the exit`
+            : `${id}: DELETE by ${standby ? "the late " : ""}${by}, ${elapsed(stop.exitedAt, at)} s after the exit`,
+        )
+      }
+    }
+  }
   const sessionEnds = hookCalls()
     .slice(before)
     .filter(({ event }) => event === "session-end")
@@ -1733,6 +1839,7 @@ async function stopAndCheck(home: Home, appServer: number, threads: readonly str
       `SessionEnd hook started at ${at}, ${elapsed(stop.startedAt, at)} s after daemon stop`,
     )
   }
+  return { listedAtExit }
 }
 
 /** A plugin server's entry in `codex-servers/<app server pid>/`, as the case read it. */
@@ -1975,32 +2082,55 @@ async function togetherThreads(home: Home) {
   return { a, b, appServer, threadServers }
 }
 
-// After the owner: B starts only after A's first turn has ended and an owner entry is published.
-scenario("stopped", () =>
-  viaDaemon(async (home) => {
-    const { a, aServer, b } = await ownerThenSecondThread(home)
-    serverRecords(home, aServer.parent, [a.id, b.id])
-    await stopAndCheck(home, aServer.parent, [a.id, b.id])
-  }),
-)
+// A Held run drives the late standby's cleanup only when a row was still listed at the exit. On
+// 0.164.0 to 0.172.0 one with no row listed then reads UNKNOWN; on 0.173.0, whose app server runs
+// each loaded thread's SessionEnd before it exits, the ordinary unload may remove every row.
+function heldUnknown(listedAtExit: boolean): Unknown[] {
+  if (!held || listedAtExit) return []
+  if (sessionEndBeforeExit) {
+    console.log("Held run passed by the ordinary unload before the exit: no row was listed then")
+    return []
+  }
+  return [
+    {
+      marker: "CODEX_SHARED_HELD_UNKNOWN",
+      reason: "every row had left before the app server's exit, so no late standby deleted one",
+    },
+  ]
+}
 
-// Together: a run that cannot confirm its order from what it read before the stop prints
-// CODEX_SHARED_ORDER_UNKNOWN and fails; the check reads that run as UNKNOWN and runs once more.
-scenario("stopped-together", () =>
-  viaDaemon(async (home) => {
-    const { a, b, appServer, threadServers } = await togetherThreads(home)
-    const read = serverRecords(home, appServer, [a.id, b.id])
-    const order = togetherConfirmed(read, appServer, threadServers)
-    if (!order.confirmed) {
-      console.error(`CODEX_SHARED_ORDER_UNKNOWN: ${order.reason}`)
-      throw new Error(
-        `the Together order was not confirmed, so this run is UNKNOWN: ${order.reason}`,
-      )
-    }
-    console.log(`Together order confirmed: ${order.reason}`)
-    await stopAndCheck(home, appServer, [a.id, b.id])
-  }),
-)
+// After the owner: B starts only after A's first turn has ended and an owner entry is published.
+async function stoppedAfterOwner(home: Home) {
+  const { a, aServer, b } = await ownerThenSecondThread(home)
+  serverRecords(home, aServer.parent, [a.id, b.id])
+  const { listedAtExit } = await stopAndCheck(home, aServer.parent, [a.id, b.id])
+  return heldUnknown(listedAtExit)
+}
+
+// Together: the order is read before the stop, but the stop and its check always run, so a row
+// left after the stop fails the run whatever the order. A run that passed but could not confirm
+// its order reads UNKNOWN (CODEX_SHARED_ORDER_UNKNOWN), and the check attempts it again.
+async function stoppedTogether(home: Home) {
+  const { a, b, appServer, threadServers } = await togetherThreads(home)
+  const read = serverRecords(home, appServer, [a.id, b.id])
+  const order = togetherConfirmed(read, appServer, threadServers)
+  console.log(`Together order ${order.confirmed ? "confirmed" : "not confirmed"}: ${order.reason}`)
+  const { listedAtExit } = await stopAndCheck(home, appServer, [a.id, b.id])
+  const unknown: Unknown[] = order.confirmed
+    ? []
+    : [
+        {
+          marker: "CODEX_SHARED_ORDER_UNKNOWN",
+          reason: `the Together order was not confirmed: ${order.reason}`,
+        },
+      ]
+  return [...unknown, ...heldUnknown(listedAtExit)]
+}
+
+scenario("stopped", () => viaDaemon(stoppedAfterOwner))
+scenario("stopped-together", () => viaDaemon(stoppedTogether))
+scenario("stopped-held", () => viaDaemon(stoppedAfterOwner))
+scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
@@ -2355,7 +2485,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
       name,
       async () => {
         try {
-          await run()
+          const unknown = (await run()) ?? []
           // Close model intake and join every callback before the case can pass.
           await model?.stop()
           await Promise.all(pendingModelRequests)
@@ -2363,6 +2493,13 @@ describe("the Envoy plugin on the real Codex binary", () => {
           if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
             await observeCaseThreads()
             await roster()
+          }
+          // Only a run that passed every check can read UNKNOWN: a failure always stands.
+          for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
+          if (unknown.length > 0) {
+            throw new Error(
+              `this run is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`,
+            )
           }
         } catch (error) {
           const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))

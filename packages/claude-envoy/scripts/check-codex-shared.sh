@@ -148,7 +148,7 @@ run_shown() {
 
 # Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL.
 judge() {
-  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
+  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|CODEX_SHARED_HELD_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
     outcome=UNKNOWN
   elif (( $2 == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$1" && \
     grep -qE '^[[:space:]]*0 fail[[:space:]]*$' "$1"; then
@@ -158,33 +158,43 @@ judge() {
   fi
 }
 
-# Run order $1 of the `stopped` case on Codex $version and judge it, setting $outcome.
-# after-owner starts B once A's first turn has ended and its owner entry is published;
-# together starts B before A's first prompt and gives both first prompts at once.
-# A run that fails on Codex's own daemon stop hang, or that cannot confirm its order, runs once
-# more, and only the last run is judged.
-run_stopped_order() {
-  local order=$1 test_name=stopped log=$scratch/$version-$1.log result=0 why=''
-  if [[ $order == together ]]; then test_name=stopped-together; fi
-  run_shown "$log" "$test_name"
-  if (( result != 0 )); then
-    # A shared app server still running ten seconds after `daemon stop` is Codex's own hang.
-    if grep -q CODEX_SHARED_STOP_HANG "$log"; then
-      why="Codex's own daemon stop hung"
-    elif grep -q CODEX_SHARED_ORDER_UNKNOWN "$log"; then
-      why='the run did not confirm its order'
-    fi
-  fi
-  if [[ -n $why ]]; then
-    echo "UNKNOWN Codex $version $order run 1: $why; running once more"
-    log=$scratch/$version-$order-2.log
+# Run test $1 of the `stopped` case on Codex $version and judge it, setting $outcome. Its order
+# is after-owner (B starts once A's first turn has ended and its owner entry is published) or
+# together (B starts before A's first prompt and both first prompts go at once), and a `-held`
+# test runs that order Held: each separate standby waits until the app server has exited.
+# A run makes at most four attempts, and only its last attempt is judged. An attempt that did not
+# confirm the Together order (CODEX_SHARED_ORDER_UNKNOWN), or a Held attempt whose rows had all
+# left before the exit (CODEX_SHARED_HELD_UNKNOWN), is attempted again; the test prints these
+# only when every check of the attempt passed, so a failure is never attempted again. Codex's own
+# daemon stop hang (CODEX_SHARED_STOP_HANG) is attempted again once: a second hang in the run
+# ends it, as UNKNOWN.
+run_stopped() {
+  local test_name=$1 label=after-owner attempt=1 hangs=0 log why
+  if [[ $test_name == stopped-together* ]]; then label=together; fi
+  if [[ $test_name == *-held ]]; then label+=', held'; fi
+  while :; do
+    log=$scratch/$version-$test_name-$attempt.log
     run_shown "$log" "$test_name"
-  fi
+    why=''
+    if (( result != 0 )); then
+      if grep -q CODEX_SHARED_STOP_HANG "$log"; then
+        hangs=$((hangs + 1))
+        if (( hangs < 2 )); then why="Codex's own daemon stop hung"; fi
+      elif grep -q CODEX_SHARED_ORDER_UNKNOWN "$log"; then
+        why='the attempt did not confirm the Together order'
+      elif grep -q CODEX_SHARED_HELD_UNKNOWN "$log"; then
+        why="every row had left before the app server's exit"
+      fi
+    fi
+    if [[ -z $why ]] || (( attempt == 4 )); then break; fi
+    echo "UNKNOWN Codex $version $label attempt $attempt: $why; running once more"
+    attempt=$((attempt + 1))
+  done
   judge "$log" "$result"
   if [[ $outcome == completed ]]; then
-    echo "Codex $version completed stopped ($order)"
+    echo "Codex $version completed stopped ($label)"
   else
-    echo "$outcome Codex $version stopped ($order)"
+    echo "$outcome Codex $version stopped ($label)"
   fi
 }
 
@@ -196,11 +206,11 @@ for version in "${versions[@]}"; do
     continue
   fi
   if [[ $case_name == stopped ]]; then
-    # Both orders run on every version: the version fails if either order fails, else it is
-    # UNKNOWN if either order is UNKNOWN.
+    # Four runs on every version, each order as it is and Held: the version fails if any run
+    # fails, else it is UNKNOWN if any run is UNKNOWN.
     version_outcome=completed
-    for order in after-owner together; do
-      run_stopped_order "$order"
+    for test_name in stopped stopped-together stopped-held stopped-together-held; do
+      run_stopped "$test_name"
       if [[ $outcome == FAIL ]]; then
         version_outcome=FAIL
       elif [[ $outcome == UNKNOWN && $version_outcome == completed ]]; then

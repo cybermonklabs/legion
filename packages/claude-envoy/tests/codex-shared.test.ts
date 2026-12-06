@@ -115,6 +115,8 @@ async function startSharedAppServer(
   options: {
     readonly standby?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
+    /** A module each plugin server preloads (`bun --preload`). */
+    readonly preload?: string
   } = {},
 ) {
   const root = makeDirectory()
@@ -186,18 +188,20 @@ async function startSharedAppServer(
   }
   // `sh -c <script> app-server …`: the arguments after the script start with `app-server`, which
   // is what names Codex's shared app server. `exec 3<&0` keeps the shell's standard input for the
-  // servers, since a background job's own is /dev/null.
+  // servers, since a background job's own is /dev/null. `$4` names a module each server preloads.
   const app = Bun.spawn(
     [
       "sh",
       "-c",
       options.standby === true
         ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
-        : 'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+        : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
+          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
       "app-server",
       String(servers),
       process.execPath,
       channelEntry,
+      options.preload ?? "",
     ],
     {
       cwd: state,
@@ -321,10 +325,17 @@ async function startSharedAppServer(
   const live = (thread: string): boolean =>
     relaySubscribed(thread) && registrations.some((each) => each.session === thread)
   /** Starts a separate standby for this app server outside it, with the command and environment
-   *  the shell's `--codex-standby` uses: for a row whose app server has already exited. */
-  const spawnStandby = () => {
+   *  the shell's `--codex-standby` uses, preloading module `preload` if one is named. */
+  const spawnStandby = (preload?: string) => {
     const standby = Bun.spawn(
-      [process.execPath, channelEntry, "--codex-standby", String(app.pid), started],
+      [
+        process.execPath,
+        ...(preload === undefined ? [] : ["--preload", preload]),
+        channelEntry,
+        "--codex-standby",
+        String(app.pid),
+        started,
+      ],
       { cwd: state, env, stdin: "ignore", stdout: "ignore", stderr: "pipe" },
     )
     void (async () => {
@@ -355,6 +366,8 @@ async function startSharedAppServer(
     serversInOrder,
     spawnStandby,
     startStandby: () => app.stdin.write(`${started}\n`),
+    /** Everything the stand-in app server's processes and the spawned standbys wrote to stderr. */
+    stderr: () => stderr,
   }
 }
 
@@ -693,8 +706,30 @@ describe("under Codex's shared app server", () => {
   })
 
   test("beside a live sibling server, the owner deregisters a recorded thread when no separate standby can start at its stop", async () => {
-    const run = await startSharedAppServer(2)
+    // Each plugin server records every separate standby start it tries, and whether its stop had
+    // begun then: a server writes no warning of its own once its stop has begun (`gatedStderr`),
+    // so a start that fails at the stop leaves nothing in stderr.
+    const directory = makeDirectory()
+    const starts = join(directory, "standby-starts.jsonl")
+    const preload = join(directory, "standby-starts.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import { appendFileSync } from "node:fs"
+        import * as standbys from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-standby.ts"))}
+        const spawn = standbys.spawnCodexEnvoyStandby
+        spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
+          const start = { pid: process.pid, stopping: process.stdin.readableEnded }
+          appendFileSync(${JSON.stringify(starts)}, JSON.stringify(start) + "\\n")
+          return spawn(...args)
+        })
+      `,
+    )
+    const run = await startSharedAppServer(2, { preload })
     await until(run, () => run.serversInOrder().length === 2, "both servers' entries")
+    const [owner] = run.serversInOrder()
+    if (owner === undefined) throw new Error("the owner has no entry")
     // The sibling stops with the app server, so the owner can still read its entry at the stop.
     // An entry for the app server's own process holds that reading: it stays live until the app
     // server exits, as the sibling's does.
@@ -703,6 +738,12 @@ describe("under Codex's shared app server", () => {
     mkdirSync(codexStandbyLogFile(run.serversDirectory))
     await run.record(A, "alpha")
     await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    // The owner's start from its poll failed, and said so, before any stop began.
+    await until(
+      run,
+      () => run.stderr().includes("could not start the Codex Envoy standby"),
+      "the owner's failed standby start",
+    )
     const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
     // Each plugin server reads the end of its MCP pipe and stops. The stand-in app server waits
     // for them, so it still runs when the owner decides.
@@ -710,6 +751,13 @@ describe("under Codex's shared app server", () => {
     await until(run, () => run.app.exitCode !== null, "the app server's exit")
     // No process outlives the app server to deregister A: the owner did, before it stopped.
     expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
+    // At its stop, the owner tried to start a separate standby again: it did not keep A for the
+    // sibling.
+    const tried = readFileSync(starts, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+    expect(tried).toContainEqual({ pid: owner, stopping: true })
   })
 
   test("a separate standby that starts after its app server exited deregisters the thread a killed owner left registered", async () => {
@@ -732,6 +780,52 @@ describe("under Codex's shared app server", () => {
     await until(run, () => standby.exitCode !== null, "the standby's exit")
     expect(standby.exitCode).toBe(0)
     expect(run.deregistrations).toEqual([{ instance: instanceOfA ?? null, session: A }])
+  })
+
+  test("a standby that cannot read at its start whether its app server exited sends no DELETE, keeps the registrations and warns", async () => {
+    const run = await startSharedAppServer(1)
+    await until(run, () => run.serversInOrder().length === 1, "the server's entry")
+    // A directory where the standby's log goes fails the owner's own standby starts.
+    mkdirSync(codexStandbyLogFile(run.serversDirectory))
+    await run.record(A, "alpha")
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    const instanceOfA = run.registrations.find((each) => each.session === A)?.instance
+    if (instanceOfA === undefined) throw new Error("thread A's registration names no instance")
+    const started = processStarted(run.app.pid)
+    if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
+    // The app server runs, but this standby cannot read its start: at its start it can tell
+    // neither that the app server runs nor that it exited (`sharedAppServerExit` reads unknown).
+    const preload = join(run.root, "unreadable-start.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import * as identity from ${JSON.stringify(resolve(import.meta.dir, "../src/session-identity.ts"))}
+        const processStarted = identity.processStarted
+        spyOn(identity, "processStarted").mockImplementation((pid) =>
+          pid === ${run.app.pid} ? undefined : processStarted(pid),
+        )
+      `,
+    )
+    const standby = run.spawnStandby(preload)
+    await until(run, () => standby.exitCode !== null, "the standby's exit")
+    expect(standby.exitCode).toBe(0)
+    expect(run.stderr()).toContain(
+      `could not read whether Codex app server ${run.app.pid} exited; its threads' registrations stay`,
+    )
+    expect(run.deregistrations).toEqual([])
+    // A's registration stays recorded, for the cleanup once the app server has exited.
+    const { liveRegistrations } = await readSharedCodexState(
+      join(run.root, "state"),
+      run.app.pid,
+      started,
+    )
+    expect(
+      liveRegistrations.map(({ record, clientInstanceID }) => [
+        record.session_id,
+        clientInstanceID,
+      ]),
+    ).toEqual([[A, instanceOfA]])
   })
 
   test("a first prompt recorded after an idle standby's empty scan is registered by its successor", async () => {

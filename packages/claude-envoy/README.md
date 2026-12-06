@@ -444,17 +444,24 @@ It checks that E never appears in either roster, including during E's initial tu
 When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
 After A unloads, every observed plugin process, including standbys, must exit within ten seconds of
 its `SessionEnd` hook, before teardown stops any process.
-The `stopped` case runs in two orders on each version, and both orders must pass.
+The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
 The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
-Each order then runs `codex app-server daemon stop`.
+A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
+Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
-Before the stop, each run prints the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.
+Before the stop, each run prints every plugin process with its command line, and the server entries in `codex-servers/<app server pid>/` and the thread records in `codex-sessions/<app server pid>/` it read, each with the time it was written.
 It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each thread had left both rosters.
+It reads both rosters the moment it reads the app server's exit and prints whether each thread was still listed then.
+For each DELETE of a thread's session, it prints the plugin process that sent it, a standby (`--codex-standby`) or a plugin server, and when, relative to the exit.
 A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
-A Together run that cannot confirm its order is UNKNOWN and runs once more.
-An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that run as UNKNOWN and runs once more.
-A version fails if either order fails; otherwise an order that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
+A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
+A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+On 0.164.0 to 0.172.0, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+On 0.173.0, whose app server runs each loaded thread's `SessionEnd` before it exits, such a Held run passes by that ordinary unload and says so.
+An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
+A run makes at most four attempts, and only its last attempt is judged.
+A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
