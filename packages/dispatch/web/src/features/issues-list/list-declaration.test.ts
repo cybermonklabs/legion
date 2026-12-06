@@ -8,6 +8,7 @@ import {
   defaultListAddress,
   issuesListQueryKey,
   type ListAddress,
+  type ListParameter,
   listPageParameters,
 } from "./list-declaration";
 
@@ -103,7 +104,7 @@ test("combined filters are all sent, in canonical parameter and value order", ()
       "sort=-updated&label=ready&project=WEB&priority=none&project=CORE&status=todo&nolabel=blocked&assignee=alice&group=priority&priority=0&label=ready"
     )
   );
-  const expected = [
+  const expected: ListParameter[] = [
     ["project", "CORE"],
     ["project", "WEB"],
     ["status", "todo"],

@@ -25,6 +25,7 @@ export type KeymapScope =
   | "board"
   | "delivery"
   | "issue"
+  | "issues"
   | "document"
   | "agents"
   | "agent-live";
@@ -681,7 +682,6 @@ export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): 
   latest.current = bindings;
   const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures, effect and label are read through `latest`
   useLayoutEffect(() => {
     const proxies = latest.current.map((binding, index) => ({
       ...binding,

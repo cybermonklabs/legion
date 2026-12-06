@@ -52,6 +52,7 @@ export const SCOPE_LABELS: Record<KeymapScope, string> = {
   global: "Global",
   inbox: "Inbox",
   issue: "Issue",
+  issues: "Issues",
   project: "Project",
 };
 
@@ -68,6 +69,7 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "project",
   "architecture",
   "board",
+  "issues",
   "issue",
   "document",
   "inbox",

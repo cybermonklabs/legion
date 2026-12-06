@@ -589,3 +589,26 @@ test("the rail's Priorities entry carries no number where no priority exists", a
     sidebar.listProjects.mockRestore();
   }
 });
+
+for (const path of ["/issues", "/issues?view=mine", "/issues/CORE-1", "/projects/CORE/issues"]) {
+  test(`the Issues page row links to /issues and selects only that page from ${path}`, async () => {
+    const sidebar = renderSidebar(path);
+    try {
+      await screen.findByRole("link", { name: /CORE.*Core/ });
+      const row = screen.getByRole("link", { name: "Issues Work across projects" });
+      expect(row).toHaveAttribute("href", "/issues");
+      if (path === "/issues" || path.startsWith("/issues?")) {
+        expect(row).toHaveAttribute("aria-current", "page");
+      } else {
+        expect(row).not.toHaveAttribute("aria-current");
+      }
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getInbox.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
+  });
+}

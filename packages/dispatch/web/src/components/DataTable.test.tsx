@@ -1302,3 +1302,178 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);
 });
+
+/** A server-ordered caller deliberately keeping client sort, filter, grouping and page state:
+ *  none of them may change the rows the server answered. */
+function ServerDeploys({
+  rows = DEPLOYS,
+  group,
+  hasMore = false,
+  onNearEnd,
+  viewKey = "server",
+}: {
+  rows?: Deploy[];
+  group?: (row: Deploy) => { value: string; label: string };
+  hasMore?: boolean;
+  onNearEnd?: () => void;
+  viewKey?: string;
+}): ReactNode {
+  const layout = useTableLayout("server-deploys", LAYOUT_COLUMNS);
+  const model = useDataTable({
+    columns: COLUMNS,
+    getRowId: (row: Deploy) => row.id,
+    layout,
+    names: DEPLOY_NAMES,
+    onColumnFiltersChange: () => {},
+    onGlobalFilterChange: () => {},
+    onGroupingChange: () => {},
+    onPaginationChange: () => {},
+    onSortingChange: () => {},
+    rowHeight: LINE_PX,
+    rows,
+    serverOrder: { group },
+    state: {
+      columnFilters: [{ id: "service", value: "no service matches this" }],
+      globalFilter: "no row matches this",
+      grouping: ["region"],
+      pagination: { pageIndex: 3, pageSize: 1 },
+      sorting: [{ id: "minutes", desc: true }],
+    },
+    viewKey,
+  });
+  return (
+    <DataTable
+      empty="No server deploys."
+      filterCounts={NO_COUNTS}
+      hasMore={hasMore}
+      label="Server deploys"
+      model={model}
+      noun={DEPLOY_NOUN}
+      onNearEnd={onNearEnd}
+      onOpenFilterChange={() => {}}
+      openFilter={undefined}
+      renderGroup={({ entry: { row }, index, measure }) => (
+        <DataTableGroupRow
+          columns={COLUMNS.length}
+          expanded={row.getIsExpanded()}
+          heading={String(row.groupingValue)}
+          index={index}
+          label="Client group"
+          measure={measure}
+          onToggle={row.getToggleExpandedHandler()}
+          width={300}
+        />
+      )}
+      renderRow={({ row, index, measure }) => (
+        <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+          <DataTableCells row={row} />
+        </tr>
+      )}
+      scrollTestId="server-deploys-scroll"
+    />
+  );
+}
+
+test("server order leaves sorting, filtering, grouping and paging to the server", async () => {
+  draw(<ServerDeploys />);
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  expect(table.querySelectorAll("[data-list-group]")).toHaveLength(0);
+});
+
+test("server groups appear only at neighbouring value changes, with their name and no count", async () => {
+  const [first, second, third] = DEPLOYS;
+  if (first === undefined || second === undefined || third === undefined) throw new Error("seed");
+  draw(
+    <ServerDeploys
+      group={(row) => ({ value: row.region, label: row.region === "eu" ? "Europe" : "America" })}
+      rows={[first, third, second, { ...first, id: "d4" }]}
+    />
+  );
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  const lines = [...table.querySelectorAll("tbody tr[data-index]")];
+  expect(
+    lines.map((row) => row.getAttribute("data-list-group") ?? row.getAttribute("data-deploy-row"))
+  ).toEqual(["eu", "d1", "d3", "us", "d2", "eu", "d4"]);
+  const groups = [...table.querySelectorAll("[data-list-group]")];
+  expect(groups.map((row) => row.textContent)).toEqual(["Europe", "America", "Europe"]);
+  for (const group of groups) expect(group.querySelector("button")).toBeNull();
+});
+
+test("near-end reads once per row count from the visible range, not its overscan, and again after growth", async () => {
+  linesTall(600);
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(60)} />);
+  const box = screen.getByTestId("server-deploys-scroll");
+  expect(reads).toBe(0);
+  scrollBoxTo(box, 800);
+  await endWindowScroll();
+  expect(reads).toBe(0);
+  scrollBoxTo(box, 1200);
+  await endWindowScroll();
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(60)} />);
+  scrollBoxTo(box, 0);
+  scrollBoxTo(box, 1200);
+  await endWindowScroll();
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(70)} />);
+  expect(reads).toBe(1);
+  scrollBoxTo(box, 2000);
+  await endWindowScroll();
+  expect(reads).toBe(2);
+  view.rerender(<ServerDeploys onNearEnd={onNearEnd} rows={manyDeploys(80)} />);
+  scrollBoxTo(box, 3200);
+  await endWindowScroll();
+  expect(reads).toBe(2);
+});
+
+test("near-end reads nothing for an empty list or when no more rows follow", async () => {
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={[]} />);
+  expect(reads).toBe(0);
+  view.rerender(<ServerDeploys onNearEnd={onNearEnd} />);
+  expect(reads).toBe(0);
+});
+
+test("j and k cross server headings without focusing them or stopping twice on a row", async () => {
+  const user = userEvent.setup();
+  draw(
+    <KeymapProvider>
+      <Scope />
+      <ServerDeploys group={(row) => ({ value: row.region, label: row.region })} />
+    </KeymapProvider>
+  );
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  const row = (key: string) => table.querySelector(`[data-deploy-row="${key}"]`);
+  await user.keyboard("j");
+  expect(row("d1")).toHaveFocus();
+  await user.keyboard("j");
+  expect(row("d2")).toHaveFocus();
+  await user.keyboard("j");
+  expect(row("d3")).toHaveFocus();
+  await user.keyboard("k");
+  expect(row("d2")).toHaveFocus();
+  for (const heading of table.querySelectorAll("[data-list-group]")) {
+    expect(heading).not.toHaveAttribute("tabindex");
+  }
+});
+
+test("near-end starts afresh for another view even when its first page has the same row count", () => {
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} />);
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} />);
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} viewKey="another" />);
+  expect(reads).toBe(2);
+});
