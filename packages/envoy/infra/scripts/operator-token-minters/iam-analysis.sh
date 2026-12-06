@@ -229,9 +229,9 @@ live_iam() {
       *) unknown "$step" "the analysis does not list $witness_member, which holds a permission on it by design, so it cannot be read as complete" ;;
     esac
   fi
-  # A chain record's holder role and holder are in its written-out chain, the sentence's part; a row
-  # record's seventh field, read here as designed, is its binding's condition. Each holder's verdict
-  # is one of the three iam_verdict sets, and only a finding reaches iam_holder.
+  # A chain's holder role and holder are in its written-out sentence. Its seventh field, designed,
+  # marks a designed link or broker-uid. For a row record that same field holds the binding's
+  # condition expression instead, passed as CONDITION to iam_verdict below.
   while IFS="$US" read -r -u 3 what identity role attached perms how designed _ hattached _ text; do
     if [ "$what" = chain ]; then
       # The outermost impersonator, judged as a holder of what the holder holds; a designed link's

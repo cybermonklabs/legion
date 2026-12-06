@@ -457,7 +457,6 @@ forbidden() {
   echo "Error from server (Forbidden): $1 is forbidden: User \"reader@example-project.iam.gserviceaccount.com\" cannot $2 at the cluster scope: requires one of [\"$3\"] permission(s)." >&2
   exit 1
 }
-[ ! -e "$dir/token-secret-data" ] || . "$fake_dir/kubectl-token-secret-data"
 shaped_answer() {
   [ ! -e "$dir/garbage-$1" ] || { echo "<html>502 Bad Gateway</html>"; exit 0; }
   [ ! -e "$dir/empty-$1" ] || exit 0
@@ -469,7 +468,6 @@ case "${args[*]}" in
   "get serviceaccounts --all-namespaces -o json") . "$fake_dir/kubectl-get-serviceaccounts-all" ;;
   "get serviceaccounts -n "*" --field-selector metadata.name="*" -o json") . "$fake_dir/kubectl-get-serviceaccounts-one" ;;
   "get clusterrolebindings,rolebindings --all-namespaces -o json") . "$fake_dir/kubectl-get-bindings" ;;
-  "get secrets -n "*" --field-selector type=kubernetes.io/service-account-token "*) . "$fake_dir/kubectl-get-secrets" ;;
   "get service -n "*" -o json") . "$fake_dir/kubectl-get-service" ;;
   "get mutatingwebhookconfigurations,validatingwebhookconfigurations -o json") . "$fake_dir/kubectl-get-webhooks" ;;
   "get customresourcedefinitions -o json") . "$fake_dir/kubectl-get-crds" ;;
@@ -489,19 +487,6 @@ esac
 EOF
 
 branches <<'EOF'
-# A world marked token-secret-data gives each token Secret data, as a real API server holds it;
-# every call then looks under the run's work directories ($TMPDIR/operator-token-minters.*) for
-# that data, and records where it finds it (row cp). The data's base64 is worked out in that world
-# alone: every other call of this fake would start a base64 for nothing.
-@@ kubectl-token-secret-data
-secret_data_b64="$(printf '%s' SECRET-DATA-CANARY-7f3a | base64)"
-for work in "${TMPDIR:-/tmp}"/operator-token-minters.*/; do
-  [ -d "$work" ] || continue
-  found="$(grep -rlF -e "$secret_data_b64" -e SECRET-DATA-CANARY-7f3a "$work" 2>/dev/null || true)"
-  [ -z "$found" ] || printf '%s\n' "$found" >>"$dir/secret-data-in-work"
-done
-@@
-
 # kubectl create, given a List, creates each object on its own and prints one JSON document per
 # object it made, never a List (kubectl 1.35.9's create.go), so this answers so. Each call takes
 # a number of its own, since a review may be asked by several calls at once (REVIEW_WORKERS):
@@ -720,69 +705,6 @@ jq --arg boot "$boot" --arg rolebindings "$rolebindings" '{apiVersion: "v1", kin
       subjects: [$g.subject | if .kind == "ServiceAccount" then . else . + {apiGroup: "rbac.authorization.k8s.io"} end]}]
   | map(select($rolebindings == "on" or .kind != "RoleBinding")))}' \
   "$dir/grants.json"
-@@
-
-# A namespace's token Secrets: the world's token-secrets.json entries ({namespace, name}) there,
-# each with its data in a world marked token-secret-data, as a real API server holds them. The
-# fake answers as kubectl does from what the API server sends it (read with kubectl 1.36.4
-# against a server that records each request's Accept header): for the default output
-# (--server-print=true) kubectl asks for the server-side Table, whose rows carry each Secret's
-# name, type, number of data keys and age beside its metadata alone, and prints the header
-# NAME TYPE DATA AGE and a row a line. A world marked token-secrets-no-table answers as a
-# server or proxy that cannot make the Table does, with the Secrets whole, data included, which
-# kubectl prints under NAME and AGE alone (read with kubectl 1.36.4 against a server that
-# answers plain JSON whatever the Accept header asks; row cr). --no-headers prints the rows
-# alone; no row's run asks for it, but row cr's control does, step-rbac.sh's list as it was
-# before that row, so the branch is kept. For -o json, -o name and -o jsonpath kubectl asks for
-# plain JSON and gets the Secrets whole, data included. Each response the API server sends is
-# recorded, one a line, in token-secret-responses, and each list of the Secrets whole asked for
-# with -o in secret-data-asked (row cp). One jq makes the response and, for the default output,
-# kubectl's rows: its first line is the response, each later line a row.
-@@ kubectl-get-secrets
-[ ! -e "$dir/refuse-token-secrets" ] || forbidden secrets 'list resource "secrets" in API group ""' container.secrets.list
-data=""
-[ ! -e "$dir/token-secret-data" ] || data="$secret_data_b64"
-case "${args[*]:6}" in
-  "--server-print=true" | "--server-print=true --no-headers")
-    if [ -e "$dir/token-secrets-no-table" ]; then sent=list header="NAME   AGE"; else sent=table header="NAME   TYPE   DATA   AGE"; fi ;;
-  *) sent=list-alone ;;
-esac
-world_input "$dir/token-secrets.json" '[]'
-answer="$(jq -r -c --arg ns "${args[3]}" --arg data "$data" --arg sent "$sent" '{apiVersion: "v1", kind: "List", items: [.[] | select(.namespace == $ns)
-    | {apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token", metadata: {namespace: .namespace, name: .name}}
-    + (if $data == "" then {} else {data: {token: $data}} end)]}
-  | if $sent == "table" then
-      {apiVersion: "meta.k8s.io/v1", kind: "Table",
-        columnDefinitions: [{name: "Name", type: "string"}, {name: "Type", type: "string"}, {name: "Data", type: "string"}, {name: "Age", type: "string"}],
-        rows: [.items[] | {cells: [.metadata.name, .type, ((.data // {}) | length), "1d"],
-          object: {apiVersion: "meta.k8s.io/v1", kind: "PartialObjectMetadata", metadata: .metadata}}]}
-      | ., (.rows[].cells | map(tostring) | join("   "))
-    elif $sent == "list" then ., (.items[] | "\(.metadata.name)   1d")
-    else . end')"
-response="${answer%%$'\n'*}" rows=""
-[ "$response" = "$answer" ] || rows="${answer#*$'\n'}"
-case "${args[*]:6}" in
-  "--server-print=true" | "--server-print=true --no-headers")
-    printf '%s\n' "$response" >>"$dir/token-secret-responses"
-    if [ -z "$rows" ]; then
-      echo "No resources found in ${args[3]} namespace." >&2
-    else
-      [ "${args[7]:-}" = --no-headers ] || printf '%s\n' "$header"
-      printf '%s\n' "$rows"
-    fi
-    ;;
-  "-o json" | "-o name" | "-o jsonpath="*)
-    printf '%s\n' "$response" >>"$dir/token-secret-responses"
-    printf '%s\n' "kubectl ${args[*]}" >>"$dir/secret-data-asked"
-    case "${args[7]}" in
-      json) jq . <<<"$response" ;;
-      name) jq -r '.items[] | "secret/\(.metadata.name)"' <<<"$response" ;;
-      'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}') jq -r '.items[].metadata.name' <<<"$response" ;;
-      *) echo "fake kubectl: unexpected output: ${args[7]}" >&2; exit 2 ;;
-    esac
-    ;;
-  *) echo "fake kubectl: unexpected list of token Secrets: ${args[*]}" >&2; exit 2 ;;
-esac
 @@
 
 # One Service: the world's services.json entry for <namespace>/<name>, or a ClusterIP Service

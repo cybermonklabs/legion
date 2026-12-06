@@ -97,10 +97,8 @@ standing_people_world() {
   iam "$project_res" roles/container.admin group:cluster-admins@example.com
   iam "$project_res" roles/cloudsql.admin user:dba@example.com
   iam "$bucket_res" roles/storage.objectViewer user:reader@example.com
-  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:projects/iAMMember:IAMMember::declared-container",
-    provider: "example-provider", newState: {urn: "urn:pulumi:example::iam::gcp:projects/iAMMember:IAMMember::declared-container",
-    custom: true, type: "gcp:projects/iAMMember:IAMMember", inputs: {project: $p, role: "roles/container.admin", member: "user:declared@example.com"}}}]' \
-    --arg p "$project"
+  preview_step declared-container gcp:projects/iAMMember:IAMMember \
+    "$(jq -nc --arg p "$project" '{project: $p, role: "roles/container.admin", member: "user:declared@example.com"}')"
   cluster_admin operator-cluster "$(user_subject alice@example.com)"
   add_cluster other-cluster us-east1
   cluster_admin other-cluster "$(user_subject carol@example.com)"

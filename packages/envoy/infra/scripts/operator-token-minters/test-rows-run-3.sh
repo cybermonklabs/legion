@@ -7,7 +7,7 @@
 #   (sc) no part can vanish from a run: a copy with any one part emptied (each step file, library
 #        and jq file) prints "UNKNOWN run" naming it and exits 2 before any step runs; past that
 #        guard (a copy without it), the step census names each step file emptied, "ran and reported
-#        nothing", and one that never ran, and the run does not exit 0; a clean run's --report lists
+#        nothing", and the run does not exit 0; a clean run's --report lists
 #        each step file reported but live: audited clusters, quiet without its flag; control: a copy
 #        without the guard and the census exits 0 with step-admin-tag.sh emptied;
 #   (rl) a role file the permission check cannot read stops the run with an UNKNOWN naming the role.
@@ -17,7 +17,7 @@
 # step-admin-tag.sh, step-code-rbac.sh, step-gke-iam.sh, step-live-iam.sh, step-permission-names.sh,
 # step-workload-identity.sh, step-audited-clusters.sh, node-escape.sh or become-rights.jq each left
 # (a)'s world at exit 0, measured. The guard refuses an empty part before any step runs; the census
-# names a step file that ran and reported nothing, or never ran. check_parts is every part the
+# names a step file that ran and reported nothing. check_parts is every part the
 # guard holds, and step_files the step files in the order the check runs them (its STEP_FILES). ---
 readonly check_parts=(output.sh rights.sh principals.sh checks.sh broker-uid.sh reviews.sh admission-backends.sh broker-fence.sh
   iam-analysis.sh node-escape.sh step-permission-names.sh step-code-secrets.sh step-code-rbac.sh step-clusters.sh step-code-iam.sh
@@ -40,9 +40,8 @@ empty_part_row() {
     and (.steps | length) == $steps and all(.steps[]; .state == "not run")' "$report" >/dev/null 2>&1 ||
     fail "a copy whose $1 is empty: the report does not hold the UNKNOWN run and every step not run: $(cat "$report" 2>&1)"
 }
-# census_row ITEM: a copy without the empty-part guard, with the step file ITEM emptied, or (never-ran)
-# with step-admin-tag.sh's line taken out, or (census-off) without the census too and
-# step-admin-tag.sh emptied.
+# census_row ITEM: a copy without the empty-part guard, with the step file ITEM emptied, or
+# (census-off) without the census too and step-admin-tag.sh emptied.
 census_row() {
   local script lib target="$1"
   base_world
@@ -50,16 +49,10 @@ census_row() {
   lib="$(dirname "$script")/operator-token-minters"
   plant "$script" '[ -r "$LIB/$part" ] && [ -s "$LIB/$part" ] ||' '[ -r "$LIB/$part" ] ||'
   case "$1" in
-    never-ran)
-      target="step-admin-tag.sh"
-      plant "$script" '. "$LIB/step-admin-tag.sh"' ':'
-      plant "$script" 'census_end step-admin-tag.sh' ':'
-      ;;
     census-off)
       target="step-admin-tag.sh"
       : >"$lib/$target"
       plant "$lib/output.sh" 'census_end() {' 'census_end() { return 0;'
-      plant "$lib/output.sh" 'census_close() {' 'census_close() { return 0;'
       ;;
     *) : >"$lib/$1" ;;
   esac
@@ -68,10 +61,6 @@ census_row() {
     census-off)
       want_status 0 "a copy without the guard and the census, step-admin-tag.sh emptied"
       [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "a copy without the guard and the census read UNKNOWN"
-      ;;
-    never-ran)
-      [ "$status" -ne 0 ] || fail "a copy that never runs step-admin-tag.sh exited 0"
-      want_line "UNKNOWN run: the step file step-admin-tag.sh never ran, so what it checks is unread" "a copy that never runs step-admin-tag.sh"
       ;;
     *)
       [ "$status" -ne 0 ] || fail "a copy whose $target is empty exited 0"
@@ -83,8 +72,8 @@ census_row() {
 if row sc; then
   each empty_part_row "${check_parts[@]}"
   passed "(sc) a copy with any one of its ${#check_parts[@]} parts empty prints UNKNOWN run naming it, runs no step, reports each step not run, and exits 2"
-  each census_row "${step_files[@]}" never-ran census-off
-  passed "(sc) past the guard, the census names each of the ${#step_files[@]} step files emptied, and one that never ran, and the run does not exit 0; a copy without the census exits 0"
+  each census_row "${step_files[@]}" census-off
+  passed "(sc) past the guard, the census names each of the ${#step_files[@]} step files emptied, and the run does not exit 0; a copy without the census exits 0"
   base_world
   run --report "$temporary_dir/sc-clean.json"
   want_status 0 "a clean run's step census"

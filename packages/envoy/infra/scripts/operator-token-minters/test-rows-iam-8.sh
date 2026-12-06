@@ -75,11 +75,9 @@ group_row() {
       ;;
     code | code-control)
       refuse_live
-      edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::ops",
-        provider: "example-provider", newState: {urn: "urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::ops", custom: true,
-        type: "gcp:serviceaccount/iAMMember:IAMMember",
-        inputs: {serviceAccountId: "projects/\($p)/serviceAccounts/\($gsa)", role: "roles/iam.serviceAccountTokenCreator", member: $g}}}]' \
-        --arg p "$project" --arg gsa "$gsa" --arg g "$ops_group"
+      preview_step ops gcp:serviceaccount/iAMMember:IAMMember \
+        "$(jq -nc --arg p "$project" --arg gsa "$gsa" --arg g "$ops_group" \
+          '{serviceAccountId: "projects/\($p)/serviceAccounts/\($gsa)", role: "roles/iam.serviceAccountTokenCreator", member: $g}')"
       ;;
   esac
   run_script="$script" run
@@ -175,13 +173,11 @@ render_writer_row() {
       want_status 0 "a writer's condition in single quotes"
       ;;
     code)
-      edit "$world/preview.json" '.steps += [
-        {op: "same", urn: "urn:pulumi:example::iam::gcp:storage/bucketIAMMember:BucketIAMMember::writer-a", provider: "example-provider",
-         newState: {type: "gcp:storage/bucketIAMMember:BucketIAMMember",
-                    inputs: {bucket: $b, role: "roles/example.renderWrite", member: $m, condition: {expression: $c, title: "writes"}}}},
-        {op: "same", urn: "urn:pulumi:example::iam::gcp:storage/bucketIAMMember:BucketIAMMember::stranger", provider: "example-provider",
-         newState: {type: "gcp:storage/bucketIAMMember:BucketIAMMember",
-                    inputs: {bucket: $b, role: "roles/example.renderWrite", member: $s}}}]' \
+      edit "$world/preview.json" "$preview_step_jq"'.steps += [
+        step("writer-a"; "gcp:storage/bucketIAMMember:BucketIAMMember";
+          {bucket: $b, role: "roles/example.renderWrite", member: $m, condition: {expression: $c, title: "writes"}}),
+        step("stranger"; "gcp:storage/bucketIAMMember:BucketIAMMember";
+          {bucket: $b, role: "roles/example.renderWrite", member: $s})]' \
         --arg b "$renders_bucket" --arg m "serviceAccount:$writer_a" --arg c "$(render_condition "$object_a")" --arg s "serviceAccount:$applier"
       run
       want_status 1 "a preview declaring a writer the flags do not name"
@@ -316,24 +312,41 @@ broker_principal_row() {
       want_status 1 "the broker's member by UID minting the operator's token"
       want_line "FINDING $uid_U: $principal_mints$principal_note" "the broker's member by UID minting the operator's token"
       ;;
-    other-namespace)
-      iam "$gsa_res" roles/iam.serviceAccountTokenCreator "$(broker_principal_of legion worker)"
-      run
-      want_status 1 "another namespace's principal minting the operator's token"
-      want_line "FINDING $(broker_principal_of legion worker): $principal_mints" "another namespace's principal minting the operator's token"
-      ;;
-    other-role)
-      iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "$(broker_principal_of secrets-broker secrets-broker)"
-      run
-      want_status 1 "the broker's principal holding another role on the operator's account"
-      want_text "FINDING $(broker_principal_of secrets-broker secrets-broker): " "the broker's principal holding another role on the operator's account"
-      ! awk -v p="FINDING $(broker_principal_of secrets-broker secrets-broker): " -v s="$principal_note" \
-        'index($0, p) == 1 && index($0, s) > 0 { found = 1 } END { exit !found }' <<<"$output" ||
-        fail "the broker's principal holding another role named the minting grant's open route"
+    other-namespace | other-namespace-control | other-role | other-role-control)
+      local member role right what want
+      if [[ "$1" == other-namespace* ]]; then
+        member="$(broker_principal_of legion worker)" role=roles/iam.serviceAccountTokenCreator right="$principal_mints"
+        what="another namespace's principal minting the operator's token"
+      else
+        member="$(broker_principal_of secrets-broker secrets-broker)" role=roles/iam.serviceAccountKeyAdmin
+        right="iam.serviceAccountKeys.create on $gsa_res through $role, granted at $gsa_res"
+        what="the broker's principal holding another role on the operator's account"
+      fi
+      iam "$gsa_res" "$role" "$member"
+      want="FINDING $member: $right"
+      if [[ "$1" == *-control ]]; then
+        copy="$(script_copy "$1")"
+        if [[ "$1" == other-namespace* ]]; then
+          plant "$(dirname "$copy")/operator-token-minters/checks.sh" \
+            '[ "${BASH_REMATCH[3]}/${BASH_REMATCH[4]}" = "$BROKER_WORKLOAD" ]' 'true'
+        else
+          plant "$(dirname "$copy")/operator-token-minters/checks.sh" \
+            '[ "$role" = roles/iam.serviceAccountTokenCreator ] && [[ "$attached" == */serviceAccounts/"$GSA" ]]; then' \
+            '[[ "$attached" == */serviceAccounts/"$GSA" ]]; then'
+        fi
+        run_script="$copy" run
+        want_status 1 "$what (control)"
+        ! has_line "$want" || fail "$what: the no-note check accepted the copy without its rule"
+        want_line "$want$principal_note" "$what: the copy without its rule"
+      else
+        run
+        want_status 1 "$what"
+        want_line "$want" "$what"
+      fi
       ;;
   esac
 }
 if row wp; then
-  each broker_principal_row broker broker-uid other-namespace other-role broker-control
-  passed "(wp) the broker's Workload Identity principal minting the operator's token is a finding naming the open route until INFRA-840's grant door exists, by its subject form and by its member by UID, as are another namespace's principal (no such note) and the broker's holding another role; a copy without the principal's note misses it"
+  each broker_principal_row broker broker-uid other-namespace other-role broker-control other-namespace-control other-role-control
+  passed "(wp) the broker's principal minting the operator's token names the open route by subject and UID; another namespace's principal and another role are findings without that note; copies dropping the note or either boundary fail those checks"
 fi

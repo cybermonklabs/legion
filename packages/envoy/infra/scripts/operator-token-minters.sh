@@ -524,8 +524,8 @@
 # running identity lacks; also a usage error, a copy of the script missing a part or a jq file of
 # operator-token-minters/, or holding one empty (checked before any is sourced: an empty file
 # sources as a clean no-op and an empty jq program is `.`), a step file that ran and reported
-# nothing or never ran (the step census, output.sh), and a run that stops before its end (a
-# command failing under set -e), each of which prints the UNKNOWN `run` and writes it to --report (a
+# nothing (the step census, output.sh), and a run that stops before its end (a command failing
+# under set -e), each of which prints the UNKNOWN `run` and writes it to --report (a
 # usage error writes none). --report is deleted when the run starts, so a report is this run's or
 # none. --report <file> writes {"run_at": "<RFC 3339>", "findings": [{"principal", "right", "role",
 # "resource", "permissions", "granted_at"}], "credited": [{"principal", "right", "resource",
@@ -533,7 +533,8 @@
 # "granted_at", "residual", "tracked_by"}], "unknown": [{"step", "reason"}], "allowances": [{"flag",
 # "value"}], "steps": [{"step", "state"}]} beside the text, run_at being when the run began.
 # `steps` names each step file in the order it runs and its census state: reported, quiet: <why>
-# (a step that says why it prints nothing), silent or not run (each an UNKNOWN). `credited` holds each grant whose use
+# (a step that says why it prints nothing), silent (an UNKNOWN), or not run (a run that stopped).
+# `credited` holds each grant whose use
 # on the broker's pods its pod fence refuses: principal and right as its CREDIT line prints them,
 # resource and granted_at as a finding's (the grant, kept as evidence), the policy that refuses that
 # use (its binding has its name), declared the sha256 of the renders' fence and live the same of the
@@ -869,8 +870,8 @@ mkdir -p "$WORK/kube" "$WORK/roles"
 lib_dir="${BASH_SOURCE[0]%/*}"
 [ "$lib_dir" != "${BASH_SOURCE[0]}" ] || lib_dir=.
 LIB="$(cd "${lib_dir:-/}" && pwd)/operator-token-minters"
-# STEP_FILES: the step files, in the order they run, each sourced between census_begin and
-# census_end (output.sh), so one that reports nothing, or never runs, is an UNKNOWN naming it.
+# STEP_FILES: the step files, in the order the top-level loop sources them and takes their census.
+# A step that neither reports nor says why it is quiet is an UNKNOWN naming it (output.sh).
 STEP_FILES=(step-permission-names.sh step-code-secrets.sh step-code-rbac.sh step-clusters.sh step-code-iam.sh step-gke-iam.sh
   step-rbac.sh step-workload-identity.sh step-audited-clusters.sh step-live-iam.sh step-admin-tag.sh)
 # Every part and jq file must be readable and hold something before any is sourced: a missing one
@@ -910,59 +911,30 @@ fi
 . "$LIB/admission-backends.sh"
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/broker-fence.sh
 . "$LIB/broker-fence.sh"
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-permission-names.sh
-. "$LIB/step-permission-names.sh"
-census_end step-permission-names.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-code-secrets.sh
-. "$LIB/step-code-secrets.sh"
-census_end step-code-secrets.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-code-rbac.sh
-. "$LIB/step-code-rbac.sh"
-census_end step-code-rbac.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-clusters.sh
-. "$LIB/step-clusters.sh"
-census_end step-clusters.sh
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/broker-uid.sh
-. "$LIB/broker-uid.sh"
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-code-iam.sh
-. "$LIB/step-code-iam.sh"
-census_end step-code-iam.sh
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/iam-analysis.sh
-. "$LIB/iam-analysis.sh"
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-gke-iam.sh
-. "$LIB/step-gke-iam.sh"
-census_end step-gke-iam.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-rbac.sh
-. "$LIB/step-rbac.sh"
-census_end step-rbac.sh
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/node-escape.sh
-. "$LIB/node-escape.sh"
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-workload-identity.sh
-. "$LIB/step-workload-identity.sh"
-census_end step-workload-identity.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-audited-clusters.sh
-. "$LIB/step-audited-clusters.sh"
-census_end step-audited-clusters.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-live-iam.sh
-. "$LIB/step-live-iam.sh"
-census_end step-live-iam.sh
-census_begin
-# shellcheck source=packages/envoy/infra/scripts/operator-token-minters/step-admin-tag.sh
-. "$LIB/step-admin-tag.sh"
-census_end step-admin-tag.sh
+# Keep this loop at top level: a sourced step's declare -A must define a global, not a function local.
+for step_file in "${STEP_FILES[@]}"; do
+  census_begin
+  # shellcheck source=/dev/null # one of STEP_FILES, checked above
+  . "$LIB/$step_file"
+  census_end "$step_file"
+  # These helpers run after their prerequisites, outside the step's census.
+  case "$step_file" in
+    step-clusters.sh)
+      # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/broker-uid.sh
+      . "$LIB/broker-uid.sh"
+      ;;
+    step-code-iam.sh)
+      # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/iam-analysis.sh
+      . "$LIB/iam-analysis.sh"
+      ;;
+    step-rbac.sh)
+      # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/node-escape.sh
+      . "$LIB/node-escape.sh"
+      ;;
+  esac
+done
 
 # --- The result. ---
-census_close
 findings="${#FINDINGS[@]}"
 unknowns="${#UNKNOWNS[@]}"
 write_report

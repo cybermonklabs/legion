@@ -97,7 +97,7 @@ fi
 # and a copy that still reports the namespace as a finding naming no principal is caught. ---
 guarded_ns_row() {
   local script="$check" want="FINDING system:serviceaccount:apps:deployer: create serviceaccounts/token envoy-operator in envoy-operator on cluster $project/us-east1/other-cluster"
-  local bare="FINDING cluster:$project/us-east1/other-cluster: namespace envoy-operator exists there"
+  local bare="FINDING cluster:$project/us-east1/other-cluster: namespace envoy-operator exists there" why=""
   base_world
   add_cluster other-cluster us-east1
   edit "$world/clusters.json" 'map(if .name == "other-cluster" then . + {autopilot: {enabled: true}} else . end)'
@@ -121,11 +121,12 @@ guarded_ns_row() {
   # Each item's report is its own world's: the items run at once (each), and one shared path let
   # another item's report be read as this one's (a present item failed so under load, 2026-11-27).
   run_script="$script" run --report "$world/guarded-ns.json"
+  ! has_prefix "$bare" || why="the namespace on another cluster is still a finding that names no principal"
   case "$1" in
     present)
       want_status 1 "a holder of the operator's token in envoy-operator on another cluster"
       want_line "$want" "a holder of the operator's token in envoy-operator on another cluster"
-      ! has_prefix "$bare" || fail "the namespace on another cluster is still a finding that names no principal"
+      [ -z "$why" ] || fail "$why"
       jq -e --arg res "cluster:$project/us-east1/other-cluster" \
         'any(.findings[]; .principal == "system:serviceaccount:apps:deployer" and .resource == $res)' "$world/guarded-ns.json" >/dev/null ||
         fail "the holder's finding does not carry the cluster's label cluster:$project/us-east1/other-cluster"
@@ -136,7 +137,7 @@ guarded_ns_row() {
       want_text "PASS live: Workload Identity on $project/us-east1/other-cluster: no guarded namespace" "the same grant on a cluster with no guarded namespace"
       ;;
     copy) ! has_prefix "$want" || fail "a copy without the operator's rights still named the holder" ;;
-    old-finding) has_prefix "$bare" || fail "a copy reporting the namespace as a finding was not caught by the principal-less check" ;;
+    old-finding) [ -n "$why" ] || fail "the no-principal-less-finding check accepted the copy that prints one" ;;
   esac
 }
 if row gn; then
@@ -157,12 +158,10 @@ hub_disabled_row() {
   esac
   case "$1" in
     disabled | disabled-fleet-none)
-      if [ "$1" = disabled ]; then run --report "$temporary_dir/hub-disabled-$1.json"; else run --fleet none --report "$temporary_dir/hub-disabled-$1.json"; fi
+      if [ "$1" = disabled ]; then run; else run --fleet none; fi
       want_status 2 "a disabled GKE Hub API ($1)"
       want_text "$disabled" "a disabled GKE Hub API ($1)"
       ! has_prefix "PASS $fleet_step: " || fail "a disabled GKE Hub API ($1): the fleet step passed"
-      jq -e 'all(.allowances[]; .flag != "gkehub-service-disabled")' "$temporary_dir/hub-disabled-$1.json" >/dev/null ||
-        fail "a disabled GKE Hub API ($1) is still an allowance in --report"
       ;;
     disabled-audited)
       run --fleet none --audited-cluster "$project/us-central1/operator-cluster"

@@ -4,9 +4,9 @@
 #
 # Proves operator-token-minters.sh's verdicts without a cluster or a cloud. A plant on a real
 # cluster or project needs RoleBinding and IAM writes, which no identity this check runs as holds,
-# so every plant and every control of the check runs here, against a fake kubectl, gcloud, curl and
-# agent-secrets put first on PATH (operator-token-minters/test-fakes.sh writes them). The fakes
-# answer from one world of files this test writes:
+# so every plant and every control of the check runs here, against a fake kubectl, gcloud and curl
+# put first on PATH (operator-token-minters/test-fakes.sh writes them). The fakes answer from one
+# world of files this test writes:
 #
 #   - kubectl answers a SubjectAccessReview as the RBAC authorizer does, from the world's grants
 #     (each a subject, a verb, an API group, a resource and subresource, a namespace or none for
@@ -129,20 +129,21 @@ readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh
 readonly row_files=(run-1 run-2 run-3 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 rbac-6 iam-1 iam-2 iam-3 iam-4
   iam-5 iam-6 iam-7 iam-8 pool-1 pool-2 pool-3 pool-4 pool-5 admission-1 admission-2 admission-3 admission-4
   admission-5 become fence-1 fence-2 fence-3 fence-4 fence-5)
-# The same files longest first, the order their processes start in, so a file started last is not
-# the one the run waits for, and the order --parts prints them in. The figures are the wall seconds
-# each part took, as its `rows of` line prints them, run alone under OPERATOR_MINTERS_TEST_SLOTS=2,
-# one part at a time, in a 2-CPU gVisor sandbox shared with other work, on 2026-12-06: run-1 73.1,
-# code 70.0, pool-2 63.4, iam-1 54.0, pool-5 49.3, iam-8 48.7, run-2 47.9, rbac-6 46.4, fence-2 45.4,
-# pool-1 44.0, fence-1 43.2, admission-4 41.7, rbac-2 41.3, rbac-1 32.5, iam-5 32.2, iam-4 31.9,
-# iam-2 31.5, admission-2 31.2, pool-4 30.2, iam-3 29.1, pool-3 29.0, rbac-4 28.5, iam-6 28.4,
-# iam-7 25.7, rbac-3 25.3, rbac-5 23.6, admission-3 23.3, run-3 22.3, fence-3 20.2, fence-4 17.4,
-# fence-5 16.5, admission-1 16.0, become 15.8. admission-5 was not measured whole there, since rows
-# (cy) and (cz) cannot pin a CPU in gVisor; it keeps the place its 7.3 CPU-seconds under
-# OPERATOR_MINTERS_TEST_SLOTS=1 on a node gave it, beside rbac-1's 7.3.
-readonly row_file_schedule=(run-1 code pool-2 iam-1 pool-5 iam-8 run-2 rbac-6 fence-2 pool-1 fence-1
-  admission-4 rbac-2 rbac-1 admission-5 iam-5 iam-4 iam-2 admission-2 pool-4 iam-3 pool-3 rbac-4 iam-6
-  iam-7 rbac-3 rbac-5 admission-3 run-3 fence-3 fence-4 fence-5 admission-1 become)
+# The same files longest first, the order their processes start in and --parts prints them.
+# Wall seconds measured on 2026-12-06, one part at a time in this shared 2-CPU gVisor pod, with
+# Bash's TIMEFORMAT=%R and `time env OPERATOR_MINTERS_TEST_SLOTS=2
+# OPERATOR_MINTERS_TEST_CALLS=<records> bash operator-token-minters.test.sh <part>` (setup included):
+# pool-5 120.985, run-1 103.775, iam-1 69.281, code 67.658, iam-8 66.838, pool-2 65.468,
+# run-2 56.841, fence-1 45.930, pool-1 43.546, rbac-2 43.114, rbac-6 42.936, admission-4 42.882,
+# fence-2 42.142, rbac-1 34.548, iam-5 33.013, iam-4 31.818, iam-2 31.501, rbac-3 30.092,
+# admission-2 29.985, iam-3 27.277, pool-4 27.189, rbac-4 26.722, pool-3 26.412, iam-6 25.758,
+# iam-7 23.524, admission-3 23.449, rbac-5 22.941, run-3 20.915, fence-3 20.394, fence-4 17.392,
+# become 16.185, admission-1 16.135, fence-5 15.978. admission-5 ended at (cy)'s CPU-pin failure
+# after 8.810 seconds: gVisor supplies no Cpus_allowed_list, so this is not a whole-part timing.
+# It is last; every part that could be measured whole is ordered by its measured wall time.
+readonly row_file_schedule=(pool-5 run-1 iam-1 code iam-8 pool-2 run-2 fence-1 pool-1 rbac-2 rbac-6
+  admission-4 fence-2 rbac-1 iam-5 iam-4 iam-2 rbac-3 admission-2 iam-3 pool-4 rbac-4 pool-3 iam-6
+  iam-7 admission-3 rbac-5 run-3 fence-3 fence-4 become admission-1 fence-5 admission-5)
 # The two lists and the files on disk must hold the same names, so that a row file on disk is a
 # part and every part is listed; the test stops before anything else when they do not.
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
@@ -238,6 +239,18 @@ mkdir -p "$fake_bin"
 # part of a run with no argument writes into.
 readonly calls_dir="${OPERATOR_MINTERS_TEST_CALLS:-$test_root/kubectl-calls}"
 mkdir -p "$calls_dir"
+# The auditor's reads may grant no Secret read. Every part checks the manifest and checks that the
+# same predicate rejects a copy with a Secret entry. record_read leaves any get secrets UNMAPPED,
+# so run_only also fails a row immediately if the check asks for one, whatever exit the row wants.
+jq -e 'all(.[]; .resource != "secrets")' "$reads" >/dev/null ||
+  { echo "FAIL: reads.json grants a Secret read" >&2; exit 1; }
+jq '. + [{step: "control", verb: "list", apiGroup: "", resource: "secrets"}]' "$reads" >"$test_root/reads-with-secret.json"
+if jq -e 'all(.[]; .resource != "secrets")' "$test_root/reads-with-secret.json" >/dev/null; then
+  echo "FAIL: the no-Secret-read predicate accepted its control with a Secret entry" >&2
+  exit 1
+fi
+echo "PASS: reads.json grants no Secret read; its control with a Secret entry fails"
+
 # Every row asks the reviews in one kubectl call, so a world that answers the nth call its own way
 # (the fake's review-follow-* markers) names a round, not a worker's share of one; row (cy)'s
 # chunked item sets REVIEW_WORKERS itself and wants the same finding.
@@ -253,12 +266,19 @@ readonly worker_gsa=worker@example-project.iam.gserviceaccount.com
 readonly ci_gsa=ci-runner@example-project.iam.gserviceaccount.com
 readonly grade_ci=grade-ci@example-grade.iam.gserviceaccount.com
 readonly grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
+# shellcheck disable=SC2034 # the IAM and pool row files read it
 readonly grade_res="//cloudresourcemanager.googleapis.com/projects/example-grade"
+# shellcheck disable=SC2034 # the IAM row files read it
 readonly applier=applier@example-project.iam.gserviceaccount.com
+# shellcheck disable=SC2034 # test-rows-iam-1.sh reads it
 readonly applier_res="//iam.googleapis.com/projects/example-project/serviceAccounts/applier@example-project.iam.gserviceaccount.com"
+# shellcheck disable=SC2034 # the IAM row files read it
 readonly relay=relay@example-project.iam.gserviceaccount.com
+# shellcheck disable=SC2034 # the IAM row files read it
 readonly relay_res="//iam.googleapis.com/projects/example-project/serviceAccounts/relay@example-project.iam.gserviceaccount.com"
+# shellcheck disable=SC2034 # test-rows-pool-2.sh and test-rows-run-1.sh read it
 readonly route_pair=envoy-route/envoy-route-password-reader
+# shellcheck disable=SC2034 # test-rows-run-1.sh reads it
 readonly fixture="${OPERATOR_MINTERS_FIXTURE:-$script_dir/testdata/operator-token-minters-report.json}"
 readonly wi_member="serviceAccount:example-project.svc.id.goog[envoy-operator/envoy-operator]"
 readonly control_wi_member="serviceAccount:example-project.svc.id.goog[envoy-operator-control/envoy-operator]"
@@ -272,6 +292,7 @@ readonly org_res="//cloudresourcemanager.googleapis.com/organizations/$org"
 readonly gsa_res="//iam.googleapis.com/projects/$project/serviceAccounts/$gsa"
 readonly control_gsa_res="//iam.googleapis.com/projects/$project/serviceAccounts/$control_gsa"
 readonly broker_res="//iam.googleapis.com/projects/$project/serviceAccounts/$broker"
+# shellcheck disable=SC2034 # the IAM row files and test-rows-run-1.sh read it
 readonly sql_res="//sqladmin.googleapis.com/projects/$project/instances/example-instance"
 readonly signing_res="//secretmanager.googleapis.com/projects/$number/secrets/hold-signing-example"
 # shellcheck disable=SC2034 # row (sp), in test-rows-run-1.sh, reads it: the base world binds no one on the bucket
@@ -298,6 +319,7 @@ readonly broker_uid=3f6c2a9e-8b1d-4e7a-9c5f-0d2b4a6e8c10
 readonly other_uid=7a1e5c3b-2d4f-4a6b-8e9d-1c3f5a7b9d20
 readonly ci_uid=5d2e8f1a-6b3c-4d7e-9f0a-1b2c3d4e5f60
 readonly ci_uid2=8c4a2e6f-1d3b-4f5a-a7c9-2e4f6a8c0b12
+# shellcheck disable=SC2034 # test-rows-fence-1.sh reads it
 readonly runner_uid=2b7d9f1c-3e5a-4c6b-8d0f-a1c3e5f7b9d2
 readonly unlisted_uid=9e8d7c6b-5a4f-4e3d-b2c1-0f9e8d7c6b5a
 
@@ -461,6 +483,7 @@ grade_member() {
 }
 # cluster_admin CLUSTER SUBJECT: the built-in cluster-admin role bound to SUBJECT there.
 cluster_admin() { subject_grant "$1" "$2" "*" "*" "*" "*" "" ""; }
+# shellcheck disable=SC2034 # the pool row files read it
 grade_step="live: Workload Identity on fleet member grade (cluster example-grade/us-east1/grade-cluster)"
 # shellcheck disable=SC2034 # test-rows-pool-1.sh, test-rows-pool-3.sh and test-rows-pool-4.sh read it
 fleet_step="live: Workload Identity: the fleet of project $project"
@@ -491,6 +514,7 @@ hook_config() {
 # test-rows-fence-4.sh and the report fixture's (z) run in: comment-delivery's Google account and
 # its resource, the broker's Workload Identity member, and the contract the check under test carries.
 readonly comment_delivery=comment-delivery@example-project.iam.gserviceaccount.com
+# shellcheck disable=SC2034 # test-rows-fence-1.sh and test-rows-iam-5.sh read it
 readonly comment_delivery_res="//iam.googleapis.com/projects/$project/serviceAccounts/$comment_delivery"
 readonly fence_wi_member="serviceAccount:example-project.svc.id.goog[dispatch/envoy-broker]"
 fence_contract="$(dirname "$check")/operator-token-minters/broker-fence.json"
@@ -744,6 +768,10 @@ broker_secret() {
     requesters: "owner@example.com", scopes: "", admin: $admin, max_grant: "1h", default_grant: "", has_value: true,
     created: "2026-11-17T12:00:00Z", last_changed: "2026-11-17T12:00:00Z", versions: {"1": ["ENABLED"]}}' >"$world/secrets/$1.json"
 }
+# The Pulumi preview step used by the base world and preview_step; rows that add outputs use it too.
+readonly preview_step_jq='
+  def step($name; $type; $inputs): {op: "same", urn: "urn:pulumi:example::iam::\($type)::\($name)", provider: "example-provider",
+    newState: {urn: "urn:pulumi:example::iam::\($type)::\($name)", custom: true, type: $type, inputs: $inputs}};'
 build_world() {
   mkdir -p "$world/clusters/operator-cluster" "$world/secrets" "$world/describe"
   printf '%s\n' "$project" >"$world/project"
@@ -886,9 +914,7 @@ build_world() {
   # declares it (a render that declares no Secret is UNKNOWN).
   jq -n '{apiVersion: "v1", kind: "List", items: [{apiVersion: "v1", kind: "Secret", type: "Opaque",
     metadata: {namespace: "example-db", name: "broker-db-login"}}]}' >"$world/secret-render.json"
-  jq -n --arg p "$project" --arg gsa "$gsa" --arg wi "$wi_member" --arg ci "$ci_gsa" '
-    def step($name; $type; $inputs): {op: "same", urn: "urn:pulumi:example::iam::\($type)::\($name)", provider: "example-provider",
-                                      newState: {urn: "urn:pulumi:example::iam::\($type)::\($name)", custom: true, type: $type, inputs: $inputs}};
+  jq -n --arg p "$project" --arg gsa "$gsa" --arg wi "$wi_member" --arg ci "$ci_gsa" "$preview_step_jq"'
     {steps: [
       step("operator-workload"; "gcp:serviceaccount/iAMMember:IAMMember";
            {serviceAccountId: "projects/\($p)/serviceAccounts/\($gsa)", role: "roles/iam.workloadIdentityUser", member: $wi}),
@@ -938,12 +964,13 @@ uid_unknown() {
   printf '%s\n' "UNKNOWN $1: $2, and whether $3 names the broker's ServiceAccount secrets-broker/secrets-broker by its UID cannot be told: $4"
 }
 # uid_refused: that REASON in a world marked refuse-serviceaccount-read on the operator's cluster.
+# shellcheck disable=SC2034 # test-rows-code.sh and test-rows-iam-4.sh read it
 readonly uid_refused="the UID of secrets-broker/secrets-broker is not read: the API server refused the list of ServiceAccounts named secrets-broker in secrets-broker (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): Error from server (Forbidden): serviceaccounts is forbidden: User \"reader@example-project.iam.gserviceaccount.com\" cannot list resource \"serviceaccounts\" in API group \"\" at the cluster scope: requires one of [\"container.serviceAccounts.list\"] permission(s)."
-# preview_step NAME TYPE INPUTS: one more resource the IAM preview shows unchanged, of TYPE, its urn
-# urn:pulumi:example::iam::TYPE::NAME and its inputs the JSON object INPUTS.
+# preview_step NAME TYPE INPUTS [OP]: one more resource the IAM preview shows unchanged (or OP),
+# of TYPE, its urn urn:pulumi:example::iam::TYPE::NAME and its inputs the JSON object INPUTS.
 preview_step() {
-  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::\($t)::\($n)", provider: "example-provider",
-    newState: {urn: "urn:pulumi:example::iam::\($t)::\($n)", custom: true, type: $t, inputs: $i}}]' --arg n "$1" --arg t "$2" --argjson i "$3"
+  edit "$world/preview.json" "$preview_step_jq"'.steps += [(step($n; $t; $i) | .op = $op)]' \
+    --arg n "$1" --arg t "$2" --argjson i "$3" --arg op "${4:-same}"
 }
 # broker_member_step NAME MEMBER: a preview step NAME (gcp:serviceaccount/iAMMember:IAMMember) giving
 # MEMBER roles/iam.workloadIdentityUser on the broker's account.

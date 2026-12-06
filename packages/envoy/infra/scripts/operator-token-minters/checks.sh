@@ -77,7 +77,7 @@ CHECK_PERMS[fleet]="${FLEET_PERMISSIONS[*]}"
 # under its own object's condition; and the Google service agents of --renders-project, which act
 # for their product in that project alone (its Cloud Run agent holds roles/run.serviceAgent there,
 # which carries four of the permissions), are allowed for this check alone, each printed with its
-# role. RENDERS_PROJECT_NUMBER is read by step-code-iam.sh, from the project, never written here.
+# role. RENDERS_PROJECT_NUMBER starts empty here; step-code-iam.sh reads it from --renders-project.
 RENDERS_BUCKET_NAME="${RENDERS_BUCKET#gs://}" RENDERS_PROJECT_NUMBER=""
 declare -A RENDER_OBJECT=() RENDERS_AGENT_PRINTED=()
 for writer in ${RENDER_WRITERS[@]+"${RENDER_WRITERS[@]}"}; do RENDER_OBJECT["serviceAccount:${writer%%=*}"]="${writer#*=}"; done

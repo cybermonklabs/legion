@@ -113,9 +113,9 @@ numeric_row() {
     preview-stranger | preview-accepted)
       local email="$ci_gsa"
       [ "$1" = preview-stranger ] || email="$gsa"
-      edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:serviceaccount/account:Account::acct", provider: "example-provider",
-        newState: {type: "gcp:serviceaccount/account:Account", inputs: {accountId: ($e | split("@")[0])}, outputs: {email: $e, uniqueId: $n}}}]' \
-        --arg e "$email" --arg n "$numeric_user"
+      edit "$world/preview.json" "$preview_step_jq"'.steps += [
+        (step("acct"; "gcp:serviceaccount/account:Account"; {accountId: ($e | split("@")[0])})
+          | .newState.outputs = {email: $e, uniqueId: $n})]' --arg e "$email" --arg n "$numeric_user"
       ;;
     list)
       mkdir -p "$world/service-accounts"

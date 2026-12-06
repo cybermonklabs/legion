@@ -65,8 +65,8 @@ if row p; then
 
   base_world
   refuse_live
-  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:projects/iAMMember:IAMMember::ci-container",
-    newState: {type: "gcp:projects/iAMMember:IAMMember", inputs: {project: "example-project", role: "roles/container.admin", member: "serviceAccount:ci-runner@example-project.iam.gserviceaccount.com"}}}]'
+  preview_step ci-container gcp:projects/iAMMember:IAMMember \
+    '{"project": "example-project", "role": "roles/container.admin", "member": "serviceAccount:ci-runner@example-project.iam.gserviceaccount.com"}'
   run
   want_status 1 "a binding an IAM preview declares"
   want_text "FINDING serviceAccount:$ci_gsa: container.serviceAccounts.createToken," "the preview's binding"
@@ -75,9 +75,9 @@ if row p; then
 
   base_world
   refuse_live
-  edit "$world/preview.json" '.steps += [{op: "create", urn: "urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::new-minter",
-    newState: {type: "gcp:serviceaccount/iAMMember:IAMMember", inputs: {serviceAccountId: "projects/example-project/serviceAccounts/envoy-operator@example-project.iam.gserviceaccount.com",
-      role: "roles/iam.serviceAccountTokenCreator", member: "04da6b54-80e4-46f7-96ec-b56ff0331ba9"}}}]'
+  preview_step new-minter gcp:serviceaccount/iAMMember:IAMMember \
+    '{"serviceAccountId": "projects/example-project/serviceAccounts/envoy-operator@example-project.iam.gserviceaccount.com",
+      "role": "roles/iam.serviceAccountTokenCreator", "member": "04da6b54-80e4-46f7-96ec-b56ff0331ba9"}' create
   run
   want_status 2 "a member the preview does not know"
   want_text "UNKNOWN code: IAM: urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::new-minter: the preview does not know its member" \
@@ -86,8 +86,8 @@ if row p; then
 
   base_world
   refuse_live
-  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:storage/defaultObjectAccessControl:DefaultObjectAccessControl::state",
-    newState: {type: "gcp:storage/defaultObjectAccessControl:DefaultObjectAccessControl", inputs: {bucket: "example-state", entity: "allAuthenticatedUsers", role: "READER"}}}]'
+  preview_step state gcp:storage/defaultObjectAccessControl:DefaultObjectAccessControl \
+    '{"bucket": "example-state", "entity": "allAuthenticatedUsers", "role": "READER"}'
   run
   want_status 2 "an IAM resource type the check does not read"
   want_text "UNKNOWN code: IAM: urn:pulumi:example::iam::gcp:storage/defaultObjectAccessControl:DefaultObjectAccessControl::state: the check does not read gcp:storage/defaultObjectAccessControl:DefaultObjectAccessControl" \

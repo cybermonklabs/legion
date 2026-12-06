@@ -3663,6 +3663,10 @@ report is their verdict. The minter check's harness
 its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
 runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
 one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
+Each part records its Kubernetes reads in one shared directory.
+After the harness pool has judged every part, "Hold reads.json to the reads every minters part
+made" runs the harness's `--reads` over those records, so an entry no part used fails the job.
+The step is skipped when any part failed: an incomplete set of records cannot prove the inventory.
 
 ## What the envoy-go job runs
 

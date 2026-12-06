@@ -146,11 +146,9 @@ readonly broker_chain="FINDING serviceAccount:$broker: secretmanager.versions.ac
 broker_mints_world() {
   base_world
   iam "$gsa_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$broker"
-  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::broker-mints-operator",
-    provider: "example-provider", newState: {urn: "urn:pulumi:example::iam::gcp:serviceaccount/iAMMember:IAMMember::broker-mints-operator",
-    custom: true, type: "gcp:serviceaccount/iAMMember:IAMMember",
-    inputs: {serviceAccountId: "projects/\($p)/serviceAccounts/\($gsa)", role: "roles/iam.serviceAccountTokenCreator", member: "serviceAccount:\($b)"}}}]' \
-    --arg p "$project" --arg gsa "$gsa" --arg b "$broker"
+  preview_step broker-mints-operator gcp:serviceaccount/iAMMember:IAMMember \
+    "$(jq -nc --arg p "$project" --arg gsa "$gsa" --arg b "$broker" \
+      '{serviceAccountId: "projects/\($p)/serviceAccounts/\($gsa)", role: "roles/iam.serviceAccountTokenCreator", member: "serviceAccount:\($b)"}')"
 }
 if row o; then
   broker_mints_world

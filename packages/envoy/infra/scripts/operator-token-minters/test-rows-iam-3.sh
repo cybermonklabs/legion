@@ -134,14 +134,9 @@ dm_row() {
       ;;
     control)
       iam "$project_res" roles/deploymentmanager.editor "serviceAccount:$worker_gsa"
-      copy="$temporary_dir/copy-without-dm-$$"
-      rm -rf "$copy"
-      mkdir -p "$copy"
-      cp "$check" "$copy/operator-token-minters.sh"
-      cp -r "$(dirname "$check")/operator-token-minters" "$copy/"
-      sed -i '/^live_iam dm$/d' "$copy/operator-token-minters/step-gke-iam.sh"
-      ! grep -qx 'live_iam dm' "$copy/operator-token-minters/step-gke-iam.sh" || fail "the test could not take the step out of its copy"
-      run_script="$copy/operator-token-minters.sh" run
+      copy="$(script_copy without-dm)"
+      plant "$(dirname "$copy")/operator-token-minters/step-gke-iam.sh" 'live_iam dm' ':'
+      run_script="$copy" run
       want_status 0 "the holder of roles/deploymentmanager.editor, read by a copy without the step"
       ;;
     misspelt)

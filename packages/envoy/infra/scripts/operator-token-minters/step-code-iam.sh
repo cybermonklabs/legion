@@ -6,8 +6,8 @@
 # --- code: IAM ---
 
 # covers CHECK KIND ID PROJECT: whether a binding the code declares on KIND ID (with the project its
-# resource names, for a secret) reaches the check's resource. The renders bucket's project is no
-# flag, so a grant on that project is the live step's alone; one on the bucket is read here.
+# resource names, for a secret) reaches the check's resource. Grants on --renders-project are the
+# live renders step's alone; grants on the renders bucket itself are read here.
 covers() {
   local check="$1" kind="$2" id="$3" in_project="$4"
   case "$kind" in organization | folder) return 0 ;; esac

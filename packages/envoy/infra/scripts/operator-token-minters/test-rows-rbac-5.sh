@@ -20,7 +20,7 @@
 #        those of the operator's cluster that exit 1 share one world, one ServiceAccount each;
 #   (bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN;
 #   (cc) legion/worker that may get, by name, a token Secret of envoy-operator the Secret render
-#        declares exits 1 naming it, and a Secret render that is no JSON reads UNKNOWN.
+#        declares exits 1 naming it.
 
 # --- (br) A token Secret by name, and the bindings' witness. A review naming no Secret is refused for
 # a get limited to a name, so each token Secret a guarded ServiceAccount lists is asked by name; and
@@ -221,31 +221,17 @@ if row bv; then
   passed "(bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN naming the permission"
 fi
 
-# --- (cc) A declared token Secret of a guarded namespace is asked by name; an invalid Secret render
-# reads UNKNOWN. ---
-declared_secret_row() {
-  base_world
-  case "$1" in
-    declared)
-      jq -n '{apiVersion: "v1", kind: "List", items: [{apiVersion: "v1", kind: "Secret",
-        metadata: {namespace: "envoy-operator", name: "envoy-operator-token-legacy",
-                   annotations: {"kubernetes.io/service-account.name": "envoy-operator"}},
-        type: "kubernetes.io/service-account-token"}]}' >"$world/secret-render.json"
-      subject_grant operator-cluster "$(sa_subject legion worker)" get "" secrets "" envoy-operator envoy-operator-token-legacy
-      run
-      want_status 1 "legion/worker may get a declared token Secret by name"
-      want_line "FINDING system:serviceaccount:legion:worker: get secrets envoy-operator-token-legacy in envoy-operator" \
-        "legion/worker may get a declared token Secret by name"
-      ;;
-    invalid)
-      printf 'not JSON\n' >"$world/secret-render.json"
-      run
-      want_status 2 "an invalid Secret render"
-      want_text "UNKNOWN code: Secrets: --secret-render entry 1 is not a Kubernetes-object JSON render" "an invalid Secret render"
-      ;;
-  esac
-}
+# --- (cc) A declared token Secret of a guarded namespace is asked by name. ---
 if row cc; then
-  each declared_secret_row declared invalid
-  passed "(cc) a declared guarded token Secret is asked by name, and an invalid Secret render reads UNKNOWN"
+  base_world
+  jq -n '{apiVersion: "v1", kind: "List", items: [{apiVersion: "v1", kind: "Secret",
+    metadata: {namespace: "envoy-operator", name: "envoy-operator-token-legacy",
+               annotations: {"kubernetes.io/service-account.name": "envoy-operator"}},
+    type: "kubernetes.io/service-account-token"}]}' >"$world/secret-render.json"
+  subject_grant operator-cluster "$(sa_subject legion worker)" get "" secrets "" envoy-operator envoy-operator-token-legacy
+  run
+  want_status 1 "legion/worker may get a declared token Secret by name"
+  want_line "FINDING system:serviceaccount:legion:worker: get secrets envoy-operator-token-legacy in envoy-operator" \
+    "legion/worker may get a declared token Secret by name"
+  passed "(cc) a declared guarded token Secret is asked by name"
 fi

@@ -10,8 +10,7 @@
 FINDINGS=() UNKNOWNS=() CREDITS=() RESIDUALS=()
 declare -A RECORDED=()
 first_line() { sed -n '1{s/[[:cntrl:]]/ /g;p;}' "$1"; }
-# last_line: a command's refusal where it prints lines before it, as agent-secrets prints the
-# sign-in it uses before the failure.
+# last_line: a command's final refusal line, after any preceding diagnostics.
 last_line() { tail -n 1 "$1" | sed 's/[[:cntrl:]]/ /g'; }
 # finding PRINCIPAL RIGHT ROLE RESOURCE PERMISSIONS GRANTED_AT: one finding, printed as PRINCIPAL and
 # RIGHT, the sentence; the report carries the four parts beside it (the header says each), with
@@ -36,13 +35,12 @@ unknown() {
 }
 PASSES=0
 pass() { PASSES=$((PASSES + 1)); echo "PASS $1: $2"; }
-# The step census. operator-token-minters.sh names each step file it sources (STEP_FILES) and
-# brackets each with census_begin and census_end. A step reports what it read: a PASS, a FINDING, an
-# UNKNOWN, a credit or a residual; one that prints none of them says why (census_quiet, as a step
-# whose flag is not given does). A step file that ran and did neither is an UNKNOWN naming it: an
-# empty or emptied file sources as a clean no-op under set -e, and would else read as a step that
-# found nothing. A step file that never ran is one too (census_close). STEP_STATE keeps each file's
-# state for --report's `steps`: reported, quiet: <why>, silent, or not run.
+# The step census. operator-token-minters.sh loops over STEP_FILES, bracketing each source with
+# census_begin and census_end. A step reports what it read: a PASS, a FINDING, an UNKNOWN, a credit
+# or a residual; one that prints none of them says why (census_quiet, as a step whose flag is not
+# given does). A step that does neither is an UNKNOWN naming it. STEP_STATE keeps each file's
+# state for --report's `steps`: reported, quiet: <why>, or silent; steps_json uses not run for a
+# step the run stopped before reaching.
 declare -A STEP_STATE=()
 census_count() { echo "${#FINDINGS[@]} ${#UNKNOWNS[@]} $PASSES ${#CREDITS[@]} ${#RESIDUALS[@]}"; }
 census_begin() { CENSUS_MARK="$(census_count)" CENSUS_QUIET=""; }
@@ -56,14 +54,6 @@ census_end() {
     STEP_STATE[$1]=silent
     unknown "run" "the step file $1 ran and reported nothing, no PASS, FINDING, UNKNOWN or credit, and gave no reason, so what it checks is unread"
   fi
-}
-census_close() {
-  local file
-  for file in "${STEP_FILES[@]}"; do
-    [ -n "${STEP_STATE[$file]:-}" ] && continue
-    STEP_STATE[$file]="not run"
-    unknown "run" "the step file $file never ran, so what it checks is unread"
-  done
 }
 # steps_json: --report's `steps`, each step file the run names in its order, with its census state.
 steps_json() {

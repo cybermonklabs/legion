@@ -205,7 +205,7 @@ if row ut; then
 fi
 
 # --- (um) The inventory of every IAM check: the member by the broker's UID is judged as the name
-# member on each. The class is gke, dm, gsa, broker, sql, dbsecret, state, signing, fleet, a fleet
+# member on each. The class is gke, dm, gsa, broker, sql, dbsecret, state, signing, fleet, renders, a fleet
 # member's project (gke:<project>), an RBAC finding's account (rbac-account:<email>), a credited
 # grant's account (residual-account:<email>), each ancestor (ancestor:<folder or organization>) and
 # code: IAM. uid_checks lists each live one but residual-account as a holder of roles/owner on the
@@ -228,6 +228,7 @@ uid_checks=(
   "state|live: hold writers: the broker program's state in gs://example-state|storage.objects.get| on $bucket_res$uid_owner_tail"
   "signing|$uid_signing_step|secretmanager.versions.access, secretmanager.secrets.setIamPolicy| on $signing_res$uid_owner_tail"
   "fleet|live: who can register a cluster to, or write namespaces and RBAC on, the fleet of project $project|gkehub.memberships.create, gkehub.memberships.update| on $project_res$uid_owner_tail"
+  "renders|live: render writers of gs://$renders_bucket|storage.objects.create, storage.objects.delete| on $renders_res$uid_owner_tail"
   "ancestor:organizations/$org|live: who can set IAM on organizations/$org|resourcemanager.organizations.setIamPolicy, iam.roles.update| on $org_res$uid_owner_tail"
   "gke:example-grade||container.namespaces.create, container.namespaces.update, | on $grade_res$uid_owner_tail"
   "rbac-account:$grade_ci||$uid_minter_perms| on $grade_ci_res$uid_owner_tail"
@@ -249,6 +250,7 @@ uid_inventory_row() {
   case "$1" in
     direct)
       uid_world
+      edit_roles '.["roles/owner"] += ["storage.objects.create", "storage.objects.delete"]'
       grade_member
       cluster_admin grade-cluster "$(user_subject "$grade_ci")"
       iam "$org_res" roles/owner "$uid_N" "$uid_U"
@@ -260,6 +262,7 @@ uid_inventory_row() {
       ;;
     chain)
       uid_world
+      edit_roles '.["roles/owner"] += ["storage.objects.create", "storage.objects.delete"]'
       grade_member
       cluster_admin grade-cluster "$(user_subject "$grade_ci")"
       uid_workload "$uid_N" "$uid_U"
@@ -291,7 +294,7 @@ uid_inventory_row() {
           [[ "$line" != "PASS $step: "* ]] || known=true
         done
         [ "$known" = true ] || fail "a clean run's IAM checks: '$line' is the PASS of a check (um) does not list"
-      done < <(grep -E '^PASS live: (GKE IAM|Deployment Manager|minters of|hold writers|who can register|who can set IAM on) ' <<<"$output" || true)
+      done < <(grep -E '^PASS live: (GKE IAM|Deployment Manager|minters of|hold writers|who can register|who can set IAM on|render writers of) ' <<<"$output" || true)
       for step in "${listed[@]}"; do
         want_text "PASS $step: " "a clean run's IAM checks"
       done

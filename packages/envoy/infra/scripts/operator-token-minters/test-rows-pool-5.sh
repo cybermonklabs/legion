@@ -68,7 +68,7 @@ audited_row() {
     control)
       add_cluster other-cluster us-east1
       copy="$(script_copy audited-clusters-control)"
-      plant "$copy" '. "$LIB/step-audited-clusters.sh"' ':'
+      plant "$(dirname "$copy")/operator-token-minters/step-audited-clusters.sh" 'if [ "${#AUDITED_CLUSTERS[@]}" -eq 0 ]; then' 'if true; then'
       run_script="$copy" run --audited-cluster "$own_cluster"
       ! has_prefix "FINDING cluster:" || fail "a copy without the step still named the cluster"
       ;;

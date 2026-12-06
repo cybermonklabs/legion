@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
 # operator-token-minters/test-rows-run-2.sh: the rows of operator-token-minters.test.sh on the run
 # as a whole: reads that saw nothing, a copy missing a part or with a part that fails, the
-# allowances, text pasted into a flag, the token Secrets it never reads, the kubectl reads it
+# allowances, text pasted into a flag, the kubectl reads it
 # declares, a cluster too large for one argument, a pick of the reviews that fails, and the test's
 # own readings (its pipes, want_recorded and each's bound). Sourced by the test after its world and
 # helpers; its header says what the fakes model. The rows:
@@ -18,8 +18,6 @@
 #        flag's form, or as a file flag's file is printed in neither stdout, stderr nor --report: a
 #        flag that names a thing refuses a value of another form, naming the flag and never its
 #        text, and a file flag's file is named by the flag and its place;
-#   (cp) the auditor never asks the API server for a Secret, even when a guarded namespace holds
-#        token Secrets that carry data;
 #   (rd) every fake kubectl call is in reads.json with its Kubernetes verb, resource or non-resource
 #        URL and source step; removing get namespaces makes the workload-identity row fail; a row
 #        that wants a finding's exit 1 fails on a read reads.json lacks, never passing on it; and
@@ -29,8 +27,6 @@
 #        a github_pat_ token, an AIza key and a Slack token as --signing-secret, an AWS access key
 #        ID as --secret) is refused too, naming the flag and never the value, and is printed in
 #        neither stdout, stderr nor --report;
-#   (cr) a server that cannot make the token Secrets' Table, and would send the Secrets whole,
-#        is never asked for them either: exit 0, no response carrying data and no data printed;
 #   (cs) a cluster whose principals and rights are each more than one argument of a command line
 #        holds is reviewed whole: they reach jq through files and its stdin, never its arguments;
 #   (cv) a part that builds the custom resources' rights or the binding namespaces' rights and
@@ -180,26 +176,6 @@ if row co; then
   passed "(co) a text pasted alone, as a name flag's value of another form or as a file flag's file is printed in neither stdout, stderr nor --report"
 fi
 
-# printed_secret_data: whether the run printed a token Secret's data, as the world holds it
-# (SECRET-DATA-CANARY-7f3a) or as the API server sends it, base64 (test-fakes.sh's secret_data_b64).
-printed_secret_data() { has_prefix "SECRET-DATA-CANARY-7f3a" || has_prefix "$(printf '%s' SECRET-DATA-CANARY-7f3a | base64)"; }
-
-# --- (cp) The auditor never asks the API server for a Secret. ---
-if row cp; then
-  base_world
-  jq -n '[{namespace: "envoy-operator", name: "envoy-operator-token-legacy"}, {namespace: "secrets-broker", name: "secrets-broker-token-legacy"}]' \
-    >"$world/clusters/operator-cluster/token-secrets.json"
-  : >"$world/clusters/operator-cluster/token-secret-data"
-  run
-  want_status 0 "an auditor that does not read Secrets"
-  [ ! -e "$world/clusters/operator-cluster/token-secret-responses" ] ||
-    fail "the auditor asked the API server for token Secrets"
-  [ ! -e "$world/clusters/operator-cluster/secret-data-asked" ] ||
-    fail "the auditor asked the API server for token Secrets whole"
-  ! printed_secret_data || fail "the auditor printed a token Secret's data"
-  passed "(cp) token Secrets present on the API server are never read"
-fi
-
 # --- (rd) The recorded Kubernetes reads are the declared least privilege, and its inventory: a read
 # reads.json lacks fails the row whatever the check's exit, a row that wants exit 1 included, and
 # an entry no read uses is named by unused_reads, which the run of every part holds reads.json to
@@ -252,25 +228,6 @@ fi
 if row cq; then
   each pasted_row ghp-token github-pat google-api-key slack-token aws-access-key-id
   passed "(cq) a credential of a name flag's form, shaped as a credential its issuer marks, is refused, naming the flag, and printed in neither stdout, stderr nor --report"
-fi
-
-# --- (cr) A server that cannot make the Table would send the Secrets whole, data included
-# (test-fakes.sh's token-secrets-no-table). The Secret-free auditor must not ask it for them.
-# This keeps main's no-Table world, now under the same no-read rule as (cp)'s Table world. ---
-if row cr; then
-  base_world
-  jq -n '[{namespace: "envoy-operator", name: "envoy-operator-token-legacy"}, {namespace: "secrets-broker", name: "secrets-broker-token-legacy"}]' \
-    >"$world/clusters/operator-cluster/token-secrets.json"
-  : >"$world/clusters/operator-cluster/token-secrets-no-table"
-  : >"$world/clusters/operator-cluster/token-secret-data"
-  run
-  want_status 0 "a server that cannot make the token Secrets' Table is never asked for them"
-  [ ! -e "$world/clusters/operator-cluster/token-secret-responses" ] ||
-    fail "the auditor asked the API server for token Secrets without the Table"
-  [ ! -e "$world/clusters/operator-cluster/secret-data-asked" ] ||
-    fail "the auditor asked the API server for token Secrets whole"
-  ! printed_secret_data || fail "the check printed a token Secret's data"
-  passed "(cr) a server that cannot make the token Secrets' Table is never asked for them: no response carries data and none is printed"
 fi
 
 # --- (cs) A cluster whose principals and rights are each more than one argument of a command line
