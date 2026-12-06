@@ -1231,8 +1231,8 @@ STEP_OUTPUT_REF = re.compile(r"steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+
 # selects; this rule holds that the job has the step and that every output reads it.
 SCOPE_STEP_ID = "scope"
 SCOPE_OUTPUT = "every_job"
-# How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
-# filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
+# How every output of the changes job but REF_OUTPUT and BASE_OUTPUT opens; then `'true' ||` its
+# own term, or filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 # The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
 # job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
@@ -1242,6 +1242,14 @@ EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 TWO_BUILDS_OUTPUT = "two_builds_alone"
 TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
 TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+# The commit the changes job's base step finds, which its change is measured against, handed on
+# as the output `base`: a merge group's verdict keeps it in the record of the group's work as its
+# base_sha (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). It is no filter's
+# verdict and no job tests it, so it is held to exactly BASE_OUTPUT_VALUE, as REF_OUTPUT is held to
+# its value, with no every-job term: it is that step's commit on every run, and empty where the
+# step is skipped.
+BASE_OUTPUT = "base"
+BASE_OUTPUT_VALUE = "${{ steps.base.outputs.sha }}"
 
 
 def handed_on(document: dict) -> set:
@@ -1259,16 +1267,17 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     on every run otherwise, which reads as a filter that never matched. A reference to a
     paths-filter step that reads no generated file is passed over here, since rule 21 refuses that
     step. REF_OUTPUT is no filter's verdict: check_ci_ok holds it and the one step that writes it.
+    Nor is BASE_OUTPUT, the base step's commit, which is held here to exactly BASE_OUTPUT_VALUE.
     Nor is the every-job term's SCOPE_STEP_ID.SCOPE_OUTPUT, which a step of the job must write,
     and which an output may read only beside a filter's verdict. The job must have that step, one
-    of id SCOPE_STEP_ID that is no paths-filter step, and every output but REF_OUTPUT opens with
-    EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
-    'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
-    main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
-    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
-    them with, and any other read of it is refused, since it would select another job on a
-    dispatch that runs the two-build job alone.
+    of id SCOPE_STEP_ID that is no paths-filter step, and every output but REF_OUTPUT and
+    BASE_OUTPUT opens with EVERY_JOB_TERM: an output that does not, an older
+    `github.event_name == 'workflow_dispatch' && 'true'` term among them, selects its job on every
+    dispatch of a branch, or leaves it off main's, and a job without the step has no term to open
+    its outputs with. Both are refused here; no other rule of this check sees them. The scope
+    step's TWO_BUILDS_OUTPUT is no filter's verdict either: the outputs TWO_BUILDS_OUTPUTS may read
+    it, as the term TWO_BUILDS_TERM opens them with, and any other read of it is refused, since it
+    would select another job on a dispatch that runs the two-build job alone.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1290,11 +1299,11 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     if job and (SCOPE_STEP_ID not in ids or SCOPE_STEP_ID in filter_steps):
         problems.append(error(WORKFLOW, f"the changes job has no step of id {SCOPE_STEP_ID} that writes "
                                         f"{SCOPE_OUTPUT}, the every-job term `{EVERY_JOB_TERM}` every output but "
-                                        f"{REF_OUTPUT} opens with: without it a run that should select every job "
-                                        f"selects no job by that term, and an output written instead with "
-                                        f"`github.event_name == 'workflow_dispatch'` selects every job on every "
-                                        f"dispatch of a branch, whatever its diff touches; give the job the step "
-                                        f"\"Read whether this run selects every job\""))
+                                        f"{REF_OUTPUT} and {BASE_OUTPUT} opens with: without it a run that should "
+                                        f"select every job selects no job by that term, and an output written "
+                                        f"instead with `github.event_name == 'workflow_dispatch'` selects every job "
+                                        f"on every dispatch of a branch, whatever its diff touches; give the job "
+                                        f"the step \"Read whether this run selects every job\""))
     outputs = job.get("outputs") or {}
     for name in sorted(filters):
         if name == LIST_SOURCE:
@@ -1343,6 +1352,14 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                  f"step reading one of them out of {LIST_OUTPUT} runs when any matched"))
     for output, expression in outputs.items():
         if output == REF_OUTPUT:
+            continue
+        if output == BASE_OUTPUT:
+            if " ".join(str(expression).split()) != BASE_OUTPUT_VALUE:
+                problems.append(error(WORKFLOW, f"the changes job's output {BASE_OUTPUT} is "
+                                                f"{' '.join(str(expression).split())}, and it must be exactly "
+                                                f"{BASE_OUTPUT_VALUE}: the commit the base step finds, which a merge "
+                                                f"group's verdict keeps as the base_sha of the record of the group's "
+                                                f"work, and no filter's verdict"))
             continue
         text = str(expression).strip()
         if not text.startswith(EVERY_JOB_TERM):

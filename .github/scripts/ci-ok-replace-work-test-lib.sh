@@ -199,10 +199,14 @@ esac
 GH
 cat > "$wk_root/bin/git" <<'GIT'
 #!/usr/bin/env bash
-# The stand-in `git ls-remote`: the lines of $WK_GH/refs (`<sha>\t<ref>`) for the refs asked.
+# The stand-in `git ls-remote`: the lines of $WK_GH/refs (`<sha>\t<ref>`) for the refs asked. With
+# WK_GIT_SECONDS set, it answers that many real seconds late (`sleep` on PATH is the stand-in
+# clock's), so a case can hold a verdict between its decision and its dispatch, where the WK3 read
+# of the branch is.
 set -euo pipefail
 printf 'git %s\n' "$*" >> "$WK_GH/calls"
 [ "${1:-}" = ls-remote ] || { echo "stand-in git: an unexpected call: git $*" >&2; exit 2; }
+[ -z "${WK_GIT_SECONDS:-}" ] || command -p sleep "$WK_GIT_SECONDS"
 for ref in "${@:3}"; do awk -F '\t' -v ref="$ref" '$2 == ref' "$WK_GH/refs"; done
 GIT
 cat > "$wk_root/bin/date" <<DATE
@@ -312,14 +316,21 @@ wk_serve() {
   if [ -e "$wk_fixtures/job-$1.log.answer" ]; then cp "$wk_fixtures/job-$1.log.answer" "$wk_root/gh/logs/$to.answer"; fi
 }
 
+# The commit the changes job's base step finds, which it hands on as its output `base`: a stand-in
+# sha, distinct from every group's event base (wk_base_sha), so a record that holds the event's
+# base where it holds this one fails.
+wk_changes_base=3333333333333333333333333333333333333333
+
 # wk_writer <file> [<output>=<value>...]: runs the real writer of changes-outputs.json, the last
 # step of changes, on an environment holding every output of ci.yaml's changes job, `false` but
-# the ones named.
+# `base`, which is wk_changes_base, and the ones named. `base` is a sha and no job's selection.
 wk_writer() {
-  local file=$1 pair
+  local file=$1 pair name
   shift
   local -a assignments=()
-  while IFS= read -r name; do assignments+=("$name=false"); done < <(yq -o=json '.jobs.changes.outputs | keys' "$wk_checkout" | jq -r '.[]')
+  while IFS= read -r name; do
+    if [ "$name" = base ]; then assignments+=("base=$wk_changes_base"); else assignments+=("$name=false"); fi
+  done < <(yq -o=json '.jobs.changes.outputs | keys' "$wk_checkout" | jq -r '.[]')
   for pair in "$@"; do assignments+=("$pair"); done
   env "${assignments[@]}" CI_OK_WORKFLOW="$wk_checkout" "$wk_dir/changes-outputs.sh" "$file" > /dev/null
 }

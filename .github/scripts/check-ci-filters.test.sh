@@ -39,8 +39,9 @@
 # passes -run must have a filter covering every file the tag step reads, every dorny/paths-filter
 # step of every workflow must hand the action exactly the generated file, after the step that
 # writes it, every output of the changes job must name that step and a filter the gates declare
-# (but for the list of matched filters, held to its one value), a step reading its filter out of
-# that list must read it in its one shape and is the gate on that filter, a hand-written read that
+# (but for the list of matched filters and the base step's commit, each held to its one value), a
+# step reading its filter out of that list must read it in its one shape and is the gate on that
+# filter, a hand-written read that
 # matches no file is refused, every spec file the `references)` arm of
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
 # dispatch_references filter matches, and a job of any workflow that runs the results action must
@@ -7875,6 +7876,32 @@ run_check "$root"
 check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)"
 check "  naming the output" \
   "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
+
+# The changes output base: the commit the base step finds, which a merge group's verdict keeps as
+# the base_sha of the record of the group's work and which no job tests. Rule 19 holds it to that
+# one value, with no every-job term. The fixture gains it beside ref_is_main (a stated addition).
+base_value='${{ steps.base.outputs.sha }}'
+# base_output <root> <value>: the fixture's changes job with the output base holding that value.
+base_output() {
+  replace "$1/.github/workflows/ci.yaml" "      ref_is_main: \${{ steps.ref.outputs.is_main }}" \
+    "      ref_is_main: \${{ steps.ref.outputs.is_main }}"$'\n'"      base: $2"
+}
+echo "case: the changes output base holds the base step's commit, and no other value"
+root=$(fixture output-base)
+base_output "$root" "$base_value"
+run_check "$root"
+check "base reading the base step's sha, with no every-job term, passes" "$(is "$status" 0)"
+base_n=0
+for shape in "\${{ github.event.merge_group.base_sha }}" \
+  "\${{ steps.scope.outputs.every_job && 'true' || steps.base.outputs.sha }}"; do
+  base_n=$((base_n + 1))
+  root=$(fixture "output-base-other-$base_n")
+  base_output "$root" "$shape"
+  run_check "$root"
+  check "$shape: fails" "$(is "$status" 1)"
+  check "$shape: names base and the one value it must hold" \
+    "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output base is $(regex_of "$shape"), and it must be exactly $(regex_of "$base_value")")"
+done
 
 echo "case: a changes job with no scope step fails, naming the step"
 root=$(fixture output-every-job-no-scope)

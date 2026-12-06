@@ -595,14 +595,14 @@ check "names envoy_smoke and the read" \
 ci="$repo/.github/workflows/ci.yaml"
 # selecting <outputs>: the outputs that select a job, as `name=value`, one per line: every output
 # but filter_verdicts, the filter's own verdicts as JSON over several lines, matched_filters, the
-# list the test job's steps read their gates out of (the cases further down hold it), and
-# ref_is_main.
-selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(filter_verdicts|matched_filters|ref_is_main)=' || true; }
+# list the test job's steps read their gates out of (the cases further down hold it), ref_is_main,
+# and base, the base step's commit, a sha that selects no job (its case below holds it).
+selecting() { grep -E '^[a-z0-9_]+=' <<<"$1" | grep -Ev '^(filter_verdicts|matched_filters|ref_is_main|base)=' || true; }
 # on_of / off_of <outputs>: the selecting outputs that are 'true' / not 'true', space-separated.
 on_of() { selecting "$1" | sed -n 's/=true$//p' | tr '\n' ' '; }
 off_of() { selecting "$1" | grep -v '=true$' | cut -d= -f1 | tr '\n' ' ' || true; }
 # How many outputs select a job, read from the file itself, so a case that reads fewer fails.
-n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 3)' "$ci")
+n_selecting=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["jobs"]["changes"]["outputs"]) - 4)' "$ci")
 mapfile -t names < <(python3 -c 'import sys, yaml; print("\n".join(yaml.safe_load(open(sys.argv[1]))))' "$filters")
 
 echo "case: a dispatch of main selects every job, whatever each filter says"
@@ -778,6 +778,21 @@ check "every-job: none" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/heads/feature --input every-job=true --base "$merge_base")" "filters-base=")"
 check "a dispatch of a tag: none" \
   "$(is "$(generate_step_of "$ci" --event workflow_dispatch --ref refs/tags/main --base "$merge_base")" "filters-base=")"
+
+echo "case: the output base is the base step's commit on a merge group and a dispatch, and empty where that step is skipped"
+# A merge group's verdict keeps it as the base_sha of the record of the group's work
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against): main's commit under the group,
+# which the base step finds, and never the event's base_sha, the head of the group ahead.
+check "a merge group: main's commit under it, which the base step finds, not the event's base_sha" \
+  "$(is "$(value "$(outputs --event merge_group --base "$merge_base" --group-base "$group_ahead")" base)" "$merge_base")"
+check "a dispatch of a branch: the merge base the base step finds" \
+  "$(is "$(value "$(outputs --event workflow_dispatch --ref refs/heads/feature --base "$merge_base")" base)" "$merge_base")"
+for skipped in "--event workflow_dispatch --ref refs/heads/main" "--event schedule" \
+  "--event workflow_dispatch --ref refs/heads/feature --input every-job=true"; do
+  # shellcheck disable=SC2086 # $skipped is the argument list, split on purpose
+  check "$skipped, whose base step is skipped: base is there and empty" \
+    "$(is "$(outputs $skipped --base "$merge_base" | grep -c -x 'base=')" 1)"
+done
 
 # concurrency_of <workflow> <argument>...: the run's concurrency group and cancel-in-progress.
 concurrency_of() {

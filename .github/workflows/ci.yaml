@@ -178,6 +178,8 @@ jobs:
       filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
+      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
+      base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main

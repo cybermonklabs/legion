@@ -57,12 +57,17 @@ check "upload for each owed job of the work test" "$(is "$(wk_lines upload)" "$w
 check "the upload names the record's directory" "$(is "$(wk_line 'test / test')" "upload	$wk_root/state/merge-group-work")"
 check "no dispatch" "$(is "$(wk_posts)" 0)"
 check "the class line of test / test names CL7" "$(wk_is_class 'test / test' CL7)"
-# base_sha, the base changes selected against, and event_base_sha, the event's base: changes
-# selects against the event's base, so both are the merge_group event's base_sha.
-expected=$(jq -c -n --arg base "$wk_base_sha" --arg head "$wk_head_sha" --slurpfile outputs "$wk_root/gh/outputs/900001.json" \
-  '{base_sha: $base, event_base_sha: $base, head_sha: $head, changes: {result: "success", outputs: $outputs[0]}}')
+# base_sha, the commit changes measured its change against, its output base where changes
+# succeeded (wk_changes_base, the stand-in's, which is not the event's base), and event_base_sha,
+# the merge_group event's own base_sha.
+expected=$(jq -c -n --arg base "$wk_changes_base" --arg event "$wk_base_sha" --arg head "$wk_head_sha" \
+  --slurpfile outputs "$wk_root/gh/outputs/900001.json" \
+  '{base_sha: $base, event_base_sha: $event, head_sha: $head, changes: {result: "success", outputs: $outputs[0]}}')
 check "the record holds the selection's base, the event's base, the head, changes' result and its outputs whole" \
   "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "$expected")"
+check "and its base_sha is the base output of changes-outputs, not the event's base" \
+  "$(is "$(jq -r '.base_sha == $outputs[0].base and .base_sha != .event_base_sha' --slurpfile outputs "$wk_root/gh/outputs/900001.json" \
+    "$wk_root/state/merge-group-work/merge-group-work.json")" true)"
 check "and the outputs are the writer's own, every one a string" \
   "$(is "$(jq -r '[.changes.outputs[] | type] | unique | join(" ")' "$wk_root/state/merge-group-work/merge-group-work.json")" string)"
 
@@ -148,6 +153,34 @@ for read in 1 2 3; do
 done
 check "the failed job keeps its own conclusion: no line" "$(is "$(wk_line 'typecheck / typecheck')" '')"
 check "its class line names CL10" "$(contains "$wk_err" '^ci-ok-replace: typecheck / typecheck: CL10 (failure)$')"
+
+wk_case "work: WK2 a failed pr-title stops the dispatch"
+# F-h's failed record as pr-title, a stated mutation: a check the ruleset of main requires failed,
+# so the group fails whatever a replacement would give, and none is dispatched.
+wk_before 'small | map(if .name == "pr-title" then $fh else . end)' --argjson fh "$(wk_record $wk_fh '.name = "pr-title"')"
+wk_serve $wk_fa
+wk_serve $wk_fh
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+for read in 1 2; do
+  wk_verdict "$([ "$read" = 1 ] || echo success)"
+  check "read $read: no-replacement naming pr-title for each job of the work, and no dispatch" \
+    "$(is "$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_posts)" "$wk_test_jobs|no-replacement	the group fails already: pr-title failed|0")"
+  wk_tick
+done
+check "pr-title is CL10 and keeps its own conclusion: no line" \
+  "$(is "$(contains "$wk_err" '^ci-ok-replace: pr-title: CL10 (failure)$')|$(wk_line pr-title)" 'true|')"
+
+wk_case "work: WK2 a pr-title still running stops no dispatch"
+# Stated mutation: pr-title of the run before still runs.
+wk_before 'small | job("pr-title"; "in_progress")'
+wk_serve $wk_fa
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+wk_verdict
+wk_verdict success
+check "the work test is dispatched: replacing replacement 1, one dispatch" \
+  "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|replacing	$wk_r1")"
 
 wk_case "work: WK3 a branch gone before attempt 1"
 wk_before small
@@ -371,13 +404,118 @@ check "later reads make no second dispatch" "$(is "$(wk_posts) $(wk_real_posts) 
 kill "$wk_real_pid" 2> /dev/null || true
 wait "$wk_real_pid" 2> /dev/null || true
 
+wk_case "work: two verdicts at one moment on one state make one dispatch"
+# The record asked for, then two calls started together once its upload succeeded, as two callers
+# of one state would make them. The stand-in git answers the WK3 read of the branch 5 seconds late
+# (WK_GIT_SECONDS), and that read comes after a call's decision and before its dispatch is written
+# to the state: two calls that both read the state before either wrote its dispatch would both
+# dispatch, as they did before the state had its lock. A slower dispatch would widen nothing, since
+# the dispatch is written to the state before its request goes. GitHub answers a second dispatch
+# too, so one shows as a second POST, and replacement 1 is listed running, so the call that waited
+# reads the dispatch the first made.
+wk_before small
+wk_serve $wk_fa
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+wk_answer 2 200 $wk_r2
+wk_run $wk_r1 test 1 in_progress '' 'job("test / test"; "in_progress")'
+wk_verdict
+set +e
+wk_env MERGE_GROUP_WORK_UPLOAD=success CI_OK_REPLACE_POST_SECONDS=3 WK_GIT_SECONDS=5 \
+  "$wk_dir/ci-ok-replace.sh" verdict "$wk_jobs" > "$wk_root/runner-temp/out-1" 2> "$wk_root/runner-temp/err-1" &
+wk_pid1=$!
+wk_env MERGE_GROUP_WORK_UPLOAD=success CI_OK_REPLACE_POST_SECONDS=3 WK_GIT_SECONDS=5 \
+  "$wk_dir/ci-ok-replace.sh" verdict "$wk_jobs" > "$wk_root/runner-temp/out-2" 2> "$wk_root/runner-temp/err-2" &
+wk_pid2=$!
+wait "$wk_pid1"
+wk_status1=$?
+wait "$wk_pid2"
+wk_status2=$?
+set -e
+check "both calls exit 0" "$(is "$wk_status1 $wk_status2" '0 0')"
+check "one dispatch of attempt 1" "$(is "$(wk_posts)" 1)"
+check "the state keeps every dispatch made" \
+  "$(is "$(jq '.works.test.dispatches | length' "$wk_root/state/replace/state.json")" "$(wk_posts)")"
+check "each call says test / test is replacing replacement 1" \
+  "$(is "$(cat "$wk_root/runner-temp/out-1" "$wk_root/runner-temp/out-2" | awk -F '\t' '$1 == "test / test" { print $2, $3 }' | tr '\n' '|')" \
+    "replacing $wk_r1|replacing $wk_r1|")"
+
+wk_case "work: a verdict that cannot take the lock of its state within its step's limit reads nothing"
+# The harness holds the lock of the state (flock on replace/lock), as a call still at work would.
+# The verdict runs under a stand-in Runner.Worker, bash under that name, as gh-read.test.sh starts
+# one, with a step limit of 1 minute: gh-read.sh reads the step's end off that process, and the
+# lock's wait ends a minute before it, so at once. The call must end as a read GitHub refused does.
+wk_before small
+wk_serve $wk_fa
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+wk_verdict
+cp "$wk_root/state/replace/state.json" "$wk_root/runner-temp/state-before.json"
+ln -s "$(command -v bash)" "$wk_root/runner-temp/Runner.Worker"
+exec {wk_lock}>> "$wk_root/state/replace/lock"
+flock "$wk_lock"
+set +e
+wk_out=$(wk_env MERGE_GROUP_WORK_UPLOAD=success "$wk_root/runner-temp/Runner.Worker" -c '"$@"; exit $?' worker \
+  env STEP_TIMEOUT_MINUTES=1 "$wk_dir/ci-ok-replace.sh" verdict "$wk_jobs" 2> "$wk_root/err" {wk_lock}>&-)
+wk_status=$?
+set -e
+wk_err=$(<"$wk_root/err")
+exec {wk_lock}>&-
+check "it exits 1 with nothing on stdout" "$(is "$wk_status|$wk_out" '1|')"
+check "naming the lock it waited for" \
+  "$(contains "$wk_err" "::warning::another verdict held the lock of $wk_root/state until a minute before this step's limit")"
+check "and leaves the state as it was, with no dispatch" \
+  "$(is "$(cmp -s "$wk_root/runner-temp/state-before.json" "$wk_root/state/replace/state.json" && echo same)|$(wk_posts)" 'same|0')"
+wk_verdict success
+check "once the lock is free, the next call dispatches" "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|replacing	$wk_r1")"
+
 wk_case "work: WK12d a replacement whose owed jobs succeeded and whose run was cancelled fails the group"
 wk_test_dispatched
-wk_run $wk_r1 test 1 completed cancelled 'job("test / test"; "success") | job("ci-ok"; "cancelled")'
+# Stated mutations: the whole replacement run was cancelled once its test / test had passed: its own
+# pr-title (dispatch), which had not started, ended as F-o's record shows such a job, with F-o's
+# annotations ("The run was canceled forcefully by @github-actions[bot]."), and its own ci-ok was
+# cancelled.
+wk_run $wk_r1 test 1 completed cancelled 'job("test / test"; "success") | job("ci-ok"; "cancelled")
+  | set("pr-title"; never_ran | .name = "pr-title (dispatch)")'
+wk_serve 144781054449 "$(wk_id $wk_r1 'pr-title (dispatch)')"
 wk_tick
 wk_verdict success
+check "its pr-title (dispatch) is CL4: the run was cancelled whole" \
+  "$(contains "$wk_err" "^ci-ok-replace verdict: replacement run $wk_r1: pr-title (dispatch) is CL4 (failure)\$")"
 check "no-replacement, replacement run <id> was cancelled, for each job of the work; no line is replaced" \
   "$(is "$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_lines replaced)" "$wk_test_jobs|no-replacement	replacement run $wk_r1 was cancelled|")"
+
+# wk_cancelled_not_whole <jq program>: replacement 1 of the work test completed with its
+# conclusion `cancelled`, its test / test passed and one job of it that the work does not owe,
+# which the program names, cancelled from outside before it started (F-o's record shape, F-a's
+# annotations: stated mutations). GitHub concludes such a run `cancelled`, as it concluded run
+# 41869007039, whose two jobs their own limits cut and which nothing cancelled whole. A second
+# dispatch is answered, so a read that took that cancel for a lost owed job would make it.
+wk_cancelled_not_whole() {
+  wk_test_dispatched
+  wk_answer 2 200 $wk_r2
+  wk_run $wk_r1 test 1 completed cancelled 'job("test / test"; "success") | '"$1"
+}
+
+wk_case "work: WK12d an outside cancel of the replacement's own pr-title (dispatch) is no cancel of the run, and the owed jobs decide"
+wk_cancelled_not_whole 'set("pr-title"; never_ran | .name = "pr-title (dispatch)")'
+wk_annotate "$(wk_id $wk_r1 'pr-title (dispatch)')" $wk_fa
+wk_tick
+wk_verdict success
+check "the replacement's pr-title (dispatch) is cancelled from outside: CL7" \
+  "$(contains "$wk_err" "^ci-ok-replace verdict: replacement run $wk_r1: pr-title (dispatch) is CL7 (outside)\$")"
+check "the owed jobs decide: replaced with their conclusions, and no second dispatch" \
+  "$(is "$(wk_states)|$(wk_line 'test / test')|$(wk_line 'test / tooling-checks')|$(wk_posts)" \
+    "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|1")"
+
+wk_case "work: WK12d an outside cancel of the replacement's own ci-ok is no cancel of the run, and the owed jobs decide"
+wk_cancelled_not_whole 'set("ci-ok"; never_ran)'
+wk_annotate "$(wk_id $wk_r1 ci-ok)" $wk_fa
+wk_tick
+wk_verdict success
+check "the owed jobs decide: replaced with their conclusions, and no second dispatch" \
+  "$(is "$(wk_states)|$(wk_line 'test / test')|$(wk_line 'test / tooling-checks')|$(wk_posts)" \
+    "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|1")"
 
 wk_case "work: WK12c a passing test beside a skipped changes of its replacement fails the group and names changes"
 wk_test_dispatched
@@ -565,8 +703,8 @@ wk_verdict
 check "changes and test / test are both lost runners" \
   "$(is "$(wk_is_class changes CL8) $(wk_is_class 'test / test' CL8)" 'true true')"
 check "one work, changes: upload for every judged job of the run" "$(is "$(wk_lines upload)" "$(wk_owed_all)")"
-check "the record holds changes' result and no outputs" \
-  "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "{\"base_sha\":\"$wk_base_sha\",\"event_base_sha\":\"$wk_base_sha\",\"head_sha\":\"$wk_head_sha\",\"changes\":{\"result\":\"failure\"}}")"
+check "the record holds changes' result and no outputs, no base, as changes did not succeed, and the event's base" \
+  "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "{\"base_sha\":null,\"event_base_sha\":\"$wk_base_sha\",\"head_sha\":\"$wk_head_sha\",\"changes\":{\"result\":\"failure\"}}")"
 wk_verdict success
 check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 wk_run $wk_r1 changes 1 completed success "$wk_always"' | job("test / test"; "success")'
@@ -576,6 +714,22 @@ wk_verdict success
 check "the line of test / test comes from that replacement" \
   "$(is "$(wk_line 'test / test')|$(wk_line changes)|$(wk_states)" "replaced	success	$wk_r1|replaced	success	$wk_r1|replaced")"
 check "every judged job has a replaced line, and still one dispatch" "$(is "$(wk_lines replaced)|$(wk_posts)" "$(wk_owed_all)|1")"
+
+wk_case "record: a changes cancelled from outside leaves base_sha null and makes the one dispatch of the work changes"
+# Stated mutations: changes of the run before was cancelled from outside before it started (F-o's
+# record shape, F-a's annotations), and every other judged job ended skipped, as each job that
+# needs changes does when it did not succeed. changes measured no change, so the record names no
+# base: the event's base is no base changes measured against, and the script finds none.
+wk_before 'small | map(if .name == "changes" then never_ran elif .name == "ci-ok" or .name == "pr-title" then . else to("skipped") end)'
+wk_annotate "$(jq -r '.[] | select(.name == "changes") | .id' "$wk_jobs")" $wk_fa
+wk_answer 1 200 $wk_r1
+wk_verdict
+check "changes is cancelled from outside: CL7, and one work, changes: upload for every judged job" \
+  "$(is "$(wk_is_class changes CL7)|$(wk_lines upload)" "true|$(wk_owed_all)")"
+check "the record holds no base, the event's base, the head and changes' result with no outputs" \
+  "$(is "$(jq -c . "$wk_root/state/merge-group-work/merge-group-work.json")" "{\"base_sha\":null,\"event_base_sha\":\"$wk_base_sha\",\"head_sha\":\"$wk_head_sha\",\"changes\":{\"result\":\"cancelled\"}}")"
+wk_verdict success
+check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
 wk_case "work: WK13b a replacement whose changes succeeded with no changes-outputs artifact"
 wk_changes_dispatched
@@ -639,6 +793,23 @@ wk_tick
 wk_verdict success
 check "the selected job test ran no leaf: no-replacement, replacement run <id> did not run test" \
   "$(is "$(wk_line changes)|$(wk_line 'test / test')" "no-replacement	replacement run $wk_r1 did not run test|no-replacement	replacement run $wk_r1 did not run test")"
+
+wk_case "work: WK13 a lost leaf whose caller the recovered changes selects and skips whole fails and names it"
+# The run before and the replacement's list of "work: WK13 a recovered changes that skips a caller
+# whole replaces its lost leaf" (the same stated mutations), but the replacement's changes-outputs
+# select test: the caller it lists skipped whole then did not run, and its lost leaf takes no skip.
+wk_changes_lost 'set("test / test"; $fc)' --argjson fc "$(wk_record $wk_fc '.name = "test / test"')"
+wk_serve $wk_fc
+wk_answer 1 200 $wk_r1
+wk_verdict
+wk_verdict success
+wk_run $wk_r1 changes 1 completed success "$wk_always"' | (map(select(.name == "test / test")) | map(.name = "test" | .id = 474000000019)) as $t
+  | map(select(.name | startswith("test / ") | not)) + $t'
+wk_run_artifact $wk_r1 900101 test=true
+wk_tick
+wk_verdict success
+check "no-replacement, replacement run <id> did not run test, for the lost leaf and for changes" \
+  "$(is "$(wk_line 'test / test')|$(wk_line changes)" "no-replacement	replacement run $wk_r1 did not run test|no-replacement	replacement run $wk_r1 did not run test")"
 
 wk_case "work: WK13 a skipped caller that the recovered changes selects runs in the replacement"
 wk_changes_dispatched

@@ -1769,9 +1769,10 @@ priority-conflicts, which holds every pull request of the range to the approved 
 priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-request-fails), and
 pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
 (#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
-.github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
-text-checks, priority-conflicts and pr-title run when the changes job failed too, and a changes
-output carries only filter verdicts and `ref_is_main` (`.github/scripts/check-ci-filters.sh`).
+.github/scripts/merge-group-entries.sh, its one reader.
+Each job finds it for itself: lint, text-checks, priority-conflicts and pr-title run when the changes job failed too, so none of them can count on an output of changes.
+The changes job hands its base step's commit on as its output `base` for one reader, the record of a merge group's work that a replacement of the group's lost work reads (#the-callers-contract).
+That output is no filter's verdict and selects no job, and `.github/scripts/check-ci-filters.sh` holds it to exactly `${{ steps.base.outputs.sha }}`; every other output of changes is a filter verdict or `ref_is_main`.
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
@@ -4865,7 +4866,7 @@ The folded run must still finish, and its failure still fails the group.
 | Row | Event | Decision |
 | --- | --- | --- |
 | WK19 | The whole original run was cancelled. | No state lines or dispatch. |
-| WK2 | Another judged original job failed. | Fail the group; dispatch nothing. |
+| WK2 | Another judged original job failed, or `pr-title` failed: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`; dispatch nothing. A `pr-title` that succeeded, was skipped or still runs stops nothing, and one cancelled from outside is WK18's. |
 | WK1 | The tree declares no `replaces-run`, `job` or `attempt` input. | Name the missing inputs and make no request. |
 | WK3 | The queue branch no longer names the recorded head. | Make no request. |
 | WK4 | Original `changes` succeeded without its attempt-1 output artifact. | Fail with the missing-artifact cause. |
@@ -4875,7 +4876,7 @@ The folded run must still finish, and its failure still fails the group.
 | WK11 | The replacement is queued or running without lost work. | Keep its jobs `replacing`. |
 | WK12 | It completed, its own `changes` succeeded, and every owed original instance and covering run ended. | Use the replacement's results. |
 | WK12b | An original instance, a spent or folded run, or an accepted dispatch is outstanding. | Keep `replacing`, even after the current replacement passes. |
-| WK12c–WK12d | Replacement `changes` is absent or did not succeed, or its run was cancelled whole. | Fail with that cause. |
+| WK12c–WK12d | Replacement `changes` is absent or did not succeed, or its run was cancelled whole (a CL4 job in it). | Fail with that cause. |
 | WK13 | A required lost instance is absent or skipped in the replacement. | Fail and name the instance. |
 | WK13b | Recovered `changes` has no attempt-1 output artifact. | Fail; write no recovered-selection file. |
 | WK14 | Replacement 1 loses owed work or its own `changes`. | Dispatch attempt 2 at once; leave attempt 1 running. |
@@ -4887,8 +4888,14 @@ The folded run must still finish, and its failure still fails the group.
 | WK21 | The group's age bound ends the wait. | Unfinished lines stay `replacing` and the verdict fails them. |
 | WK22 | Original or replacement evidence decides the group as failed. | Stop dispatching; make each ended owed job `no-replacement`. Never overwrite a genuine original failure. |
 
+A replacement's conclusion `cancelled` alone is no whole cancel: GitHub concludes a run `cancelled` when one job of it was cancelled and none failed.
+A CL7 or CL8 job of the replacement that the work owes is one more outside cancel of that work, under WK14 and WK15.
+One that the work does not owe, such as the replacement's own `pr-title (dispatch)` or `ci-ok`, counts nothing, and the owed jobs' results decide.
+
 An owed job's original run must end before a line can claim that job ended.
 A caller skipped whole can be represented by its replacement's concrete leaves.
+Conversely, a lost leaf whose caller the replacement skipped whole, under outputs that do not select that caller, takes the caller's skip.
+A caller that the outputs select and the replacement skipped whole still fails as not run (WK13).
 A bare matrix entry can be represented by all its legs; a missing required leg never passes beside its siblings.
 For recovered `changes`, selection comes from its replacement's outputs and `ci-ok.jq`, not from the original run's missing selection.
 A skip otherwise counts as GitHub counts it.
@@ -4907,13 +4914,17 @@ The jobs file is one JSON array, including the steps, not the API wrapper object
 Exit 0 means the script could classify every ended job it read; any other status is a refused read.
 The caller does not parse stderr.
 The state directory lasts for the whole verdict job and records requests so another call cannot repeat them.
+One call works on it at a time: each holds a `flock` lock on its file `replace/lock` from its first read of the state to the write of its last record, so two calls made at once make one dispatch, and the second reads what the first wrote.
+A call that cannot take the lock within its step's limit exits 1, as a refused read does, and leaves the state as it is.
+Every file under the state directory is written under a unique temporary name in its own directory and then moved into place, so no reader sees part of one.
 A pending dispatch is matched by workflow, branch, head, original actor and exact replacement title, never by `triggering_actor`.
 Each replacement read uses `actions/runs/<id>/attempts/1` and its jobs, so a later re-run cannot erase its first result.
 An output artifact counts for attempt 1 only when its creation time is inside that attempt's `changes` interval.
 `merge-group-work.json` holds `base_sha`, `event_base_sha`, `head_sha` and `changes.result`, with `changes.outputs` only when that result was `success`.
-`base_sha` is the base against which the original `changes` selected work; `event_base_sha` is always the event's own `merge_group.base_sha`.
-Selection uses the event base, so both values are the same.
-When selection changes its base, the record must carry that selected base without changing the event base.
+`base_sha` is the commit against which the original `changes` measured the change: its output `base`, the sha of its `base` step (#the-commit-a-change-is-measured-against), which the artifact `changes-outputs` carries.
+Where the original `changes` did not succeed, or that output is empty, `base_sha` is null: the script makes no fetch and finds no base of its own.
+`event_base_sha` is always the event's own `merge_group.base_sha`, and never null.
+For a group behind the queue's front that is the head of the group ahead, which `changes` does not measure against (#the-commit-a-change-is-measured-against).
 The probe always uses the event's own base and head, so a prior group's probe line cannot kill a later group's runner.
 
 ### The workflow's parts

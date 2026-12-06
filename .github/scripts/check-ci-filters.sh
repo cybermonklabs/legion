@@ -340,10 +340,13 @@
 #      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
 #      right after the every-job term: read elsewhere it would select another job on a dispatch that
 #      runs that job alone. Also
-#      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
-#      with `${{ steps.scope.outputs.every_job && `, since one written with an older
+#      a changes job with no step of id `scope`, and an output but ref_is_main and base that does
+#      not open with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
-#      of a branch. The one name no filter holds that an output may read is the paths
+#      of a branch; and the output base other than exactly `${{ steps.base.outputs.sha }}`, the
+#      commit the base step finds, which a merge group's verdict keeps as the base_sha of the
+#      record of the group's work and which selects no job. The one name no filter holds that an
+#      output may read is the paths
 #      filter's own `changes`, the list of the filters that matched, in the output
 #      matched_filters alone, which must be exactly `${{ steps.scope.outputs.every_job && 'all' ||
 #      steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}`
