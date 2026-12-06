@@ -794,16 +794,10 @@ export function useReferenceData(
   const component = (architecture?.data?.components ?? []).find(
     (candidate) => candidate.id === componentRoute?.id
   );
-  // A session is a target while Dispatch holds any record of it: listed by the registry read the
-  // page already sends, or, for one that read does not list, answered by the one batched read of
-  // the page's unlisted sessions. An ended session keeps its conversation, so it stays a link; an
-  // id no agent ever held does not (R8). While a session reference is drawn it names the session
-  // in the page's states read and keeps the shell's one registry poll running, so a session
-  // renamed since the page loaded reads as it is called now (R4) - in a draft's pill as in the
-  // record. A role reference names the role in the same read, by `role=T` alone, so it follows
-  // whoever holds the role through the one rule of what a known role is (`role-holders.ts`),
-  // which the picker's role rows follow too, and a role a session takes up while the page is open
-  // comes to be named.
+  // An ended session keeps its conversation and remains a target. A session no registry row
+  // lists needs the batched known-session read before it can be called missing. Named sessions
+  // and roles keep the shared poller reading their states, so renames and changed role holders
+  // reach reference labels without reading the full roster.
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const registry = useAgentRegistry(
@@ -1224,8 +1218,15 @@ export function useReferenceLabel(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
-  const agentText = useAgentText(cited, target.deleted, target.missing, target.refused, address);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
+  const agentText = useAgentText(
+    cited.author,
+    target.deleted?.by,
+    target.missing,
+    target.refused,
+    cites,
+    kind
+  );
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };

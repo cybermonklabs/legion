@@ -62,7 +62,7 @@ import {
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { useAgentText } from "../refs/AgentName";
 import {
   type AgentRow,
   addressNames,
@@ -938,8 +938,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const text = useAgentText(body, replyTo);
-  const labels = text.cached;
+  const { cached: labels } = useAgentText(null);
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1129,19 +1128,13 @@ export function MentionComposer({
   const preparedParties = preparedComment?.parties;
   const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
   const preparedBody = preparedComment?.body ?? body;
-  // The rows of the parties this send reaches, for the delivery mode each advertises
-  // (`targetOptions`), which the notices below judge whenever the composer is mounted: their
-  // state rows, which the page's registry read names while it is, and, while its picker is open,
-  // the full list, which this composer then reads as a reader of every session and every state
-  // row comes from. The rows a pick offers are the picker's own read (`useRefPicker`).
+  // Delivery notices need addressed sessions' modes even while the picker is closed.
+  // Candidate rows belong to the picker, which reads the full list only while open.
   const readsAgents = composerReadsAgents(suppliedAgents, owner);
   useAgentRows(readsAgents && pickerOpen);
-  // The registry reads the parties' addresses as the draft last rested on them (`useSettled`, as
-  // the pills read the draft): an address typed a letter at a time is named once it stops
-  // changing, not once for each prefix on the way, and an emptied draft lets its parties go at
-  // once. They are a draft's names (`keep: false`), held only while the draft names them, so an
-  // address edited away leaves the page's set with it. Send awaits any names this read has not
-  // answered yet, including a draft sent before the debounce fires (`waitsForStates`, below).
+  // Debouncing avoids reads for partially typed addresses. An empty draft releases its names
+  // at once, and removed parties are not retained in the page's set (`keep: false`).
+  // Send awaits unanswered states, including a send before the debounce fires.
   const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
   const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
   const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
@@ -1472,7 +1465,6 @@ export function MentionComposer({
           statementLook={statementLook}
           submitReason={submitReason}
           takeAway={takeAway}
-          text={text}
         />
       ) : (
         <ComposerControls
@@ -1695,7 +1687,6 @@ function OutlineControls({
   statementLook,
   submitReason,
   takeAway,
-  text,
 }: {
   readonly awayTakes: ComponentProps<typeof ComposerGoneStatementOffers>["goneTakes"];
   readonly controls: SharedControls;
@@ -1714,7 +1705,6 @@ function OutlineControls({
   readonly statementLook: OutlineLook["statements"];
   readonly submitReason: string | undefined;
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
-  readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
   const {
     body,
@@ -1731,6 +1721,7 @@ function OutlineControls({
     setPickerOpen,
     writes,
   } = controls;
+  const text = useAgentText(body, writes, outline.names !== undefined);
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (

@@ -401,13 +401,14 @@ export function SessionGroupsEditor({
     ? save.variables
     : undefined;
 
-  const text = useAgentText(counts, groups);
+  const sessions = Object.keys(counts);
+  const text = useAgentText(JSON.stringify(sessions));
   const storedTitle = (session: string): string | undefined => storedSessionTitle(titles, session);
   const groupOf = new Map<string, string>();
   for (const group of groups) {
     for (const session of group.sessions ?? []) groupOf.set(session, group.name);
   }
-  const sessions = Object.keys(counts).sort(
+  sessions.sort(
     (a, b) =>
       (counts[b] ?? 0) - (counts[a] ?? 0) ||
       text.sessionText(a, storedTitle(a)).localeCompare(text.sessionText(b, storedTitle(b)))
