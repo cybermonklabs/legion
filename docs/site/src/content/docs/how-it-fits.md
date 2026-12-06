@@ -83,7 +83,7 @@ Two decisions stay with people:
 - **The design gate.** Before implementation starts, a person approves the root issue's spec at a
   specific version in Dispatch. A later version of the spec closes the gate again until someone
   approves it, unless every change since the approved version is one that Dispatch carries an
-  approval over, such as an answer to a decision block
+  approval over, such as an answer to an ask block
   ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
   approval at the new version and the gate reopens. The gate is on by default; a deployment can
   turn it off.
