@@ -17,10 +17,11 @@ import (
 // lengths is one forecast's reading of the models.
 type lengths struct {
 	models Models
-	// segments is the lengths of every work segment of each phase, and anySegment the
-	// lengths of them all, which a phase the models hold none of draws from.
-	segments   map[phase.Phase][]time.Duration
-	anySegment []time.Duration
+	// segments is every work segment of each phase, its length with the stretches of it a
+	// worker was in a turn (sim.Stretches), and anySegment them all, which a phase the models
+	// hold none of draws from.
+	segments   map[phase.Phase][]sim.Work
+	anySegment []sim.Work
 	// sendBacks is the chance of a send-back after a segment of each phase, with the share
 	// of each cause among them.
 	sendBacks map[phase.Phase]sendBackChance
@@ -61,15 +62,19 @@ type queuePool struct {
 func newLengths(m Models) *lengths {
 	l := &lengths{
 		models:    m,
-		segments:  map[phase.Phase][]time.Duration{},
+		segments:  map[phase.Phase][]sim.Work{},
 		sendBacks: map[phase.Phase]sendBackChance{},
 		queues:    map[queueKey]*queuePool{},
 	}
 	for _, each := range m.Segments {
 		for _, outcome := range each.Outcomes {
-			for _, length := range outcome.Lengths {
-				l.segments[each.Phase] = append(l.segments[each.Phase], length.Duration())
-				l.anySegment = append(l.anySegment, length.Duration())
+			for at, length := range outcome.Lengths {
+				work := sim.Work{Length: length.Duration()}
+				if at < len(outcome.Turns) {
+					work.Turns = sim.Stretches(outcome.Turns[at])
+				}
+				l.segments[each.Phase] = append(l.segments[each.Phase], work)
+				l.anySegment = append(l.anySegment, work)
 			}
 		}
 	}
@@ -124,13 +129,18 @@ func newLengths(m Models) *lengths {
 	return l
 }
 
-// Segment is the length of one work segment of the phase in: one segment of that phase the
-// models hold, taken whole, and one of any phase where they hold none of it.
-func (l *lengths) Segment(in phase.Phase, draw *rand.Rand) time.Duration {
-	if pool := l.segments[in]; len(pool) > 0 {
-		return pool[draw.IntN(len(pool))]
+// Segment is one work segment of the phase in, its length and its turns: one segment of that
+// phase the models hold, taken whole, and one of any phase where they hold none of it. Models
+// with no segment at all give a segment of no length.
+func (l *lengths) Segment(in phase.Phase, draw *rand.Rand) sim.Work {
+	pool := l.segments[in]
+	if len(pool) == 0 {
+		pool = l.anySegment
 	}
-	return drawOne(l.anySegment, draw)
+	if len(pool) == 0 {
+		return sim.Work{}
+	}
+	return pool[draw.IntN(len(pool))]
 }
 
 // SendBack is the cause of the send-back that follows a work segment of the phase in, drawn by

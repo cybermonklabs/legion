@@ -366,7 +366,8 @@ const (
 	DrawScenario DrawKind = "scenario"
 	// DrawLoop is the run's draw of the conflict loop a decision adds to an issue's work.
 	DrawLoop DrawKind = "loop"
-	// DrawSegment is the run's draw of a work segment's length from the models of R5.
+	// DrawSegment is the run's draw of a work segment, its length and its turns, from the
+	// models of R5.
 	DrawSegment DrawKind = "segment"
 	// DrawSendBack is the run's draw of the send-back that follows a work segment.
 	DrawSendBack DrawKind = "send-back"

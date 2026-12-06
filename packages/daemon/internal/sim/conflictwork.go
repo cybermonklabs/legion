@@ -310,16 +310,20 @@ func (r *run) drawLoop(rework, in phase.Phase) ConflictLoop {
 		return r.loops[draw.IntN(len(r.loops))]
 	}
 	return ConflictLoop{
-		Rework: []Duration{Duration(r.lengths.Segment(rework, draw))},
-		Return: Duration(r.lengths.Segment(in, draw)),
+		Rework: []Duration{Duration(r.lengths.Segment(rework, draw).Length)},
+		Return: Duration(r.lengths.Segment(in, draw).Length),
 	}
 }
 
 // loopPiece is one work segment of a conflict loop a decision added: it is of no recorded
 // moment of its own, so the facts of the issue's work that the record places by their moments
-// fall in none of it.
+// fall in none of it. A loop holds the lengths of its segments alone, so a worker of the issue
+// is in a turn from the piece's start to its end (assumption 29).
 func loopPiece(in phase.Phase, rec time.Time, length, due time.Duration) piece {
-	return piece{phase: in, recStart: rec, recEnd: rec, length: length, due: due}
+	return piece{
+		phase: in, recStart: rec, recEnd: rec, length: length, due: due,
+		turns: []TurnSpan{{For: Duration(length)}},
+	}
 }
 
 // conflictPath is the phase the rework of a conflict loop is of under the run's rule, and the

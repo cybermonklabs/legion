@@ -89,8 +89,9 @@ func (r *run) passStage(iss *issueRun) {
 // start falls in, in flight: the last piece the record shows starting before the start, running
 // where the start falls inside it, and ended, with the next piece due at its offset, where the
 // start falls after its end. The facts of that work from the start on are placed where the record
-// gives them (run.placeMarks). A run that takes its lengths from the models takes no recorded end
-// of a piece: the work it ended comes back to the line at the start.
+// gives them (run.placeMarks), and a piece running at the start stands in a turn where its own
+// turns stand there (run.readTurn). A run that takes its lengths from the models takes no
+// recorded end of a piece: the work it ended comes back to the line at the start.
 func (r *run) enterStage(iss *issueRun) {
 	stage := iss.current()
 	last := 0
@@ -115,6 +116,7 @@ func (r *run) enterStage(iss *issueRun) {
 		iss.gen++
 		r.placeMarks(iss, r.now, started.recEnd, r.now, iss.gen, false)
 		r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
+		r.readTurn(iss)
 	} else {
 		iss.piece, iss.ran, iss.ended = last+1, 0, started.recEnd
 		if r.lengths != nil {

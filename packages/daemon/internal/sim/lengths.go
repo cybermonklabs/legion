@@ -1,10 +1,13 @@
 package sim
 
 import (
+	"cmp"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // This file holds the hook the spec's R5 needs: where a run takes each length and each outcome
@@ -21,8 +24,8 @@ import (
 type Drawn string
 
 const (
-	// DrawnSegment is the length of one work segment.
-	DrawnSegment Drawn = "a work segment's length"
+	// DrawnSegment is one work segment: its length and its turns.
+	DrawnSegment Drawn = "a work segment's length and turns"
 	// DrawnSendBack is the send-back that follows a work segment, and its cause.
 	DrawnSendBack Drawn = "a send-back and its cause"
 	// DrawnStay is one stay of a pull request in a merge queue, with its outcome, which a
@@ -41,6 +44,103 @@ const (
 	DrawnConflictLoop Drawn = "the conflict loop a decision adds"
 )
 
+// Work is one work segment a run takes from the models in place of the record's: its length,
+// and the stretches of it a worker of the issue was in a turn, each by its offset from the
+// segment's start, in time order and apart from one another (Stretches).
+type Work struct {
+	Length time.Duration
+	Turns  []TurnSpan
+}
+
+// TurnSpan is one stretch of a work segment in which a worker of the issue was in a turn: from
+// the offset At from the segment's start, for For.
+type TurnSpan struct {
+	At  Duration `json:"at"`
+	For Duration `json:"for"`
+}
+
+// end is the offset at which the stretch ends.
+func (s TurnSpan) end() time.Duration { return time.Duration(s.At + s.For) }
+
+// TurnsIn is each turn of turns that runs inside [from, to), cut to that span, by its offset
+// from from and in the order the turns start: the turns of a work segment of the record, whose
+// segment runs from from to to. A turn the record never ended runs to to.
+func TurnsIn(turns []window.Turn, from, to time.Time) []TurnSpan {
+	var out []TurnSpan
+	for _, turn := range turns {
+		start, end := maxTime(turn.Start, from), turn.End
+		if end.IsZero() || end.After(to) {
+			end = to
+		}
+		if !end.After(start) {
+			continue
+		}
+		out = append(out, TurnSpan{At: Duration(start.Sub(from)), For: Duration(end.Sub(start))})
+	}
+	slices.SortStableFunc(out, func(a, b TurnSpan) int { return cmp.Compare(a.At, b.At) })
+	return out
+}
+
+// Stretches is the stretches the turns cover, in time order, each apart from the next: two
+// turns that overlap or meet are one stretch in a turn, which is all the measures read of them
+// (Stand.InTurn). The turns stand in the order they start, as TurnsIn gives them.
+func Stretches(turns []TurnSpan) []TurnSpan {
+	var out []TurnSpan
+	for _, turn := range turns {
+		if last := len(out) - 1; last >= 0 && time.Duration(turn.At) <= out[last].end() {
+			if turn.end() > out[last].end() {
+				out[last].For = Duration(turn.end()) - out[last].At
+			}
+			continue
+		}
+		out = append(out, turn)
+	}
+	return out
+}
+
+// stretchesIn is the stretches of stretches that fall inside [from, to), cut to that span, by
+// their offsets from from: the stretches in a turn of a work segment of the record that runs
+// from from to to, read from the stretches of the issue's whole record (recordedTurns), which
+// stand in time order and apart from one another.
+func stretchesIn(stretches []window.Span, from, to time.Time) []TurnSpan {
+	first, _ := slices.BinarySearchFunc(stretches, from, func(s window.Span, at time.Time) int {
+		if s.To.After(at) {
+			return 1
+		}
+		return -1
+	})
+	var out []TurnSpan
+	for _, stretch := range stretches[first:] {
+		if !stretch.From.Before(to) {
+			break
+		}
+		start, end := maxTime(stretch.From, from), minTime(stretch.To, to)
+		out = append(out, TurnSpan{At: Duration(start.Sub(from)), For: Duration(end.Sub(start))})
+	}
+	return out
+}
+
+// recordedTurns is the stretches the record shows a worker of in in a turn, in time order and
+// apart from one another (Stretches), a turn the record never ended running to end.
+func recordedTurns(in *window.Issue, end time.Time) []window.Span {
+	spans := make([]window.Span, 0, len(in.Timeline.Turns))
+	for _, turn := range in.Timeline.Turns {
+		if to := orEnd(turn.End, end); to.After(turn.Start) {
+			spans = append(spans, window.Span{From: turn.Start, To: to})
+		}
+	}
+	slices.SortFunc(spans, func(a, b window.Span) int { return a.From.Compare(b.From) })
+	out := spans[:0]
+	for _, span := range spans {
+		if last := len(out) - 1; last >= 0 && !span.From.After(out[last].To) {
+			out[last].To = maxTime(out[last].To, span.To)
+			continue
+		}
+		out = append(out, span)
+	}
+	return out
+}
+
 // Lengths is where a run takes each length and each outcome of the work from, in place of the
 // record: the models R5's forecast fits on the other windows. A run that is given none keeps
 // the record's own (Options.Lengths).
@@ -49,12 +149,12 @@ const (
 // window for a phase or a repository its models say nothing of would read that window's own
 // lengths, which R5 forbids. A model with nothing to draw from answers the zero value.
 type Lengths interface {
-	// Segment is the length of one work segment of the phase in: one segment of that phase
-	// the models were fitted on, taken whole, its turns and its outcome with it. The models
-	// hold each phase's segments by their outcome too, and a reader of a fit sees each such
-	// group; a draw of a phase is a draw over all of them, since the outcome of the work a
-	// forecast is about to run is itself an outcome the models give.
-	Segment(in phase.Phase, draw *rand.Rand) time.Duration
+	// Segment is one work segment of the phase in: one segment of that phase the models were
+	// fitted on, taken whole, its length and its turns with it. The models hold each phase's
+	// segments by their outcome too, and a reader of a fit sees each such group; a draw of a
+	// phase is a draw over all of them, since the outcome of the work a forecast is about to
+	// run is itself an outcome the models give.
+	Segment(in phase.Phase, draw *rand.Rand) Work
 	// SendBack is the cause of the send-back that follows a work segment of the phase in, and
 	// "" where none follows it.
 	SendBack(in phase.Phase, draw *rand.Rand) string

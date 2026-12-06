@@ -2,6 +2,7 @@ package fit
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
 )
@@ -31,16 +32,25 @@ func parametersOf(m Models) []Parameter {
 	}
 	for _, each := range m.Segments {
 		lengths, turns := []sim.Duration(nil), 0
+		var worked, inTurn time.Duration
 		for _, outcome := range each.Outcomes {
 			lengths = append(lengths, outcome.Lengths...)
-			for _, count := range outcome.Turns {
-				turns += count
+			for at, length := range outcome.Lengths {
+				worked += length.Duration()
+				if at >= len(outcome.Turns) {
+					continue
+				}
+				turns += len(outcome.Turns[at])
+				for _, stretch := range sim.Stretches(outcome.Turns[at]) {
+					inTurn += stretch.For.Duration()
+				}
 			}
 			add(modelSegments, fmt.Sprintf("%s ending %s: segments", each.Phase, outcomeWord(outcome.Outcome)), float64(len(outcome.Lengths)))
 		}
 		add(modelSegments, fmt.Sprintf("%s: segments", each.Phase), float64(len(lengths)))
 		add(modelSegments, fmt.Sprintf("%s: mean minutes", each.Phase), meanMinutes(lengths))
 		add(modelSegments, fmt.Sprintf("%s: mean turns a segment", each.Phase), share(float64(turns), float64(len(lengths))))
+		add(modelSegments, fmt.Sprintf("%s: the share of its time a worker is in a turn", each.Phase), share(inTurn.Hours(), worked.Hours()))
 	}
 	for _, each := range m.SendBacks {
 		sent := 0

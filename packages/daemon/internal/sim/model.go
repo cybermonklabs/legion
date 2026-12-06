@@ -37,8 +37,8 @@ const (
 
 // piece is one recorded work segment as a run runs it: the phase it is of, the moment and the
 // length the record gave it, the moment it falls due at as an offset from the start of its
-// stage's work, the facts of the issue's work that fall inside it (marks), and the send-back
-// the record shows at its end.
+// stage's work, the stretches of it a worker was in a turn, the facts of the issue's work that
+// fall inside it (marks), and the send-back the record shows at its end.
 type piece struct {
 	phase    phase.Phase
 	recStart time.Time
@@ -48,6 +48,11 @@ type piece struct {
 	// record's own offset, and the offset the work before it gives where a rule or a model
 	// has moved that work (run.shapeWork, run.placeConflictLoop).
 	due time.Duration
+	// turns is each stretch of the piece a worker of the issue was in a turn, by its offset
+	// from the piece's own start, in time order and apart from one another: the record's own
+	// turns inside the segment, or the turns of the segment the models gave (Work). A piece
+	// keeps its turns wherever a rule moves it (run.readTurn).
+	turns []TurnSpan
 	// back is the cause of the backward phase move the record shows at the end of the piece,
 	// and backFrom the phase that move left, "" for a piece no send-back follows: one round of
 	// a send-back loop, which runs until the issue comes back into that phase (run.openRound).
@@ -97,9 +102,11 @@ type issueRun struct {
 	stage  int
 	// piece is the piece of the stage that runs or runs next, running whether it is under way,
 	// since the moment it started running, ended the moment the last work it ran ended, ran
-	// how much of the piece has run and left how much is left of it.
+	// how much of the piece has run and left how much is left of it. turn says a worker of
+	// the issue is in a turn of the piece under way (run.readTurn).
 	piece   int
 	running bool
+	turn    bool
 	since   time.Time
 	ended   time.Time
 	ran     time.Duration
@@ -186,10 +193,12 @@ type issueRun struct {
 }
 
 // newIssueRun reads in into the work a run runs: its arrival, its stages and the marks of each
-// stage, with end bounding the work of a segment the record never ended.
-func newIssueRun(in *window.Issue, end time.Time) *issueRun {
+// stage, with end bounding the work of a segment the record never ended, and turns the
+// stretches the record shows a worker of in in a turn (recordedTurns), nil for a run that
+// takes the turns of its work from the models.
+func newIssueRun(in *window.Issue, end time.Time, turns []window.Span) *issueRun {
 	iss := &issueRun{key: in.Key, in: in, recArrival: arrivalOf(in)}
-	iss.stages = stagesOf(in, iss.recArrival, end)
+	iss.stages = stagesOf(in, iss.recArrival, end, turns)
 	if len(iss.stages) > 0 {
 		iss.dueAt = iss.stages[0].arrive
 		iss.left = iss.stages[0].pieces[0].length
@@ -231,8 +240,9 @@ func labelled(in *window.Issue, at time.Time) bool {
 
 // stagesOf is the stretches of in's recorded work: the work from arrival, then the work after
 // each reopen the record shows. A stage with no work of its own is none: nothing would run in
-// it.
-func stagesOf(in *window.Issue, arrival time.Time, end time.Time) []*stage {
+// it. Each piece takes the stretches of turns that fall inside its segment, at their offsets
+// from its start.
+func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window.Span) []*stage {
 	segments := slices.Clone(in.Timeline.Segments)
 	slices.SortStableFunc(segments, func(a, b window.WorkSegment) int { return a.Start.Compare(b.Start) })
 	opens := []time.Time{arrival}
@@ -265,6 +275,7 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time) []*stage {
 			recStart: segment.Start,
 			recEnd:   segment.Start.Add(length),
 			length:   length,
+			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
 		})
 	}
 	worked := stages[:0]

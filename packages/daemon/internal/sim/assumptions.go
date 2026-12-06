@@ -26,7 +26,7 @@ type Direction struct {
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
 	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
-	// order, and 19 to 28 the ones the simulator adds of its own.
+	// order, and 19 to 29 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -42,7 +42,7 @@ type Assumption struct {
 }
 
 // Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
-// the spec's Design in its order, then the ten the simulator adds of its own. A run names the
+// the spec's Design in its order, then the eleven the simulator adds of its own. A run names the
 // ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
 	{
@@ -338,6 +338,16 @@ var Assumptions = []Assumption{
 		},
 		Reading: "Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.",
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   29,
+		Text:     "A worker is in a turn of a work segment where the segment's own turns put it: the part of a turn outside every segment of its issue runs in none, a segment the slowdown factor stretches keeps each turn at the same share of its length, and a segment of a conflict loop a decision adds is in a turn from its start to its end.",
+		Evidence: "Of the slot-hours a recorded window shows with a worker in a turn, 0.5 of 10,279 in w1, 34 of 7,348 in w2 and none in w3 fall outside every work segment of their issue, and 684 of the 98,080 turns of w1 cross a segment's edge; a conflict loop holds the lengths of its segments and not their turns (ConflictLoop).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "A turn the run leaves out, or one it adds in a loop's segment, moves the time in a turn of every rule alike, and the time in flight of none."},
+			{Measure: "slotHours", Moves: "slotHours.inTurn is understated, and slotHours.noTurn overstated, by the slot-hours of the turns outside a segment, and overstated by the time no worker is in a turn of a conflict loop's segments."},
+		},
+		Reading: "Read the slot-hours in a turn of each issue inside and outside its work segments, and the hours in a turn of the segments of the record's own conflict loops, over a window.",
 	},
 }
 

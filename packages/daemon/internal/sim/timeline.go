@@ -443,7 +443,7 @@ func (f *flight) finish(at time.Time) (window.Span, bool) {
 // one; a stretch the record never ends runs to end; and an issue the record shows no work of
 // was never in flight, whatever entries and leaves the record holds of it.
 func recordedFlight(in *window.Issue, end time.Time) []window.Span {
-	stages := stagesOf(in, arrivalOf(in), end)
+	stages := stagesOf(in, arrivalOf(in), end, nil)
 	if len(stages) == 0 {
 		return nil
 	}

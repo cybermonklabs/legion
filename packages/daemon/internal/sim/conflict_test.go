@@ -855,7 +855,7 @@ func TestAForecastNamesNoQuestionTheWindowHoldsTheMergeOf(t *testing.T) {
 // tests read what the run says of git's merges, not the work the models give it.
 type drawnLengths struct{}
 
-func (drawnLengths) Segment(phase.Phase, *rand.Rand) time.Duration { return 30 * time.Minute }
+func (drawnLengths) Segment(phase.Phase, *rand.Rand) Work { return Work{Length: 30 * time.Minute} }
 
 func (drawnLengths) SendBack(phase.Phase, *rand.Rand) string { return "" }
 

@@ -71,7 +71,8 @@ var (
 
 // loopDonor is an issue whose record holds one conflict loop, which is the whole of the
 // distribution a run of these windows draws a loop from: it merges from 09:30, is sent back to
-// implementing at 10:00 by a conflict, implements again for 45 minutes and merges again for 15.
+// implementing at 10:00 by a conflict, implements again for 45 minutes and merges again for 15,
+// with a worker in a turn through each of those segments.
 func loopDonor(t *testing.T) *window.Issue {
 	t.Helper()
 	iss := fixtureIssue(t, "ACME-9", "09:00",
@@ -80,6 +81,8 @@ func loopDonor(t *testing.T) *window.Issue {
 		work(t, phase.Implementing, "10:00", "10:45"),
 		work(t, phase.Merging, "10:45", "11:00"))
 	iss.Repo = conflictRepo
+	iss.Timeline.Turns = turns(t, "implementer", "09:00", "09:30", "merger", "09:30", "10:00",
+		"implementer", "10:00", "10:45", "merger", "10:45", "11:00")
 	iss.Timeline.Moves = []window.PhaseMove{{
 		At: at(t, "10:00"), From: string(phase.Merging), To: string(phase.Implementing),
 		Trigger: "conflict", Cause: "conflict",
@@ -383,14 +386,16 @@ func TestAConflictDefersForTheRoundUnderARuleThatSaysSo(t *testing.T) {
 // follows the round, its rework in a turn of its own and then the segment the issue returned
 // in, so the issue holds its slot with a worker in a turn throughout and not idle for the
 // rework's length. The window is the one above, run under the rule that defers for the round:
-// an hour of implementing, an hour of testing, then the loop's 45 minutes of rework and the 15
-// minutes it took to come back, three hours of work in all.
+// an hour of implementing, an hour of testing, each with a worker in a turn throughout, then
+// the loop's 45 minutes of rework and the 15 minutes it took to come back, three hours of work
+// in all.
 func TestTheReworkOfADeferredConflictLoopIsWorkTheIssueRuns(t *testing.T) {
 	t.Parallel()
 	iss := fixtureIssue(t, "ACME-1", "10:00",
 		work(t, phase.Implementing, "10:00", "11:00"),
 		work(t, phase.Testing, "11:00", "12:00"))
 	iss.Repo = conflictRepo
+	iss.Timeline.Turns = turns(t, "implementer", "10:00", "11:00", "tester", "11:00", "12:00")
 	reads(iss, modelRead(t, "11:29", false))
 	model := alwaysConflicts
 	got := runFixture(t, recordedBy(conflictWindow(t, 2, iss, loopDonor(t)), recordedRule), Options{

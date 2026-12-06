@@ -496,7 +496,8 @@ Before any comparison of rules, the forecast shows how well the rule a window ra
 "$TMPDIR/legion-sim" forecast --window w1.json.gz --models models-for-w1.json --seeds 1-100 --doc forecast-w1.md
 ```
 
-`fit` fits the length of each work segment by phase and outcome, the chance of each send-back and its cause, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
+`fit` fits the length of each work segment by phase and outcome with each turn of a worker inside it, the chance of each send-back and its cause, each check's length and result, the conflicts, the merge queues' outcomes, the time a person takes to answer, and the load of the signals.
+A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies and its queues' entries of other projects.
 It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
@@ -744,3 +745,9 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, every measure: A conflict of a path one side adds as a file and the other as a directory is one no run answers, so git's answers can only understate the conflicts, which favours a rule that lets a head wait longer for its base.
   If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
   The reading that would test it: Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.
+
+- **29.** A worker is in a turn of a work segment where the segment's own turns put it: the part of a turn outside every segment of its issue runs in none, a segment the slowdown factor stretches keeps each turn at the same share of its length, and a segment of a conflict loop a decision adds is in a turn from its start to its end.
+  Evidence: Of the slot-hours a recorded window shows with a worker in a turn, 0.5 of 10,279 in w1, 34 of 7,348 in w2 and none in w3 fall outside every work segment of their issue, and 684 of the 98,080 turns of w1 cross a segment's edge; a conflict loop holds the lengths of its segments and not their turns (`ConflictLoop`).
+  If it is wrong, every measure: A turn the run leaves out, or one it adds in a loop's segment, moves the time in a turn of every rule alike, and the time in flight of none.
+  If it is wrong, `slotHours`: `slotHours.inTurn` is understated, and `slotHours.noTurn` overstated, by the slot-hours of the turns outside a segment, and overstated by the time no worker is in a turn of a conflict loop's segments.
+  The reading that would test it: Read the slot-hours in a turn of each issue inside and outside its work segments, and the hours in a turn of the segments of the record's own conflict loops, over a window.

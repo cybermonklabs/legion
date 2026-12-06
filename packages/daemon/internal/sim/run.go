@@ -68,19 +68,24 @@ func (o Options) registry() *Registry {
 // windowFit is what a run reads of its window alone, read once for every seed of a run: the
 // window's own conflict model and loops, the model holding its zero value where the caller gave
 // one of its own and the loops empty where the caller gave loops of its own; each stretch the
-// record shows each issue in flight over, by its key (recordedFlight); and how many issues the
-// record shows in flight from each moment one of those stretches begins or ends (countFlights).
+// record shows each issue in flight over, by its key (recordedFlight); how many issues the
+// record shows in flight from each moment one of those stretches begins or ends (countFlights);
+// and each stretch the record shows a worker of each issue in a turn, by its key
+// (recordedTurns), which a run that takes its turns from the models reads none of.
 type windowFit struct {
 	conflicts ConflictModel
 	loops     []ConflictLoop
 	flights   map[string][]window.Span
 	inFlight  []flightAt
+	turns     map[string][]window.Span
 }
 
 // fitWindow is what a run reads of the window alone (windowFit): the window's own conflict
 // model and its conflict loops, which a run that is given neither of another window's runs
-// under, each read only where the caller gave none, and each stretch the record shows each
-// issue in flight over. A run of every seed reads them once for all of its seeds (RunSeeds).
+// under, each read only where the caller gave none, each stretch the record shows each issue
+// in flight over, and each stretch it shows a worker of each issue in a turn, where the caller
+// gave no models to take the turns from. A run of every seed reads them once for all of its
+// seeds (RunSeeds).
 func fitWindow(w window.Window, opts Options) windowFit {
 	fitted := windowFit{flights: make(map[string][]window.Span, len(w.Issues))}
 	if opts.Conflicts == nil {
@@ -90,9 +95,15 @@ func fitWindow(w window.Window, opts Options) windowFit {
 		fitted.loops = WindowLoops(w)
 	}
 	end := w.End()
+	if opts.Lengths == nil {
+		fitted.turns = make(map[string][]window.Span, len(w.Issues))
+	}
 	for key, in := range w.Issues {
 		if flights := recordedFlight(in, end); len(flights) > 0 {
 			fitted.flights[key] = flights
+		}
+		if fitted.turns != nil && len(in.Timeline.Turns) > 0 {
+			fitted.turns[key] = recordedTurns(in, end)
 		}
 	}
 	fitted.inFlight = countFlights(fitted.flights)
@@ -164,13 +175,19 @@ type event struct {
 	place int
 }
 
+// passTurn is the start or the end of a turn inside the piece of work an issue runs
+// (run.readTurn). It is no fact a rule reads and makes no pass: the loop takes it after every
+// fact of its instant, and only the course of the issue whose turn it is changes.
+const passTurn PassKind = "turn"
+
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
-// instant in (PassKinds).
+// instant in (PassKinds), and passTurn's after them all.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds))
+	order := make(map[PassKind]int, len(PassKinds)+1)
 	for place, kind := range PassKinds {
 		order[kind] = place
 	}
+	order[passTurn] = len(PassKinds)
 	return order
 }()
 
@@ -538,7 +555,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 	r.lengths, r.drew = opts.Lengths, map[Drawn]int{}
 	r.keys = slices.Sorted(maps.Keys(w.Issues))
 	for _, key := range r.keys {
-		r.issues[key] = newIssueRun(w.Issues[key], r.end)
+		r.issues[key] = newIssueRun(w.Issues[key], r.end, fitted.turns[key])
 	}
 	r.drawWork()
 	r.drawLengths()
@@ -834,9 +851,16 @@ func (r *run) loop() {
 
 // apply does what an event says and answers whether a pass follows it: a fact of a piece of work
 // that a wait has stopped since is stale and does nothing. Every other fact of the window is
-// read where it is needed, from the window itself, so the event has only to wake the pass.
+// read where it is needed, from the window itself, so the event has only to wake the pass. The
+// start or the end of a turn changes nothing a rule reads, so no pass follows it.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
+	case passTurn:
+		iss := r.issues[ev.issue]
+		if iss != nil && iss.running && !iss.heldEnd && iss.gen == ev.gen {
+			r.turnMoved(iss)
+		}
+		return false
 	case PassSegment:
 		iss := r.issues[ev.issue]
 		if iss == nil || !iss.running || iss.gen != ev.gen {
@@ -1241,9 +1265,10 @@ func (r *run) startIssue(key string, slot bool) {
 }
 
 // startPiece runs what is left of the piece the issue stands at, places the facts of its work
-// that fall in that stretch, and ends it when its length runs out. A piece that starts here
-// for the first time takes its recorded length times the slowdown factor of R3, which the
-// issues in flight in the run and in the record at the piece's recorded start decide (slowed).
+// that fall in that stretch, reads its turns from where it stands (readTurn), and ends it when
+// its length runs out. A piece that starts here for the first time takes its recorded length
+// times the slowdown factor of R3, which the issues in flight in the run and in the record at
+// the piece's recorded start decide (slowed).
 func (r *run) startPiece(iss *issueRun) {
 	current := iss.current().pieces[iss.piece]
 	iss.running, iss.out = true, false
@@ -1268,6 +1293,7 @@ func (r *run) startPiece(iss *issueRun) {
 	first := iss.piece == 0 && iss.ran == 0
 	r.placeMarks(iss, current.recStart.Add(iss.ran), current.recEnd, r.now, iss.gen, first)
 	r.schedule(event{at: r.now.Add(iss.left), kind: PassSegment, issue: iss.key, gen: iss.gen})
+	r.readTurn(iss)
 	r.touch(iss)
 }
 
@@ -1279,13 +1305,14 @@ func (r *run) startPiece(iss *issueRun) {
 // Two choices of the rule hold it back: a conflict the run decided in testing or reviewing
 // that waits for the round adds its loop here, before the piece ends, and an open child holds
 // the end of an acceptance under a rule that says so (holdsAcceptance), which leaves the piece
-// running until the last child closes.
+// running until the last child closes, with no worker in a turn: the work of the piece has
+// run out.
 func (r *run) endPiece(iss *issueRun) {
 	// Whichever way the piece ends or is held, the readings of the issue are taken again.
 	defer r.touch(iss)
 	stage := iss.current()
 	if r.holdsAcceptance(iss, stage.pieces[iss.piece]) {
-		iss.heldEnd = true
+		iss.heldEnd, iss.turn = true, false
 		r.heldEnds.add(iss.place)
 		return
 	}

@@ -14,10 +14,11 @@ import (
 // person takes to answer. A run that is given no models reads none of this, and keeps the
 // record's own lengths and outcomes (R2).
 
-// drawLengths gives each work segment of the run a length the models draw and the send-back
-// the models draw after it, in place of the record's own. The pieces of a stage then run back
-// to back: the record's own gaps between them are the waits the rule decides, and a forecast
-// takes none of them from the window it forecasts.
+// drawLengths gives each work segment of the run a length and turns the models draw, the turns
+// of one segment the models hold with its length, and the send-back the models draw after it,
+// in place of the record's own. The pieces of a stage then run back to back: the record's own
+// gaps between them are the waits the rule decides, and a forecast takes none of them from the
+// window it forecasts.
 func (r *run) drawLengths() {
 	if r.lengths == nil {
 		return
@@ -29,7 +30,8 @@ func (r *run) drawLengths() {
 			due := time.Duration(0)
 			for at := range stage.pieces {
 				each := &stage.pieces[at]
-				each.length = r.lengths.Segment(each.phase, segment)
+				work := r.lengths.Segment(each.phase, segment)
+				each.length, each.turns = work.Length, work.Turns
 				each.back, each.backFrom = r.lengths.SendBack(each.phase, sendBack), each.phase
 				if each.back == "" {
 					each.backFrom = ""

@@ -73,8 +73,8 @@ func holdsSpan(w window.Window, from, to time.Time) bool {
 }
 
 // fitSegments reads the work segments of one issue the window's span holds whole into the
-// lengths of their phase and outcome, and the send-back the record shows at the end of each
-// into the chances of that phase.
+// lengths and the turns of their phase and outcome, and the send-back the record shows at the
+// end of each into the chances of that phase.
 func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]map[string]*Outcome, sendBacks map[phase.Phase]*SendBacks) {
 	for _, segment := range iss.Timeline.Segments {
 		if !holdsSpan(w, segment.Start, segment.End) {
@@ -92,7 +92,7 @@ func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]ma
 			byOutcome[segment.Outcome] = group
 		}
 		group.Lengths = append(group.Lengths, sim.Duration(segment.End.Sub(segment.Start)))
-		group.Turns = append(group.Turns, turnsIn(iss, segment))
+		group.Turns = append(group.Turns, sim.TurnsIn(iss.Timeline.Turns, segment.Start, segment.End))
 
 		chance, held := sendBacks[in]
 		if !held {
@@ -104,17 +104,6 @@ func fitSegments(w window.Window, iss *window.Issue, segments map[phase.Phase]ma
 			addCause(&chance.Causes, cause)
 		}
 	}
-}
-
-// turnsIn is how many turns of a worker the record shows inside the segment.
-func turnsIn(iss *window.Issue, segment window.WorkSegment) int {
-	turns := 0
-	for _, turn := range iss.Timeline.Turns {
-		if !turn.Start.Before(segment.Start) && turn.Start.Before(segment.End) {
-			turns++
-		}
-	}
-	return turns
 }
 
 // sentBackAt is the cause of the backward phase move the record shows at the moment ends, ""

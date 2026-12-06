@@ -50,7 +50,7 @@ to: given apart from the slots (assumption 11).
 - **`waitingPods`**: the pod-hours of the issues that wait for a slot with a pod, given apart from the slots (assumption 11).
 
 from: **1.** A work segment takes the length
-to: over a window's own heads.
+to: the record's own conflict loops, over a window.
 - **1.** A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.
   Evidence: In the recorded windows the cap moved too little to fit a slowdown on the window itself, so the factor comes from outside it and stands at 1 by default.
   If it is wrong, every measure: If load slows work, a rule with more issues in flight is favoured, because its work is charged no more than the record's.
@@ -223,3 +223,9 @@ to: over a window's own heads.
   If it is wrong, every measure: A conflict of a path one side adds as a file and the other as a directory is one no run answers, so git's answers can only understate the conflicts, which favours a rule that lets a head wait longer for its base.
   If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
   The reading that would test it: Read git's merge of each head with the commits of its chain that share none of its paths, over a window's own heads.
+
+- **29.** A worker is in a turn of a work segment where the segment's own turns put it: the part of a turn outside every segment of its issue runs in none, a segment the slowdown factor stretches keeps each turn at the same share of its length, and a segment of a conflict loop a decision adds is in a turn from its start to its end.
+  Evidence: Of the slot-hours a recorded window shows with a worker in a turn, 0.5 of 10,279 in w1, 34 of 7,348 in w2 and none in w3 fall outside every work segment of their issue, and 684 of the 98,080 turns of w1 cross a segment's edge; a conflict loop holds the lengths of its segments and not their turns (`ConflictLoop`).
+  If it is wrong, every measure: A turn the run leaves out, or one it adds in a loop's segment, moves the time in a turn of every rule alike, and the time in flight of none.
+  If it is wrong, `slotHours`: `slotHours.inTurn` is understated, and `slotHours.noTurn` overstated, by the slot-hours of the turns outside a segment, and overstated by the time no worker is in a turn of a conflict loop's segments.
+  The reading that would test it: Read the slot-hours in a turn of each issue inside and outside its work segments, and the hours in a turn of the segments of the record's own conflict loops, over a window.

@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// Format is the version of the models file this package writes and reads.
-const Format = 1
+// Format is the version of the models file this package writes and reads: 2 since each
+// segment holds its turns, by their offsets and lengths, and not only how many there were.
+const Format = 2
 
 // Window is one recorded window a fit reads or a forecast is of: the window itself, with the
 // name and the sha256 of the file it was read from, which the manifest records.
@@ -75,12 +76,13 @@ type Segments struct {
 	Outcomes []Outcome   `json:"outcomes"`
 }
 
-// Outcome is the segments of one phase that the record ends with one word: the length of each
-// and how many turns of a worker ran inside it.
+// Outcome is the segments of one phase that the record ends with one word: the length of each,
+// and each turn of a worker the record shows inside it, cut to the segment, by its offset from
+// the segment's start and its length (sim.TurnsIn), in the order the turns start.
 type Outcome struct {
-	Outcome string         `json:"outcome"`
-	Lengths []sim.Duration `json:"lengths"`
-	Turns   []int          `json:"turns"`
+	Outcome string           `json:"outcome"`
+	Lengths []sim.Duration   `json:"lengths"`
+	Turns   [][]sim.TurnSpan `json:"turns"`
 }
 
 // SendBacks is the chance of a send-back after a work segment of one phase, and the cause it

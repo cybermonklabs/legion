@@ -174,7 +174,9 @@ func (r *run) record() {
 	r.recordsRead = true
 }
 
-// recordStand puts where iss stands at the run's moment into its course.
+// recordStand puts where iss stands at the run's moment into its course. A worker of it is in
+// a turn while the piece it runs stands inside one of its turns (readTurn), as the record reads
+// a turn from the turns it holds and not from the segment around them.
 func (r *run) recordStand(iss *issueRun) {
 	if !iss.flight.flying && len(iss.course.States) == 0 {
 		return
@@ -189,10 +191,11 @@ func (r *run) recordStand(iss *issueRun) {
 		iss.course.add(r.now, Stand{})
 		return
 	}
+	inTurn := iss.running && iss.turn
 	stand := Stand{
 		InFlight:   true,
-		InTurn:     iss.running,
-		Waiting:    !iss.running,
+		InTurn:     inTurn,
+		Waiting:    !inTurn,
 		Holds:      iss.slot,
 		Blocked:    kind != "",
 		PastReview: pastReview(iss.standsAt()),
@@ -205,6 +208,45 @@ func (r *run) recordStand(iss *issueRun) {
 		stand.Place = r.placeOf(iss, stand)
 	}
 	iss.course.add(r.now, stand)
+}
+
+// readTurn reads whether a worker of the issue is in a turn where its running piece stands,
+// from the piece's own turns, and puts the next start or end of one of them before the loop
+// (passTurn), so that the course takes each at the moment the run's work reaches it. A piece
+// the slowdown factor stretched or shrank keeps each turn at the same share of its length
+// (assumption 29); a turn that ends with the piece ends at the piece's own end.
+func (r *run) readTurn(iss *issueRun) {
+	current := iss.current().pieces[iss.piece]
+	at, whole := iss.ran+r.now.Sub(iss.since), iss.ran+iss.left
+	scaled := func(offset time.Duration) time.Duration {
+		if whole == current.length || current.length <= 0 {
+			return offset
+		}
+		return time.Duration(math.Round(float64(offset) * float64(whole) / float64(current.length)))
+	}
+	turns := current.turns
+	place := sort.Search(len(turns), func(i int) bool { return scaled(turns[i].end()) > at })
+	iss.turn = false
+	if place == len(turns) {
+		return
+	}
+	next := scaled(time.Duration(turns[place].At))
+	if next <= at {
+		iss.turn, next = true, scaled(turns[place].end())
+	}
+	if next < whole {
+		r.schedule(event{at: r.now.Add(next - at), kind: passTurn, issue: iss.key, gen: iss.gen})
+	}
+}
+
+// turnMoved puts the start or the end of a turn of the piece the issue runs into its course at
+// the run's moment, and reads the next one (readTurn). No other issue's course moves with it.
+func (r *run) turnMoved(iss *issueRun) {
+	was := iss.turn
+	r.readTurn(iss)
+	if iss.turn != was {
+		r.recordStand(iss)
+	}
 }
 
 // placeOf is what the line's order reads of the issue at the run's moment, as a pass reads it
