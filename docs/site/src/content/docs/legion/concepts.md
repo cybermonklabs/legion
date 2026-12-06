@@ -790,22 +790,27 @@ once the checks the repository requires pass. For a pull request in the merge qu
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`, and only a conflict there leads to the forward merge, whose push takes the entry
-out of the queue. A clean merge keeps the entry in the queue, and the merger pushes nothing. It
-may ask the implementer, the tester or the reviewer what they know over Envoy. For the merge
-itself, it sends the issue back with `request_backward_move` only for a conflict it cannot
-resolve, or for a check the repository requires that the change itself fails, where the fix is a
-change to the change's own logic that no merge of the base resolves, saying why. A design change
-that makes the head stale still sends it back under the design gate's rule.
+out of the queue. On that ask or that state, a clean merge keeps the entry in the queue, and the
+merger pushes nothing. It may ask the implementer, the tester or the reviewer what they know over
+Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
+conflict it cannot resolve, or for a check the repository requires that the change itself fails,
+where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
+A design change that makes the head stale still sends it back under the design gate's rule.
 
 The merger takes an entry out of the merge queue, or enters the same head again, only where its
 prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
 again goes to the back, and a push to a queued head starts its checks again. A merge queue that
 takes the pull request out because its checks failed comes to the merger as a check that failed:
-it reads the required check that failed on the removal's merge group commit, its `beforeCommit`,
-and the log of the job that decided that check, and decides the cause. A failure of the change
-itself sends the issue back, a failure the base's newer code causes is merged forward, and a check
-that fails on the base too is waited out. A merge group's checks are never re-run: GitHub builds a
-new merge group for an entry and never runs an old one again. So for a cause that is not the
+it reads each required check that failed on the removal's merge group commit, its `beforeCommit`,
+and the log of the job that decided each of them, and decides the cause. A check whose run the
+removal itself cancelled, ending `cancelled` at or after the removal's time, is no sign of either
+cause and is left out, unless every failed check ended so, since the removal follows the failure
+that made it. A failure of the change itself in any remaining check makes the failure the entry's
+own, whatever another check shows, and sends the issue back. A failure the base's newer code causes
+is fixed by a new head that changes the change in a merge of the base, since a merge of the base
+alone gives the tree that already failed, and a check that fails on the base too is waited out. A
+merge group's checks are never re-run: GitHub builds a new merge group for an entry and never runs
+an old one again. So where the job that decided each remaining check shows a cause that is not the
 entry's fault, a runner that shut down or a hosted runner that lost communication with the server,
 or a job cancelled from outside its run well before its own time limit in which no step failed
 (each step that ran and ended before the cancel passed, and the step it was running ended
@@ -832,11 +837,14 @@ with an explicit refspec and tests with `git merge-tree`: the merger takes the e
 the base forward as above, and queues the new head once the required checks pass. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes nothing out before it has read the log of the job that
-decided the check, and then acts by the cause. A failure of the change itself sends the issue back
-and one the base's newer code causes is merged forward, the push of a new head taking the entry
-out in either case; one the base fails too is waited out with the entry in the queue; and for a
-cause that is not the entry's fault the merger takes the entry out and queues the same head once
-more, the head's one further enqueue, or, where the head has used it already, keeps the entry in
+decided each such check, and then acts by the cause, which it reads from each failed check as
+above. A failure of the change itself sends the issue back, and one the base's newer code causes
+gets a new head that changes the change in a merge of the base, never a merge of the base alone,
+the push of a new head taking the entry out in either case. A check that fails on the base too is
+not the entry's fault: while it still fails on the base, the merger keeps the entry in the queue
+and merges nothing, and once the base's fix lands it acts as for any other cause that is not the
+entry's fault. For such a cause the merger takes the entry out and queues the same head once more,
+the head's one further enqueue, or, where the head has used it already, keeps the entry in
 the queue and tells the architect once. A failed `merge-window` there is the merge window's
 verdict, not a check that failed: it takes nothing out. A head with no merge group that conflicts
 only with the merge group of an entry ahead: the merger makes no forward merge and keeps its entry
