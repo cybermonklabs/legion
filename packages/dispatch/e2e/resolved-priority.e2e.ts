@@ -16,7 +16,6 @@
  */
 import { mkdirSync } from "node:fs";
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   createAsk,
   createComment,
@@ -29,7 +28,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
-import { gotoIssue, openDetails } from "./issue-page";
+import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -254,6 +253,10 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
       "P0"
     );
     await expect(page.getByRole("button", { name: "P0 (2)" })).toBeVisible();
+    // A list banded by priority draws no priority tag at all - the band says it - so the tag is
+    // read in a list banded otherwise (`Inbox.tsx`'s `RowPriorityTag`; the design's Part 2,
+    // 10.1 row 2).
+    await page.goto("/?group=waiting-on");
     const tag = inboxRow(page, childAsk.id).getByTitle(`P0, from ${tree.root}`);
     await expect(tag, "the child's priority tag").toHaveText("P0");
     await expect(tag, "the child's priority tag").toHaveAccessibleName(`P0, from ${tree.root}`);
@@ -269,23 +272,19 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await expect(card, "the preview card of the child").toContainText(TITLES.child);
     await expect(card, "the preview card of the child").toContainText(inherited("P0", tree.root));
 
-    // The new issue page's Details say the same in its Priority row. The page is on from here
-    // for every load of this context, so it is read last.
+    // The new issue page says the same in its header's priority control: this part's design
+    // draws the priority in the header's properties row and its Details hold no Priority row
+    // (the design's Part 2, 11.1 and 11.2; `IssueSidebarGroups`'s rows). The page is on from
+    // here for every load of this context, so it is read last.
     await withIssuePage(alice, "alice");
     await gotoIssue(page, `/issues/${tree.child}`);
-    await openDetails(page);
-    // The row of Details by the words of its label, the label and its value (`IssueMargin.tsx`'s
-    // `Row`), read as `e2e/issue-page-h.ts` reads one for its own rows.
-    const row = page
-      .getByTestId("issue-margin")
-      .locator("[data-margin-section] > div > div")
-      .filter({ has: page.getByText(PROPERTY_LABELS.priority, { exact: true }) });
-    await expect(row, "the Priority row of the child's Details").toContainText(
+    const pageHeader = page.getByTestId("issue-header");
+    await expect(pageHeader, "the Priority of the child's header").toContainText(
       inherited("P0", tree.root)
     );
     await expect(
-      row.getByRole("link", { exact: true, name: tree.root }),
-      "the link to the root in the child's Priority row"
+      pageHeader.getByRole("link", { exact: true, name: tree.root }),
+      "the link to the root beside the child's priority"
     ).toHaveAttribute("href", `/issues/${tree.root}`);
   } finally {
     await alice.close();

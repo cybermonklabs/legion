@@ -22,6 +22,7 @@ import {
   INBOX_ROW_TYPES,
   type InboxListRow,
   rowAssignee,
+  rowAssignees,
   rowId,
   rowLastActivityAt,
   rowPriority,
@@ -253,7 +254,9 @@ export function group(
 /**
  * How many rows each value of `field` would leave, counted under every OTHER field's chosen
  * values: a reader opening Priority sees what each priority holds inside the list they have
- * already narrowed, so ticking one of them never answers zero.
+ * already narrowed, so ticking one of them never answers zero. A row the Assignee filter keeps
+ * for more than one person - an answered ask in Done, the reader's own and its waiting person's
+ * (`rowAssignees`) - counts once under each, as ticking either keeps it.
  */
 export function filterCounts(
   rows: readonly InboxListRow[],
@@ -264,8 +267,11 @@ export function filterCounts(
   const counts = new Map<string, number>();
   for (const row of rows) {
     if (!matchesOtherFields(row)) continue;
-    const value = dimensionValue(row, field, viewer);
-    counts.set(value, (counts.get(value) ?? 0) + 1);
+    const values =
+      field === "assignee"
+        ? rowAssignees(row, viewer).map((person) => person ?? UNASSIGNED_FILTER_VALUE)
+        : [dimensionValue(row, field, viewer)];
+    for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return counts;
 }

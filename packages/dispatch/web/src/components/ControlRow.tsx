@@ -24,11 +24,12 @@ import {
   controlSidePadding,
   NARROW_BELOW,
 } from "./control-names";
-import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import { DisplayFields, DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
+import { FieldGroup, walkFieldList } from "./field-list";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
-import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
+import { FIELDS_FRAME, PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
@@ -40,6 +41,10 @@ const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
+
+/** The phone's panel where the page draws its fields there (`ControlRowPhone`'s `fields`): the
+ *  field list's own frame, as wide as its rows (`FIELDS_FRAME`; the panels design, 9). */
+const OPTIONS_SHEET_CLASS = `${FIELDS_FRAME} text-sm ${card}`;
 
 /** How far past its room a line of chips may reach and still fit. The widths read are rounded to
  *  the layout's own units, so their sum can miss the laid-out line by a fraction of a pixel. */
@@ -90,12 +95,15 @@ type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefine
  * which draws every chip until it has room to share out.
  *
  * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
- * strip is read as wide as all it holds, for this read alone.
+ * strip is read as wide as all it holds, for this read alone. Where `+N more` is to stand whole
+ * (`ControlRowFit.wholeMore`), its width is its own too (`natural`), not the width its own
+ * `max-w-full` cuts it to in a box narrower than it.
  */
 function readLine(
   box: HTMLElement,
   more: HTMLElement | null,
-  drawn: readonly string[]
+  drawn: readonly string[],
+  natural = false
 ): LineReading | null {
   const room = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
@@ -103,7 +111,9 @@ function readLine(
   // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
   // changes with the strip's width: read after it, they would lay the page out once more.
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
+  if (natural && more !== null) more.style.maxWidth = "none";
   const moreWidth = more?.getBoundingClientRect().width;
+  if (natural && more !== null) more.style.maxWidth = "";
   strip.style.flex = "none";
   strip.style.width = "max-content";
   const widths = new Map<string, number>();
@@ -276,6 +286,91 @@ function useNarrowBar(ref: RefObject<HTMLElement | null>): boolean {
   return narrow;
 }
 
+/** The form the bar draws itself in: its wide line, its narrow line, or the page's phone bar. */
+type BarForm = "narrow" | "phone" | "wide";
+
+/** What a bar that fits its form to its width (`ControlRowFit`) last read: its own width, and the
+ *  least width its wide and its narrow line needed when each was last drawn, while the bar held
+ *  what `held` names. */
+interface FitReading {
+  readonly held: string;
+  readonly narrow?: number;
+  readonly wide?: number;
+  readonly width: number;
+}
+
+const NO_FIT_READING: FitReading = { held: "", width: 0 };
+
+/**
+ * The form a bar that fits its form to its width draws (`ControlRowFit`): its wide line where its
+ * width holds that line - and never below 640 px, the narrow layout's own width - else its
+ * narrow line where that fits, or with no phone step, else the page's phone bar. A line it has not
+ * measured while holding what it holds now is drawn so it is measured, the wide first; a bar laid
+ * out nowhere (a test DOM) draws its wide line.
+ */
+function fitForm(
+  reading: FitReading,
+  held: string,
+  fit: ControlRowFit,
+  hasPhone: boolean
+): BarForm {
+  const { width } = reading;
+  if (width === 0) return "wide";
+  const known = reading.held === held ? reading : NO_FIT_READING;
+  const fits = (need: number | undefined) => need === undefined || need <= width + SLACK_PX;
+  if (width >= NARROW_BELOW && (fit.narrow !== true || fits(known.wide))) return "wide";
+  return fit.phone !== true || !hasPhone || fits(known.narrow) ? "narrow" : "phone";
+}
+
+/** `before` with the width read now, and the least width the line drawn now needs, for the form
+ *  it is drawn in (`form`); what was read while the bar held something else is forgotten. The
+ *  same reading where nothing changed, so a read that finds nothing new draws nothing again. */
+function readingAfter(
+  before: FitReading,
+  held: string,
+  width: number,
+  form: BarForm,
+  need: number | undefined
+): FitReading {
+  const kept = before.held === held ? before : { held, width: before.width };
+  const next: FitReading =
+    need === undefined || form === "phone"
+      ? { ...kept, width }
+      : form === "wide"
+        ? { ...kept, wide: need, width }
+        : { ...kept, narrow: need, width };
+  return next.held === before.held &&
+    next.width === before.width &&
+    next.wide === before.wide &&
+    next.narrow === before.narrow
+    ? before
+    : next;
+}
+
+/**
+ * The least width the bar's line needs as it is drawn now: each part's own width, the search slot
+ * at its placeholder's (`placeholder`, which the slot never narrows past; none where the box has
+ * no placeholder), the chips' box at `boxFloor` (its own width where that is undefined, a box that
+ * does not grow), and the gaps between the parts.
+ */
+function lineNeed(
+  bar: HTMLElement,
+  searchSlot: HTMLElement | null,
+  placeholder: HTMLElement | null,
+  box: HTMLElement | null,
+  boxFloor: number | undefined
+): number {
+  const gap = Number.parseFloat(getComputedStyle(bar).columnGap) || 0;
+  const parts = Array.from(bar.children);
+  let need = gap * Math.max(0, parts.length - 1);
+  for (const part of parts) {
+    if (part === searchSlot) need += placeholder?.getBoundingClientRect().width ?? 0;
+    else if (part === box && boxFloor !== undefined) need += boxFloor;
+    else need += part.getBoundingClientRect().width;
+  }
+  return need;
+}
+
 /** Whether `action` stands in **More** at every width: kept there by the page, or a check item. */
 function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
@@ -306,10 +401,38 @@ export interface PhoneRowParts {
 export interface ControlRowPhone {
   /** The phone bar uses the row's panel trigger props to open the panel that holds its controls. */
   readonly bar: (parts: PhoneRowParts) => ReactNode;
+  /** Whether the panel draws the trigger's fields and the display menu's sections themselves, as
+   *  a field list (`field-list.tsx`; the panels design, 9), in place of the **Filter** and
+   *  display triggers that would open them: the trigger's fields under a heading of its label,
+   *  then the display menu's groups (`DisplayFields`), then the actions. The panel stands for
+   *  both of their panels, so its opening and closing open and close them (each one's
+   *  `onOpenChange`), and the page's state of either holds while the reader is in it. Off, the
+   *  panel draws the triggers. */
+  readonly fields?: boolean;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's Answered by you. */
-  readonly lead?: ReactNode;
+  /** What the panel draws above the row's first line, handed the panel's close, which puts the
+   *  focus back on the bar's control: the Inbox's **Done**, whose press closes the panel onto
+   *  the list it chose. */
+  readonly lead?: (close: () => void) => ReactNode;
+}
+
+/** How the bar fits its own width (`ControlRowProps`' `fit`): each step an option, none by
+ *  default, where the bar takes its narrow layout below 640 px of its width alone, its phone form
+ *  wherever the page hands one, and a chips' box that may cut `+N more`. Threads turns all three
+ *  on (dispatch://INFRA-6935, content O22, SF-1, LS-4); every other page passes none. */
+export interface ControlRowFit {
+  /** The narrow step: the bar takes its narrow layout wherever its wide line does not fit its
+   *  width, as well as below 640 px. */
+  readonly narrow?: boolean;
+  /** The phone step: where the narrow line does not fit its width either, the bar draws the
+   *  page's phone bar (`phone`), which the page then hands it at every width; elsewhere it draws
+   *  its own line. */
+  readonly phone?: boolean;
+  /** `+N more` whole: the chips' box is never narrower than its `+N more` and the gap before it,
+   *  so where the line's free room is short the search slot gives way first, down to its
+   *  placeholder. */
+  readonly wholeMore?: boolean;
 }
 
 export interface ControlRowProps<TData = unknown> {
@@ -320,6 +443,11 @@ export interface ControlRowProps<TData = unknown> {
   /** The chips of the narrowings that are on, in the bar's line after the trigger, behind one
    *  **+N more** where they do not fit, and at the top of the trigger's panel at every width. */
   readonly chips?: readonly FilterChip[];
+  /** Whether the trigger's panel draws the chips at its top, as it does by default. A page whose
+   *  panel shows each narrowing in its fields' own values - the Inbox's field list, where a value
+   *  is ticked in its field and unticked there (the panels design, F14) - passes `false`, and the
+   *  chips stand in the bar's line alone. */
+  readonly chipsInPanel?: boolean;
   /** The caller's outer layout alone - where the bar sits on the page, and what space it keeps
    *  from what is above and below it. The order inside it is the bar's. */
   readonly className?: string;
@@ -332,6 +460,8 @@ export interface ControlRowProps<TData = unknown> {
   /** The display menu, under the label its page gives it (**View**, **Group by**), which marks
    *  the current sort and grouping. */
   readonly display?: DisplayMenuProps;
+  /** How the bar fits its own width (`ControlRowFit`); none by default. */
+  readonly fit?: ControlRowFit;
   /** The page's (i) hint, a `view-panel` trigger in the bar. */
   readonly hint?: ViewPanelProps;
   /** The page's one main action, the bar's last control and its one filled one. */
@@ -402,6 +532,16 @@ export interface ControlRowProps<TData = unknown> {
  * display rule (`narrowDisplayInMore`, the Inbox and its drawer) the display menu is an item of
  * **More** too. A bar laid out nowhere, as in a test DOM, takes the wide layout. A panel open
  * when the bar crosses 640 px stays open on its trigger, which the bar keeps.
+ *
+ * A page may have the bar fit its form to its own width (`fit`, `ControlRowFit`), as Threads does:
+ * with the narrow step it takes its narrow layout wherever its wide line does not fit its width,
+ * and not only below 640 px; with the phone step, where the narrow line does not fit either, it
+ * draws the phone bar the page hands it at every width, and its own line everywhere else; with
+ * `+N more` whole, the chips' box never narrows past `+N more` and its gap, so the search slot
+ * gives way first, down to its placeholder. It measures each line as it draws it - each part's own
+ * width, the search slot at its placeholder's and the chips' box at its own least - and keeps
+ * what each needed until what it holds changes (`fitForm`). A page that passes none draws what
+ * this comment says above and below.
  *
  * On a phone with its own head (`phone`), the page's bar takes the place of that line. Its
  * options panel shows the full labels of the switch, **Filter**, the actions and the display
@@ -496,10 +636,12 @@ export interface ControlRowProps<TData = unknown> {
 export function ControlRow<TData = unknown>({
   actions = NO_ACTIONS,
   chips,
+  chipsInPanel = true,
   className,
   clear,
   columns,
   display,
+  fit,
   hint,
   main,
   narrowDisplayInMore = false,
@@ -516,14 +658,46 @@ export function ControlRow<TData = unknown>({
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // The search slot and its placeholder, which a bar that fits its form to its width reads.
+  const searchSlotRef = useRef<HTMLDivElement>(null);
+  const placeholderRef = useRef<HTMLSpanElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
   // The action of the bar's line that holds the focus, noted as it takes it, for the hand-off to
   // **More** when the bar narrows and the action moves there.
   const focusedAction = useRef<Element | null>(null);
 
-  const narrowBar = useNarrowBar(rowRef);
-  const inPhone = phone !== undefined;
+  const narrowBelow = useNarrowBar(rowRef);
+  // A bar that fits its form to its width (`fit`) reads its own width and the least width each of
+  // its lines needs (`FitReading`), and forgets those needs when what it holds changes (`held`).
+  const fits = fit !== undefined && (fit.narrow === true || fit.phone === true);
+  const [reading, setReading] = useState<FitReading>(NO_FIT_READING);
+  const held = fits
+    ? [
+        size,
+        search?.placeholder,
+        segments?.parts.map((part) => `${part.label}:${part.short}:${part.count}`).join(","),
+        trigger?.label,
+        trigger?.count,
+        clear !== undefined,
+        chips?.length,
+        actions.map((action) => action.label).join(","),
+        hint !== undefined,
+        columns !== undefined,
+        display?.label,
+        main?.label,
+      ].join("\n")
+    : "";
+  const form: BarForm =
+    fit !== undefined && fits
+      ? fitForm(reading, held, fit, phone !== undefined)
+      : phone !== undefined
+        ? "phone"
+        : narrowBelow
+          ? "narrow"
+          : "wide";
+  const inPhone = form === "phone";
+  const narrowBar = fits ? form !== "wide" : narrowBelow;
   const narrowControls = !inPhone && narrowBar;
 
   // The chips as `filterChips` draws them, one element each, each keeping its own key, so a chip
@@ -543,17 +717,43 @@ export function ControlRow<TData = unknown>({
   // before anything is committed, so no drawn row holds the panel open with no chip in it.
   if (open && inPanel.length === 0) setOpen(false);
   const moreName = `${inPanel.length} more ${inPanel.length === 1 ? "filter" : "filters"}`;
+  // `+N more` and the gap before it, as last read: the least width of a chips' box that keeps it
+  // whole (`ControlRowFit.wholeMore`), while the line draws it in a box that grows.
+  const moreWhole =
+    fit?.wholeMore === true && layout !== null && layout.more > 0
+      ? layout.gap + layout.more
+      : undefined;
+  const boxLeast = !narrowBar && inPanel.length > 0 ? moreWhole : undefined;
+  // The least width of the chips' box in the line drawn now (`lineNeed`): its own, where it does
+  // not grow; `+N more` whole where the line holds chips and keeps it whole, since where the
+  // room is short every chip goes behind it; else none.
+  const boxFloor =
+    narrowBar && inPanel.length > 0 ? undefined : all.length > 0 ? (moreWhole ?? 0) : 0;
   // On a phone the first line stands in the panel the bar's control opens (`phone`): the
   // panel's id, the control, the line while the panel is open, and whether it is.
   const optionsId = useId();
   const optionsRef = useRef<HTMLButtonElement>(null);
   const lineRef = useRef<HTMLDivElement>(null);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsOpen, setOptionsShown] = useState(false);
+  // Where the panel draws the page's fields itself (`phone.fields`), it stands for the trigger's
+  // panel and the display menu's: their hosts are told it opened or shut, so the state each
+  // keeps of its open fields holds while the reader is in it and goes with it. A bar that fits
+  // its form to its width (`fit`) draws them so in its phone form alone.
+  const phoneFields = inPhone && phone?.fields === true;
+  const setOptionsOpen = (next: boolean) => {
+    setOptionsShown(next);
+    if (!phoneFields) return;
+    trigger?.onOpenChange(next);
+    display?.onOpenChange(next);
+  };
+  // A bar that leaves its phone form shuts the panel its phone bar opened: drawn again, the phone
+  // bar opens it afresh.
+  if (!inPhone && optionsOpen) setOptionsShown(false);
   // Where a hand-off that names the trigger lands: the row's (`triggerOf`), or on a phone the
   // trigger in the open panel, else the bar's control that opens it - never the search box the
   // bar holds, whose focus would raise a phone's keyboard the reader never asked for.
   const triggerNow = (): HTMLElement | null => {
-    if (phone === undefined) return rowRef.current === null ? null : triggerOf(rowRef.current);
+    if (!inPhone) return rowRef.current === null ? null : triggerOf(rowRef.current);
     const line = lineRef.current;
     return (line === null ? null : controlIn(line, CONTROL.panelTrigger)) ?? optionsRef.current;
   };
@@ -580,7 +780,7 @@ export function ControlRow<TData = unknown>({
     measure.current = () => {
       const box = boxRef.current;
       if (box === null) return;
-      const reading = readLine(box, moreRef.current, drawn);
+      const reading = readLine(box, moreRef.current, drawn, fit?.wholeMore === true);
       setLayout((before) => merged(before, reading, keys));
     };
     if (boxRef.current === null) {
@@ -599,6 +799,25 @@ export function ControlRow<TData = unknown>({
     if (box === null) return;
     return observeStrip(box, () => measure.current(), { childList: true });
   }, [inPhone]);
+  // A bar that fits its form to its width reads its width, and the least width the line it draws
+  // now needs, after every commit and whenever it or one of its parts changes size: the form it
+  // draws next follows from them (`fitForm`).
+  const readFit = useRef(() => {});
+  readFit.current = () => {
+    const bar = rowRef.current;
+    if (!fits || bar === null) return;
+    const width = bar.getBoundingClientRect().width;
+    const need = inPhone
+      ? undefined
+      : lineNeed(bar, searchSlotRef.current, placeholderRef.current, boxRef.current, boxFloor);
+    setReading((before) => readingAfter(before, held, width, form, need));
+  };
+  useLayoutEffect(() => readFit.current());
+  useLayoutEffect(() => {
+    const bar = rowRef.current;
+    if (!fits || bar === null) return;
+    return observeStrip(bar, () => readFit.current(), { childList: true });
+  }, [fits]);
   // After every commit of the row: a removal a click started hands the focus on once it has
   // committed.
   useLayoutEffect(() => {
@@ -653,6 +872,9 @@ export function ControlRow<TData = unknown>({
   // the chips' hand-off above, so that one's rule for Clear filters wins. On a
   // phone the first line's slots stand in the panel, which is the row's own line.
   const noteFocus = useFocusPlace((element) => {
+    // The phone's field list is one focus group, including the actions after View. An action
+    // that goes hands focus to the preceding field, not out of the still-open sheet.
+    if (phoneFields && lineRef.current?.contains(element)) return lineRef.current;
     const slot = element.closest("[data-row-slot]");
     if (slot === null) return null;
     return rowRef.current?.contains(slot) === true || lineRef.current?.contains(slot) === true
@@ -675,6 +897,9 @@ export function ControlRow<TData = unknown>({
         narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
       }`}
       ref={boxRef}
+      // `+N more` whole (`ControlRowFit.wholeMore`): the box keeps `+N more` and its gap, so the
+      // search slot gives way first.
+      style={boxLeast === undefined ? undefined : { minWidth: boxLeast }}
     >
       {/* `[&>*]:shrink-0`: the line never squeezes a chip it draws. A box a chip is drawn in
           with its link could otherwise shrink narrower than its text, and the next chip would
@@ -746,11 +971,15 @@ export function ControlRow<TData = unknown>({
   // hint takes at the box's end.
   const searchSlot =
     inPhone || search === undefined ? null : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-slot="">
+      <div className="flex flex-1 basis-64 flex-col" data-row-slot="" ref={searchSlotRef}>
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            // A bar that fits its form to its width reads the placeholder's own width, which the
+            // slot never narrows past (`lineNeed`): at the slot's start, rather than stretched
+            // across it, it is drawn at that width, in a box no taller than nothing.
+            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}${fits ? " self-start" : ""}`}
+            ref={placeholderRef}
           >
             {search.placeholder}
           </span>
@@ -778,7 +1007,7 @@ export function ControlRow<TData = unknown>({
         >
           {(close) => (
             <>
-              {chips === undefined || chips.length === 0 ? null : (
+              {!chipsInPanel || chips === undefined || chips.length === 0 ? null : (
                 <PanelChips chips={chips} size={size} />
               )}
               {fields(close)}
@@ -832,8 +1061,9 @@ export function ControlRow<TData = unknown>({
       <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
     );
   }
-  // The display menu, in its own place, or below 640 px as **More**'s first item.
-  if (display !== undefined && !displayInMore) {
+  // The display menu, in its own place, or below 640 px as **More**'s first item. A phone panel
+  // that draws the page's fields draws its sections itself (`phone.fields`), and no trigger.
+  if (display !== undefined && !displayInMore && !phoneFields) {
     end.push(
       <DisplayMenu
         {...display}
@@ -866,17 +1096,19 @@ export function ControlRow<TData = unknown>({
         <SegmentedControl {...segments} narrow={narrowControls} size={size} />
       </Slot>
     );
-  const phoneBar = phone?.bar({
-    main: mainAction,
-    options: {
-      "aria-controls": optionsOpen ? optionsId : undefined,
-      "aria-expanded": optionsOpen,
-      "aria-haspopup": "dialog",
-      onClick: () => setOptionsOpen((was) => !was),
-      ref: optionsRef,
-    },
-    search: searchBox,
-  });
+  const phoneBar = !inPhone
+    ? undefined
+    : phone?.bar({
+        main: mainAction,
+        options: {
+          "aria-controls": optionsOpen ? optionsId : undefined,
+          "aria-expanded": optionsOpen,
+          "aria-haspopup": "dialog",
+          onClick: () => setOptionsOpen(!optionsOpen),
+          ref: optionsRef,
+        },
+        search: searchBox,
+      });
   // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
   // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
   // while their shapes line up with the page's words. The row's box takes in that margin too,
@@ -895,7 +1127,7 @@ export function ControlRow<TData = unknown>({
       onFocus={onFocus}
       ref={rowRef}
     >
-      {phone === undefined ? (
+      {!inPhone ? (
         <>
           {searchSlot}
           {switchSlot}
@@ -913,25 +1145,64 @@ export function ControlRow<TData = unknown>({
       ) : (
         phoneBar
       )}
-      {phone !== undefined && optionsOpen ? (
+      {inPhone && phone !== undefined && optionsOpen ? (
         <AnchoredPanel
           align="right"
           anchorRef={optionsRef}
-          className={OPTIONS_PANEL_CLASS}
+          className={phoneFields ? OPTIONS_SHEET_CLASS : OPTIONS_PANEL_CLASS}
           id={optionsId}
           label={phone.label}
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
-          {/* The row's first line, one control under another: the row's own line, which stands
-              here while the panel is open, and no second control row, so it carries no row's
-              mark; the row counts a focus in it as one in its slots (`lineRef`). */}
-          <div className="flex flex-col items-start gap-2" ref={lineRef}>
-            {switchSlot}
-            {triggerSlot}
-            <Slot stacked>{endControls}</Slot>
-          </div>
+          {phone.lead?.(() => {
+            setOptionsOpen(false);
+            optionsRef.current?.focus();
+          })}
+          {phoneFields ? (
+            // The page's fields as one field list (the panels design, 9): the switch, then the
+            // trigger's fields under its label's heading, then the display menu's groups, then
+            // the actions. A choice that closes a panel closes this one, with the focus back on
+            // the bar's control that opened it. The row counts a focus in it as one in its slots
+            // (`lineRef`), and the list's Up and Down walk its rows (`walkFieldList`).
+            // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only moves the focus between the rows the list already holds (`walkFieldList`), so the list needs no role of its own.
+            <div
+              className="flex flex-col"
+              onKeyDown={(event) => walkFieldList(event, lineRef.current)}
+              ref={lineRef}
+            >
+              {switchSlot === null ? null : <div className="px-3 py-1">{switchSlot}</div>}
+              {trigger === undefined ? null : (
+                <FieldGroup
+                  heading={typeof trigger.label === "string" ? trigger.label : undefined}
+                  id={`${optionsId}-fields`}
+                  rule={phone.lead !== undefined || switchSlot !== null}
+                >
+                  {trigger.children(() => {
+                    setOptionsOpen(false);
+                    optionsRef.current?.focus();
+                  })}
+                </FieldGroup>
+              )}
+              {display === undefined ? null : (
+                <DisplayFields rule={trigger !== undefined} sections={display.sections} />
+              )}
+              {endControls === null ? null : (
+                <div className="mt-1 px-3 py-1">
+                  <Slot stacked>{endControls}</Slot>
+                </div>
+              )}
+            </div>
+          ) : (
+            // The row's first line, one control under another: the row's own line, which stands
+            // here while the panel is open, and no second control row, so it carries no row's
+            // mark; the row counts a focus in it as one in its slots (`lineRef`).
+            <div className="flex flex-col items-start gap-2" ref={lineRef}>
+              {switchSlot}
+              {triggerSlot}
+              <Slot stacked>{endControls}</Slot>
+            </div>
+          )}
         </AnchoredPanel>
       ) : null}
     </div>

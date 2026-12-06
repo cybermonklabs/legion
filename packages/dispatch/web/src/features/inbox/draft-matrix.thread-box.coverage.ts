@@ -21,9 +21,13 @@ const REASONS = {
   9: "9. An Agent row's box is drawn only while its session is in the live list; a session that leaves it and comes back unmounts and draws the box again at the same thread, as the move to another row and back does.",
   10: "10. A thread in a document is drawn inside the document's page where its block is found and beside it where the document fails or the block is gone (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document); moving between the two draws the box afresh at the same thread, as the move to another row and back does, and a version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
   11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
-  12: "12. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the column's width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card (`renderRow`'s `if (mode !== \"cards\")`), in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name. The list stays mounted, hidden, under the reading view (`<div hidden={readingView}>`), and a card of the drawer is never under it.",
-  13: "13. Below the reading column's width the Inbox page lists short rows, which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane` (`readingView`), so its box is the column's and what ends it is (12)'s. On a phone that view is `PhoneReadingView` in place of `ReadingView` (`InboxBody`'s `phonePage`), which draws the same `ReadingPane` under its strip, and the page draws the Inbox's own bar in place of its heading (`PhoneInboxBar`); a resize across the phone's width draws the pane afresh at the same row, as the move to another row and back does. There the Inbox's header is that one bar (`InboxBody`'s `phonePage`), with the chips of a narrowed list in Filter inside the bar's options, and the list's first band draws no heading over its first row: the header, the chips and a band's heading hold no box, and the words the bar's search box holds are the address's (`filter.q`), so a resize across that width keeps them and moves no box. The selection bar's leading and overflow actions change neither the open row nor its box as they are drawn. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (12)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `ThreadBody`'s as the rows above. The layout's other branches in `Inbox` (its `mode`), `usePaneSelection` and `useReadingViewLanding` pick, focus and scroll the row, open and close the reading view through the address and its history entry (`inboxOverList`, `inboxDefaultPick`), draw the list beside the column, and end the line that says the open row left (`rowLeft`), and move no box; the app shell's forms are the sign-in file's.",
+  12: "12. The Inbox page draws a thread's box in one place for the row the reader is on: in the reading column beside the list from the split width (`columns`), and below it in the reading view that stands in the list's place (`readingView`), both the same `ReadingPane`; the drawer draws it in each thread row's card (`renderRow`'s `if (mode !== \"cards\")`), in a drawer that closing takes away (`InboxDrawer`); and the page is drawn on its own route (`app.tsx`'s `/` and `/credentials/*`). A resize across that width, opening a row or going back to the list, closing the drawer, leaving the page, a column with no row selected or an empty list, and the Inbox's loading line or error unmount the box as the move to another row does, and the box drawn on return is the one that row draws, at the same thread's send name. The list stays mounted, hidden, under the reading view (`<div hidden={readingView}>`), and a card of the drawer is never under it.",
+  13: "13. Below the split width the Inbox page draws its phone layout: it lists the phone layout's own rows (`PhoneAskRow`, `PhoneThreadRow`), which draw no box, and the one row the reader opens is read in place of the list in the column's own `ReadingPane` under `PhoneReadingView`'s strip (`readingView`), so its box is the column's and what ends it is (12)'s; the page draws the Inbox's own bar in place of its heading (`InboxBody`'s `phonePage`, drawn as `PhoneInboxBar`), and a resize across the split width draws the pane afresh at the same row, as the move to another row and back does. There the Inbox's header is that one bar, with each narrowing of a narrowed list the value of its own field inside the bar's options, and the list's first band draws no heading over its first row: the header, the fields and a band's heading hold no box, and the words the bar's search box holds are the address's (`filter.q`), so a resize across that width keeps them and moves no box. While rows are marked over an opened item the selection bar stands in the bar's place and holds the item's own controls (`itemControlsHost`): its leading and overflow actions change neither the open row nor its box as they are drawn. The drawer (`pane={false}`) draws every thread row as a card that draws its thread's own box at every width (`ThreadRowCard`), so no move takes a box from one row to another there, and each box stays at its thread while its row is listed; what ends a card's box is (12)'s: closing the drawer the compact header's Peek opens (`inboxDrawerOpen`), the row leaving the list. The box's own moves are the same `ThreadBody`'s as the rows above. The layout's other branches in `InboxBody` (its `mode`), `usePaneSelection` and `useReadingViewLanding` pick, focus and scroll the row, open and close the reading view through the address and its history entry (`inboxOverList`, `inboxDefaultPick`), draw the list beside the column, and end the line that says the open row left (`rowLeft`), and move no box; the app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
+  15: "15. A decision block's thread opens its document inside the ask's own card, which draws the question and answers it (`ThreadPane`'s `AskThreadPane`, `DocumentPane`'s `around`, `inbox/AskCard.tsx` and `ask-body/AskBody.tsx`; the design's Part 2, 9.6 row 3). Each host hands the pane the card it draws around the document, or none, by the kind of row it draws, so no row moves its document between the card and the bare pane; and the card draws the document it is handed in every state it has - under its record once its ask is settled (`completed`), in its frame and out of it (`framed`, `inBlock`) - so none of those takes the document's threads off the screen. The card is keyed by its ask, so another ask draws it afresh, which is the move to another row (12), and the box drawn with it is that row's.",
+  16: "16. From the split width to 1279 px the Inbox page draws the list and the reading column it draws above 1280 px, under a head of one row: the page draws no header line there (`InboxBody`'s `headerLineOf`, which draws none at `tightPage`), the Inbox's head is the bar's one row with the search box, the Blocked on you part of its switch and the Done control beside it (`InboxBody`'s `tightPage`), and the list's first band draws no heading over its first row, as the phone layout's does not (13). Every one of those is chrome above the list: none of them draws, ends or moves a box, and the box of the row the reader opened is the column's wherever the head above it stands (12). A resize across 1024 px or across 1280 px changes that head alone, as a resize across the split width does (13).",
+  17: "17. An ask's thread stands in the ask's own card, which carries the frame and its head already, so the column draws no second head over it; every other body, and an ask whose read has not landed or failed, stands in the column's own card under the thread's frame head (`ThreadPane`'s `ThreadBodyPane`, `carded`; the design's Part 2, 10.3 row 1). The change of frame moves no box: while that read is out the body is a skeleton and where it failed it is one line, so no box is drawn in either (`ThreadBody.tsx`'s `AskThreadBody`), and the box comes with the card the read brings. The read is kept for its thread, so a landed read does not go out again under the reader; another thread is a read of its own, which is the move to another row (12).",
+  18: "18. In Done an ask the reader answered or replied to opens as its card with their record of it (`ReadingPane`'s `DoneAskPane`, and in the drawer its card row, `AnsweredCardRow`; the panels design, 6.5): the ask's card draws the ask's own thread under the record, so the column draws no `ThreadPane` for it, as it draws none for an ask row (`row.kind === \"ask\"`). Which of the two a row opens is fixed by its row, so the move between them is the move to another row (12); and Done's loading line, drawn while either of its reads is out (`showDone && doneLoading`), unmounts the box as the Inbox's own loading line does (12).",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -163,6 +167,59 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
     reason: REASONS[10],
   }),
+  // The ask's card, which a decision block's thread opens its document inside.
+  ...answers("DocumentPane | ThreadBody | conditional | (around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("DocumentPane | ThreadBody | conditional | !(around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskCardContent | ThreadBody | conditional | if (completed !== null && inBlock)", {
+    reason: REASONS[15],
+  }),
+  ...answers(
+    "AskCardContent | ThreadBody | early return | if (completed !== null && inBlock) return …",
+    { reason: REASONS[15] }
+  ),
+  ...answers("AskCardContent | ThreadBody | conditional | (completed !== null) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskCardContent | ThreadBody | conditional | !(completed !== null) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskCardContent | ThreadBody | conditional | if (inBlock)", { reason: REASONS[15] }),
+  ...answers("AskCardContent | ThreadBody | early return | if (inBlock) return …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskBody | ThreadBody | conditional | if (completed !== null)", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskBody | ThreadBody | early return | if (completed !== null) return …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskBody | ThreadBody | conditional | !(documentPanel === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("AskBody | ThreadBody | conditional | (inBlock) ? …", { reason: REASONS[15] }),
+  ...answers("AskBody | ThreadBody | conditional | !(inBlock) ? …", { reason: REASONS[15] }),
+  ...answers("AskBody | ThreadBody | conditional | (framed) ? …", { reason: REASONS[15] }),
+  ...answers("AskBody | ThreadBody | conditional | !(framed) ? …", { reason: REASONS[15] }),
+  ...answers("AskThreadPane | ThreadBody | key | <AskCard key={ask.id}>", {
+    reason: REASONS[15],
+  }),
+  ...answers("ThreadDocumentBody | ThreadBody | conditional | (around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("ThreadDocumentBody | ThreadBody | conditional | !(around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("DecisionBody | ThreadBody | key | <AskCard key={ask.id}>", {
+    reason: REASONS[15],
+  }),
+  ...answers(
+    'InboxBody | - | form | if (mode === "list" && owner instanceof HTMLAnchorElement) return …',
+    { reason: REASONS[13] }
+  ),
   ...answers(
     'ThreadPane | ThreadBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
@@ -186,6 +243,13 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadBodyPane | ThreadBodyContent | address prop | <ThreadBodyContent {...pane}>",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | if (pane.carded === true)", {
+    reason: REASONS[17],
+  }),
+  ...answers(
+    "ThreadBodyPane | ThreadBodyContent | early return | if (pane.carded === true) return …",
+    { reason: REASONS[17] }
+  ),
   ...answers(
     "DocumentPane | ThreadBodyContent | conditional | if (failed || (anchoredThread !== undefined && blockFound === false))",
     { reason: REASONS[10] }
@@ -201,6 +265,12 @@ export const coverage: readonly CoverageEntry[] = [
     "ReadingPane | ThreadPane | address prop | thread={row.thread}",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
+  ...answers('ReadingPane | ThreadPane | early return | if (row.kind === "answered") return …', {
+    reason: REASONS[18],
+  }),
+  ...answers("ReadingPane | ThreadPane | early return | if (record !== undefined) return …", {
+    reason: REASONS[18],
+  }),
   ...answers("ThreadCardRow | ThreadRowCard | address prop | thread={thread}", {
     reason: REASONS[13],
   }),
@@ -208,6 +278,9 @@ export const coverage: readonly CoverageEntry[] = [
     "AskThreadPane | ThreadBodyPane | early return | if (ask !== undefined && isDecisionAsk(ask)) return …",
     { reason: REASONS[10] }
   ),
+  ...answers("AskThreadPane | ThreadBodyPane | address prop | carded={ask !== undefined}", {
+    reason: REASONS[17],
+  }),
   ...answers(
     'ThreadPane | ThreadBodyPane | conditional | if (row.kind === "agent")',
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
@@ -274,12 +347,15 @@ export const coverage: readonly CoverageEntry[] = [
     "InboxBody | ReadingPane | early return | if (shown.length === 0 && held.length === 0) return …",
     { reason: REASONS[12] }
   ),
+  ...answers("InboxBody | ReadingPane | early return | if (showDone && doneLoading) return …", {
+    reason: REASONS[18],
+  }),
   ...answers(
     "InboxBody | ReadingPane | address prop | row={subject}",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers("InboxBody | ThreadCardRow | key | <ThreadCardRow key={id}>", { reason: REASONS[13] }),
-  ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...shared}>", {
+  ...answers("InboxBody | ThreadCardRow | address prop | <ThreadCardRow {...closeIt}>", {
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | conditional | !(row.kind === "ask") ? …', {
@@ -287,6 +363,15 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers('InboxBody | ThreadCardRow | early return | if (mode !== "cards") return …', {
     reason: REASONS[12],
+  }),
+  ...answers("InboxBody | ThreadCardRow | early return | if (id !== openInDrawer) return …", {
+    reason: REASONS[12],
+  }),
+  ...answers('InboxBody | ThreadCardRow | early return | if (row.kind === "answered") return …', {
+    reason: REASONS[18],
+  }),
+  ...answers("InboxBody | ThreadCardRow | early return | if (showDone && doneLoading) return …", {
+    reason: REASONS[18],
   }),
   ...answers("InboxBody | ThreadCardRow | conditional | drawn by drawn.flatMap(…)", {
     reason: REASONS[13],
@@ -371,8 +456,14 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("InboxDrawer | Inbox | early return | if (!open) return …", { reason: REASONS[12] }),
   ...answers("InboxDrawer | Inbox | address prop | filter={filter}", { reason: REASONS[12] }),
+  ...answers("InboxDrawer | Inbox | address prop | onFilterChange={setFilter}", {
+    reason: REASONS[12],
+  }),
   ...answers("InboxDrawer | Inbox | address prop | pane={false}", { reason: REASONS[12] }),
   ...answers("Inbox | InboxBody | address prop | filter={filter}", { reason: REASONS[12] }),
+  ...answers("Inbox | InboxBody | address prop | onFilterChange={onFilterChange}", {
+    reason: REASONS[12],
+  }),
   ...answers("Inbox | InboxBody | address prop | pane={pane}", { reason: REASONS[12] }),
   ...answers('AppShell | InboxPage | route | <Route path="/">', { reason: REASONS[12] }),
   ...answers('AppShell | InboxPage | route | <Route path="/credentials/*">', {
@@ -383,14 +474,14 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers('InboxBody | ReadingPane | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | form | (readingView) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | form | (phonePage) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | conditional | (phonePage) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | ReadingPane | conditional | !(phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | ReadingPane | form | <div className>", { reason: REASONS[13] }),
   ...answers('InboxBody | ThreadCardRow | form | (mode === "columns") ? …', {
     reason: REASONS[13],
   }),
   ...answers('InboxBody | ThreadCardRow | form | if (mode !== "cards") return …', {
+    reason: REASONS[13],
+  }),
+  ...answers("InboxBody | ThreadCardRow | form | if (id !== openInDrawer) return …", {
     reason: REASONS[13],
   }),
   ...answers("InboxBody | ThreadCardRow | form | <div hidden={readingView}>", {
@@ -400,8 +491,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
+  ...answers("InboxBody | - | form | (phonePage || tightPage) ? …", { reason: REASONS[16] }),
+  ...answers("InboxBody | - | form | (tightPage) ? …", { reason: REASONS[16] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | phonePage && …", { reason: REASONS[13] }),
+  // The gap the region keeps between the bar and the list: none while the phone's bar stands over
+  // it (`bulkBarShown`), since the bar takes the slot itself.
+  ...answers("InboxBody | - | form | (phonePage && bulkBarShown) ? …", { reason: REASONS[13] }),
   // On a phone over an opened item the selection bar holds the item's controls and the
   // selection's Snooze and Dismiss in its own More (`phoneReading`), and a focus the strip or the
   // list bar held moves to the bar's match as it appears: each draws or moves a control of a bar,
@@ -416,9 +512,10 @@ export const coverage: readonly CoverageEntry[] = [
     "InboxBody | - | form | if (bulkBarShown && phoneReading && match == null && held.matchingControl !== undefined && phoneItemControlsHost === null) return …",
     { reason: REASONS[13] }
   ),
-  ...answers("InboxBody | - | form | (phonePage && index === 0 && !folded.has(band.key)) ? …", {
-    reason: REASONS[13],
-  }),
+  ...answers(
+    "InboxBody | - | form | ((phonePage || tightPage) && index === 0 && !folded.has(band.key)) ? …",
+    { reason: REASONS[16] }
+  ),
   ...answers("AppShell | InboxDrawer | form | open={inboxDrawerOpen}", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (columns) ? …", { reason: REASONS[13] }),
   ...answers(
@@ -453,6 +550,11 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode === "cards") return …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "list" || mode === "cards") ? …', {
+    reason: REASONS[13],
+  }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
   // draws nothing, so no box moves with it.
@@ -464,10 +566,13 @@ export const coverage: readonly CoverageEntry[] = [
   // The names' effect keeps the open row named past its press's own name until the selection is
   // handed on from it (`openRowTaken`), for that hand-off alone: it draws nothing either.
   ...answers("InboxBody | - | form | (taken) ? …", { reason: REASONS[13] }),
-  ...answers(
-    'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
-    { reason: REASONS[13] }
-  ),
+  ...answers("InboxBody | - | form | if (phonePage) return …", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | if (mode === "list" && row?.kind === "thread") return …', {
+    reason: REASONS[13],
+  }),
+  ...answers('InboxBody | - | form | if (mode !== "list" && mode !== "cards") return …', {
+    reason: REASONS[13],
+  }),
   ...answers("InboxBody | - | form | (id === undefined) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (id !== undefined && id !== at && byId.has(id))", {
     reason: REASONS[13],
@@ -502,10 +607,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("usePaneSelection | - | form | (columns) ? …", { reason: REASONS[13] }),
-  ...answers(
-    'InboxBody | - | form | if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) return …',
-    { reason: REASONS[13] }
-  ),
   ...answers("usePaneSelection | - | form | (id === undefined && !columns) ? …", {
     reason: REASONS[13],
   }),

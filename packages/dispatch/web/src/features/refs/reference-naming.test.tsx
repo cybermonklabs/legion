@@ -15,6 +15,7 @@ import type {
 } from "../../api/types";
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
+import { UNNAMED_AGENT } from "./AgentName";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { partyLink } from "./party-mention";
@@ -916,7 +917,7 @@ test("an address whose target does not exist projects as the words written", asy
 test("a bare key, a dashboard address and a short id project as the painted line draws them", async () => {
   answerTheAsk();
   const markdown = `See CORE-1, ${window.location.origin}/issues/CORE-1 and dispatch://CORE-1/ask/2a7f1c90 here.`;
-  const drawn = "See CORE-1, CORE-1 and CORE-1 · question by session:planner… here.";
+  const drawn = `See CORE-1, CORE-1 and CORE-1 · question by ${UNNAMED_AGENT} here.`;
   const view = draw(
     <>
       <div data-testid="painted">

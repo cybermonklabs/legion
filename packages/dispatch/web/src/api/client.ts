@@ -575,8 +575,9 @@ function threadPageNotOffered(): ApiError {
 }
 
 /** The query a page read of one of an issue's three thread lists takes: the route's own, from
- *  the document, but `order`, which the read sends itself as `activity`. */
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+ *  the document, `order` among it (`activity` or `started`), which the read sends as `activity`
+ *  where the caller leaves it out. */
+type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
 
 /** The ask page as `thread=1` answers it: each row carries its ask's thread, which the document
  *  leaves optional since asking for it is what makes it present (`IssueAskThreadRow`). */
@@ -1562,7 +1563,7 @@ export class DispatchApiClient {
    *  for a reader that renders the ask itself. */
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" | "resolved" = "all"
   ): Promise<IssueAskRow[]> {
     const answer = await this.read("/api/v1/issues/{key}/asks", { key }, { state });
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
@@ -1575,7 +1576,7 @@ export class DispatchApiClient {
    *  so this one read names what it is answered with. */
   async listIssueAskThreads(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" | "resolved" = "all"
   ): Promise<IssueAskThreadRow[]> {
     return this.json<IssueAskThreadRow[]>(
       routeUrl("/api/v1/issues/{key}/asks", { key }, { state, thread: "1" })
@@ -1584,10 +1585,10 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/issues/{key}/asks?order=activity`: one page of the issue's ask threads, the
    *  newest last activity first, from `query.before` when it names the last page's position;
-   *  `state`, `thread`, `limit`, `before` and `author` as the route takes them. Under
-   *  `thread: "1"` each row carries its thread, typed as `listIssueAskThreads` types its rows. A
-   *  build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  `order` (`started` sorts by each ask's creation), `dir`, `state`, `thread`, `limit`,
+   *  `before`, `author`, `q` and `kind` as the route takes them. Under `thread: "1"` each row
+   *  carries its thread, typed as `listIssueAskThreads` types its rows. A build from before the
+   *  page answers the bare list, and the read rejects (`threadPageNotOffered`). */
   listAskThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
@@ -1603,7 +1604,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: query.order ?? "activity" }
     );
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
@@ -1682,9 +1683,10 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/issues/{key}/comments?order=activity`: one page of the issue's comment threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
-   *  `artifact`, `limit`, `before`, `author` and `person` (`in` alone) as the route takes them.
-   *  A build from before the page answers the bare list, and the read rejects
-   *  (`threadPageNotOffered`). */
+   *  `order` (`started` sorts by each thread's first comment), `dir`, `artifact`, `limit`,
+   *  `before`, `author`, `person` (`in` alone), `q` and `on_text` as the route takes them. Each
+   *  anchored comment's anchor carries `block_deleted`. A build from before the page answers the
+   *  bare list, and the read rejects (`threadPageNotOffered`). */
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {}
@@ -1692,7 +1694,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: query.order ?? "activity" }
     );
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
@@ -1820,8 +1822,9 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
    *  the newest last activity first, from `query.before` when it names the last page's position;
-   *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`threadPageNotOffered`). */
+   *  `order` (`started` sorts by each thread's root), `dir`, `limit`, `before`, `author`,
+   *  `person` (`in` or `none`), `q` and `target` as the route takes them. A build from before the
+   *  page answers the bare list, and the read rejects (`threadPageNotOffered`). */
   async listMessageThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
@@ -1829,7 +1832,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/messages",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: query.order ?? "activity" }
     );
     if (Array.isArray(answer)) throw threadPageNotOffered();
     return answer;
@@ -2033,7 +2036,7 @@ export class DispatchApiClient {
     return this.post("/api/v1/artifacts/{id}/reviews", { id }, input, bounds);
   }
 
-  listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
+  listArtifactAsks(id: string, state: "all" | "open" | "answered" | "resolved" = "all") {
     return this.read("/api/v1/artifacts/{id}/asks", { id }, { state });
   }
 

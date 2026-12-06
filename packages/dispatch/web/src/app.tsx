@@ -32,10 +32,11 @@ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversati
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
+import { DONE_WORDS } from "./features/inbox/done-words";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { buildInboxPath } from "./features/inbox/inbox-route";
+import { buildInboxPath, parseInboxSearch } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
@@ -78,6 +79,7 @@ import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
   appKeymap,
+  type KeyBinding,
   type KeyBindingDescription,
   MOD_KEY_LABEL,
   useKeymap,
@@ -93,8 +95,9 @@ import {
 } from "./features/shell/sign-in-channel";
 import {
   COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -200,9 +203,13 @@ const PipelinePage = lazy(() =>
   import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
 );
 
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
+/** `/answers`, the Answered by you page that was: it opens Done, the Inbox's one view of what the
+ *  reader dismissed and answered (the panels design, 6.2), with any narrowing its address names
+ *  kept, so a link already written still lands. */
+function AnswersToDone(): ReactNode {
+  const { search } = useLocation();
+  return <Navigate replace to={buildInboxPath({ ...parseInboxSearch(search), show: "done" })} />;
+}
 const PersonPage = lazy(() =>
   import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
 );
@@ -304,12 +311,23 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 /**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
- * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
+ * The Inbox page: the Inbox's own head, its list and the row the reader is reading (`Inbox`).
+ * From the split width, and below it while the reader has a row open, it fills the height left
+ * under that head (`useInboxFillsViewport`); otherwise the page scrolls as one document.
+ *
+ * The head is the Inbox's own at every width, so the page draws no title of its own: from
+ * 1280 px the Inbox's header line holds the page's title, its search box and **Done** over its
+ * one control bar; from the split width to 1279 px, and on the phone layout, that bar is the
+ * whole head, which is what keeps the opened item's card and the list's first row within 128 px
+ * of the window's top at the middle widths (spec R2 v12, c-fixes row 27). In Done the document's
+ * title names Done (the panels design, 6.2).
  */
 function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
+  const done = parseInboxSearch(useLocation().search).show === "done";
+  useDocumentTitle(done ? `${DONE_WORDS.name} · Dispatch` : "Inbox · Dispatch");
+  // From the split width, and below it while a row's reading view is open, the page fills the
+  // viewport (`fillsViewport` below) and the Inbox divides the height left under its head;
+  // otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
@@ -525,19 +543,28 @@ function ShellProviders({
   agentWorkspace,
   children,
   drawer,
+  keepsSidebar,
   navigation,
   openHelp,
 }: {
   agentWorkspace: AgentWorkspace["navigation"];
   children: ReactNode;
   drawer: MarginDrawer | undefined;
+  /** Whether the margin keeps the column whose head holds today's issue page's sidebar, which
+   *  that page waits for rather than drawing the sidebar in its own column and having the margin
+   *  take it away a frame later (`useMarginSidebarComing`). */
+  keepsSidebar: boolean;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
 }): ReactNode {
   return (
     <MarginProvider>
       <ReferenceNamesProvider>
-        <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
+        <MarginSlotProvider
+          drawer={drawer}
+          drawsSlot={drawer !== undefined}
+          keepsSidebar={keepsSidebar}
+        >
           <ShellNavigationContext.Provider value={navigation}>
             <ShortcutHelpOpener.Provider value={openHelp}>
               <AgentWorkspaceNavigation.Provider value={agentWorkspace}>
@@ -567,12 +594,13 @@ function ShellProviders({
  * Below `xl` Navigation stands above Main; from `xl` the groups stand side by side, in that
  * order. The Margin's own narrow forms - its rail, the issue frame's Details drawer - are
  * `Margin`'s (`features/margin/Margin.tsx`). A page that
- * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
- * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. On a phone, once the Inbox page has drawn its own one bar, the
- * shell draws no top bar of its own and no inset above Main (`mainInset`): that bar names the
- * page and opens the navigation (`ShellNavigationButton`), and an item the reader opened takes
- * the screen under one strip (`PhoneReadingView`). Until then, and in a fallback in the page's
+ * scrolls inside itself - the Inbox from its split width, or below it with a row open
+ * (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the height
+ * left under Navigation. On the Inbox's phone layout, below its split width, once the Inbox page
+ * has drawn its own one bar, the shell draws no top bar of its own and no inset above Main
+ * (`mainInset`): that bar names the page and opens the navigation (`ShellNavigationButton`), and
+ * an item the reader opened takes the screen under one strip (`PhoneReadingView`). Until then,
+ * and in a fallback in the page's
  * place, the shell's bar and its Menu stay. The status corner, the search bar, the Inbox drawer
  * and the dialogs float over the frame and are in none of its groups.
  */
@@ -677,18 +705,23 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // A page that scrolls inside itself gets a viewport-tall shell (dynamic viewport units where
   // the browser has them, so a phone's collapsing toolbar is accounted for), with `<main>` a
   // flex column that hands it the height left below the compact header, capped above an iOS
-  // on-screen keyboard while its composer has focus. The Inbox is one of them wherever its
-  // reading pane shows, and below that width while a row's reading view is open
+  // on-screen keyboard while its composer has focus. The Inbox is one of them from its split
+  // width, where its reading pane shows, and below it while a row's reading view is open
   // (`useInboxFillsViewport`): each scrolls in itself, which it cannot do while the page
   // scrolls as one. Otherwise the Inbox scrolls the document as ever.
   const inboxFillsViewport = useInboxFillsViewport();
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
-  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On a
-  // phone the Inbox draws its one bar, and that control in it, only once its reads answer, so the
-  // shell keeps its own bar, with Menu, while the Inbox loads, fails or is a fallback.
+  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  // The Inbox at its middle widths, where its head is one row (`INBOX_TIGHT_HEAD_QUERY`): the
+  // page's own inset above that row is 8 px, not 24, so the row stands under the shell's bar
+  // and the card and the first row start within the 128 px spec R2 v12 holds them to.
+  const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
+  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On its
+  // phone layout the Inbox draws its one bar, and that control in it, only once its reads
+  // answer, so the shell keeps its own bar, with Menu, while the Inbox loads, fails or is a
+  // fallback.
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
@@ -697,15 +730,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
   // document, the end room the foot needs; under one that fills the screen, the inset alone. The
-  // Inbox's bar on a phone takes no inset above it, and 20 px at its sides, the room a row's
-  // checkbox square reaches into (`MarkCheckbox`).
+  // Inbox's bar on its phone layout takes no inset above it, and 20 px at its sides, the room a
+  // row's checkbox square reaches into (`MarkCheckbox`).
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"
       : "px-5 pb-32"
-    : fillsViewport
-      ? shellMainInset
-      : `${shellMainInset} pb-32 xl:pb-6`;
+    : inboxTightHead
+      ? fillsViewport
+        ? "px-6 pt-2 pb-6"
+        : "px-6 pt-2 pb-32 xl:pb-6"
+      : fillsViewport
+        ? shellMainInset
+        : `${shellMainInset} pb-32 xl:pb-6`;
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had
@@ -758,8 +795,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     open: navigationOpen && (isCompactViewport || issueFrame),
   });
   // What the page's header draws its `☰` from below `md`, where the frame draws neither the
-  // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
-  // wherever the shell draws a control of its own.
+  // shell's bar nor the rail, and what the Inbox's bar draws it from on its phone layout;
+  // undefined wherever the shell draws a control of its own.
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -829,6 +866,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => navigate("/"),
     },
     {
+      // Done, the Inbox's view of what the reader dismissed and answered (the panels design,
+      // 6.2): Superhuman's "go to Done", which `g d` (Documents) leaves free as `g e`.
+      effect: "moves the reader",
+      id: "go-done",
+      keys: "g e",
+      label: `Go to ${DONE_WORDS.name}`,
+      run: () => navigate(buildInboxPath({ show: "done" })),
+    },
+    {
       effect: "moves the reader",
       id: "go-agents",
       keys: "g a",
@@ -884,30 +930,26 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
     },
-    // In the new issue page's frame the margin is Details, which `Shift+M` opens and closes at
-    // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
-    // follows the gate, so that crossing it registers the binding again and the list of keys
-    // reads the label of the shell it is in.
-    detailsDrawer === undefined
-      ? {
-          effect: "moves nothing",
-          id: "toggle-margin",
-          keys: "Shift+M",
-          label: "Toggle margin",
-          run: () => setMarginHidden(!marginHidden),
-          // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
-          // preference only from `xl`, so a toggle there would change nothing on screen and flip
-          // it for later.
-          when: () => !isCompactViewport && hasMargin,
-        }
-      : {
-          // Opening Details puts the focus on its Close, and closing it gives the focus back.
-          effect: "moves the reader",
-          id: "toggle-details",
-          keys: "Shift+M",
-          label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
-        },
+    // Outside the new issue page's frame `Shift+M` toggles the margin. In that frame the key is
+    // the page's own, for the sidebar's groups (`IssueOutlinePage`, the design's 11.5), and the
+    // frame binds nothing: the margin there holds a document's threads, which the page's own
+    // controls open and close, and a frame binding would name the key "Open or close Details"
+    // in the list of keys at every width (Verification v62, row 35).
+    ...(detailsDrawer === undefined
+      ? [
+          {
+            effect: "moves nothing",
+            id: "toggle-margin",
+            keys: "Shift+M",
+            label: "Toggle margin",
+            run: () => setMarginHidden(!marginHidden),
+            // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
+            // preference only from `xl`, so a toggle there would change nothing on screen and
+            // flip it for later.
+            when: () => !isCompactViewport && hasMargin,
+          } satisfies KeyBinding,
+        ]
+      : []),
   ]);
   const login = user.login;
   // Each press signs out the person signed in when it was made, and carries their login: the
@@ -1037,6 +1079,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     <ShellProviders
       agentWorkspace={workspace.navigation}
       drawer={detailsDrawer}
+      // The margin draws the box today's issue page's sidebar stands in wherever it keeps a
+      // column of its own and is not the new page's Details (`MarginSheet`), which is this
+      // answer, read from the route, the reader's collapse preference and the width the shell
+      // already answers its own gutter from.
+      keepsSidebar={marginColumnShown && !isCompactViewport && !issueFrame}
       navigation={shellNavigation}
       openHelp={openHelp}
     >
@@ -1248,7 +1295,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               <Routes>
                 <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+                <Route element={<AnswersToDone />} path={ANSWERS_PATH} />
                 {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
                 <Route
                   element={

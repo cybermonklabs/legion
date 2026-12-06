@@ -13,9 +13,10 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { type AskTextRenderer, markdownText, type TextMarks } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
@@ -66,12 +67,16 @@ function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  marks,
+  pictureRuns,
   renderText = markdownText,
   urgencyWord = false,
 }: {
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
+  marks?: TextMarks;
+  pictureRuns?: PictureRuns;
   renderText?: AskTextRenderer;
   urgencyWord?: boolean;
 }): ReactNode {
@@ -90,6 +95,8 @@ function Body({
       documentLink
       form={form}
       frame={frame}
+      marks={marks}
+      pictureRuns={pictureRuns}
       renderText={renderText}
       urgencyWord={urgencyWord}
     />
@@ -223,7 +230,9 @@ test("the answer box stands in place under the options with Answer, and Save ans
     const save = within(bodyOf(mine.container)).getByRole("button", { name: "Save answer" });
     const cancel = within(bodyOf(mine.container)).getByRole("button", { name: "Cancel" });
     expect(save.parentElement).toBe(cancel.parentElement);
-    expect(precedes(save, cancel)).toBe(true);
+    // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(precedes(cancel, save)).toBe(true);
   } finally {
     mine.unmount();
   }
@@ -404,7 +413,10 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   try {
     const record = within(declined.container).getByTestId("ask-ask-1");
     expect(record.querySelector("[data-ask-body]")).not.toBe(null);
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    // The body draws no state badge: the card's head names the state, and the record says how
+    // the question closed in words (CR-1 and CR-3).
+    expect(within(record).queryByTestId("ask-resolution-badge")).toBe(null);
+    expect(record.textContent).toContain("declined to answer");
     expect(within(record).queryByRole("textbox")).toBe(null);
   } finally {
     declined.unmount();
@@ -420,27 +432,62 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
+test("a settled record's question, answer and reason carry the value mark where the body is handed the page's marks, and no mark where it is handed none", async () => {
+  const resolved = openAsk({
+    question: "Does the ledger move this week?",
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-08T03:00:00Z",
+      kind: "declined",
+      reason: "The review decides this.",
+    },
+    state: "resolved",
+  });
+  const answered = answeredAsk({ author: ASKER, question: "Which screen shows the store?" });
+  for (const [ask, words] of [
+    [resolved, ["Does the ledger move this week?", "The review decides this."]],
+    [answered, ["Which screen shows the store?", "First note"]],
+  ] as const) {
+    for (const marks of [NO_TOOLTIPS, undefined]) {
+      const view = draw(<Body ask={ask} marks={marks} />);
+      try {
+        const record = within(view.container).getByTestId("ask-ask-1");
+        for (const text of words) {
+          const shown = await within(record).findByText(text);
+          // On the issue page every word its own list does not hold is a value somebody
+          // wrote, marked so (R21): the settled record drew its asker's question, the answer
+          // and the reason unmarked, as the page's own words (dispatch://INFRA-6935, U7).
+          expect(
+            shown.closest("[data-author-text]") !== null,
+            `"${text}" ${marks === undefined ? "carries a mark with none handed" : "carries no value mark"}`
+          ).toBe(marks !== undefined);
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+});
+
 test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
   const card = draw(<Body ask={approvalAsk()} />);
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
-    const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    // The line's end and the words share one row, the end first, and the end holds none of the
-    // words: they have a line of their own under it.
-    expect(end.parentElement?.contains(words)).toBe(true);
-    expect(end.contains(words)).toBe(false);
-    expect(precedes(end, words)).toBe(true);
-    // On the line: the approval's mark beside the kind, then who asked, then when.
-    const mark = within(end).getByText("Approval requested");
-    const author = within(end).getByText("carol");
-    const time = end.querySelector("time");
+    // An approval request's kind word is its own, "Approval requested": "question" never stands
+    // beside it (c-fixes row 13, which read "Approval requested · High · question" on Dashboard).
+    const kind = within(body).getByText("Approval requested");
+    expect(within(body).queryByText("question", { exact: true })).toBe(null);
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    // The line comes before the words and holds none of them: the words have a line of their
+    // own under it, as wide as the body (dispatch://INFRA-6757/spec#b-r-source-line).
+    expect(line.contains(words)).toBe(false);
+    expect(precedes(line, words)).toBe(true);
+    // On the line: the kind, then who asked, then when.
+    const author = within(line).getByText("carol");
+    const time = line.querySelector("time");
     if (time === null) throw new Error("the first line draws no time");
-    expect(precedes(mark, kind)).toBe(true);
     expect(precedes(kind, author)).toBe(true);
     expect(precedes(author, time)).toBe(true);
     // The first time the body draws is the first line's.
@@ -448,6 +495,19 @@ test("the first line draws the kind, the author and the time on a line of its ow
     expect(body.querySelector("[data-ask-bullet]")).not.toBe(null);
   } finally {
     card.unmount();
+  }
+
+  // A question's kind word is "question", on the same line and before who asked.
+  const question = draw(<Body ask={openAsk()} />);
+  try {
+    const body = bodyOf(question.container);
+    await within(body).findByRole("radio", { name: "Ship" });
+    const kind = within(body).getByText("question", { exact: true });
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    expect(precedes(kind, within(line).getByText("carol"))).toBe(true);
+  } finally {
+    question.unmount();
   }
 
   // In a document's ask block the block draws the question and the kind; the line keeps who
@@ -548,4 +608,77 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   } finally {
     med.unmount();
   }
+});
+
+// --- Runs of pictures in a question (dispatch://INFRA-6935, content REC-19 and O2) ------------
+
+/** A question of four pictures, one under the other in its source: a run. */
+const PICTURE_RUN = ["one", "two", "three", "four"]
+  .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
+  .join("  \n");
+
+/** Each run of pictures `root` lays side by side, as the captions of its pictures in order. */
+function runsIn(root: Element): string[][] {
+  return Array.from(root.querySelectorAll("[data-picture-run]"), (run) =>
+    Array.from(run.children, (picture) => picture.getAttribute("data-picture-caption") ?? "")
+  );
+}
+
+/** The question's run as each setting draws it: none laid side by side where the body hands no
+ *  setting, the four in one row where it hands `side-by-side`. */
+const RUN_CASES: [PictureRuns | undefined, string[][]][] = [
+  [undefined, []],
+  ["side-by-side", [["one.png", "two.png", "three.png", "four.png"]]],
+];
+
+/** Draws `ask` with each setting of `RUN_CASES`, and checks the run its question draws inside
+ *  the element `questionOf` finds. */
+async function expectQuestionRuns(
+  ask: Ask,
+  questionOf: (container: HTMLElement) => Element | null
+): Promise<void> {
+  for (const [pictureRuns, runs] of RUN_CASES) {
+    const view = draw(<Body ask={ask} pictureRuns={pictureRuns} />);
+    try {
+      await waitFor(() => {
+        const question = questionOf(view.container);
+        expect(question?.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4);
+      });
+      const question = questionOf(view.container);
+      if (question === null) throw new Error("the body drew no question");
+      expect(runsIn(question)).toEqual(runs);
+    } finally {
+      view.unmount();
+    }
+  }
+}
+
+test("an open question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(openAsk({ question: PICTURE_RUN }), (container) =>
+    container.querySelector("[data-ask-question]")
+  );
+});
+
+test("an answered question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  // The record's first text is its question (`AskCompletionCard`'s `AnsweredAsk`).
+  await expectQuestionRuns(answeredAsk({ author: ASKER, question: PICTURE_RUN }), (container) =>
+    container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
+});
+
+test("a resolved question's run of pictures stands each under the last, and in rows where the body is handed runs side by side", async () => {
+  await expectQuestionRuns(
+    openAsk({
+      question: PICTURE_RUN,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "declined",
+        reason: "Not mine to answer.",
+      },
+      state: "resolved",
+    }),
+    (container) =>
+      container.querySelector('[data-testid="ask-ask-1"] [data-ask-body] .dispatch-markdown')
+  );
 });

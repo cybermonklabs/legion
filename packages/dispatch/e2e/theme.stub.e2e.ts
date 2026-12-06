@@ -169,11 +169,14 @@ test("the Inbox, an issue's spec and its Conversation render each palette token 
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(card).toBeVisible();
   await expectBackgroundColor(shell, C.CANVAS.light);
-  await expectBackgroundColor(card, C.SURFACE.light);
+  // The card is the design language's card: the pane grey inside a hairline rule, in the issue
+  // page's own palette (the design's Part 3; `dsCardFrame`), where it stood on `SURFACE` before.
+  const cardGround = C.PAGE_COLORS["page-pane"];
+  await expectBackgroundColor(card, cardGround.light);
 
   await page.emulateMedia({ colorScheme: "dark" });
   await expectBackgroundColor(shell, C.CANVAS.dark);
-  await expectBackgroundColor(card, C.SURFACE.dark);
+  await expectBackgroundColor(card, cardGround.dark);
 
   // The issue header by its test id, not `page.locator("header").first()`: the shell's compact
   // top bar is a `header` too and its border is `railBorder`, slate-800 in both schemes, so a

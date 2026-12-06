@@ -44,12 +44,11 @@ export const REPLY_DRAFTS: DraftKind<ReplyDraft> = {
  * (`takesReply` in `AskThread.tsx`). Nor does the ask opening again.
  *
  * Each write records whether the ask took a reply as a settled ask when the reader wrote it
- * (`writtenSettled`), because composers for one ask can stand on either side of that: an open ask
- * draws a reply box only where its host replies while it is open (`repliesWhileOpen` in
- * `AskThread.tsx`). A draft written while the ask was settled, on an ask that has since opened
- * again, is a reply the ask's other threads have no composer left to send, so they show it
- * read-only (`useUnsentReply`). A draft written while the ask was open is a reply the reader is
- * still writing in that host, which no other thread reads as a send that failed.
+ * (`writtenSettled`), because a draft can outlive the state it was written in: an open ask
+ * draws no reply box at all (`takesReply` in `AskThread.tsx`). A draft written while the ask
+ * was settled, on an ask that has since opened again, is a reply the ask's threads have no
+ * composer left to send, so they show it read-only (`useUnsentReply`); the draft stays the
+ * ask's, so the composer drawn once it settles again holds it.
  */
 const store = draftStore("reply", REPLY_DRAFTS);
 

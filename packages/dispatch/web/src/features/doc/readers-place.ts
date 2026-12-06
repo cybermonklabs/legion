@@ -237,7 +237,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
  *  the part of the box a scroll is allowed to land content in (`html { scroll-padding-bottom:
  *  5rem }` under Tailwind's `xl`, `theme(--breakpoint-xl)`, 80rem, `styles.css`, which holds the
  *  fixed review sheet's height clear of whatever the page scrolls to). */
-function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
+export function placingPort(scroller: HTMLElement | null): Pick<DOMRect, "bottom" | "top"> {
   const style = window.getComputedStyle(scroller ?? document.documentElement);
   const top = scrollportTop(scroller);
   return {

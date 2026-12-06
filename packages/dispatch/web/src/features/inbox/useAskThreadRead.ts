@@ -1,13 +1,46 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
+import type { Ask, AskRead, InboxRow } from "../../api/types";
 import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
   hasPendingAskThreadInvalidation,
 } from "./ask-thread-freshness";
+
+/**
+ * Puts every ask thread the Inbox's own read carries into the cache (`["ask-thread", <id>]`), so
+ * the list's one response is what each card of the drawer draws from and no card asks again for
+ * a thread that response already answered. The drawer drew every row as a card before this part
+ * drew one at a time (the design's Part 2, 9.1), and a card is where the seed used to land
+ * (`useAskThreadRead`'s `initialThread`), so the list seeds the threads itself. The Inbox's own
+ * page seeds nothing: beside the reading column the card seeds its own thread as it always did,
+ * and a seed there would answer a read another surface makes for itself (`Inbox.tsx`).
+ *
+ * A thread the cache already holds is left as it is - it is a card's own read, or a write that
+ * went over it - and so is one whose ask an event invalidated while the list was in flight
+ * (`hasPendingAskThreadInvalidation`), which its card reads for itself.
+ */
+export function seedAskThreads(
+  queryClient: QueryClient,
+  rows: readonly InboxRow[] | undefined,
+  updatedAt: number
+): void {
+  for (const row of rows ?? []) {
+    const thread = row.thread;
+    if (thread === undefined || thread === null) continue;
+    if (queryClient.getQueryData<AskRead>(["ask-thread", row.id]) !== undefined) continue;
+    if (hasPendingAskThreadInvalidation(queryClient, row)) continue;
+    // The row is the ask the thread belongs to, as every card's own seed names it
+    // (`ReadingPane`'s `initialThread`).
+    queryClient.setQueryData<AskRead>(
+      ["ask-thread", row.id],
+      { ask: row, ...thread },
+      { updatedAt }
+    );
+  }
+}
 
 interface UseAskThreadReadOptions {
   readonly ask: Pick<Ask, "id" | "issue_key">;
@@ -22,12 +55,11 @@ interface UseAskThreadReadOptions {
 }
 
 /**
- * The read of an ask's thread that an ask's card (`useAskAnswerForm`) and the Inbox reading
- * pane's approval request (`ApprovalExchange`) both draw from, seeded from the Inbox's own read
- * where the host has one: the replies, the ask as it now stands, and what the card shows beside
- * them. It is shared by every view of the ask's thread - the card, its edit-version history, its
- * collapsed disclosure (`AskThreadDisclosure`), and its inline thread (`AskThread`), which the
- * approval request draws alone.
+ * The read of an ask's thread that its card draws from (`useAskAnswerForm`), seeded from the
+ * Inbox's own read where the host has one: the replies, the ask as it now stands, and what the
+ * card shows beside them. It is shared by every view of the ask's thread - the card, its
+ * edit-version history, its collapsed disclosure (`AskThreadDisclosure`), and its inline thread
+ * (`AskThread`), which the Inbox's reading column draws an approval request's replies in too.
  */
 export function useAskThreadRead({
   ask,

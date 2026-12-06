@@ -12,8 +12,9 @@ export interface SearchBoxProps {
    *  draws a `hint`, it is the layout of the box and its hint together. */
   readonly className?: string;
   /** The list this box drives. In the command bar, focus stays in the box while the arrows
-   *  move the highlight named by `aria-activedescendant`. New thread's agent filter narrows
-   *  an open list and highlights no row. A box without `combobox` claims no list. */
+   *  move the highlight named by `aria-activedescendant`. A box without `combobox` claims no
+   *  list. New thread's chooser draws `MultiSelect`, whose own option search drives its list, and
+   *  no box of this kind (dispatch://INFRA-6935, content O14). */
   readonly combobox?: {
     /** The highlighted row's id, or undefined while no row is highlighted. */
     readonly activeId?: string;

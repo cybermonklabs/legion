@@ -193,8 +193,19 @@ function setScrollY(value: number): void {
 
 /** The geometry `ViewportAnchor` reads, faked as `ViewportAnchor.test.tsx` fakes it: every entry
  *  is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page scrolls through them
- *  with `window.scrollY`. Anything that is not an entry measures as the list's own box. */
+ *  with `window.scrollY`. Anything that is not an entry measures as the list's own box.
+ *
+ *  The page is also the box the history's anchor keeps a place in (`IssueHistory.tsx`'s
+ *  `ownsScrollAnchoring`: the sidebar holds the history in the page's own flow, the design's
+ *  Part 2, 11.2), and the band it places content in is the page's scrollport
+ *  (`doc/readers-place.ts`'s `placingPort`, `document.documentElement.clientHeight`). happy-dom
+ *  reports 0 there where a browser reports the window's height, and a band of no height holds
+ *  no entry in view, so the fixture answers the window's height, as the browser does. */
 function installRowLayout(): { restore: () => void } {
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -228,6 +239,7 @@ function installRowLayout(): { restore: () => void } {
       rect.mockRestore();
       point.mockRestore();
       window.scrollBy = originalScrollBy;
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
     },
   };
 }
@@ -4859,6 +4871,13 @@ describe("the history is the issue's one timeline", () => {
       </MemoryRouter>
     );
     try {
+      // The sidebar's History group draws the three newest events and "Show the history", which
+      // draws the whole list in their place (the design's Part 2, 11.2), so the runs are read
+      // once that control has been pressed, as every reader of the whole log presses it
+      // (`e2e/issue-page.ts`'s `showWholeHistory`).
+      await userEvent.click(
+        await screen.findByRole("button", { name: CONTROL_LABELS.show_history })
+      );
       await waitFor(() => expect(drawnRuns()).toHaveLength(4));
       expect(screen.queryByTestId("issue-steps")).toBeNull();
       expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
@@ -5595,7 +5614,9 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(entryMarked(entry), "the handoff's address marked no entry").toBe(true)
       );
-      expect(page.hold.isOpen, "the handoff's address left Details shut").toBe(true);
+      // The history stands in the sidebar's History group, which the page always draws, so an
+      // address opens no drawer: it marks the entry and brings it into view (the design's 11.2
+      // and 11.4, "The Details panel, closed by default").
       expect(entryMarked(`handoff:${NEWER}`), "an entry the address does not name is marked").toBe(
         false
       );
@@ -5632,7 +5653,13 @@ describe("an address lands as its table says", () => {
     handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
     const page = drawAtAddress(`/issues/${KEY}`);
     try {
-      act(() => page.hold.open?.(true));
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4), which holds
+      // the three newest events until "Show the history" draws the whole list in their place
+      // (as T6 presses it), and its handoffs are read once that list is on screen.
+      await userEvent.click(
+        await screen.findByRole("button", { name: CONTROL_LABELS.show_history })
+      );
+      await showHandoffs(page.near);
       await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
       await userEvent.click(handoffFold(ADDRESSED));
       expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
@@ -5685,9 +5712,7 @@ describe("an address lands as its table says", () => {
     try {
       const history = await screen.findByTestId("issue-history");
       await within(history).findByText(ANSWER_LINES.handoff_missing);
-      expect(page.hold.isOpen, "an address of no handoff of the issue left Details shut").toBe(
-        true
-      );
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
       await waitFor(() =>
         expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -5722,7 +5747,7 @@ describe("an address lands as its table says", () => {
       try {
         const history = await screen.findByTestId("issue-history");
         await within(history).findByText(ANSWER_LINES.handoff_missing);
-        expect(page.hold.isOpen, `the address of ${id} left Details shut`).toBe(true);
+        // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
         expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
         await waitFor(() =>
           expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -5788,7 +5813,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
       );
-      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
       expect(page.headingLandings()).toBe(0);
     } finally {
@@ -5802,7 +5827,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
       );
-      expect(page.hold.isOpen).toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();
@@ -5822,7 +5847,7 @@ describe("an address lands as its table says", () => {
           1
         )
       );
-      expect(page.hold.isOpen).toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();

@@ -563,21 +563,28 @@ type handoffBodiesQuery struct {
 
 // issueAsksQuery is GET /api/v1/issues/{key}/asks's query.
 type issueAsksQuery struct {
-	// State filters the list: all, open or answered.
+	// State filters the list: all, open, answered or resolved.
 	State string `query:"state"`
 	// Thread adds each ask's thread: replies, rewordings, answers, followers, claimant, route
 	// and route_holder. It is the literal `1` or absent, never a boolean: parseAskListThread
 	// (asks.go) refuses every other value with 400 INVALID_ASK_THREAD, so a client that sent
 	// `true` would be refused.
 	Thread string `query:"thread" enum:"1"`
-	// Order, `activity`, answers a page instead of the list. The keys below require it.
-	Order string `query:"order" enum:"activity"`
+	// Order, `activity` or `started`, answers a page instead of the list. The keys below require
+	// it.
+	Order string `query:"order" enum:"activity,started"`
 	// Limit is the page size, 1 to 100, default 20.
 	Limit int `query:"limit"`
 	// Before is the previous page's position: UTC time with six fractional digits, then a comma and a lower-case UUID.
 	Before string `query:"before"`
 	// Author keeps threads the login or session ID wrote in.
 	Author string `query:"author"`
+	// Q keeps threads one of whose entries holds the words.
+	Q string `query:"q"`
+	// Dir, `asc`, puts the oldest first; `desc`, the default, the newest.
+	Dir string `query:"dir" enum:"asc,desc"`
+	// Kind keeps the asks of the kinds it names, given once for each kind.
+	Kind []string `query:"kind" enum:"question,approval,decision"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
@@ -585,7 +592,7 @@ type issueAsksQuery struct {
 
 // artifactAsksQuery is GET /api/v1/artifacts/{id}/asks's query.
 type artifactAsksQuery struct {
-	// State filters the list: all, open or answered.
+	// State filters the list: all, open, answered or resolved.
 	State string `query:"state"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
@@ -667,8 +674,9 @@ type openAsksQuery struct {
 type issueCommentsQuery struct {
 	// Artifact scopes the comments to one document of the issue.
 	Artifact string `query:"artifact"`
-	// Order, `activity`, answers a page instead of the list. The keys below require it.
-	Order string `query:"order" enum:"activity"`
+	// Order, `activity` or `started`, answers a page instead of the list. The keys below require
+	// it.
+	Order string `query:"order" enum:"activity,started"`
 	// Limit is the page size, 1 to 100, default 20.
 	Limit int `query:"limit"`
 	// Before is the previous page's position: UTC time with six fractional digits, then a comma and a lower-case UUID.
@@ -677,6 +685,12 @@ type issueCommentsQuery struct {
 	Author string `query:"author"`
 	// Person, `in`, keeps threads involving a person or on text.
 	Person string `query:"person" enum:"in"`
+	// Q keeps threads one of whose comments holds the words.
+	Q string `query:"q"`
+	// Dir, `asc`, puts the oldest first; `desc`, the default, the newest.
+	Dir string `query:"dir" enum:"asc,desc"`
+	// OnText, `true`, keeps the threads on text; `false` keeps the others.
+	OnText string `query:"on_text" enum:"true,false"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
@@ -684,8 +698,9 @@ type issueCommentsQuery struct {
 
 // issueMessagesQuery is GET /api/v1/issues/{key}/messages's query.
 type issueMessagesQuery struct {
-	// Order, `activity`, answers a page instead of the list. The keys below require it.
-	Order string `query:"order" enum:"activity"`
+	// Order, `activity` or `started`, answers a page instead of the list. The keys below require
+	// it.
+	Order string `query:"order" enum:"activity,started"`
 	// Limit is the page size, 1 to 100, default 20.
 	Limit int `query:"limit"`
 	// Before is the previous page's position: UTC time with six fractional digits, then a comma and a lower-case UUID.
@@ -695,6 +710,13 @@ type issueMessagesQuery struct {
 	// Person, `in`, keeps threads involving a person or with no target. `none` keeps targeted
 	// threads with no person. Both omit roots from the issue project's Legion daemon.
 	Person string `query:"person" enum:"in,none"`
+	// Q keeps threads one of whose messages holds the words.
+	Q string `query:"q"`
+	// Dir, `asc`, puts the oldest first; `desc`, the default, the newest.
+	Dir string `query:"dir" enum:"asc,desc"`
+	// Target, `agent`, keeps the threads whose root targets an agent; `none` keeps the threads
+	// whose root targets nobody.
+	Target string `query:"target" enum:"agent,none"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`

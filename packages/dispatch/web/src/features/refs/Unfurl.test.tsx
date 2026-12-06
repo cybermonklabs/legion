@@ -19,6 +19,7 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { ReferenceStyleContext } from "./reference-style";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -651,6 +652,77 @@ test("Unfurl links a GitHub pull request's card to the URL the body wrote", asyn
     view.unmount();
   }
 });
+
+test("where references are drawn in full, a pull request's card reads the pull request under its inline unit's cache entry and draws its title and body", async () => {
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({ body: "The **checks** pass.", merged: true, title: "Pull title" }),
+        {
+          headers: { "Content-Type": "application/json" },
+        }
+      )
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <ReferenceStyleContext.Provider value="full">
+        <Unfurl body="https://github.com/owner/repository/pull/2" />
+      </ReferenceStyleContext.Provider>
+    </QueryClientProvider>
+  );
+  try {
+    const card = await within(view.container).findByRole("link", { name: /^Pull title/ });
+    expect(card.getAttribute("href")).toBe("https://github.com/owner/repository/pull/2");
+    expect(card.textContent).toContain("The checks pass.");
+    expect(githubRest.mock.calls).toEqual([["repos/owner/repository/pulls/2"]]);
+    expect(
+      queryClient.getQueryState(["github-link", "https://github.com/owner/repository/pull/2"])
+        ?.status
+    ).toBe("success");
+    expect(queryClient.getQueryState(["github", "/repos/owner/repository/issues/2"])).toBe(
+      undefined
+    );
+  } finally {
+    githubRest.mockRestore();
+    view.unmount();
+  }
+});
+
+// Every form the card's own reader reads a pull request in (`referenceWords`: `referenceSpans`
+// and `parseGitHubAddress`) is that pull request's card where references are drawn in full, not
+// the issue card: the table's pull rows, and the `http://` and other-case hosts its issue rows hold.
+for (const written of [
+  ...GITHUB_ADDRESSES.flatMap(({ address, value }) => (address?.kind === "pull" ? [value] : [])),
+  "http://github.com/o/r/pull/7",
+  "https://GitHub.com/o/r/pull/7",
+  "http://GITHUB.COM/o/r/pull/7/",
+]) {
+  test(`where references are drawn in full, ${written} cards as its pull request`, async () => {
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async () => new Response(JSON.stringify({ merged: true, title: "Pull title" }))
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ReferenceStyleContext.Provider value="full">
+          <Unfurl body={written} />
+        </ReferenceStyleContext.Provider>
+      </QueryClientProvider>
+    );
+    try {
+      const card = await within(view.container).findByRole("link", { name: /^Pull title/ });
+      expect(card.getAttribute("href")).toBe(written.trim());
+      expect(githubRest.mock.calls).toEqual([["repos/o/r/pulls/7"]]);
+      expect(
+        queryClient.getQueryState(["github-link", "https://github.com/o/r/pull/7"])?.status
+      ).toBe("success");
+    } finally {
+      githubRest.mockRestore();
+      view.unmount();
+    }
+  });
+}
 
 // The trim once rescanned the closing run from every position in it, taking seconds on 64 KiB.
 test("Unfurl reads a GitHub link trailed by a long closing run in one pass", () => {

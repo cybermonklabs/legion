@@ -1,7 +1,7 @@
 /**
- * `useInboxThreadRows` over the Dismissed view's paged read (INFRA-450): the pages are flattened
- * once per set of pages, so the rows the hook hands the motion hold keep their identity between
- * renders.
+ * `useInboxThreadRows` over Done's dismissed threads, the Dismissed view's paged read
+ * (INFRA-450): the pages are flattened once per set of pages, so the rows the hook hands the
+ * motion hold keep their identity between renders.
  *
  * The hold adopts what it is given by identity and sets state whenever it differs
  * (`motion-hold.ts`), so a flatten made afresh on every render sets state on every render and
@@ -66,7 +66,7 @@ let renders = 0;
 function Harness(): ReactNode {
   renders += 1;
   const listRef = useRef<HTMLUListElement>(null);
-  const threads = useInboxThreadRows({ asksOnly: false, listRef, show: "dismissed" });
+  const threads = useInboxThreadRows({ asksOnly: false, listRef, show: "done" });
   return (
     <ul ref={listRef}>
       {threads.rows.map((row) => (
@@ -114,7 +114,7 @@ test("the Dismissed pages are flattened once, so a second render over them sets 
 // writes its own facts into the rows the cache holds (`markCorrectedPost`). A row whose root is
 // the post reads as edited, then, once deleted, as the deleted line with no word of its subject;
 // a row whose latest reply is the post keeps no first line of it. The Inbox list holds a comment
-// thread's row and the Dismissed list a message thread's, and every refetch fails.
+// thread's row and Done's dismissed threads a message thread's, and every refetch fails.
 
 const COMMENT_ROOT = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const MESSAGE_ROOT = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
@@ -164,7 +164,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
     return (
       <>
         <ThreadTitles show="inbox" />
-        <ThreadTitles show="dismissed" />
+        <ThreadTitles show="done" />
       </>
     );
   }

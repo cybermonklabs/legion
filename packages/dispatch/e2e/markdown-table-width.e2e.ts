@@ -10,7 +10,7 @@ import {
   visitTablePlaces,
 } from "./markdown-table-places";
 import { engineTables } from "./read-back";
-import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
+import { hasReadingPane, SPLIT_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -103,7 +103,7 @@ async function openSpecTables(page: Page, key: string): Promise<Locator> {
 
 async function openCommentTable(page: Page, key: string, id: string): Promise<Locator> {
   await page.goto(`/issues/${key}/conversation`);
-  if (isPhone(page)) {
+  if (!hasReadingPane(page)) {
     const comment = conversationTurn(page, "comment", id);
     await comment.getByRole("button", { name: "Expand thread" }).click();
     return page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);
@@ -266,7 +266,7 @@ async function expectWideColumns(table: Locator, place: string): Promise<void> {
 test("wide Markdown tables size every column before scrolling in their own frame @phone @webkit @firefox", async ({
   page,
 }) => {
-  if (!isPhone(page)) await page.setViewportSize(DESKTOP);
+  if (hasReadingPane(page)) await page.setViewportSize(DESKTOP);
   const { comment, issue } = await seedSpecAndComment();
   const tables = await openSpecTables(page, issue.key);
   await expectWideColumns(tables.first(), "spec");
@@ -651,7 +651,7 @@ test.describe("the capped Markdown table scrolls inside its frame in each place 
     // @webkit @firefox: each engine must keep the capped column inside each host's page.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
       // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
-      if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+      if (hasReadingPane(page)) await page.setViewportSize({ ...DESKTOP, width: SPLIT_WIDTH });
       let specLook: Record<string, string> | undefined;
       await visitTablePlaces(
         browser,

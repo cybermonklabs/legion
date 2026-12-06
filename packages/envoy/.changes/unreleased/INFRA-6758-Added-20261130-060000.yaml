@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  An Inbox row's issue (`GET /api/v1/inbox`, `issue`) now carries the issue's `status`, so the
+  row and its ask card can draw the status as an icon beside the key. The field is optional in
+  the shape, and the other reads that carry it leave it out.
+time: 2026-11-30T06:00:00Z
+custom:
+    Issue: INFRA-6758

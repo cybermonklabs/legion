@@ -45,20 +45,11 @@ import { approvalPillClassName, LabelPill, Pill, StatusPill } from "../../compon
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { pageHeaderControl, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageLineBorder,
-  pageMutedText,
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
@@ -74,6 +65,7 @@ import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { IssueComponentsLine } from "../issue/IssueComponentsLine";
+import { IssueParentForm, IssueRouteForm } from "../issue/IssueHeaderForms";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
@@ -86,14 +78,13 @@ import {
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { AgentName, AgentUnresponsiveNote, UNNAMED_AGENT, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS } from "./page-words";
 import {
@@ -103,14 +94,12 @@ import {
   DECISIONS_ID,
   doc,
   draw,
-  FOCUS_VARIANTS,
   GONE_SESSION,
   holdsItsLine,
   idlePriorityWrite,
   LIVE_SESSION,
   listed,
   minutesFromNow,
-  offPageColours,
   openAsk,
   priorities,
   proofDocument,
@@ -119,7 +108,6 @@ import {
   type Surface,
   settleReads,
   specRequest,
-  splitToken,
   threadOf,
   tokens,
   undraw,
@@ -142,12 +130,13 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 beforeAll(warmMarkdownRenderer);
 
 function specEntry(approval?: ArtifactApproval): StepEntry {
-  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
+  return { document: doc(SPEC_ID, "spec.md", approval), holds: false, label: "Spec", step: "spec" };
 }
 
 function decisionsEntry(approval?: ArtifactApproval): StepEntry {
   return {
     document: doc(DECISIONS_ID, "decisions.md", approval),
+    holds: false,
     label: "Decisions",
     step: "decisions",
   };
@@ -156,6 +145,7 @@ function decisionsEntry(approval?: ArtifactApproval): StepEntry {
 function verificationEntry(approval?: ArtifactApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
+    holds: false,
     label: "Verification",
     step: "criteria",
   };
@@ -454,9 +444,7 @@ test("an approval entry links its document at the version the request asks about
     );
     expect(scope.queryByTestId("issue-approval-steps")).toBeNull();
     expect(scope.getByRole("button", { name: "Awaiting approval" })).toBeInTheDocument();
-    expect(
-      scope.getByRole("button", { name: `Approved v2 · ${CONTROL_LABELS.approval_latest} v3` })
-    ).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "Approved v2 · changed since" })).toBeInTheDocument();
     expect(scope.getByRole("button", { name: "Changes requested" })).toBeInTheDocument();
     expect(scope.queryAllByRole("link")).toHaveLength(0);
     expect(scope.queryByRole("button", { name: /^Approve( v\d+)?$/ })).toBeNull();
@@ -472,16 +460,16 @@ test("an approval entry links its document at the version the request asks about
 // differs, so a pass outside is no pair that draws nothing either way. The exception is `author`
 // on a session: inside, every form of `AgentName` names a session as an author is named, so
 // `author` changes nothing there either, and the case names those pairs as the same inside.
-test("outside NoTooltips inRow, author, versions and exact change nothing", async () => {
+//
+// `ClaimChip`'s `inRow` is no pair here: it draws the claim as the value of a row whose host
+// draws the label on either issue page, since the sidebar that passes it is today's page's too
+// (step 9's review, fix 11). What it draws there is the row below, "inRow draws no label and the
+// words of Details", and the e2e row that reads today's sidebar.
+test("outside NoTooltips inRow, author, versions and exact change nothing but the Advances trigger's words", async () => {
   const waiting = waitingLiveness();
   const throughAgent: Actor = { act: { session: LIVE_SESSION }, id: "alice", kind: "user" };
   const steps = () => [specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" })];
   const pairs: readonly (readonly [string, () => ReactNode, () => ReactNode])[] = [
-    [
-      "ClaimChip inRow",
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} />,
-      () => <ClaimChip claim={sessionClaim(LIVE_SESSION)} inRow />,
-    ],
     [
       "ClaimChip author, a session nothing names",
       () => <ClaimChip claim={sessionClaim(NAMELESS_SESSION)} />,
@@ -493,9 +481,9 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
       () => <ClaimChip author claim={{ actor: throughAgent, at: CLAIMED_AT }} />,
     ],
     [
-      "ClaimChip inRow and author, waiting to come free",
+      "ClaimChip author, waiting to come free",
       () => <ClaimChip claim={sessionClaim(STALLED_SESSION)} liveness={waiting} />,
-      () => <ClaimChip author claim={sessionClaim(STALLED_SESSION)} inRow liveness={waiting} />,
+      () => <ClaimChip author claim={sessionClaim(STALLED_SESSION)} liveness={waiting} />,
     ],
     [
       "RepoControl inRow, no repository",
@@ -606,19 +594,34 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
       sameInside.push(name);
     }
   }
-  expect(changedOutside).toEqual([]);
+  // `inRow` changes one drawing outside `NoTooltips`: in a row of Details the Advances trigger
+  // says what it adds while the issue advances none ("Add a priority"), on today's page as well
+  // as on the new one, where a bare "+" said nothing and the row raises no tooltip to say it
+  // (the design's 11.2, Where it sits; step 9's review, fix 29). Everything else is the same
+  // drawing with the property and without it.
+  expect(changedOutside.map(({ name }) => name)).toEqual([
+    "IssuePriorityLine inRow, advancing none",
+  ]);
   expect(sameInside).toEqual([
     "ClaimChip author, a session nothing names",
+    "ClaimChip author, waiting to come free",
     "AgentName author, a session's actor",
     "AgentName author, a session's id",
   ]);
 });
 
 // The header variant of the assignee and the priority is the prototype's `.person` and `.prio`,
-// drawn on the trigger of the same list as the badge, at the header line's 24 px.
+// drawn on the trigger of the same list as the badge, at the design language's one control
+// height: 28 px, and 36 px below 768 px, with the 44 px press square (`ds-control`, Part 3,
+// 15.1).
 test("the header variant draws the person and the priority bars on the trigger of the same list", async () => {
   const expectHeaderWrapper = (wrapper: HTMLElement) => {
-    expect(classOf(wrapper)).toContain("min-h-6");
+    // `ds-control` is on the list's trigger inside the frame, which is the control a finger
+    // presses: the frame draws the height and the focus ring, and a `<span>` draws no press
+    // square (`badge-select.ts`).
+    expect(classOf(wrapper.querySelector("button") ?? wrapper)).toContain("ds-control");
+    expect(classOf(wrapper)).toContain("h-7");
+    expect(classOf(wrapper)).toContain("max-md:h-9");
     expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
   };
   const user = userEvent.setup();
@@ -660,11 +663,14 @@ test("the header variant draws the person and the priority bars on the trigger o
         level === null ? 0 : 3 - level
       );
       const label = level === null ? PROPERTY_LABELS.priority : `P${level}`;
-      expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(label);
+      // The header says "No priority" where the issue has none (the design's 11.1 row 4); the
+      // badge beside it still names the field.
+      const headerLabel = level === null ? "No priority" : label;
+      expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(headerLabel);
       const badgeTrigger = within(badge.container).getByRole("button", {
         name: pickNamed("Priority of CORE-1"),
       });
-      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${headerLabel}`);
       expect(badgeTrigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
       expect(await offered(trigger, 5)).toEqual(await offered(badgeTrigger, 5));
       expectHeaderWrapper(wrapper);
@@ -726,12 +732,19 @@ test("the compact size draws the chip and both actions at the header's size, wit
       expect(approve).toContain("min-h-6");
       expect(approve).toContain("bg-page-ink");
       expect(approve).not.toContain("bg-primary");
+      // Outlined beside the one primary, which is what the design's rule 3 asks of a secondary
+      // (step 9's review, fix 17): ghost everywhere it stands alone.
       expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
-        pageHeaderControl
+        `${pageHeaderControl} border border-page-line`
       );
+      // The chip is a button, so it takes the design language's one control height, not the
+      // pill's own 24 px (Part 3, 15.1; the audit of control heights read it at 26 px). That
+      // height is a floor: a label too long for its column wraps inside the pill's border
+      // rather than across it (step 9's review, fix 21).
       const chip = classOf(scope.getByRole("button", { name: "Awaiting approval" }));
-      expect(chip).toContain("min-h-6");
-      expect(chip).toContain("leading-[18px]");
+      expect(chip).toContain("ds-control");
+      expect(chip).toContain("min-h-7");
+      expect(chip).toContain("max-md:min-h-9");
     } finally {
       undraw(view);
     }
@@ -807,21 +820,25 @@ test("ApprovalSteps at its default layout draws main's list", async () => {
   try {
     const list = within(view.container).getByRole("list", { name: "Approvals" });
     expect(list.dataset.testid).toBe("issue-approval-steps");
-    expect(list.getAttribute("class")).toBe(
-      "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
-    );
+    // One step to a line, each a grid of the label's column and the value's, so every chip
+    // begins on one column where a wrapping row stair-stepped them (the design's 21.2 rule 6
+    // and 22.6 fault 7; the triage's item 40). The value's box holds the chip, the version and
+    // the two actions, each its own item there as on `main`.
+    expect(list.getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-y-2");
     expect(parentOf(list).getAttribute("class")).toBe("flex w-full min-w-0 flex-col gap-2");
     const entries = within(list).getAllByRole("listitem");
     expect(entries.map((entry) => entry.getAttribute("class"))).toEqual([
-      "flex min-w-0 flex-wrap items-center gap-2",
-      "flex min-w-0 flex-wrap items-center gap-2",
-      "flex min-w-0 flex-wrap items-center gap-2",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
     ]);
     const [spec] = entries;
     if (spec === undefined) throw new Error("no entry for the spec");
     const chipBox = parentOf(within(spec).getByRole("button", { name: "Awaiting approval" }));
     expect(chipBox.getAttribute("class")).toBe("contents");
-    expect(parentOf(chipBox)).toBe(spec);
+    const value = parentOf(chipBox);
+    expect(value.getAttribute("class")).toBe("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1");
+    expect(parentOf(value)).toBe(spec);
     expect(parentOf(within(spec).getByRole("button", { name: "Approve" }))).toBe(chipBox);
     expect(parentOf(within(spec).getByRole("button", { name: "Request changes" }))).toBe(chipBox);
     expect(view.container.querySelector("[class~='flex-nowrap']")).toBeNull();
@@ -1170,6 +1187,12 @@ function textNode(words: string): string {
   return JSON.stringify(words);
 }
 
+/** The box a divider and the part it divides stand in, in the pill: the two are one item of
+ *  the chip's line, so a "·" never ends a line with nothing after it (`ClaimChip`'s
+ *  `SincePart`; the triage's item 25). In a row of Details they are words of one sentence and
+ *  stand in no box of their own. */
+const PILL_SINCE_PART = '<span class="inline-flex min-w-0 max-w-full items-center gap-1">';
+
 /** The claim's markup in each state as `ClaimChip` drew it before a claim in a row of Details
  *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
  *  and the header's pill inside it. Inside, each of the page's words is built from its list
@@ -1185,9 +1208,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1203,6 +1228,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
@@ -1212,9 +1238,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1225,9 +1253,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1238,9 +1268,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1262,9 +1294,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1283,6 +1317,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1295,9 +1330,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1311,6 +1348,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1323,9 +1361,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1339,6 +1379,40 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
       ],
     },
   };
+
+/** The one box the sentence stands in, outside `NoTooltips`: a block of text, not a flex box. */
+const ROW_SENTENCE = `<span class="block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5">`;
+/** One part of that sentence: the holder's name, a divider, a state's words. */
+const ROW_PART = `<span class="min-w-0 [overflow-wrap:anywhere]">`;
+/** The age, and every other instant the sentence names. */
+const ROW_TIME = `<time class="min-w-0 [overflow-wrap:anywhere]">`;
+/** A divider and the spaces that keep it with the words on both sides of it, which do not
+ *  break (step 9's review, fix 11): no line of the row ends with "·" or starts with one. */
+const ROW_DIVIDER = [textNode("\u00a0"), ROW_PART, textNode("·"), textNode("\u00a0")];
+/** The holder and the age: what every state draws. */
+const ROW_HOLDER = [ROW_SENTENCE, ROW_PART, ...ROW_DIVIDER, ROW_TIME];
+/** A holder that has missed its heartbeats, up to the moment the claim comes free. */
+const ROW_UNRESPONSIVE = [
+  ...ROW_DIVIDER,
+  ROW_PART,
+  textNode("unresponsive"),
+  '<span class="">',
+  textNode(" since "),
+  '<time class="">',
+  '<span class="">',
+];
+
+/** The claim's markup in each state as `ClaimChip` draws it for a row that draws the label
+ *  (`inRow`) outside `NoTooltips`: today's sidebar's "Claimed by" row (step 9's review, fix 11).
+ *  It is the sentence a row of Details draws, in `main`'s words rather than the page's and in
+ *  the ink of the box it stands in, with no "Claimed by" of its own and no part cut. */
+const RECORDED_CLAIM_ROWS: Readonly<Record<ClaimState, readonly string[]>> = {
+  free: [...ROW_HOLDER, ...ROW_UNRESPONSIVE, textNode(", takeable now")],
+  held: ROW_HOLDER,
+  lapsed: [...ROW_HOLDER, ...ROW_DIVIDER, ROW_PART, textNode("not running")],
+  unchecked: ROW_HOLDER,
+  waiting: [...ROW_HOLDER, ...ROW_UNRESPONSIVE, textNode(", takeable "), '<time class="">'],
+};
 
 /** The display tokens that make an element a flex or grid box, whose items each keep a line of
  *  their own when they do not fit. */
@@ -1378,7 +1452,10 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
       return {
         claimed,
         className: classOf(chip),
-        sentence: pieces[state].join(" "),
+        // Each divider keeps the words on both sides of it, with a space that does not break
+        // (step 9's review, fix 11), so the sentence reads "word·word" around its "·" and
+        // breaks between the words of a part alone.
+        sentence: pieces[state].join(" ").replaceAll(" · ", "\u00a0·\u00a0"),
         text: chip.textContent,
       };
     });
@@ -1397,7 +1474,7 @@ test("inRow draws the claim as a sentence that wraps between words", async () =>
     drawn[`outside inRow ${state}`] = await readClaim(state, "outside", true, claimShape);
     drawn[`inside ${state}`] = await readClaim(state, "inside", false, claimShape);
     want[`outside ${state}`] = RECORDED_CLAIMS.outside[state];
-    want[`outside inRow ${state}`] = RECORDED_CLAIMS.outside[state];
+    want[`outside inRow ${state}`] = RECORDED_CLAIM_ROWS[state];
     want[`inside ${state}`] = RECORDED_CLAIMS.inside[state];
   }
   expect(drawn).toEqual(want);
@@ -1443,36 +1520,46 @@ test("the priorities' trigger has the height of its siblings in Details", async 
     <RepoControl inRow issueKey="CORE-1" project="CORE" repo="acme/api" resolvedRepo="acme/api" />,
     "inside"
   );
+  // The height a control names, whichever way it names it: `h-7` where it is one line, and the
+  // floor `min-h-7` where its words wrap. Both are the design language's 28 px, and 36 px
+  // below 768 px (Part 3, 15.1).
+  const named = (element: Element) =>
+    classOf(element)
+      .filter((token) => /^(max-md:)?(min-)?h-\d+$/.test(token))
+      .map((token) => token.replace("min-", ""));
   const siblings = await (async () => {
     try {
       const scope = within(repository.container);
       const text = scope.getByRole("button", { name: "acme/api, Repository of CORE-1" });
-      const textHeight = classOf(text).filter((token) => token.startsWith("md:min-h-"));
+      const textHeight = named(text);
       await user.click(text);
-      const boxHeight = classOf(
-        scope.getByRole("combobox", { name: "Repository of CORE-1" })
-      ).filter((token) => token.startsWith("md:min-h-"));
+      const boxHeight = named(scope.getByRole("combobox", { name: "Repository of CORE-1" }));
       expect(textHeight).toEqual(boxHeight);
       return boxHeight;
     } finally {
       undraw(repository);
     }
   })();
-  expect(siblings).toEqual(["md:min-h-7"]);
+  expect(siblings).toEqual(["h-7", "max-md:h-9"]);
   for (const surface of ["inside", "outside"] as const) {
     const view = draw(addablePriorityLine(surface), surface);
     try {
       await settleReads();
       const trigger = triggerOf(view, surface);
       if (surface === "inside") {
-        expect(classOf(trigger).filter((token) => token.startsWith("md:min-h-"))).toEqual(siblings);
-        expect(classOf(trigger)).toEqual(expect.arrayContaining(["min-h-11", "py-2", "md:py-1"]));
+        // The trigger stands at the height its siblings name, whichever form each names it in.
+        expect(named(trigger)).toEqual(siblings);
+        // It is a control of the design language, so its height is `h-7`/`max-md:h-9` with the
+        // 44 px press square `ds-control` draws, in place of the old 44 px floor and its
+        // padding (Part 3, 15.1).
+        expect(classOf(trigger)).toEqual(expect.arrayContaining(["ds-control", "px-2"]));
       } else {
-        // Outside, the trigger is a hit area that draws nothing, 44 px tall and 32 px from `md`
-        // as the P0-P3 tag's beside it is, around the bordered square it draws, whose hover and
-        // dimming it keys (`group`); on a phone, after a chip, its square stands 8 px after it.
+        // Outside, the trigger is the design language's ghost control, at one control height
+        // and with the 44 px press square `ds-control` draws, in place of the outlined 22 px
+        // square it drew among ghost controls (Part 5, 21.2 rule 3; step 9's review, fix 17);
+        // on a phone, after a chip, its square stands 8 px after it.
         expect(trigger.getAttribute("class")).toBe(
-          "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus"
+          "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2"
         );
       }
     } finally {
@@ -1920,10 +2007,15 @@ test("author names a session by its title and never by its short id", async () =
       const author = row.querySelector("[data-author]")?.textContent;
       if (actor === undefined) {
         expect(author).toBe("");
-      } else {
-        expect(author).toBe(row.querySelector("[data-label]")?.textContent ?? "");
-        expect(author).not.toBe("");
+        continue;
       }
+      // An author a reader is shown is named by the one word for a session nothing names,
+      // outside `NoTooltips` too, where `label` keeps `main`'s short id: an address names
+      // nobody (`refs/AgentName.tsx`'s `actorShownText`; the triage's item 13; the design's
+      // Part 2, 9.2 row 4).
+      const label = row.querySelector("[data-label]")?.textContent ?? "";
+      expect(author).toBe(name === "nameless" ? UNNAMED_AGENT : label);
+      expect(author).not.toBe("");
     }
     // Outside, `main`'s short id names the session nothing names, in `label`, `sessionText`, the
     // mention's title and every sentence.
@@ -1992,24 +2084,33 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
     "approvalPillClassName stale":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
+    // `main`'s own: the surfaces #3729 draws keep it, and this part's control height is a look
+    // of its own (`badgeSelectDesignWrapper`), carried by the surfaces its design draws.
     badgeSelectWrapper:
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
-    "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
-    // `main`'s features/issue/ApprovalSteps.tsx: a step's `<li>`.
-    "ApprovalSteps entry": "flex min-w-0 flex-wrap items-center gap-2",
-    "ApprovalSteps step name": "text-xs font-medium text-ink-muted",
+    // One step to a line, each a grid of the label's column and the value's, so every chip of
+    // the group begins on one column (the design's 21.2 rule 6 and 22.6 fault 7; the triage's
+    // item 40), where `main` wrapped the entries as one row.
+    "ApprovalSteps list": "flex w-full min-w-0 flex-col gap-y-2",
+    "ApprovalSteps entry":
+      "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
+    // The label's line box is the chip's own height, so the two read as one line and the
+    // label's room is no padding off the spacing scale.
+    "ApprovalSteps step name": "text-xs font-medium leading-7 max-md:leading-9 text-ink-muted",
     "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
+      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
+    // Both actions are ghost controls at the design language's one control height: the sidebar
+    // drew a second filled blue Approve beside the card's and an outlined Request changes
+    // among ghosts (the design's Part 5, 22.5 fault 5 and 21.2 rule 3; the triage's items 28
+    // and 31).
     "ApprovalSteps Approve":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
-    // The header's second action in `secondaryButton`'s look, as the
-    // `RefusableButton` it was drew it.
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-ink-secondary",
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled md:min-h-8 md:py-1",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-ink-secondary",
     "ApprovalSteps reason": "min-w-0 text-xs [overflow-wrap:anywhere] text-ink-secondary",
 
     // `main`'s features/doc/ApprovalChip.tsx: the Reviews dialog's backdrop, its box, its heading,
@@ -2047,17 +2148,17 @@ test("the default shapes keep their recorded class strings", async () => {
     "AssigneeControl wrapper":
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "AssigneeControl badge, assigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-badge-info text-badge-info-ink",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-info text-badge-info-ink",
     "AssigneeControl badge, unassigned":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
     "PriorityControl wrapper":
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "PriorityControl badge, P0":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-badge-danger text-badge-danger-ink",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-danger text-badge-danger-ink",
     "PriorityControl badge, P1":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-badge-warning text-warning-ink",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-warning text-warning-ink",
     "PriorityControl badge, none":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
 
     // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
     // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
@@ -2068,6 +2169,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ClaimChip holder group": "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap",
     "ClaimChip holder": "min-w-0 [overflow-wrap:anywhere] min-w-0 truncate",
     "ClaimChip since group": "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1",
+    "ClaimChip since part": "inline-flex min-w-0 max-w-full items-center gap-1",
     "ClaimChip dot": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip age": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip, lapsed":
@@ -2086,13 +2188,16 @@ test("the default shapes keep their recorded class strings", async () => {
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-ink-secondary",
     // The shared list wraps the badge in a trigger and puts the clear action inside the list
-    // as Inherit. The trigger has a separate description.
+    // as Inherit. The trigger has a separate description. The wrapper and the trigger are this
+    // part's (`badge-select.ts`): the wrapper is the design language's one control height,
+    // 28 px from `md` and 36 px below it, and `ds-control` on the trigger gives it that height
+    // and its 44 px press square in place of `main`'s 44 px box pulled back by a margin.
     "RepoControl wrapper":
-      "relative inline-flex min-h-11 min-w-0 max-w-full items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
+      "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "RepoControl box, its own":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl box, inherited":
-      "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed md:max-xl:-my-1.5 min-w-0 max-w-full",
+      "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl clear": null,
     "RepoControl description": "sr-only",
     "RepoControl refusal": "border-t px-3 py-2 text-sm border-line text-danger",
@@ -2118,8 +2223,10 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
     "IssueLabels chip":
       "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary",
+    // A ghost control, never an outlined button standing alone among the group's ghosts (the
+    // triage's item 28); with no label before it, it hangs its padding outside the line.
     "IssueLabels trigger":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-xs whitespace-nowrap text-ink-secondary refused:text-ink-disabled",
 
     // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
     // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
@@ -2135,10 +2242,11 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-badge-info text-badge-info-ink",
     "IssuePriorityLine inherited chip":
       "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-line-strong text-ink-muted",
+    // The ghost control of Part 5's rule 3, which draws no bordered square of its own any more
+    // (step 9's review, fix 17), so the square's own recording is gone with it.
     "IssuePriorityLine trigger":
-      "group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 md:min-h-8 md:min-w-8 focus-visible:ring-focus",
-    "IssuePriorityLine trigger square":
-      "inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium border-line-strong text-ink-secondary group-not-refused:group-hover:border-accent group-refused:text-ink-disabled",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2",
+    "IssuePriorityLine trigger square": null,
     "IssuePriorityLine priorities unread":
       "max-w-full [overflow-wrap:anywhere] text-xs text-danger",
     "IssuePriorityLine not saved": "max-w-full [overflow-wrap:anywhere] text-xs text-danger",
@@ -2165,8 +2273,10 @@ test("the default shapes keep their recorded class strings", async () => {
     UnreachableRouteMarker:
       "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-callout-warning-line bg-callout-warning text-callout-warning-title",
 
+    // A layout fix: the link's parts wrap, as the new page's do, since today's page draws it in
+    // the sidebar's column, where one unbroken line ran past the column (`GitHubLink`).
     "GitHubLink link":
-      "inline-flex max-w-full items-center gap-2 text-sm underline text-link hover:text-link-hover",
+      "inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline text-link hover:text-link-hover",
     "GitHubLink state":
       "shrink-0 rounded-full px-2 py-0.5 text-xs bg-surface-muted text-ink-secondary",
     // `main`'s features/issue/GitHubLink.tsx: a pull request's state chip, merged, and its
@@ -2196,12 +2306,14 @@ test("the default shapes keep their recorded class strings", async () => {
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
     "CopyButton failed value": "select-all font-mono",
 
+    // `main`'s own box, which the surfaces #3729 draws keep: this part's control height is a
+    // look of its own (`PinButton`'s `design`), taken where its design draws the toggle.
     "PinButton, pinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 bg-primary text-on-accent not-refused:hover:bg-primary-hover ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 bg-primary text-on-accent not-refused:hover:bg-primary-hover ",
     "PinButton, unpinned":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 md:min-w-8 border-line-strong text-ink-secondary not-refused:hover:border-accent ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 border-line-strong text-ink-secondary not-refused:hover:border-accent ",
     "PinButton, quiet":
-      "flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50  text-ink-muted hover:text-ink-secondary ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11  text-ink-muted hover:text-ink-secondary ",
 
     "RefusableButton primary":
       "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
@@ -2245,8 +2357,12 @@ test("the default shapes keep their recorded class strings", async () => {
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-link hover:text-link-hover",
     "ProofDocument Next open decision":
       "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-line-strong not-refused:hover:border-accent text-ink-secondary",
+    // Moved: the count centred in its circle at every width (INFRA-6758's second picture round,
+    // item 68); it was "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full
+    // text-xs font-semibold …", whose count stood at the circle's left below 80 rem under a
+    // finger, where every button is an inline flex box.
     "ProofDocument block references":
-      "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold bg-badge-info text-badge-info-ink",
+      "pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold bg-badge-info text-badge-info-ink",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's
     // last read.
     "ProofDocument read line": "text-sm text-ink-secondary",
@@ -2257,35 +2373,44 @@ test("the default shapes keep their recorded class strings", async () => {
     "ProofDocument rebuild failure": "text-danger",
     "ProofDocument load failure": "text-danger",
 
-    "AskCard card":
-      "relative rounded-xl border-l-4 shadow-sm px-4 pt-5 pb-4 mt-3 border-line bg-surface border-l-dot-danger",
-    "AskCard urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-surface text-badge-danger-ink",
-    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the bullet, the
-    // kind with the asker and the time, and the turn on its own line under the words. The
-    // question's words and the first line's end are read by their type and colour where the card
-    // is drawn below: the first line stands above the words at every width, which the browser
-    // row reads (`expectRow` in `e2e/ask-body-today.e2e.ts`).
-    "AskCard bullet": "block size-[7px] rounded-full bg-page-question",
-    "AskCard kind": "shrink-0 font-semibold text-page-question",
-    "AskCard turn line": "mt-1.5 flex min-w-0 text-xs whitespace-nowrap",
-    "AskCard turn": "shrink-0 font-semibold text-ink-secondary",
-    // The turn an agent holds.
-    "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-ink-secondary",
-    // The card's line of the session's copy handles, under the ask body, which the asker's
-    // control opens. The ask's own reference is the header's, at the end of the first line
-    // (`ask-body/AskHeader.tsx`).
-    "AskCard handles line": "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-muted",
-    "AskCard asker": "flex min-w-0 items-center gap-1 text-ink-muted hover:text-ink-secondary",
-    // `main`'s features/inbox/AskCard.tsx: the asker's `AgentName`, its class after `main`'s
-    // `AGENT_SPAN_CLASS` (features/refs/SessionName.tsx), as tall as the copy control's box
-    // (`--copy-box`) so its name stands on the baseline of the kind and the label beside it.
-    "AskCard asker's name":
-      "min-w-0 [overflow-wrap:anywhere] flex min-h-(--copy-box) min-w-0 items-center whitespace-pre",
+    "AskCard card": "relative w-full rounded-lg border border-page-line bg-page-pane",
+    // The card's head (`inbox/AskFrameHead.tsx`; the design's Part 2, 9.2 row 1): the one line
+    // the kind, the urgency word and the controls stand on, drawn in the design language's own
+    // colours on both sides of `NoTooltips`. It takes the place of `main`'s urgency notch over
+    // the card's edge and of the first line above the question.
+    "AskCard head":
+      "@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3  bg-page-mark",
+    "AskCard urgency":
+      "inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 text-page-failed",
+    // The ask body's row (dispatch://INFRA-5702/spec#b-r-ask-body, root R34): the kind, now in
+    // the head, and the turn on its own line under the words. The bullet the row drew beside
+    // the kind went with the line that held it. The question's words are read by their type and
+    // colour where the card is drawn below: where the head stands against the words is read by
+    // the browser row (`expectRow` in `e2e/ask-body-today.e2e.ts`).
+    "AskCard bullet": null,
+    "AskCard kind":
+      "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
+    "AskCard turn line":
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-ink-secondary",
+    // Asked of nobody, the turn is the words "Waiting on a person", which carry no class.
+    "AskCard turn": null,
+    // The turn an agent holds, whose name stands on one line in its chip, cut with an ellipsis
+    // (Verification's row 25; `ask-body/AskBody.tsx`'s `framedTurn`).
+    "AskCard turn, an agent's": "min-w-0 truncate leading-6",
+    // The card's reference and its copy handles stand in the head's "⋯" menu now
+    // (`AskFrameHead`'s `MoreMenu`), so the line they stood on is that menu's panel.
+    "AskCard handles line":
+      "absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] border-page-hair bg-page-paper right-0 gap-1 text-sm text-page-ink",
+    // The asker's name is the link to its live conversation, named by its own words
+    // (`refs/AgentName.tsx`), with no disclosure over it.
+    "AskCard asker":
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
+    "AskCard asker's name": "min-w-0 [overflow-wrap:anywhere]",
     "AskCard hand-on line":
-      "mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-ink-muted",
-    "AskCard hand-on badge":
-      "inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-ink-secondary",
+    // The words of the control that hands the question on, which wrap inside it
+    // (`ask-body/AskHandOn.tsx`).
+    "AskCard hand-on badge": "min-w-0 max-w-full [overflow-wrap:anywhere]",
     // `main`'s features/inbox/AskCard.tsx: the span that says who handed the question on, which
     // has no class.
     "AskCard handed on": null,
@@ -2296,22 +2421,24 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard answer label": "block text-sm font-medium text-ink-secondary",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-line-strong bg-surface-recessed focus:border-focus text-ink-primary font-normal field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
-    // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
-    // `secondaryButton`.
+    // Answer, Ask back and Answer with it anyway are `RefusableButton`s on the design language's
+    // one control height (`dsControlBox`), and Cancel wears the same box.
     "AskCard Answer":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary min-h-11",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
     "AskCard Ask back":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled ",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft ",
     "AskCard Ask back instead":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
     "AskCard Answer with it anyway":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled ",
-    "AskCard compact card":
-      "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-line bg-surface border-l-dot-warning",
-    "AskCard compact urgency notch":
-      "absolute -top-2 left-3 rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase bg-surface text-warning-ink",
-    // An approval request's mark, before the kind on the first line.
-    "AskCard approval requested": "shrink-0 font-semibold",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft ",
+    "AskCard compact card": "relative w-full rounded-lg border border-page-line bg-page-pane",
+    "AskCard compact head":
+      "@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3  bg-page-mark",
+    "AskCard compact urgency":
+      "inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 text-page-ink",
+    // An approval request's kind, in the head beside its urgency.
+    "AskCard approval requested":
+      "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
     "AskCard approval document": "mt-1 text-sm text-link hover:text-link-hover",
     "AskCard reason label": "block text-sm font-medium text-ink-secondary",
     "AskCard submit hint": "text-xs text-ink-muted",
@@ -2326,10 +2453,13 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskThread unsent reply words": "mt-1 text-sm whitespace-pre-wrap text-ink-primary",
     // `main`'s features/inbox/AskCard.tsx: a decision question's "Open in document" line, the
     // warning that the question changed under the reader, and Cancel while an answer is changed.
-    "AskCard block link": "mt-2 text-sm text-link hover:text-link-hover",
+    // The line's own `mt-2` is gone: what the question is about now stands under the question,
+    // in a group that takes the space over it and draws none for an ask about no document
+    // (`ask-body/AskBody.tsx`; step 9's review, fix 3).
+    "AskCard block link": "text-sm text-link hover:text-link-hover",
     "AskCard question changed": "mt-3 text-sm font-medium text-warning-ink",
     "AskCard Cancel, changing an answer":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft",
   };
 
   const read: Record<string, string | null> = {};
@@ -2577,22 +2707,22 @@ test("the default shapes keep their recorded class strings", async () => {
       caseOf(view, "no priority").querySelector("button > span > span")
     );
 
-    // The chip's two groups are its children, Holder first and Since last.
+    // The chip's two groups are its children, Holder first and Since last, and each part of
+    // Since stands with its own divider in a box of its own (`ClaimChip`'s `SincePart`).
     const held = within(caseOf(view, "held")).getByTestId("issue-claim");
     classAt("ClaimChip, held", held);
     classAt("ClaimChip holder group", held.firstElementChild);
     classAt("ClaimChip holder", held.querySelector("[data-agent-name]"));
     classAt("ClaimChip since group", held.lastElementChild);
-    classAt(
-      "ClaimChip dot",
-      held.lastElementChild?.querySelector(":scope > span[aria-hidden='true']")
-    );
-    classAt("ClaimChip age", held.lastElementChild?.querySelector(":scope > time"));
+    const heldAge = held.lastElementChild?.firstElementChild;
+    classAt("ClaimChip since part", heldAge);
+    classAt("ClaimChip dot", heldAge?.querySelector(":scope > span[aria-hidden='true']"));
+    classAt("ClaimChip age", heldAge?.querySelector(":scope > time"));
     const lapsed = within(caseOf(view, "lapsed")).getByTestId("issue-claim");
     classAt("ClaimChip, lapsed", lapsed);
     classAt(
       "ClaimChip lapsed dot",
-      lapsed.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      lapsed.lastElementChild?.children[1]?.querySelector(":scope > span[aria-hidden='true']")
     );
     classAt(
       "ClaimChip not running",
@@ -2601,7 +2731,7 @@ test("the default shapes keep their recorded class strings", async () => {
     const unresponsive = within(caseOf(view, "unresponsive claim")).getByTestId("issue-claim");
     classAt(
       "ClaimChip unresponsive dot",
-      unresponsive.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      unresponsive.lastElementChild?.children[1]?.querySelector(":scope > span[aria-hidden='true']")
     );
     classAt("ClaimChip unresponsive", within(unresponsive).getByTestId("issue-claim-unresponsive"));
 
@@ -3189,41 +3319,42 @@ test("the default shapes keep their recorded class strings", async () => {
     const card = within(questionCard.container);
     const article = card.getByRole("article");
     classAt("AskCard card", article);
-    classAt("AskCard urgency notch", article.querySelector(":scope > span[aria-hidden='true']"));
-    // The question's words and the first line's end, which stand in one row, by their type and
-    // colour alone (the comment over `want` says why).
+    // The card's head: the one line the kind, the urgency word and the controls stand on, which
+    // takes the place of `main`'s urgency notch over the card's edge and of the first line
+    // above the question (`inbox/AskFrameHead.tsx`; the design's Part 2, 9.2 row 1).
+    const head = article.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head");
+    classAt("AskCard head", head);
+    classAt("AskCard urgency", head.querySelector("[data-ask-urgency]"));
+    // The question's words, by their type and colour alone (the comment over `want` says why),
+    // under the head that now carries the line above them.
     const markdown = article.querySelector(".dispatch-markdown");
     if (markdown === null) throw new Error("the card drew no question");
     const words = parentOf(markdown);
     expect(classOf(words)).toEqual(
-      expect.arrayContaining(["text-[15px]", "leading-relaxed", "font-medium", "text-ink-primary"])
+      // The design language's 14 px body on the card's question (Part 3), in place of `main`'s
+      // 15 px medium.
+      expect.arrayContaining(["text-sm", "leading-5", "text-ink-primary"])
     );
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
-    const kind = card.getByText("question", { exact: true });
+    // The kind stands in the head, and the head above the question's words. It stands in the
+    // head's own first box, with the urgency and the priority beside it, so the controls at the
+    // head's right end keep its line in a card as narrow as a document's margin (the triage's
+    // item 50).
+    const kind = head.querySelector("[data-ask-kind]");
+    if (kind === null) throw new Error("the head drew no kind");
+    expect(kind.textContent).toContain("Question");
     classAt("AskCard kind", kind);
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    expect(parentOf(end)).toBe(parentOf(words));
-    // Its lines are as tall as the copy control's box (`--copy-box`), so its words stand on one
-    // baseline beside it.
-    expect(classOf(end)).toEqual(
-      expect.arrayContaining(["text-xs", "leading-(--copy-box)", "text-ink-muted"])
-    );
+    expect(parentOf(parentOf(kind))).toBe(head);
+    expect(head.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     const turn = card.getByTestId("turn-ask-1");
     classAt("AskCard turn", turn);
     classAt("AskCard turn line", turn.parentElement);
-    const asker = card.getByRole("button", { expanded: false, name: /Implementer/ });
+    // The asker's name is the link to its live conversation, and its copy handles stand in the
+    // head's "⋯" menu, which the card opens on a press (`AskFrameHead`'s `MoreMenu`).
+    const asker = card.getByRole("link", { name: /Implementer/ });
     classAt("AskCard asker", asker);
     classAt("AskCard asker's name", asker.closest("[data-agent-name]"));
-    // The session's handles stand on their own line once the asker's control opens them.
-    await user.click(asker);
-    classAt(
-      "AskCard handles line",
-      card.getByRole("button", { name: /^Copy session ID/ }).parentElement
-    );
-    await user.click(asker);
     const handOn = card.getByRole("button", { name: pickNamed("Hand this question to") });
     classAt("AskCard hand-on line", handOn.parentElement?.parentElement);
     classAt("AskCard hand-on badge", handOn.querySelector(":scope > span > span"));
@@ -3243,6 +3374,8 @@ test("the default shapes keep their recorded class strings", async () => {
       "AskCard Answer with it anyway",
       card.getByRole("button", { name: "Answer with it anyway" })
     );
+    await user.click(card.getByRole("button", { name: /^More for / }));
+    classAt("AskCard handles line", article.querySelector("[data-ask-more-menu]"));
   } finally {
     undraw(questionCard);
   }
@@ -3336,10 +3469,16 @@ test("the default shapes keep their recorded class strings", async () => {
     const card = within(approvalCard.container);
     const article = card.getByRole("article");
     classAt("AskCard compact card", article);
-    classAt("AskCard compact urgency notch", article.querySelector("[data-ask-urgency-notch]"));
-    classAt("AskCard approval requested", card.getByText("Approval requested"));
+    // The compact card's head carries the kind and the urgency word, as the full card's does.
+    const compactHead = article.querySelector("[data-ask-card-head]");
+    if (compactHead === null) throw new Error("the compact card drew no head");
+    classAt("AskCard compact head", compactHead);
+    classAt("AskCard compact urgency", compactHead.querySelector("[data-ask-urgency]"));
+    classAt("AskCard approval requested", compactHead.querySelector("[data-ask-kind]"));
     classAt("AskCard approval document", card.getByRole("link", { name: /spec\.md/ }).closest("p"));
-    await user.click(await card.findByRole("radio", { name: /Request changes/ }));
+    // In a card an approval is answered by its own two controls, not by option rows
+    // (`AskBody`'s `approvalActions`; the design's Part 2, 9.2 row 10d).
+    await user.click(await card.findByRole("button", { name: "Request changes" }));
     classAt("AskCard reason label", await card.findByText("Reason (required)"));
     classAt("AskCard submit hint", card.getByText(/^Add a reason to send/));
   } finally {
@@ -3918,7 +4057,9 @@ test("inside NoTooltips the repository box fills its row's value and keeps no ro
     }
     expect(narrower).toEqual([]);
     expect(held).toEqual([]);
-    expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "pr-1.5"]));
+    // Its padding is `px-2`, 8 px, on the design language's spacing scale (Part 3, 15.1): the
+    // audit of gaps and paddings read the 6 px of `pr-1.5` on every surface.
+    expect(classOf(box())).toEqual(expect.arrayContaining([noArrow, "min-w-0", "px-2"]));
     expect(classOf(box())).not.toContain("pr-8");
     // The clear control follows the box inside the box's place, in its flow, and the place
     // wraps, so the control goes onto the line under the box.
@@ -5620,22 +5761,32 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-/** The identity block's editor of `field`, open as the page opens it: on the drafts of the
- *  page's `useIssueHeaderWrites`, and closed by its `onClose`, which `onClose` here is told of. */
+/** A property of the issue the sidebar opens an editor for, one at a time: the two the reader
+ *  types rather than picks (`issue/IssueHeaderForms.tsx`). */
+type IssueField = "parent" | "route";
+
+/** The sidebar's editor of `field`, open as its row opens it: on the drafts of the page's
+ *  `useIssueHeaderWrites`, and closed by its own Cancel or Escape, which `onClose` here is told
+ *  of. */
 function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
-  const [open, setOpen] = useState<IssueField | null>(field);
-  return (
-    <IssueFieldForms
-      field={open}
-      isClosed={false}
-      issue={fieldIssue}
-      onClose={() => {
-        onClose();
-        setOpen(null);
-      }}
-      writes={writes}
-    />
+  const [open, setOpen] = useState(true);
+  const close = () => {
+    onClose();
+    setOpen(false);
+  };
+  const form = {
+    drafts: writes.drafts,
+    isClosed: false,
+    onCancel: close,
+    onSaved: close,
+    saving: writes.updateIssue.isPending,
+  };
+  if (!open) return null;
+  return field === "route" ? (
+    <IssueRouteForm {...form} />
+  ) : (
+    <IssueParentForm {...form} project={fieldIssue.project} />
   );
 }
 
@@ -5683,104 +5834,15 @@ test("Escape in the parent box closes the box and leaves Details open", async ()
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
 
-/** An editor's two buttons in a form of its own, whose save is out from a submit until `saved`
- *  settles: `saving` and `waiting` hold then, as an editor that draws its refusal in itself holds
- *  them. `onSubmit` and `onCancel` hear each submit of the form and each cancel. */
-function HeldSaveForm({
-  onCancel,
-  onSubmit,
-  saved,
-}: {
-  onCancel: () => void;
-  onSubmit: () => void;
-  saved: Promise<void>;
-}): ReactNode {
-  const [out, setOut] = useState(false);
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-        setOut(true);
-        void saved.then(() => setOut(false));
-      }}
-    >
-      <input aria-label={PROPERTY_LABELS.route} />
-      <FormActions
-        cancel={onCancel}
-        saveLabel={CONTROL_LABELS.save_route}
-        saving={out}
-        waiting={out}
-      />
-    </form>
-  );
-}
+// Removed with the panel: "inside NoTooltips an editor's Save and Cancel keep the focus while
+// its save is out", with the `HeldSaveForm` it read it in. It read `FormActions`
+// (`IssueFieldForms.tsx`, deleted with it), the pair of buttons the panel's editors ended on,
+// which marked a busy Save `aria-disabled` rather than `disabled` so a press kept its focus.
+// No page draws that pair now: the sidebar's editors are `issue/IssueHeaderForms.tsx`'s, which
+// both issue pages draw alike and whose Save `main` disables while the save is out (the
+// design's 11.7, as below).
 
-// An editor's Save and Cancel refuse a press with `aria-disabled` while its save is out, never
-// `disabled`, which drops the focus to the body in a browser: Save, pressed by Enter, keeps the
-// focus, and neither Enter on it again nor Enter in the box, which clicks it too, submits again;
-// Cancel, while the editor waits for that save, keeps the focus as well and cancels nothing. Once
-// the save lands both take a press again. The editors are drawn only on the new issue page, so
-// the case is drawn inside `NoTooltips` alone.
-test("inside NoTooltips an editor's Save and Cancel keep the focus while its save is out", async () => {
-  const user = userEvent.setup();
-  const unemulate = emulateChromiumFocusFixup();
-  const saved = Promise.withResolvers<void>();
-  let submits = 0;
-  let cancels = 0;
-  const view = draw(
-    <HeldSaveForm
-      onCancel={() => {
-        cancels += 1;
-      }}
-      onSubmit={() => {
-        submits += 1;
-      }}
-      saved={saved.promise}
-    />,
-    "inside"
-  );
-  try {
-    const scope = within(view.container);
-    const save = scope.getByRole("button", { name: CONTROL_LABELS.save_route });
-    const cancel = scope.getByRole("button", { name: CONTROL_LABELS.cancel });
-    const box = scope.getByRole("textbox", { name: PROPERTY_LABELS.route });
-    save.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expectRefusedHoldingFocus(save);
-
-    box.focus();
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(submits).toBe(1);
-    expect(document.activeElement).toBe(box);
-
-    cancel.focus();
-    expectRefusedHoldingFocus(cancel);
-    await user.keyboard("{Enter}");
-    await settleReads();
-    expect(cancels).toBe(0);
-    expectRefusedHoldingFocus(cancel);
-
-    saved.resolve();
-    await waitFor(() => expect(cancel.hasAttribute("aria-disabled")).toBe(false));
-    expect(save.hasAttribute("aria-disabled")).toBe(false);
-    await user.keyboard("{Enter}");
-    expect(cancels).toBe(1);
-  } finally {
-    saved.resolve();
-    undraw(view);
-    unemulate();
-  }
-});
-
-/** The identity block's two editors, each by the property's word its box is named by and the
+/** The sidebar's two typed editors, each by the property's word its box is named by and the
  *  word on its Save. */
 const FIELD_EDITORS = [
   ["route", PROPERTY_LABELS.route, CONTROL_LABELS.save_route],
@@ -5941,116 +6003,16 @@ test("an Escape that ends an IME composition leaves each open control and its dr
   }
 });
 
-/** The form an editor's box sits in. */
-function formOf(box: HTMLElement): HTMLFormElement {
-  const form = box.closest("form");
-  if (form === null) throw new Error("the box is in no form");
-  return form;
-}
-
-// The identity block's editors are drawn in a row of Details on the new issue page alone, so each
-// draws the page's colours, read here inside `NoTooltips`. The box is the page's field, as the
-// repository box in Details is: a border in the page's hairline rule, its paper and its ink, with
-// `main`'s focus ring, the application's one focus indicator, and none of the colours of `main`'s
-// field (`inputClasses`) but its focus rule. Save is the page's bordered action and Cancel its
-// quiet act, each with that focus ring. Every colour a class of the form names, the route's
-// refusal of a draft Dispatch would not take among them, is the page's or that focus indicator.
-test("the route and parent editors draw the page's field, with a border and a focus ring", async () => {
-  const user = userEvent.setup();
-  const mainField = tokens(inputClasses(true)).filter(
-    (token) => !splitToken(token).variants.some((variant) => FOCUS_VARIANTS.includes(variant))
-  );
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const scope = within(view.container);
-      const box = scope.getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      expect(classOf(box)).toEqual(
-        expect.arrayContaining([
-          "border",
-          "focus-visible:ring-2",
-          ...tokens(pageHairBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageInkText),
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(box).filter((token) => mainField.includes(token))).toEqual([]);
-      expect(classOf(scope.getByRole("button", { name: saveLabel }))).toEqual(
-        expect.arrayContaining([
-          "border",
-          ...tokens(pageLineBorder),
-          ...tokens(pagePaperBg),
-          ...tokens(pageMutedText),
-          "not-refused:hover:text-page-ink",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      expect(classOf(scope.getByRole("button", { name: CONTROL_LABELS.cancel }))).toEqual(
-        expect.arrayContaining([
-          ...tokens(pageQuietText),
-          "not-refused:hover:text-page-muted",
-          "focus-visible:ring-2",
-          ...tokens(focusVisibleRing),
-        ])
-      );
-      if (field === "route") {
-        await user.clear(box);
-        await user.type(box, "nobody");
-        const refusal = document.getElementById(box.getAttribute("aria-describedby") ?? "");
-        if (refusal === null) throw new Error("the route box names no description");
-        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(pageFailedText)));
-      }
-      const form = formOf(box);
-      const read = offPageColours(`the ${field} editor`, [form, ...form.querySelectorAll("*")]);
-      expect(read.offenders).toEqual([]);
-      // A walk that found no colour would pass with nothing read.
-      expect(read.colours).toBeGreaterThan(0);
-    } finally {
-      undraw(view);
-    }
-  }
-});
-
-/** The words of each text node inside `root` that a reader sees: none inside an element drawn
- *  for a screen reader alone (`sr-only`). */
-function seenWords(root: Element): string[] {
-  const seen: string[] = [];
-  const walk = (node: Node) => {
-    if (node.nodeType === node.TEXT_NODE) {
-      const words = node.textContent?.trim() ?? "";
-      if (words !== "") seen.push(words);
-    } else if (!(node instanceof Element && classOf(node).includes("sr-only"))) {
-      for (const child of node.childNodes) walk(child);
-    }
-  };
-  walk(root);
-  return seen;
-}
-
-// Each editor is drawn in the row of Details that draws its property's label, so the editor's own
-// label is for a screen reader alone (`sr-only`): the box keeps the property's word as its name,
-// and no word of the form a reader sees is that label again.
-test("the route and parent editors name their box without drawing the row's label again", async () => {
-  for (const [field, label, saveLabel] of FIELD_EDITORS) {
-    const view = draw(<OpenFieldForm field={field} onClose={() => undefined} />, "inside");
-    try {
-      const box = within(view.container).getByRole("textbox", { name: label });
-      await waitFor(() => expect(document.activeElement).toBe(box));
-      const labels = [...view.container.querySelectorAll(`label[for="${box.id}"]`)];
-      expect(labels.map((element) => element.textContent)).toEqual([label]);
-      expect(labels.map((element) => classOf(element).includes("sr-only"))).toEqual([true]);
-      const seen = seenWords(formOf(box));
-      expect(seen).not.toContain(label);
-      // The walk reads the words the form draws: its two buttons'.
-      expect(seen).toEqual(expect.arrayContaining([saveLabel, CONTROL_LABELS.cancel]));
-    } finally {
-      undraw(view);
-    }
-  }
-});
+// Removed with the panel: "the route and parent editors draw the page's field, with a border
+// and a focus ring" and "the route and parent editors name their box without drawing the row's
+// label again", with the `formOf` and `seenWords` walks they read the form by. Both read the
+// panel's own editors (`IssueFieldForms.tsx`, deleted with it): their page-coloured box, Save
+// and Cancel, and the sr-only label each box was named by. The rows stand in the
+// sidebar now, which both issue pages draw alike (`issue/IssueHeaderForms.tsx`; the design's
+// 11.7: "R14 holds the properties in one Details panel that opens over the page. Here they
+// stand in a sidebar that is always shown"), so its editors wear the application's field and
+// name their box with `aria-label`. The sidebar's looks are read at the browser, by the audits
+// of `e2e/header-ask-card.e2e.ts`.
 
 /** An AskCard's queries, as a case reads them (`within`'s). */
 type CardScope = BoundFunctions<typeof queries>;

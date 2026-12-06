@@ -5,16 +5,17 @@
 
 /*
  * The due date of an issue on both issue pages: a person
- * sets it, changes it and clears it, each write read back from Dispatch; `DUE_DATE_INPUT` is said
- * in the pages' own sentence, with no Retry, and the page keeps the day it had; and the new
- * page's Add lists Due date while the issue has none and opens its box.
+ * sets it, changes it and clears it, each write read back from Dispatch; and `DUE_DATE_INPUT` is
+ * said in the pages' own sentence, with no Retry, and the page keeps the day it had.
  *
- * Today's page draws the control as the value of the `Due date` row of its header's Details,
- * directly after `Repository`: a date box `Due date of <KEY>` and, while the issue has a day, a
- * clear control `Clear the due date of <KEY>`. The new page draws it as a row of Details directly
- * before `Blocked by`: a button `None, Due date of <KEY>` or `<day>, Due date of <KEY>` whose
- * press draws the box (`DueDateControl.tsx`). Either box writes what was typed when it is left or
- * Enter is pressed, so each row fills the box and leaves it or presses Enter.
+ * Both pages draw the control as the value of the `Due date` row of the sidebar, in Where it
+ * sits directly after `All under it` (dispatch://INFRA-6758, the design's 11.2: the panel of
+ * properties each page kept it behind is gone, and the sidebar's groups always show). Today's
+ * page draws the row's value as a date box `Due date of <KEY>` and, while the issue has a day, a
+ * clear control `Clear the due date of <KEY>`; the new page, inside its own words, draws a button
+ * `None, Due date of <KEY>` or `<day>, Due date of <KEY>` whose press draws that box
+ * (`DueDateControl.tsx`). Either box writes what was typed when it is left or Enter is pressed,
+ * so each row fills the box and leaves it or presses Enter.
  *
  * A date box takes no string that is not a whole day, so the page cannot send Dispatch a day it
  * refuses; the refusal rows answer the issue's PATCH with Dispatch's own `400 DUE_DATE_INPUT`
@@ -24,9 +25,8 @@
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, getIssue } from "./api";
-import { issueDetailsRow, openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails, openMenu, phase } from "./issue-page";
-import { addControl, detailsRow } from "./issue-page-h";
+import { gotoIssue, openDetails, phase } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { expect, type Page, type Response, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -103,13 +103,13 @@ test("the default issue page sets, changes and clears the due date in its header
     const page = await context.newPage();
     const requests = watchApiRequests(page);
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const row = issueDetailsRow(page, "due-date");
-    await expect(row.locator("dt")).toHaveText("Due date");
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.due_date);
+    await expect(row).toHaveCount(1);
     await expect(
       row.locator("xpath=preceding-sibling::div[1]"),
-      "Details does not draw Due date directly after Repository"
-    ).toHaveAttribute("data-testid", "issue-details-repository");
+      "the sidebar does not draw Due date directly after All under it"
+    ).toHaveAttribute("data-sidebar-row", "All under it");
     const box = row.getByLabel(`Due date of ${issue.key}`, { exact: true });
     const clear = row.getByRole("button", {
       exact: true,
@@ -163,11 +163,9 @@ test("the new issue page sets, changes and clears the due date in its Details ro
     const row = detailsRow(page, PROPERTY_LABELS.due_date);
     await expect(row).toHaveCount(1);
     await expect(
-      row
-        .locator("xpath=following-sibling::div[1]")
-        .locator(":scope > div:first-child > span[data-page-chrome]"),
-      "Details does not draw Due date directly before Blocked by"
-    ).toHaveText(PROPERTY_LABELS.blocked_by);
+      row.locator("xpath=preceding-sibling::div[1]"),
+      "the sidebar does not draw Due date directly after All under it"
+    ).toHaveAttribute("data-sidebar-row", "All under it");
     const box = row.getByLabel(`Due date of ${key}`, { exact: true });
     const none = row.getByRole("button", { exact: true, name: `None, Due date of ${key}` });
     const dayText = (day: string) =>
@@ -223,9 +221,8 @@ test("the default issue page says DUE_DATE_INPUT in its own words and keeps its 
     const page = await context.newPage();
     await refuseDueDates(page, issue.key);
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const row = issueDetailsRow(page, "due-date");
+    await openDetails(page);
+    const row = detailsRow(page, PROPERTY_LABELS.due_date);
     const box = row.getByLabel(`Due date of ${issue.key}`, { exact: true });
     await expect(box).toHaveValue(DAY);
 
@@ -240,8 +237,8 @@ test("the default issue page says DUE_DATE_INPUT in its own words and keeps its 
     await expect(page.getByText(SERVER_REFUSAL), "the page shows Dispatch's message").toHaveCount(
       0
     );
-    // The same day sent again would be refused again, so the header offers no Retry.
-    await expect(header.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    // The same day sent again would be refused again, so the row offers no Retry.
+    await expect(row.getByRole("button", { name: "Retry" })).toHaveCount(0);
     // The page and Dispatch both keep the day the issue had.
     await expect(box).toHaveValue(DAY);
     await expect(
@@ -283,47 +280,5 @@ test("the new issue page says DUE_DATE_INPUT in its own words and keeps its day"
     // The page and Dispatch both keep the day the issue had.
     await expect(day).toHaveText(DAY);
     expect((await getIssue(key)).due_date).toBe(DAY);
-  });
-});
-
-// SLOW(>=2s): the menu is opened twice, around a write answered by the server and read back.
-test("Add on the new issue page lists Due date and opens its box", async ({ browser }) => {
-  await phase(browser, seedIssue(null), async (page, key) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await openDetails(page);
-    const row = detailsRow(page, PROPERTY_LABELS.due_date);
-    const box = row.getByLabel(`Due date of ${key}`, { exact: true });
-    const entry = openMenu(page).getByRole("menuitem", {
-      exact: true,
-      name: PROPERTY_LABELS.due_date,
-    });
-    // The issue has no parent either, so the menu lists Parent whatever it lists beside it.
-    const parentEntry = openMenu(page).getByRole("menuitem", {
-      exact: true,
-      name: PROPERTY_LABELS.parent,
-    });
-    await expect(box, "the row draws its box before Add opens it").toHaveCount(0);
-
-    await addControl(page).click();
-    await expect(parentEntry).toBeVisible();
-    await expect(entry, "Add does not list Due date for an issue without one").toHaveCount(1);
-    await entry.click();
-    await expect(box, "Due date in Add opened no box").toBeFocused();
-    await expect(box).toHaveValue("");
-
-    // The box Add opened is the row's own: it writes the day typed into it.
-    const written = nextWrite(page, key);
-    await box.fill(DAY);
-    await box.press("Enter");
-    await expectTaken(written, { due_date: DAY });
-    expect((await getIssue(key)).due_date).toBe(DAY);
-    await expect(
-      row.getByRole("button", { exact: true, name: `${DAY}, Due date of ${key}` })
-    ).toHaveText(DAY);
-
-    // An issue with a due date has a value for it, and Add lists no property that has one.
-    await addControl(page).click();
-    await expect(parentEntry).toBeVisible();
-    await expect(entry, "Add lists Due date for an issue that has one").toHaveCount(0);
   });
 });

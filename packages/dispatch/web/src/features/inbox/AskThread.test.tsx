@@ -11,6 +11,7 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
 
@@ -207,11 +208,15 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
     const rows = [...view.container.querySelectorAll("[data-reply]")];
     expect(rows).toHaveLength(2);
     const [corrected, kept] = rows as [Element, Element];
-    // The byline is the reply's last line, under its body.
+    // The byline is the reply's first line, above its body (the design's Part 2, 9.2 row 8),
+    // its "·" held to the words beside it by no-break spaces. It opens with the author's
+    // avatar, whose initials a screen reader skips (CR-4 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be), so the name is read
+    // from the end of the line.
     await waitFor(() => expect(corrected.textContent).toContain("Holding until Friday."));
-    expect(corrected.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    expect(corrected.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     await waitFor(() => expect(kept.textContent).toContain("Agreed."));
-    expect(kept.lastElementChild?.textContent).toMatch(/^alice · /);
+    expect(kept.firstElementChild?.textContent).toMatch(/alice\s·\s/);
     expect(kept.textContent).not.toContain("edited");
   } finally {
     view.unmount();
@@ -268,7 +273,8 @@ test("a thread whose refetch fails after a reply's edit and delete reads the rep
     failing = true;
 
     await feed.deliver(correction("comment", id, true, ask), [["ask-thread"]]);
-    expect(row()?.lastElementChild?.textContent).toMatch(/^alice · .+ · edited$/);
+    // The byline opens with the author's avatar (CR-4), so the name is read from its end.
+    expect(row()?.firstElementChild?.textContent).toMatch(/alice\s·\s.+ · edited$/);
     expect(quoted()).toEqual({ ...block, edited_at: EDITED_AT });
 
     await feed.deliver(correction("comment", id, false, ask), [["ask-thread"]]);
@@ -333,6 +339,64 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
       );
     } finally {
       view.unmount();
+    }
+  }
+});
+
+/** Four pictures of one paragraph, one under the other in their source: a run (content REC-19). */
+const PICTURE_RUN = ["one", "two", "three", "four"]
+  .map((name) => `![${name}.png](dispatch://CORE-1/artifact/${name}-png@v1)`)
+  .join("  \n");
+
+/** Each run of pictures `root` lays side by side, as the captions of its pictures in order. */
+function runsIn(root: Element): string[][] {
+  return Array.from(root.querySelectorAll("[data-picture-run]"), (run) =>
+    Array.from(run.children, (picture) => picture.getAttribute("data-picture-caption") ?? "")
+  );
+}
+
+// dispatch://INFRA-6935, content O2: a reply's run of pictures stands each under the last unless
+// the card's host asks for runs side by side, which only Threads' opened record does.
+test("a reply's run of pictures stands each under the last, and in rows where the thread is asked for runs side by side", async () => {
+  const cases: [PictureRuns | undefined, string[][]][] = [
+    [undefined, []],
+    ["side-by-side", [["one.png", "two.png", "three.png", "four.png"]]],
+  ];
+  for (const [pictureRuns, runs] of cases) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(askThreadQuery(answeredAsk.id).queryKey, {
+      ...read,
+      replies: [{ ...reply, body: PICTURE_RUN }],
+    });
+    const Page = (): ReactNode => {
+      const thread = useQuery(askThreadQuery(answeredAsk.id));
+      return (
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          pictureRuns={pictureRuns}
+          showComposer={false}
+          thread={thread}
+        />
+      );
+    };
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <Page />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const row = view.container.querySelector("[data-reply]");
+      if (row === null) throw new Error("the thread drew no reply");
+      await waitFor(() => expect(row.querySelectorAll("[data-dispatch-picture]")).toHaveLength(4));
+      expect(runsIn(row)).toEqual(runs);
+    } finally {
+      view.unmount();
+      client.clear();
     }
   }
 });

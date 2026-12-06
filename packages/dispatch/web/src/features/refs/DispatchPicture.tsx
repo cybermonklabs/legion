@@ -17,12 +17,26 @@ export interface PictureAnchor {
   readonly route: DispatchReferenceRoute;
 }
 
-/** A picture at its own size, scaled down to the column it sits in and never capped in height,
- *  so a wide figure fills the column; a click opens it at full size (`openPictureLightbox`).
- *  `not-prose` keeps Markdown's figure margins off it, so it sits in its line as a pasted picture
- *  is written. The document editor's picture node view (`features/doc/picture-view.ts`) draws
- *  with the same string, so a picture in a spec and one in a comment are one shape. */
-export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
+/** What every picture of Dispatch's is drawn as, apart from the height it takes: at its own
+ *  width, scaled down to the column it sits in, a click opening it at full size
+ *  (`openPictureLightbox`). `not-prose` keeps Markdown's figure margins off it, so it sits in
+ *  its line as a pasted picture is written. */
+const PICTURE_SHAPE =
+  "not-prose inline-block w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom";
+
+/** A picture at its own size, never capped in height, so a wide figure fills the column. */
+export const pictureClassName = `${PICTURE_SHAPE} h-auto ${borderDefault}`;
+
+/** A picture in a document (`features/doc/picture-view.ts`), at the height the page gives it
+ *  before its bytes land: 16rem, whatever the picture turns out to be. A document's picture is
+ *  read with its words around it rather than studied, and a click still opens it at full size,
+ *  so one height for all of them costs the reader nothing and buys the one thing a height of
+ *  the bytes' own cannot: the document is as tall at its first frame as it is once every
+ *  picture has loaded. An approval's state chip, Approve and Request changes stand under the
+ *  document, and a picture that took its height only on loading moved all three
+ *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3; c-fixes row
+ *  26). The bytes decide the width alone, which moves nothing below. */
+export const documentPictureClassName = `${PICTURE_SHAPE} h-64 ${borderDefault}`;
 
 /** Every picture placeholder the engine's serializer wrote into root (`markdown-engine.ts`), with
  *  the caption and the reference its `DispatchPicture` renders. The placeholder's reference is the
@@ -45,6 +59,68 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
     index += 1;
   }
   return pictures;
+}
+
+/** How a body draws a run of pictures (`layOutPictureRuns`): two or more pictures of one
+ *  paragraph with nothing but line breaks between them. `stacked`, every surface's default, each
+ *  under the last, as their line breaks put them; `side-by-side`, which Threads' records take,
+ *  in rows (dispatch://INFRA-6935, content REC-19 and O3). */
+export type PictureRuns = "side-by-side" | "stacked";
+
+/** A run of pictures laid side by side: each at its own size, as many to a row as the column
+ *  holds and the rest on the rows under them, 8 px apart; one wider than the column alone on its
+ *  row, scaled down to the column as every picture is (`pictureClassName`). */
+const PICTURE_RUN_CLASS = "flex flex-wrap items-end gap-2";
+
+/** Whether `node` is a Dispatch picture's placeholder (`collectPictureAnchors`). */
+function isPicture(node: Node | null): node is HTMLElement {
+  return node instanceof HTMLElement && node.hasAttribute("data-dispatch-picture");
+}
+
+/** Whether `node` stands between two pictures of one run: a line break, or white space. */
+function isRunBreak(node: Node): boolean {
+  return (
+    node.nodeName === "BR" || (node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === "")
+  );
+}
+
+/**
+ * Lays every run of pictures in `root` side by side (`PictureRuns`): two or more picture
+ * placeholders of one parent with nothing but line breaks and white space between them go into a
+ * box of their own (`PICTURE_RUN_CLASS`, marked `data-picture-run`), in their order, and the
+ * breaks between them go, as does the line break right after the run's last picture, since the
+ * box ends its own line. A placeholder stays the element it is, so the picture its portal draws
+ * into it is the same. A lone picture, and a picture with words beside it, stand as they are.
+ */
+export function layOutPictureRuns(root: HTMLElement): void {
+  for (const first of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    if (first.parentElement?.hasAttribute("data-picture-run") === true) continue;
+    let before = first.previousSibling;
+    while (before !== null && isRunBreak(before)) before = before.previousSibling;
+    if (isPicture(before)) continue;
+    const run = [first];
+    const between: ChildNode[] = [];
+    let gap: ChildNode[] = [];
+    for (let next = first.nextSibling; next !== null; next = next.nextSibling) {
+      if (isRunBreak(next)) {
+        gap.push(next);
+      } else if (isPicture(next)) {
+        run.push(next);
+        between.push(...gap);
+        gap = [];
+      } else {
+        break;
+      }
+    }
+    if (run.length < 2) continue;
+    const box = root.ownerDocument.createElement("span");
+    box.className = PICTURE_RUN_CLASS;
+    box.setAttribute("data-picture-run", "");
+    first.before(box);
+    for (const node of between) node.remove();
+    box.append(...run);
+    gap.find((node) => node.nodeName === "BR")?.remove();
+  }
 }
 
 /** The block variant's `<img>`. A plain click opens it at full size; the listener is the
@@ -97,9 +173,13 @@ function BlockPicture({
  * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until a version-less source's summary is read, and for a target that is no
- * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
+ * beside its caption; `line` shows a thumbnail the height of the line it stands in, so a line of
+ * text that holds one keeps its own height: an Inbox row or a phone row whose preview held a
+ * screenshot stood taller than its neighbours (the second picture round's triage, item 65 and the
+ * Inbox list's item 4; the design's Part 5, 21.2 rule 2). Until a version-less source's summary
+ * is read, and for a target that is no picture the browser can draw - a document or another file
+ * referenced with the picture syntax, a version whose bytes fail - it reads as a plain reference
+ * to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
  */
 export function DispatchPicture({
@@ -109,7 +189,7 @@ export function DispatchPicture({
 }: {
   caption: string;
   route: DispatchReferenceRoute;
-  variant: "block" | "inline";
+  variant: "block" | "inline" | "line";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
@@ -131,18 +211,22 @@ export function DispatchPicture({
     // its artifact by its address.
     return <RefLink address reads="name" route={route} text={caption} />;
   }
-  return variant === "inline" ? (
+  return variant === "block" ? (
+    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+  ) : (
     <>
       <img
         alt=""
-        className={pictureThumbnailClassName}
+        className={variant === "line" ? LINE_THUMBNAIL : pictureThumbnailClassName}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
       />{" "}
       {caption}
     </>
-  ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
   );
 }
+
+/** `line`'s thumbnail: a square the height of the line (`1lh`), cut to fill it, standing on the
+ *  line's top so the line box takes it without growing. */
+const LINE_THUMBNAIL = `not-prose inline-block size-[1lh] shrink-0 rounded border object-cover align-top ${borderDefault}`;

@@ -624,3 +624,67 @@ e2e/__tests__/outside-agent-acceptance.test.ts e2e/__tests__/outside-agent-publi
 that each leg prints `UNKNOWN`, never `PASS`, for a row whose target is absent, and that each leg
 holds its rows to their controls (the public leg's P6, P7, P10 and T5 part; the tailnet leg's T2,
 T3, T5, P7, the sweep, the workflow's inputs and the pins) against stand-ins of what it drives.
+
+`e2e/acceptance/threads-look.ts` is the browser look of the check `c-production` of Threads'
+reviewed design (dispatch://INFRA-6935, Verification v13). It runs against a preview of the merge
+commit, which the preview recipe serves with the check's issue copied from production, and never
+against production, whose page signs a person in by a session cookie alone: `GET /auth/whoami`
+reads the cookie identity and nothing else, and no credential an agent holds gives one. In one
+headless Chromium it opens `/issues/<key>/threads?issue_page=new` at 1440 × 900 and at
+390 × 844, each width in a browser context of its own signed in by the preview's development
+sign-in (`/auth/_dev/signin`, its one credential: it sends no bearer token). At each width it
+asserts that the page answers 200 and signs in; that Threads' root is the column's width within
+1 px and the list takes the whole column; that the bar above the list is `main`'s `ControlRow`,
+holding in its order the search box, the switch "Thread list", Filter, View and New thread as its
+main action at 1440, and at 390 its phone form with the choice that is on, and its count, in the
+name's place; that the first row carries its kind word, its first line and its last activity;
+that a press on it opens the record across the whole column with "Back to the list", and that
+"Back to the list" brings the list back with that row `aria-current="page"`; that no request
+fails, a read the page cancels itself (`net::ERR_ABORTED`) aside; and that the page does not
+scroll sideways. "No request fails" leaves out the reads of the GitHub proxy (`/api/github/`),
+and prints each with its answer on a `LEFT OUT of "no request fails":` line: a preview's fake
+GitHub holds nothing of the repository, so a failure there says nothing about the merge
+(dispatch://INFRA-6935/comment/8ed7cd67-c2ea-4415-9501-3a529bfe29c2). Every other read counts,
+and the driver's one predicate `counts` names which do. At 1440 it also presses New
+thread and asserts that the issue's own agents (the route's holder, the claim's holder and the
+issue's agents) stand first in the chooser; that each option keeps its place over 30 s while the
+shell reads the registry again, read at the open and after each answer of `GET /api/v1/agents`
+in the 30 s, the first read's rows in the first read's places each time and no answer in the
+30 s a failure; and that one Tab from the chooser's filter, and a choice, each put the focus in
+the message box. It types nothing in the box and sends nothing.
+
+It writes nothing, whatever the page does: every context routes every request, lets a GET or a
+HEAD through, and answers any other method itself with a 204 and an empty body, sending it
+nowhere, and prints an `ANSWERED:` line for each. So the read mark the page sends once a record
+of a thread the reader wrote in has stood open for one second (`PUT
+/api/v1/me/threads/{id}/read`) never reaches the preview; the driver holds the record open for
+1.5 s so that such a mark meets the fence. The live socket, `/ws/live`, whose upgrade is a GET and
+whose frames subscribe to reads, goes through; any other websocket is kept in the browser,
+connected to nothing, with a `KEPT:` line. Its last assertion is that no request other than a GET
+or a HEAD left the browser. Each passing assertion prints
+`PASS: <assertion>: <what it read>`, the width first where the assertion is one width's; the
+first failure prints `FAIL: <assertion>: <what it read>` as the run's last line and exits 1; a
+run that passes ends on `all 25 assertions passed` and exits 0; an input it refuses exits 2. It is
+no Playwright row: no lane runs it. Its inputs:
+
+- `PREVIEW_URL`, the preview's address as the browser reaches it. It refuses the address
+  `DISPATCH_URL` names, which is production's.
+- `PREVIEW_LOGIN`, optional, the login the development sign-in signs in, `threads-look` where
+  unset. A preview takes any login.
+- `PREVIEW_CDP`, optional, the CDP address of a running Chromium the driver drives
+  (`chromium.connectOverCDP`), such as the preview Job's own browser, which the preview recipe
+  says a run drives rather than a browser in the pod. Unset, it launches Playwright's headless
+  Chromium where it runs.
+- The issue key, optional, its one argument: `INFRA-1196`, the check's own subject, where it is
+  given none.
+
+From `packages/dispatch`, driving a preview Job's own Chromium, which reaches the preview on its
+own loopback:
+
+```bash
+PREVIEW_URL=http://127.0.0.1:8766 PREVIEW_CDP=http://<the Job pod's address>:9229 \
+  bun e2e/acceptance/threads-look.ts
+```
+
+The check's negative control is the same run against a preview of the merge commit's first
+parent, which must fail.

@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
@@ -60,6 +61,9 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about a handoff's address, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => {
     const found = handoffs.find((each) => each.id === id);
     if (found === undefined) throw new Error(`no handoff ${id}`);
@@ -145,5 +149,6 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     placed.mockRestore();
     getHandoff.mockRestore();
     for (const read of reads) read.mockRestore();
+    waitingReads();
   }
 });

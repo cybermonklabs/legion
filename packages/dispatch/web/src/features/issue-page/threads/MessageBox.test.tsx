@@ -79,22 +79,17 @@ describe("the message boxes of an opened record (R10, R15)", () => {
     client.setQueryData(agentsQuery().queryKey, [plannerAgent({ capabilities: [] })]);
     const drawn = drawThreads(threadsAt(ROOT.id), { client });
     try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      expect(box("foot")?.textContent).toMatch(FAILED_ATTEMPT);
       await openBoxes(user);
-      for (const [where, which] of [
-        ["at the foot", "foot"],
-        ["under the root", ROOT.id],
-      ] as const) {
-        expect(
-          box(which)?.textContent ?? "",
-          `the box ${where} says nothing of a party that takes no message`
-        ).toMatch(FAILED_ATTEMPT);
-      }
+      expect(box("foot"), "the standing box stays beside the entry's box").toBeUndefined();
+      expect(box(ROOT.id)?.textContent).toMatch(FAILED_ATTEMPT);
       await user.type(
         within(box(ROOT.id) as HTMLElement).getByRole("textbox", { name: CONTROL_LABELS.reply }),
         WORDS
       );
       await user.click(
-        within(box(ROOT.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+        within(box(ROOT.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
       );
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [

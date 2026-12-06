@@ -10,7 +10,8 @@ import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { answerOutstanding } from "./outstanding-answers";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import type { InboxSection } from "./sections";
 
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
@@ -90,14 +91,19 @@ export interface PaneSelectionOptions {
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
   candidates: readonly InboxListRow[];
-  /** Whether the reading column stands beside the list (`READING_PANE_QUERY`, 1280 px). There a
-   *  row is always selected - the first one the reader can see, until they pick another - and
-   *  the address follows the selection. Below it the address is the selection: no `?item=` is
-   *  the list with nothing open, and a row the reader opens is a new history entry whose reading
-   *  view takes the list's place. */
+  /** Whether the reading column stands beside the list (`INBOX_PHONE_VIEWPORT_QUERY` fails).
+   *  There a row is always selected - the first one the reader can see, until they pick another
+   *  - and the address follows the selection. Below it the address is the selection: no
+   *  `?item=` is the list with nothing open, and a row the reader opens is a new history entry
+   *  whose reading view takes the list's place. */
   columns: boolean;
   /** The address this list is on. The selection is written into its `?item=`. */
   filter: InboxRoute;
+  /** A host that owns the filter (the Inbox drawer's `onFilterChange`), which the selection is
+   *  told to instead of the address: the host holds `?item=` in its own state, and writing the
+   *  address it never reads would leave the selection unanswered and settle it again at every
+   *  commit. */
+  onHostFilter?: ((next: InboxRoute) => void) | undefined;
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own. */
   leftByReader: (id: string) => boolean;
@@ -143,12 +149,12 @@ export interface PaneSelection {
   /** The row the column or the reading view is showing, by its `rowId`, or undefined while it
    *  shows none. */
   id: string | undefined;
-  /** The reader's own pick of a row, by a click or Enter: from the column's width it is
-   *  `select`; below it, it opens the row's reading view in place of the list as a new history
-   *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
+  /** The reader's own pick of a row, by a click or Enter: from the split width it is `select`;
+   *  below it, it opens the row's reading view in place of the list as a new history entry, so
+   *  the browser's Back returns to the list as the view's strip's Back does. */
   open: (id: string) => void;
   /** Selects a row, or nothing, and writes it to the address in place of the entry it is on.
-   *  Below the column's width, nothing selected on an entry `open` pushed goes back through it. */
+   *  Below the split width, nothing selected on an entry `open` pushed goes back through it. */
   select: (id: string | undefined) => void;
   /** The selection as it stands now, for a callback whose closure is older than it: an answer's
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
@@ -226,6 +232,7 @@ export function usePaneSelection({
   filter,
   leftByReader,
   listRef,
+  onHostFilter,
   onOpenRowLeft,
   openFoldedBand,
   pane,
@@ -307,6 +314,12 @@ export function usePaneSelection({
       written.inboxDefaultPick === entry.inboxDefaultPick &&
       written.inboxOverList === entry.inboxOverList
     ) {
+      return;
+    }
+    // A host that owns the filter is told instead: it holds `?item=` itself, and the address it
+    // never reads would answer this selection with the one before it at every commit.
+    if (onHostFilter !== undefined) {
+      onHostFilter({ ...filter, item: id });
       return;
     }
     // Replace, but for a row the reader opens below the column's width: a reader walking the
@@ -627,7 +640,10 @@ export function usePaneSelection({
       paneSubject.current = undefined;
       return undefined;
     }
-    const kept = subject.kept || answerDraft(openId) !== "";
+    // The reader's own write of this ask, out or refused, holds the column on it as a typed
+    // draft does (`outstanding-answers.ts`): a question the server withdraws while they are
+    // answering it stays here, drawn closed, with what they answered under it.
+    const kept = subject.kept || answerOutstanding(openId) || answerDraft(openId) !== "";
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, row } : undefined;
     return kept ? row : undefined;
@@ -753,7 +769,7 @@ export function usePaneSelection({
    *  the list back at its place, saying so; with nowhere to go the view gives way to the list. */
   const settleReadingView = (): void => {
     // An address that names no row is the list with nothing open, whatever was open before: the
-    // browser's Back, or the reading view's own Inbox control. Read before the rows are, since
+    // browser's Back, or the Back of the reading view's strip. Read before the rows are, since
     // an empty list is still a list to come back to.
     if (filter.item === undefined) {
       shownItem.current = undefined;

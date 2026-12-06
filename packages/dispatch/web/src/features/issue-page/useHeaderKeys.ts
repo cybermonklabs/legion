@@ -1,11 +1,12 @@
 import type { IssuePriority } from "../../api/types";
 import { outsideAskCard } from "../inbox/ask-card";
+import { ASSIGNEE_TRIGGER_SELECTOR } from "../issue/AssigneeControl";
 import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
-import { PROPERTY_LABELS } from "./page-structure";
+import { focusedRowOptions } from "./row-options";
 import { usableControl } from "./usable-control";
 
 /**
@@ -15,8 +16,14 @@ import { usableControl } from "./usable-control";
  * carries the same accessible names - out of reach.
  */
 const HEADER = "[data-issue-header]";
+/** The sidebar's box, which holds the issue's approval and its assignee now (the design's
+ *  11.2). */
+const SIDEBAR = "[data-issue-sidebar]";
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
-const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
+/** The status list's trigger, found by the box it stands in rather than by its name: the name
+ *  carries the status's own word now, which the tooltip said before (`IssuePropertiesRow.tsx`,
+ *  row 33 of Verification v60), so a name on its own no longer names the control. */
+const STATUS_TRIGGER = "[data-header-status] button";
 
 /** The group around `node` that a control of the header opens and shuts (`aria-expanded`) and
  *  names by `aria-controls`: the actions menu's, hidden while the menu is shut
@@ -52,21 +59,27 @@ function headerControl(selector: string): HTMLElement | null {
 }
 
 /**
- * The `action` of the approval chip that holds the focus, or `null` when the focus is on no chip
- * of the header and on neither of a chip's two actions, when the chip draws no such action - no
- * request of its document waits on the reader, or the document is approved, which draws no
- * Approve - or when the action refuses a press while its review is written: inside `NoTooltips`,
- * which holds the header, both are `aria-disabled` then and never `disabled`.
- * Whether the action takes a press is the page's one rule (`usableControl`).
- * Like `headerControl`, the one fact a key's `run` and its `when` both read.
+ * The `action` of the approval chip that holds the focus, or `null` when the focus is on no
+ * chip and on neither of a chip's two actions, when the chip draws no such action - no request
+ * of its document waits on the reader, or the document is approved, which draws no Approve -
+ * or when the action refuses a press while its review is written: inside `NoTooltips`, which
+ * holds the page, both are `aria-disabled` then and never `disabled`. Whether the action takes
+ * a press is the page's one rule (`usableControl`). Like `headerControl`, the one fact a key's
+ * `run` and its `when` both read.
+ *
+ * It looks in the header and in the sidebar: the issue's approval stands in the sidebar's
+ * Review group now (the design's 11.2), and `a` and Shift+R act on it there (11.5).
  */
 function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonElement | null {
-  const header = document.querySelector(HEADER);
   const active = document.activeElement;
-  if (header == null || !(active instanceof HTMLElement) || !header.contains(active)) {
+  if (!(active instanceof HTMLElement)) return null;
+  const host = [HEADER, SIDEBAR]
+    .map((selector) => document.querySelector(selector))
+    .find((each) => each?.contains(active));
+  if (host === null || host === undefined) {
     return null;
   }
-  const found = chipBox(active, header);
+  const found = chipBox(active, host);
   if (found === null) {
     return null;
   }
@@ -85,11 +98,12 @@ function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonEle
 }
 
 /**
- * Whether focus is outside every `<input>` and outside every ask card. `0`-`3` and `Shift+P` are
- * the two keys that write the issue without focusing a control, so they are the two that have to
- * say where the reader is not: a digit typed straight after picking a question's option belongs
- * to that control's own surface, not to the issue's priority. The registry passes single keys
- * through every control that takes no typed text, so this is the page's own question to answer.
+ * Whether focus is outside every `<input>`, outside every ask card and off the options of a
+ * question the reader stands on. `0`-`3` and `Shift+P` are the two keys that write the issue
+ * without focusing a control, so they are the two that have to say where the reader is not: a
+ * digit typed straight after picking a question's option belongs to that control's own surface,
+ * not to the issue's priority. The registry passes single keys through every control that takes
+ * no typed text, so this is the page's own question to answer.
  *
  * A focused `<button>` is deliberately not excluded. Every single-key binding in the registry
  * fires from one: a digit has no native meaning on a button, and after any click - a view, a
@@ -103,10 +117,43 @@ function outsideInputsAndAskCards(): boolean {
   return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
 }
 
+/** Whether the digits are the issue's priority to take: everywhere `outsideInputsAndAskCards`
+ *  allows, except on an open question's row of the outline, whose own options `1` to `9` pick
+ *  (`row-options.ts`). A question drawn on a row holds its digits as a question drawn in a card
+ *  does; the priority keeps them on every other row and on the page itself. */
+function digitsAreThePriority(): boolean {
+  return outsideInputsAndAskCards() && focusedRowOptions().length === 0;
+}
+
+/**
+ * The page's picker the focus is on, or null where it is on none: the header's status and its
+ * priority, and the sidebar's assignee, which this part draws in the People group (the design's
+ * 11.2, and 11.7, which moves it out of the header's properties line). Each is a native select
+ * laid over a badge, and each takes the key only while it would take a press
+ * (`usable-control.ts`), as every other key of this hook does.
+ *
+ * A shared list's panel takes Escape itself: it closes the list and gives the focus back to its
+ * trigger, and the page is never told. The key reaches the page with the list closed, and then
+ * backing out of the control is what it is for
+ * (the design's 11.5). Without the sidebar's assignee here, Escape left the reader standing in
+ * that one picker with no way out but the pointer or Tab (N's tester's round 6,
+ * dispatch://INFRA-3940/comment/d7e30761-f173-4e69-b883-813962002485).
+ */
+function focusedPicker(): HTMLElement | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return null;
+  const picker =
+    ((active.matches(STATUS_TRIGGER) || active.matches(PRIORITY_TRIGGER_SELECTOR)) &&
+      active.closest(HEADER) !== null) ||
+    (active.matches(ASSIGNEE_TRIGGER_SELECTOR) && active.closest(SIDEBAR) !== null);
+  return picker && usableControl(active) ? active : null;
+}
+
 /**
  * The header's keys: the ones today's header binds, each with its target on the new header (`s`
  * focuses the status and `p` the priority, `0` to `3` set the priority, `e` puts the caret in the
- * title, `Shift+P` pins and unpins, and Escape leaves a focused status or priority), and `a` and
+ * title, `Shift+P` pins and unpins, and Escape leaves a focused picker - the status, the
+ * priority, or the assignee the sidebar draws, `focusedPicker`), and `a` and
  * `Shift+R`, which approve and open Request changes on the focused approval chip or entry.
  *
  * They register into the `issue` scope the view row pushes (`useIssueKeymap.ts`); this hook
@@ -114,8 +161,10 @@ function outsideInputsAndAskCards(): boolean {
  * palette's Set priority rows use, so a refusal of any of them is said once, by the header.
  *
  * `s`, `p` and `e` are offered exactly while their control takes a press by the page's one rule
- * (`usable-control.ts`, read through `headerControl` here), and the digits and `Shift+P` exactly
- * while theirs does and the focus is where those two may write (`outsideInputsAndAskCards`). The
+ * (`usable-control.ts`, read through `headerControl` here); `Shift+P` exactly while its control
+ * does and the focus is where it may write (`outsideInputsAndAskCards`); and the digits while
+ * theirs does and the focus is where the issue's priority, rather than a question the reader
+ * stands on, takes them (`digitsAreThePriority`). The
  * rule refuses a control that is disabled (a closed issue, a save in flight), and also one that
  * is busy (`aria-disabled`), `aria-hidden` or not drawn. The pin is read only up to the shut
  * actions menu (`headerControl`), so the menu's `hidden` does not refuse it, nor does its not
@@ -129,8 +178,8 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       id: "status",
       keys: "s",
       label: "Focus the status",
-      run: () => headerControl(STATUS_SELECT)?.focus(),
-      when: () => headerControl(STATUS_SELECT) !== null,
+      run: () => headerControl(STATUS_TRIGGER)?.focus(),
+      when: () => headerControl(STATUS_TRIGGER) !== null,
     },
     {
       effect: "moves the reader",
@@ -147,7 +196,7 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       keys: ["0", "1", "2", "3"],
       label: "Set priority P0–P3",
       run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null && outsideInputsAndAskCards(),
+      when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null && digitsAreThePriority(),
     },
     {
       // Edit title's click opens the editor, and a focus does not, so the key clicks it: a
@@ -211,15 +260,9 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       id: "back",
       inEditable: true,
       keys: "Escape",
-      label: "Back out of the focused header control",
-      run: () => (document.activeElement as HTMLElement | null)?.blur(),
-      when: () => {
-        const active = document.activeElement;
-        return (
-          active === headerControl(STATUS_SELECT) ||
-          active === document.querySelector(HEADER)?.querySelector(PRIORITY_TRIGGER_SELECTOR)
-        );
-      },
+      label: "Back out of the focused picker",
+      run: () => focusedPicker()?.blur(),
+      when: () => focusedPicker() !== null,
     },
   ]);
 }

@@ -4,18 +4,25 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   CommentThreadRow,
+  MessageRead,
   MessageThreadPage,
   MessageThreadRow,
 } from "@legion/contracts";
 
 import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
+import approvalBody from "./fixtures/asks-approval.json";
+import decisionBody from "./fixtures/asks-decision-block.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
+import changedBody from "./fixtures/comments-orphaned-changed.json";
+import deletedBody from "./fixtures/comments-orphaned-deleted.json";
+import resolvedBody from "./fixtures/comments-resolved.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
+import noteBody from "./fixtures/messages-note.json";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 // The pages the server answered at the stack base (fixtures/README.md).
@@ -334,4 +341,53 @@ test("under a question a quoting reply's record links to the entry it answers, a
     id: reader.id,
     kind: "comment",
   });
+});
+
+test("the captured approval and decision remain ask records owned by the card, with their complete threads", () => {
+  const approval = approvalBody as AskRead;
+  const decision = decisionBody[0] as AskThreadRow;
+  const first = threadRecords(approval)[0];
+  const second = threadRecords(decision)[0];
+  expect(first?.kind).toBe("ask");
+  expect(first?.root).toBe(approval.ask);
+  expect(first?.replies).toEqual(approval.replies ?? []);
+  expect(second?.kind).toBe("ask");
+  expect(second?.root).toBe(decision);
+  expect(second?.replies).toEqual(decision.thread?.replies ?? []);
+});
+
+test("the captured changed and deleted anchors keep the server's block-deleted fact and quote", () => {
+  for (const capture of [changedBody, deletedBody]) {
+    const row = capture.thread as CommentThreadRow;
+    if (row.comment.anchor === null) throw new Error("The captured comment has no anchor.");
+    const source = {
+      ...row,
+      comment: {
+        ...row.comment,
+        anchor: { ...row.comment.anchor, block_deleted: capture.block_status === 404 },
+      },
+    };
+    const [record] = threadRecords(source);
+    if (record?.kind !== "comment") throw new Error("The captured comment gave no comment record.");
+    expect(record.quote).toBe(row.comment.anchor.quote);
+    expect(record.root.anchor?.block_deleted).toBe(capture.block_status === 404);
+    expect(record.replies).toEqual(row.replies ?? []);
+  }
+});
+
+test("the captured resolved thread keeps its resolver, and a note keeps every reply even after a person joins", () => {
+  const [resolved] = threadRecords(resolvedBody[0] as CommentThreadRow);
+  const note = noteBody as MessageRead;
+  const [record] = threadRecords(note);
+  if (resolved?.kind !== "comment" || record?.kind !== "message")
+    throw new Error("The captured records have the wrong kind.");
+  expect(resolved.root.resolved).toBe(true);
+  expect(resolved.root.resolved_by).toEqual(resolvedBody[0]?.comment.resolved_by);
+  expect(resolved.root.resolved_at).toBe(resolvedBody[0]?.comment.resolved_at ?? "");
+  expect(record.root.target).toBeNull();
+  expect(record.replies).toEqual(note.replies ?? []);
+  expect(record.writes.map((write) => write.id)).toEqual([
+    note.message.id,
+    ...(note.replies ?? []).map((reply) => reply.id),
+  ]);
 });

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch API document and its generated types describe the issue thread pages' new query
+  parameters: `q`, `dir` (`asc`, `desc`) and `order=started` on `GET /api/v1/issues/{key}/comments`,
+  `/messages` and `/asks`, with `on_text` (`true`, `false`) on comments, `target` (`agent`, `none`)
+  on messages and `kind` (`question`, `approval`, `decision`, repeated) on asks; and `Anchor`'s
+  optional `block_deleted`, which `AnchorSchema` reads too.
+time: 2026-12-05T13:50:44Z
+custom:
+    Issue: INFRA-6935

@@ -99,8 +99,12 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   const threadAfterAnswer = margin.getByTestId(`thread-${ask.id}`);
   await expect(threadAfterAnswer.getByLabel("Reply")).toBeVisible();
   await threadAfterAnswer.getByLabel("Reply").fill("Shipping now.");
-  await expect(threadAfterAnswer.getByRole("button", { name: "Reply" })).toBeEnabled();
-  await threadAfterAnswer.getByRole("button", { name: "Reply" }).click();
+  // The send stands in the foot under the whole thread, which is drawn beside the card and the
+  // thread section rather than inside either (`AskThread.tsx`'s `sendInto` and `answerFoot`;
+  // c-fixes row 12, CR-8), so it is read in the margin that holds them both.
+  const replySend = margin.getByRole("button", { exact: true, name: "Reply" });
+  await expect(replySend).toBeEnabled();
+  await replySend.click();
   await expect(threadAfterAnswer.getByText("Shipping now.")).toBeVisible();
 
   // The thread reads oldest first, the order every surface shares (INFRA-450).
@@ -181,7 +185,8 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     releaseAsks();
     await expect(margin.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
     await expect(thread.getByLabel("Reply")).toHaveValue("Shipping now.");
-    await thread.getByRole("button", { name: "Reply" }).click();
+    // The send stands in the foot under the whole thread, beside the card (`AskThread.tsx`).
+    await margin.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect(thread.getByText("Shipping now.")).toBeVisible();
   } finally {
     await alice.close();
@@ -476,9 +481,17 @@ test("a session retraction leaves its reason on the card and removes the human's
   // resolved comment threads.
   await expect(margin.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+  // The sentence names who retracted it and when, and the reason stands under it as text,
+  // with no dash between the two (CR-7 of
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). A session with no
+  // title is named by the card's own word for one, as its byline names it, and never by its
+  // short address, which names nobody (`ask-agent.tsx`'s `AskResolutionActor`; the design's
+  // Part 2, 9.2 rows 4 and 12, root R22; step 9's review, fix 25).
+  await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText("Retracted by An agent");
   await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
-    "Retracted by session:e2e-sess… - A newer question supersedes this one."
+    "A newer question supersedes this one."
   );
+  await expect(margin.getByTestId(`ask-${ask.id}`)).not.toContainText("- A newer question");
   // The conversation under it goes on: its thread keeps the reply composer (`takesReply`).
   await expect(
     margin.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })
@@ -498,10 +511,17 @@ test("a session retraction leaves its reason on the card and removes the human's
   await conversationFilter(issuePage, "Open").click();
   await expect(conversation.getByTestId(`ask-${ask.id}`)).toHaveCount(0);
   await conversationFilter(issuePage, "Closed").click();
-  await expect(resolvedCard.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
-  await expect(resolvedCard).toContainText(
-    "Retracted by session:e2e-sess… - A newer question supersedes this one."
+  // The state stands once, in the card's head, and the reason is text on its own line under
+  // the sentence that names who retracted it, with no dash (CR-1, CR-3 and CR-7 of
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(conversation.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText(
+    "Retracted"
   );
+  // A session with no title is named by the card's own word for one, as its byline names it,
+  // and never by its short address (`ask-agent.tsx`'s `AskResolutionActor`; root R22).
+  await expect(resolvedCard).toContainText("Retracted by An agent");
+  await expect(resolvedCard).toContainText("A newer question supersedes this one.");
+  await expect(resolvedCard).not.toContainText("- A newer question");
 
   await alice.close();
 });

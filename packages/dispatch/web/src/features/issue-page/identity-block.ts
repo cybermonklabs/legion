@@ -41,6 +41,16 @@ export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
  *  the rest of the page (`IssueTree.tsx`'s `releaseFocus`, decision 570). */
 export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
 
+/** What references the issue, at the foot of the page (the design's 11.3,
+ *  `features/issue/IssueReferencedBy.tsx`): the other box a Tab from a row passes through on
+ *  its way to the sidebar. */
+export const REFERENCED_BY_BOX = "[data-issue-references]";
+
+/** Every box that stands between the outline and the sidebar, which the outline keeps the
+ *  focused row's facts through: the box at the foot of the screen and what references the
+ *  issue above it. */
+export const BOXES_BELOW_THE_BODY = `${FOOT_BOX}, ${REFERENCED_BY_BOX}`;
+
 /** The test id of the box at the foot of the screen (`IssueComposer.tsx`), by which a test finds
  *  it; the page finds it by `FOOT_BOX`. */
 export const FOOT_BOX_TEST_ID = "issue-composer";

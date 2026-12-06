@@ -10,6 +10,7 @@ export function ComposerFoot({
   footTone,
   hint,
   pills,
+  send,
   sendBusy,
   submitReason,
   title,
@@ -21,6 +22,10 @@ export function ComposerFoot({
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
+  /** The send and what stands under it, in place of the foot's own Send (`title`) and its line
+   *  (`hint`): the ask card's settled reply look's (`MentionComposer`'s `cardReply`). None by
+   *  default, where the foot draws its own. */
+  readonly send?: ReactNode;
   readonly sendBusy: string | undefined;
   readonly submitReason: string | undefined;
   readonly title: string;
@@ -36,15 +41,25 @@ export function ComposerFoot({
         </>
       )}
       {children}
-      <RefusableButton
-        busy={sendBusy}
-        refusal={submitReason ?? null}
-        refusalShownBy={footId}
-        type="submit"
-      >
-        {title}
-      </RefusableButton>
-      {hint}
+      {send ?? (
+        <>
+          {/* The card's filled send (`look="card"`), the design language's one control height -
+              28 px on a desktop, 36 px below 768 px, with the 44 px press square `styles.css`
+              gives a design control under a finger - where this send stood 36 px tall on a
+              desktop (the design's Part 5, 21.2 rule 3; the triage's item 29; INFRA-6758's
+              architect, 2026-12-04, on the touch floor). */}
+          <RefusableButton
+            busy={sendBusy}
+            look="card"
+            refusal={submitReason ?? null}
+            refusalShownBy={footId}
+            type="submit"
+          >
+            {title}
+          </RefusableButton>
+          {hint}
+        </>
+      )}
     </>
   );
 }

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import type { PageWords } from "../../components/tooltips";
+import type { PictureRuns } from "../refs/DispatchPicture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import type { TextSource } from "../refs/text-references";
 
@@ -28,6 +29,11 @@ export type AskTextSurface =
  */
 export interface AskText {
   readonly markdown: string;
+  /** How a run of pictures in the text stands (`MarkdownBody`'s `pictureRuns`): handed for a
+   *  question alone, open or settled, and only by a card whose host asks for runs side by side
+   *  (`AskCardProps.pictureRuns`, dispatch://INFRA-6935, content O2); each under the last where
+   *  unset. */
+  readonly pictureRuns?: PictureRuns;
   readonly source?: TextSource;
   /** The row of the reading list this text is drawn on (`MarkdownBody`'s `surface`). */
   readonly surface: AskTextSurface;
@@ -73,14 +79,23 @@ export type TextMarks = Pick<PageWords, "authorText" | "pageChrome">;
 /** Whose colours the ask body's children and its settled record draw (`AskBodyProps.palette`):
  *  `main`'s, as every surface of today's pages and the Inbox draws them, or the new issue page's
  *  (`theme/classes.ts`' page tokens, dispatch://INFRA-3940 R13). Dashboard on the new page and
- *  Threads' opened record (`issue-page/threads/ThreadRecord.tsx`, through `DashboardAskBody`)
+ *  Threads' opened record (`issue-page/threads/ThreadRecord.tsx`)
  *  hand `page`; the other hosts hand none. */
 export type AskPalette = "main" | "page";
 
 /** `value` inside the mark of a value, where the host hands the marks, and as it is where it
- *  hands none, so a host that hands none draws the same elements it always drew. */
+ *  hands none, so a host that hands none draws the same elements it always drew. The mark's
+ *  own element breaks anywhere and stays inside its line: a value the page draws is a name, a
+ *  file or a number of the author's, which may be longer than the room its row has
+ *  (R21; `shared-controls.tooltips.test.tsx`, "every value a shared control draws can wrap"). */
 export function authored(marks: TextMarks | undefined, value: ReactNode): ReactNode {
-  return marks === undefined ? value : <span {...marks.authorText}>{value}</span>;
+  return marks === undefined ? (
+    value
+  ) : (
+    <span className="max-w-full [overflow-wrap:anywhere]" {...marks.authorText}>
+      {value}
+    </span>
+  );
 }
 
 /** Words of the body's own inside the mark of the body's words, where the host hands the marks,

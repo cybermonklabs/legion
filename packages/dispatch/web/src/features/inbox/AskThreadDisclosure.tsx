@@ -20,6 +20,13 @@ import {
 interface AskThreadDisclosureProps {
   ask: Ask;
   thread: AskThreadQuery;
+  /** The box an open question is answered in, which the card hands down so that it stands next
+   *  to the newest reply (`AskThread`, c-fixes row 12). With no reply to stand next to it stands
+   *  where the thread would. */
+  answerBox?: ReactNode;
+  /** The controls that send what the box holds, which stand under the whole thread (`AskThread`,
+   *  c-fixes row 12). */
+  answerControls?: ReactNode;
   createReply?: CreateReply;
   embedded?: boolean;
   /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
@@ -35,6 +42,9 @@ interface AskThreadDisclosureProps {
   /** The order the thread reads in (`AskThread`), which also places this control and the
    *  composer it reveals: under the question in Newest first, at the foot in Oldest first. */
   order: ThreadOrder;
+  /** Changes the reader's thread order (`AskThread`), which the thread's head draws where it
+   *  has replies: a collapsed thread reads in the same order as every other. */
+  onOrderChange?: (next: ThreadOrder) => void;
   /** The ids of the replies the reader has not read (`AskThread`). */
   unread?: ReadonlySet<string>;
 }
@@ -42,6 +52,8 @@ interface AskThreadDisclosureProps {
 export function AskThreadDisclosure({
   ask,
   thread,
+  answerBox,
+  answerControls,
   createReply,
   embedded = false,
   uploadOwner,
@@ -49,6 +61,7 @@ export function AskThreadDisclosure({
   currentReplyId,
   owner,
   order,
+  onOrderChange,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
@@ -60,7 +73,7 @@ export function AskThreadDisclosure({
     return (
       <button
         aria-expanded="false"
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
         onClick={() => {
           void thread.refetch();
         }}
@@ -73,15 +86,35 @@ export function AskThreadDisclosure({
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
+  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") {
+    return (
+      <>
+        {answerBox}
+        {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+      </>
+    );
+  }
 
+  // With replies the thread holds the box in the slot the order gives it and its controls under
+  // the whole of it; with none both stand here, where the thread would.
+  const boxAlone = (
+    <>
+      {answerBox}
+      {answerControls === undefined ? null : <div className="mt-3">{answerControls}</div>}
+    </>
+  );
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
   // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.
   // The pair sits where the order puts a reply box: next to the newest message.
   const threadNode =
-    replyCount === 0 ? null : (
+    replyCount === 0 ? (
+      boxAlone
+    ) : (
       <AskThread
+        answerBox={answerBox}
+        answerControls={answerControls}
+        onOrderChange={onOrderChange}
         ask={ask}
         currentReplyId={currentReplyId}
         embedded={embedded}
@@ -102,10 +135,14 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
+      {/* 12 px under the thread it follows, and none where it stands first: the card's own
+          16 px above the thread is the room there, and the two together stood "Write a reply"
+          36 to 44 px under Referenced by (the design's Part 5, 21.2 rule 2; the triage's item
+          64). */}
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium first:mt-0 max-md:h-9 ${linkText} ${linkHoverText}`}
         onClick={() => setComposerOpen((open) => !open)}
         type="button"
       >

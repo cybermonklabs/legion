@@ -2,7 +2,7 @@
  * The Inbox's reading column for a Reply or an Agent row: one body per shape the thread comes
  * in, each marked `data-inbox-pane-body`.
  *
- * A thread that needs no document is drawn whole under its subject line (`ThreadBodyPane`); a
+ * A thread that needs no document is drawn whole under the frame's head (`ThreadBodyPane`); a
  * thread whose document the column can open is drawn in that document, at the block it belongs
  * to (`ThreadDocumentBody`) - a comment thread anchored to text of a document, an issue's or a
  * project's, below its block, a decision block's ask in the block itself. A document that cannot
@@ -15,44 +15,16 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { inlineWarningText } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import type { AskRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import { dsCardFrame, inlineWarningText } from "../../theme/classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
-import { PostPreview } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
-import { DocumentPane, PaneFrame } from "./PaneDocument";
-import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
+import { DismissControl } from "./DismissControl";
+import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
+import { type QuestionDocument, ThreadFrameHead, threadPagePath } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
-
-/** The subject line a thread body opens with: what the thread is about, in one line, drawn by
- *  the one renderer so it reads as the thread's root does - or the deleted line for a root its
- *  author deleted, whose subject the delete cleared - with the root's ` · edited` once its
- *  author edited it, on the line beside the clamped subject. */
-function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
-  const deleted = postDeletion(thread);
-  return (
-    <h2
-      className={`flex min-w-0 items-baseline gap-1 text-sm font-semibold ${textPrimaryOnCanvas}`}
-      data-inbox-thread-subject=""
-    >
-      <PostPreview
-        className="min-w-0"
-        deleted={deleted}
-        lines={1}
-        markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
-        surface="my-reply-subject"
-        tree={thread.subject_tree}
-      />
-      <EditedMark at={thread.edited_at} className="shrink-0" deleted={deleted} />
-    </h2>
-  );
-}
 
 /** Which of the column's four thread bodies this is, as the pane marks it. */
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
@@ -61,6 +33,10 @@ type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
  *  fall-back. */
 interface ThreadBodyProps {
   body: ThreadPaneBody;
+  /** Whether the body draws the ask's own card, which carries the frame head: an ask's thread
+   *  whose read has landed (`ThreadBody.tsx`'s `AskThreadBody`). Until it has, and where it
+   *  failed, there is no card, and the column draws its own head as every other body does. */
+  carded?: boolean;
   /** Whether this is the document body falling back to the thread alone. */
   fallback?: boolean;
   quote: boolean;
@@ -70,8 +46,15 @@ interface ThreadBodyProps {
   thread: MyReplyRow;
 }
 
-/** What a thread body is: the thread's subject line and the thread itself, marked as the
- *  column's own body. The document body draws this in its place where it falls back. */
+/** What a thread body is: the thread itself, marked as the column's own body. The document
+ *  body draws this in its place where it falls back.
+ *
+ *  No line stands over the thread: the bold subject line that used to open it drew the root's
+ *  own words, which the thread draws again as its first message, so a reader read the same
+ *  words twice (c-fixes row 19; PreviewSmoke's
+ *  dispatch://INFRA-1196/artifact/smoke-inbox-thread-card-no-kind-1440-png). What the thread
+ *  is about is the frame's head: its kind and the issue or session it belongs to (the design's
+ *  Part 2, 10.3 row 1). */
 function ThreadBodyContent({
   body,
   fallback = false,
@@ -81,7 +64,6 @@ function ThreadBodyContent({
 }: ThreadBodyProps): ReactNode {
   return (
     <div data-inbox-pane-body={body} data-inbox-pane-fallback={fallback ? "" : undefined}>
-      <ThreadSubject thread={thread} />
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
@@ -92,11 +74,33 @@ function ThreadBodyContent({
 
 /** A thread that needs no document: a comment thread anchored to no text, an issue message
  *  conversation, an ask that is not a decision block, and a thread whose document the column
- *  could not open, which shows the quote the thread is anchored to in place of it. */
+ *  could not open, which shows the quote the thread is anchored to in place of it.
+ *
+ *  The thread stands in the card's own frame, under its head (the design's Part 2, 10.3 rows 1
+ *  and 2), and nothing stands above that card: the loose "Open page ⧉ Dismiss" line the column
+ *  drew was the pane's own head, which 9.4 takes away (step 9's review, fix 5). An ask's thread
+ *  is the ask's own card, which carries its frame already, so this draws the head over it and
+ *  no second frame around it. */
 function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
+  const body = <ThreadBodyContent {...pane} />;
+  // An ask's thread is the ask's own card, which carries the frame and its head already, with
+  // Dismiss in it (`ThreadBody.tsx`'s `AskThreadBody`): this draws no second head over it.
+  // Until that read lands, and where it failed, the body is a skeleton or a line of its own
+  // with no card to carry a head, so the column draws its own over it: Open page and Dismiss
+  // stand there at every other body (the design's Part 2, 10.3 row 1).
+  if (pane.carded === true) {
+    return (
+      <PaneFrame head={null} label="Selected thread">
+        {body}
+      </PaneFrame>
+    );
+  }
   return (
-    <PaneFrame head={<ThreadPaneHead thread={pane.thread} />} label="Selected thread">
-      <ThreadBodyContent {...pane} />
+    <PaneFrame head={null} label="Selected thread">
+      <article className={`relative w-full rounded-lg border ${dsCardFrame}`}>
+        <ThreadFrameHead thread={pane.thread} />
+        <div className="px-4 pt-3 pb-4 max-md:px-3">{body}</div>
+      </article>
     </PaneFrame>
   );
 }
@@ -116,18 +120,26 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
  */
 function ThreadDocumentBody({
   anchoredThread,
+  around,
   artifactId,
   blockId,
   body,
+  hostedBlockId,
   issueKey,
   loadingName,
   questionDocument,
   thread,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  /** What the column draws around the document: the ask's card for a decision block's ask,
+   *  which holds its question and answers it (`PaneDocument`'s `around`). */
+  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
+  /** The block whose card this column draws around the document, so the block draws none of
+   *  its own. */
+  hostedBlockId?: string;
   issueKey: string | null;
   /** The document the skeleton says it is opening. */
   loadingName: string;
@@ -139,22 +151,33 @@ function ThreadDocumentBody({
   return (
     <DocumentPane
       anchoredThread={anchoredThread}
+      // The thread's frame head stands inside the column, over what it holds, and nothing
+      // stands above the card (the design's Part 2, 10.3 row 1; step 9's review, fix 5). The
+      // open-page link lands at the section only where the row's own page is the document's:
+      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
+      around={(document, at) =>
+        around === undefined ? (
+          <>
+            <ThreadFrameHead
+              questionDocument={at.showsDocument ? questionDocument : undefined}
+              sectionBlockId={
+                thread.kind === "comment" && thread.document === undefined
+                  ? undefined
+                  : at.sectionBlockId
+              }
+              thread={thread}
+            />
+            {document}
+          </>
+        ) : (
+          around(document, at)
+        )
+      }
       artifactId={artifactId}
       blockId={blockId}
       fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
-      // The open-page link lands at the section only where the row's own page is the document's:
-      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
-      head={(document) => (
-        <ThreadPaneHead
-          questionDocument={document.showsDocument ? questionDocument : undefined}
-          sectionBlockId={
-            thread.kind === "comment" && thread.document === undefined
-              ? undefined
-              : document.sectionBlockId
-          }
-          thread={thread}
-        />
-      )}
+      head={null}
+      hostedBlockId={hostedBlockId}
       issueKey={issueKey}
       item={thread.thread_id}
       label="Selected thread"
@@ -165,9 +188,19 @@ function ThreadDocumentBody({
   );
 }
 
-/** The thread of an ask. A decision block's ask opens its document at its section, where the
- *  block hosts its own answer form and exchange, as an open question's does; every other ask
- *  shows its card, with its answer and its thread. */
+/** The issue document a decision block's ask was written in, which the column opens and which
+ *  **Open page** opens at the section the column is scrolled to (`threadPagePath`). None for an
+ *  ask on a project document, whose row names its own page. */
+function questionDocumentOf(ask: AskRead["ask"]): QuestionDocument | undefined {
+  return ask.issue_key === null || ask.block_id === null || ask.block_artifact === undefined
+    ? undefined
+    : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key };
+}
+
+/** The thread of an ask. A decision block's ask opens its document at its section, inside the
+ *  ask's own card, which draws the question and answers it, so the block in that document
+ *  draws neither a second time (`hostedBlockId`; dispatch://INFRA-6758, the design's Part 2,
+ *  9.6 row 3); every other ask shows its thread with its quote. */
 function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
   const read = useQuery(askThreadQuery(thread.thread_id));
@@ -176,21 +209,40 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}
+        around={(document, at) => (
+          <AskCard
+            ask={ask}
+            documentPanel={document}
+            head={{
+              issueLine: true,
+              // The thread's own page: the document the block stands in, at the section the
+              // column is opened at, as the column's head opened it before the frame's "⋯"
+              // took it over (step 9's review, fix 5).
+              openPage: threadPagePath({
+                questionDocument: at.showsDocument ? questionDocumentOf(ask) : undefined,
+                sectionBlockId: at.sectionBlockId,
+                thread,
+              }),
+              trail: <DismissControl shown thread={thread} />,
+            }}
+            key={ask.id}
+            variant="full"
+          />
+        )}
         artifactId={ask.block_artifact.id}
         blockId={ask.block_id}
         body="ask"
+        hostedBlockId={ask.block_id}
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
-        questionDocument={
-          ask.issue_key === null
-            ? undefined
-            : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key }
-        }
+        questionDocument={questionDocumentOf(ask)}
         thread={thread}
       />
     );
   }
-  return <ThreadBodyPane body="ask" quote={false} thread={thread} />;
+  // The card is drawn from the ask's own read: until it lands, and where it failed, the body
+  // is a skeleton or a line, and the column draws the thread's frame head over it.
+  return <ThreadBodyPane body="ask" carded={ask !== undefined} quote={false} thread={thread} />;
 }
 
 /** The reading column for a Reply or an Agent row: one body per shape the thread comes in. */

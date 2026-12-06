@@ -13,6 +13,7 @@ import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -136,6 +137,9 @@ function stubIssueApi() {
     api,
     "listProjectArchitectureSources"
   ).mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads, the coverage above among
+  // them (`answerWaitingReads`); these rows are about the page's writes, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   // The server answers a PATCH with the narrow `Issue`, not `IssueDetails`: no artifacts,
   // children, or open asks. The stub mirrors that so the page is exercised against the
   // real response shape.
@@ -155,6 +159,7 @@ function stubIssueApi() {
       getIssueCoverage.mockRestore();
       listProjectArchitectureSources.mockRestore();
       patchIssue.mockRestore();
+      waitingReads();
     },
   };
 }
@@ -579,7 +584,9 @@ test("IssuePage restores the previous priority after a failed save", async () =>
       save.reject(new Error("offline"));
     });
     await screen.findByRole("alert");
-    expect(priority).toHaveAccessibleName("Priority of CORE-1 Priority");
+    // The header's priority says "No priority" where the issue has none, this part's word for
+    // it (`PriorityControl`'s design variant), where main's control said "Priority".
+    expect(priority).toHaveAccessibleName("Priority of CORE-1 No priority");
     expect(priority).not.toHaveAttribute("aria-disabled");
     expect((priority as HTMLButtonElement).disabled).toBe(false);
   } finally {
@@ -1879,6 +1886,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
 });
 
 test("IssuePage mounts the header without reading who has signed in until the assignee control is reached for", async () => {
+  const user = userEvent.setup();
   const { restore } = stubIssueApi();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
@@ -1886,7 +1894,9 @@ test("IssuePage mounts the header without reading who has signed in until the as
   ]);
   const { unmount } = renderIssuePage();
   try {
-    const control = await screen.findByRole("button", { name: pickNamed("Assignee of CORE-1") });
+    // The assignee stands in the page's sidebar now (the design's Part 2, 11.2).
+    const sidebar = await openIssueDetails(user);
+    const control = within(sidebar).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
     await screen.findByRole("heading", { level: 1 });
     expect(listUsers).not.toHaveBeenCalled();
     // Focus has no user-event form; the control is reached for, never pressed.
@@ -1922,7 +1932,12 @@ test("IssuePage saves a parent from the header's parent editor", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    const link = (await screen.findByRole("link", { name: "CORE-9" })) as HTMLAnchorElement;
+    // The sidebar draws the parent as one unit - its mark, its key, its status word and its
+    // title (`IssueKeyLine`, the design's 21.2 rule 5) - so the link is named by its key and
+    // what the read adds after it, where today's header named it by the key alone.
+    const link = (await screen.findByRole("link", {
+      name: /^CORE-9\b/,
+    })) as HTMLAnchorElement;
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
   } finally {
     unmount();
@@ -1959,7 +1974,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
     await act(async () => {
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
-    const link = await screen.findByRole("link", { name: "CORE-9" });
+    const link = await screen.findByRole("link", { name: /^CORE-9\b/ });
     expect(link).toHaveAttribute("href", "/issues/CORE-9");
     await user.click(screen.getByRole("button", { name: "Edit parent issue" }));
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
@@ -2034,7 +2049,7 @@ test("IssuePage clears the parent with an empty editor save", async () => {
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: null }, keyedAttempt)
     );
     await screen.findByRole("button", { name: "None, set parent issue" });
-    expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^CORE-9\b/ })).not.toBeInTheDocument();
   } finally {
     unmount();
     restore();
@@ -2062,7 +2077,9 @@ test("IssuePage renders the server's reason inline when a parent save is refused
     await user.paste("CORE-9");
     await user.click(screen.getByRole("button", { name: "Save parent" }));
 
-    await screen.findByText("would create a cycle: CORE-1 → CORE-9 → CORE-1");
+    // Named by its field, as the header says every refusal of a sidebar row (the design's
+    // 11.6).
+    await screen.findByText("Parent: would create a cycle: CORE-1 → CORE-9 → CORE-1");
     expect(screen.queryByText("Could not update this issue.")).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -2132,10 +2149,12 @@ test("IssuePage says what saving the parent again does after a save the reader s
     await user.click(screen.getByRole("button", { name: "Save parent" }));
     await stopTheLateWrite(queryClient);
 
+    // The header says it named by its field, as it says every refusal of a sidebar row (the
+    // design's 11.6), with the field's own submit as its Retry.
     expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
+      `Parent: ${stoppedWriteNote("the new parent", "saved", {
         anew: "Saving it again sends it as a new write.",
-      })
+      })}Retry`
     );
   } finally {
     unmount();

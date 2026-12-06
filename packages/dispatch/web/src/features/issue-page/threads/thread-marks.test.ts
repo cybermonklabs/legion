@@ -9,6 +9,7 @@ import type {
   MyRepliesResponse,
   UserState,
 } from "../../../api/types";
+import { compareTimestamps } from "../../../lib/timestamps";
 import commentsInBody from "./fixtures/comments-in.json";
 import eventsBody from "./fixtures/events.json";
 import eventsPast200Body from "./fixtures/events-past-200.json";
@@ -16,7 +17,7 @@ import meStateBody from "./fixtures/me-state.json";
 import meStateFreshBody from "./fixtures/me-state-fresh.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { fixtureRecord as record } from "./thread-fixtures";
-import { type MarkedRecord, type MarkReads, recordMark } from "./thread-marks";
+import { type MarkedRecord, type MarkReads, recordMark, recordUnread } from "./thread-marks";
 import { threadRecords } from "./thread-records";
 
 // The answers the server gave the reader, alice, at the stack base (fixtures/README.md).
@@ -121,6 +122,29 @@ test("with no state for the issue, every write event of a record the reader did 
   // The fresh person's state read, which holds no issue, stands for the reader's here.
   expect(recordMark(record("882e100d"), reads({ state: FRESH_STATE }))).toBe("2");
   expect(recordMark(record("b3ab4dfe"), reads({ state: FRESH_STATE }))).toBe("1");
+});
+
+test("the opened record's unread entries are the writes its row counts, named by the entry each writes", () => {
+  // Never written in by the reader: the reviewer's reply at seq 82 is past the last read at 81,
+  // the colleague's message at seq 66 is not, and with no state for the issue both are.
+  const between = record("882e100d");
+  expect([...recordUnread(between, reads())]).toEqual(["9ce9c29b-90d0-4aac-8b58-40a7f9d13c99"]);
+  expect(new Set(recordUnread(between, reads({ state: FRESH_STATE })))).toEqual(
+    new Set([between.root.id, "9ce9c29b-90d0-4aac-8b58-40a7f9d13c99"])
+  );
+  // Written in by the reader: the writes of others past the row's read_through, as its mark of 2.
+  const own = record("73914aae");
+  const row = REPLIES.rows?.find((one) => one.thread_id === own.thread);
+  const through = row?.read_through ?? "";
+  const unread = recordUnread(own, reads());
+  expect(unread.size).toBe(2);
+  for (const id of unread) {
+    const write = own.writes.find((one) => one.id === id);
+    expect(write?.author.id).not.toBe("alice");
+    expect(compareTimestamps(write?.at ?? "", through)).toBeGreaterThan(0);
+  }
+  // A record the reader wrote in that me/replies lists no row of holds nothing unread.
+  expect(recordUnread(record("267776fd"), reads()).size).toBe(0);
 });
 
 describe("200 events past the last read", () => {

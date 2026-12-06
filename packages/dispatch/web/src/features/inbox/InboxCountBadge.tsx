@@ -8,7 +8,7 @@ export function InboxCountBadge({ count }: { count: number }): ReactNode {
   if (count === 0) return null;
   return (
     <span
-      className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      className={`rounded-full px-2 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
     >
       {count}
     </span>

@@ -7,7 +7,7 @@ import { http } from "msw";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -115,24 +115,53 @@ beforeAll(async () => {
 });
 
 describe("open, Back and Escape (R12)", () => {
-  test("a row pressed pushes its address, and Back returns to the list with the same choice and the rows it had shown", async () => {
+  // Content PG-2 and PG-5: the list shows one page at a time, and its next page replaces it.
+  test("a row pressed pushes its address, and Back returns to the list with the same choice and the page it had shown", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
-      await user.click(
-        screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) })
-      );
-      await waitFor(() => expect(rows().length, "the control drew no next rows").toBe(40));
+      const first = rowIds();
+      await user.click(screen.getByRole("button", { name: THREADS_WORDS.pager.next }));
+      await waitFor(() => expect(rowIds()[0], "the Pager showed no next page").not.toBe(first[0]));
       const shown = rowIds();
-      const pressed = shown[30] ?? "";
+      expect(shown.length, "the next page holds more than 20 rows").toBeLessThanOrEqual(20);
+      expect(
+        shown.filter((id) => first.includes(id)),
+        "a row stands on two pages"
+      ).toEqual([]);
+      const pressed = shown[10] ?? "";
       await pressRow(user, pressed);
       expect(drawn.address(), "the row did not open its record's address").toBe(threadsAt(pressed));
       drawn.back();
       await waitFor(() => expect(record(), "Back left the record open").toBeNull());
       expect(drawn.address()).toBe(threadsAt());
       expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
-      expect(rowIds(), "Back drew other rows than the list had shown").toEqual(shown);
+      expect(rowIds(), "Back drew another page than the list had shown").toEqual(shown);
+    } finally {
+      drawn.done();
+    }
+  });
+
+  // Content CH-5: the address names the choice. An address that names none opens on All, and a
+  // press of All there names it, as a press of any other choice names that one.
+  test("a press of the choice that is on names it in an address that named none", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      expect(drawn.query(), "the address names a choice before any press").toBe("");
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+      await user.click(choice(THREADS_WORDS.choices.all));
+      await waitFor(() =>
+        expect(drawn.query(), "a press of All named no choice").toBe("?choice=all")
+      );
+      expect(drawn.address()).toBe(threadsAt());
+      expect(rows().length, "the press of All drew another list").toBe(20);
+      await user.click(choice(THREADS_WORDS.choices.mine));
+      await waitFor(() => expect(drawn.query()).toBe("?choice=mine"));
+      await user.click(choice(THREADS_WORDS.choices.mine));
+      expect(drawn.query(), "a press of the choice named moved the address").toBe("?choice=mine");
     } finally {
       drawn.done();
     }

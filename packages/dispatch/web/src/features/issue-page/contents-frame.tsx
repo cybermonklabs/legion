@@ -24,7 +24,7 @@ export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
 /** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
  *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
-export const PAGE_INSET = "px-3.5 md:px-7";
+export const PAGE_INSET = "px-4 md:px-8";
 
 /**
  * The Contents pane at the left of the issue page (R14, R8, the

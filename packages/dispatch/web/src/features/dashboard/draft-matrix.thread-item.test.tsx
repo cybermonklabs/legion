@@ -42,6 +42,7 @@ import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { issueAskThreadsQuery } from "../issue-page/useIssueTree";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
@@ -61,6 +62,11 @@ const AUTHOR = { id: "writer", kind: "user" } as const;
 const AT = "2026-11-25T10:00:00Z";
 const REPLY_AT = "2026-11-25T11:00:00Z";
 
+/** The asks every item of the list names, which the issue's one asks read answers with, so each
+ *  item's card is seeded and draws (`issue-page/AskRowCard.tsx`): a question's own ask, and the
+ *  ask of an ask thread row, which the list draws as that same card. */
+const askRows: { readonly id: string }[] = [];
+
 function threadItem(kind: ThreadKind, id = `${kind}-root`): Thread {
   const row = replyRow(id, {
     kind,
@@ -68,12 +74,31 @@ function threadItem(kind: ThreadKind, id = `${kind}-root`): Thread {
     ref: `dispatch://${ISSUE.key}/${kind}/${id}`,
     reply: { ...replyRow(id).reply, author: AUTHOR, created_at: REPLY_AT },
   });
+  if (kind === "ask" && !askRows.some((held) => held.id === id)) askRows.push(ask(id));
   return { at: REPLY_AT, id, kind: "thread", row };
 }
 
 function question(id: string): WaitingItem {
   const base = asksOpenBody[0] as unknown as IssueAskRow;
-  return { ask: { ...base, id, issue_key: ISSUE.key }, at: AT, id, kind: "question" };
+  const row = { ...base, id, issue_key: ISSUE.key };
+  if (!askRows.some((held) => held.id === id)) askRows.push(row);
+  return { ask: row, at: AT, id, kind: "question" };
+}
+
+/** The ask as both reads answer it once it has opened again, or settled: the issue's asks read,
+ *  which seeds every card of the list and is where the card takes the ask's state from while
+ *  its thread says it is open (`AskRowCard.tsx`, `useAskAnswerForm`'s `displayedAsk`), and the
+ *  ask's own thread. */
+function serveAsk(client: QueryClient, id: string, open: boolean): void {
+  const row = ask(id, open);
+  const held = askRows.findIndex((each) => each.id === id);
+  if (held < 0) askRows.push(row);
+  else askRows[held] = row;
+  client.setQueryData(
+    issueAskThreadsQuery(ISSUE.key).queryKey,
+    askRows.map((each) => ({ ...each, thread: { replies: [] } })) as never
+  );
+  client.setQueryData(["ask-thread", id], askRead(row));
 }
 
 function comment(id: string) {
@@ -109,6 +134,7 @@ function ask(id: string, open = false) {
 const spies: { mockRestore: () => void }[] = [];
 afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
+  askRows.length = 0;
 });
 
 beforeAll(async () => {
@@ -118,6 +144,8 @@ beforeAll(async () => {
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([]),
+    // The people an open ask's Asked of offers (`inbox/AskRecipients.tsx`): none here.
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       await beforeRead?.();
       return { comment: comment(id), replies: [] };
@@ -129,6 +157,12 @@ function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
     spyOn(api, "getAsk").mockImplementation(async (id) => {
       await beforeRead?.();
       return askRead(ask(id));
+    }),
+    // The one read every host of the ask card shares, the issue's asks with their threads
+    // (`issue-page/AskRowCard.tsx`), which a question or an approval of the list is drawn from.
+    spyOn(api, "listIssueAskThreads").mockImplementation(async () => {
+      await beforeRead?.();
+      return askRows.map((row) => ({ ...row, thread: { replies: [] } })) as never;
     })
   );
 }
@@ -198,14 +232,20 @@ for (const kind of KINDS) {
     const gate = Promise.withResolvers<void>();
     try {
       await writeDraft(page.user, await replyBox(item));
-      // Reset just this thread, not the waiting row that draws it. The next read is held out so
-      // the early return really takes the box away before the answer brings it back.
+      // Reset just the read the item's body comes from, not the waiting row that draws it. The
+      // next read is held out so the early return really takes the box away before the answer
+      // brings it back. An ask row draws the one ask card, which reads no thread of its own and
+      // is seeded from the issue's asks read (`AskRowCard.tsx`), so that read is its gate; a
+      // comment's and a message's is the thread's own.
       pending = gate.promise;
       act(() => {
         // Start the request without waiting for its answer.
         void client.resetQueries({
           exact: true,
-          queryKey: threadQuery(ISSUE.key, item.row).queryKey,
+          queryKey:
+            kind === "ask"
+              ? issueAskThreadsQuery(ISSUE.key).queryKey
+              : threadQuery(ISSUE.key, item.row).queryKey,
         });
       });
       await waitFor(() =>
@@ -356,10 +396,10 @@ test(`${HOST} · the ask opens again, then settles · typed`, async () => {
   const page = drawList([item], client);
   try {
     await writeDraft(page.user, await replyBox(item));
-    act(() => client.setQueryData(["ask-thread", item.id], askRead(ask(item.id, true))));
+    act(() => serveAsk(client, item.id, true));
     expect((await answerBox(item)).value).toBe("");
     expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
-    act(() => client.setQueryData(["ask-thread", item.id], askRead(ask(item.id))));
+    act(() => serveAsk(client, item.id, false));
     expect((await replyBox(item)).value).toBe(BODY);
   } finally {
     page.unmount();
@@ -372,7 +412,7 @@ test(`${HOST} · an answer stays with its ask across waiting items · typed`, as
   const sameAsk = question(item.id);
   const otherAsk = question("other-ask");
   const client = signedInAsReader(newQueryClient());
-  client.setQueryData(["ask-thread", item.id], askRead(ask(item.id, true)));
+  serveAsk(client, item.id, true);
   const page = drawList([sameAsk], client);
   try {
     await writeDraft(page.user, await answerBox(sameAsk));

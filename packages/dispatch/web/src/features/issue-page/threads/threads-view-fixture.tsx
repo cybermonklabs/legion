@@ -48,11 +48,13 @@ export function threadsAt(id?: string): string {
 /** What a case answers a route of All with in place of its captured first page. */
 export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
 
-/** How many reads of each route the page sent: All's three, Agents', and the reader's unread
- *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's). */
+/** How many reads of each route the page sent: All's three, Agents', the reader's unread
+ *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's), and the
+ *  issue's asks with their threads, which a question's record draws its card from. */
 export interface SentReads {
   agents: number;
   asks: number;
+  askThreads: number;
   comments: number;
   messages: number;
   unread: number;
@@ -62,7 +64,15 @@ export interface SentReads {
 /** Answers every read Threads sends with the server's captured answers, a route of All its own
  *  way where `pages` names one, and counts them. */
 export function answerThreads(pages: PageAnswers = {}): SentReads {
-  const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
+  const sent: SentReads = {
+    agents: 0,
+    askThreads: 0,
+    asks: 0,
+    comments: 0,
+    limited: 0,
+    messages: 0,
+    unread: 0,
+  };
   answerRequests(
     http.get("/api/v1/issues/:key/comments", ({ request }) => {
       sent.comments += 1;
@@ -79,10 +89,31 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.messages += 1;
       return Response.json(pages.messages?.() ?? messagesInBody);
     }),
-    http.get("/api/v1/issues/:key/asks", () => {
+    http.get("/api/v1/issues/:key/asks", ({ request }) => {
+      // The card's read of every ask of the issue with its thread, which a question's record
+      // is drawn from (`issue-page/AskRowCard.tsx`, `ThreadRecord.tsx`): one row for each ask,
+      // where All asks for a page of the newest by last activity. The capture's rows carry
+      // their threads, so they are the rows of both.
+      if (new URL(request.url).searchParams.get("order") !== "activity") {
+        sent.askThreads += 1;
+        return Response.json(asksThreadBody.threads);
+      }
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
+    // The card's own thread read, which it sends again after a write in its thread
+    // (`ask-body/ask-writes.ts`'s `getAskThread`): the captured row's thread, the same shape
+    // the card is seeded from.
+    http.get("/api/v1/asks/:id", ({ params }) => {
+      const row = asksThreadBody.threads.find((one) => one.id === String(params.id));
+      return row === undefined
+        ? new Response(null, { status: 404 })
+        : Response.json({ ask: row, ...row.thread });
+    }),
+    // What the card's "Reaches N" reads beside the ask's own followers
+    // (`inbox/AskRecipients.tsx`). No capture holds it, and the fixtures' issue has no
+    // subscriber of its own.
+    http.get("/api/v1/issues/:key/subscribers", () => Response.json([])),
     http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
     http.get("/api/v1/me/replies", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {
@@ -111,6 +142,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
 interface Held {
   navigate?: NavigateFunction;
   pathname?: string;
+  search?: string;
 }
 
 /** Threads at the address the router holds, as the stage draws it, with the router's navigation
@@ -121,6 +153,7 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   held.pathname = pathname;
+  held.search = search;
   const route = parseIssuePath(pathname, search);
   return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
@@ -131,6 +164,8 @@ function AtAddress({ held }: { held: Held }): ReactNode {
 interface DrawnThreads {
   /** The address the router holds now. */
   address(): string | undefined;
+  /** The query of the address the router holds now, `?choice=all` and the like, or "". */
+  query(): string | undefined;
   /** Returns to the entry before, as the browser's Back does. */
   back(): void;
   client: QueryClient;
@@ -168,6 +203,9 @@ export function drawThreads(
   return {
     address(): string | undefined {
       return held.pathname;
+    },
+    query(): string | undefined {
+      return held.search;
     },
     back(): void {
       act(() => {
@@ -226,6 +264,38 @@ export function stubWindow(width: number) {
     },
     restore(): void {
       window.matchMedia = original;
+    },
+  };
+}
+
+/**
+ * A column `width` px wide that the page leaves Threads, which a case can narrow and widen as a
+ * resize does: the view reads its own box's width (`clientWidth`), which happy-dom lays out as 0,
+ * and reads it again on the window's `resize`. Every other element keeps happy-dom's own width.
+ * The view takes a box it reads as 0 px wide for one laid out nowhere, and draws the split there
+ * while a record is open, so a case that names no column reads the list beside the record.
+ */
+export function stubColumn(width: number) {
+  let current = width;
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  const inherited = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.matches(`section[aria-label="Threads"]`)) return current;
+      return (own ?? inherited)?.get?.call(this) ?? 0;
+    },
+  });
+  return {
+    resize(next: number): void {
+      current = next;
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+      });
+    },
+    restore(): void {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
     },
   };
 }

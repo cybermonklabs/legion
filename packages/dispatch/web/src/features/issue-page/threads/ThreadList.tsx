@@ -6,8 +6,9 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import {
+  type KeyboardEvent,
   type ReactNode,
-  useCallback,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,27 +17,34 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
-import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import type { Actor, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { Pager } from "../../../components/Pager";
+import { pagePaperBg } from "../../../theme/classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
+import { moveTheBox } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
-import { buildIssuePath } from "../../refs/page-routes";
+import { buildIssuePath, type ThreadChoice, type ThreadsRoute } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
-import { pageChrome } from "../page-structure";
-import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { useOneLineBox } from "../one-line";
+import { authorText, pageChrome } from "../page-structure";
+import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_ANSWERS, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { ShowNext } from "./ShowNext";
-import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
+import { type ListChange, ThreadsBar } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
+import { filterCount, type ListView, narrows } from "./thread-address";
+import { THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
-  askThreadsQuery,
-  commentThreadsQuery,
   isOlderBuild,
-  messageThreadsQuery,
+  pageNarrowing,
+  type RoutePlan,
+  type RouteReads,
+  routePagesQuery,
+  routePlans,
   THREADS_PAGE,
   threadEventsQuery,
 } from "./thread-reads";
@@ -90,11 +98,13 @@ export function useWaitingCount(issueKey: string, project: string): number | und
   }).data;
 }
 
-/** One read that failed, which the list says with the page's failed-read line and its Retry
- *  (`FailedReadLine`). */
+/** One read that failed, which the list says in its own words with the page's failed-read line
+ *  and its Retry (`FailedReadLine`, content ST-7). */
 interface FailedRead {
   /** Which read it is, which keys its line. */
   readonly id: string;
+  /** What the line says the read could not do. */
+  readonly message: string;
   /** The read's own count of failures, which keys the line's alert. */
   readonly failure: number;
   /** Asks that read alone again. */
@@ -102,20 +112,28 @@ interface FailedRead {
   readonly retrying: boolean;
 }
 
-/** What one choice draws. */
+/** A build from before the thread pages answered a route's bare list (`isOlderBuild`), which is
+ *  not read again by itself: its line's Retry reads it again (content ST-8). */
+interface OlderBuild {
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
+
+/** What the list draws for the choice that is on, under the list's view. */
 export interface ChoiceView {
-  /** The rows, in the choice's order, or undefined while the choice draws none yet: one of the
-   *  reads its first rows come from is out or failed. */
+  /** The rows of the page shown, in the list's order, or undefined while the choice draws none
+   *  yet: a read its rows come from is out or failed. */
   readonly rows: readonly ThreadRecord[] | undefined;
-  /** The number the control under the rows says is left (R2). */
-  readonly left: number;
-  /** Whether the rows a press of that control asked for wait on a read. */
+  /** The page shown, from 1, and how many there are (content PG-2). */
+  readonly page: number;
+  readonly pages: number;
+  /** Every row the choice holds under the view: the `Pager`'s count. */
+  readonly count: number;
+  /** Whether the page a step asked for waits on a read: the page before it stays drawn. */
   readonly busy: boolean;
-  /** The reads that failed, in the order the choice gives its reads. */
+  /** The reads that failed, each its own line over the rows. */
   readonly failed: readonly FailedRead[];
-  /** Whether a build from before the thread pages answered a route's bare list
-   *  (`isOlderBuild`), which is not read again. */
-  readonly olderBuild: boolean;
+  readonly olderBuild: OlderBuild | undefined;
 }
 
 /** One route's pages as a choice reads them, from its infinite query. */
@@ -140,9 +158,9 @@ interface RouteRead {
   readonly refetch: () => void;
 }
 
-function routeRead<P extends ThreadPage>(
+function routeRead(
   id: string,
-  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>
+  query: UseInfiniteQueryResult<InfiniteData<ThreadPage, unknown>, unknown>
 ): RouteRead {
   return {
     error: query.error,
@@ -159,42 +177,125 @@ function routeRead<P extends ThreadPage>(
   };
 }
 
-/** The line a route's failure draws: a failed first page, or a failed read of the pages again
- *  after a write (R14), asks the route again from its start, a failed next page asks that page
- *  again, and an older build's answer draws no such line. */
-function failedRoute(route: RouteRead): FailedRead[] {
-  if (route.error === null || isOlderBuild(route.error)) return [];
-  if (route.pages === undefined || route.refetchFailed) {
-    return [
-      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
-    ];
-  }
-  return route.nextFailed
-    ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.fetching }]
-    : [];
+/** One refusal for the list page, even when several of its routes fail (content ST-7, ST-15).
+ *  Retry asks each failed first page or refresh from its start, and each failed next page from
+ *  that position. Login, replies and mark failures keep their own distinct lines. */
+function failedRoutes(routes: readonly RouteRead[], searching: boolean): FailedRead[] {
+  const failed = routes.filter(
+    (route) =>
+      route.error !== null &&
+      !isOlderBuild(route.error) &&
+      (route.pages === undefined || route.refetchFailed || route.nextFailed)
+  );
+  if (failed.length === 0) return [];
+  return [
+    {
+      failure: failed.reduce((sum, route) => sum + route.failure, 0),
+      id: "page",
+      message: searching ? ANSWER_LINES.threads_search_unreadable : ANSWER_LINES.threads_unreadable,
+      retry: () => {
+        for (const route of failed) {
+          if (route.pages === undefined || route.refetchFailed) route.refetch();
+          else route.next();
+        }
+      },
+      retrying: failed.some((route) => route.fetching),
+    },
+  ];
+}
+
+/** The older build's line of `routes`, whose Retry reads each route it answered again. */
+function olderBuildOf(routes: readonly RouteRead[]): OlderBuild | undefined {
+  const older = routes.filter((route) => isOlderBuild(route.error));
+  if (older.length === 0) return undefined;
+  return {
+    retry: () => {
+      for (const route of older) route.refetch();
+    },
+    retrying: older.some((route) => route.fetching),
+  };
+}
+
+/** The route no slot reads (`useRouteReads`): its key stands for a slot that is off. */
+const NO_PLAN: RoutePlan = { route: "comments" };
+
+/**
+ * The pages of the routes `plans` names (`routePlans`, at most three), each read through a slot of
+ * its own, so the hooks stay the same in number whatever the filters pick. A slot no plan fills is
+ * off and is no route of the choice. `on` sends the reads; while it is off a slot still answers
+ * what the page holds of it.
+ */
+function useRouteReads(
+  id: string,
+  key: string,
+  plans: readonly RoutePlan[],
+  reads: RouteReads,
+  on: boolean
+): readonly RouteRead[] {
+  const first = useInfiniteQuery({
+    ...routePagesQuery(key, plans[0] ?? NO_PLAN, reads),
+    enabled: on && plans[0] !== undefined,
+  });
+  const second = useInfiniteQuery({
+    ...routePagesQuery(key, plans[1] ?? NO_PLAN, reads),
+    enabled: on && plans[1] !== undefined,
+  });
+  const third = useInfiniteQuery({
+    ...routePagesQuery(key, plans[2] ?? NO_PLAN, reads),
+    enabled: on && plans[2] !== undefined,
+  });
+  return [first, second, third].flatMap((query, at) =>
+    plans[at] === undefined ? [] : [routeRead(`${id}-${plans[at]?.route ?? ""}-${at}`, query)]
+  );
+}
+
+/** What one choice draws under the list's view (`ChoiceView`), before the page's own reads. */
+interface ChoicePages {
+  readonly rows: readonly ThreadRecord[] | undefined;
+  /** The page `rows` is: the page asked for, or the one before it while that page reads. */
+  readonly shown: number;
+  readonly count: number;
+  readonly busy: boolean;
+  readonly failed: readonly FailedRead[];
+  readonly olderBuild: OlderBuild | undefined;
+  /** The records the choice read besides its pages: Waiting on me's thread reads. */
+  readonly read: readonly ThreadRecord[];
 }
 
 /**
  * A choice that merges routes - All and Mine over the three routes, Agents over its one
- * (R3 to R5) - by `mergeThreads`, `shown` rows of it asked for. Once a press asks for rows past
- * the pages drawn, the view reads the next page of each route the merge names (`refill`), and
- * the rows wait for those reads, so the next 20 are drawn whole (R3). A read that is out, or whose
- * next page failed, is not sent again here: its line's Retry sends it.
+ * (R3 to R5) - by `mergeThreads`, in pages of 20 (content PG-1 to PG-5). Once the reader asks for
+ * a page past the pages read, the view reads the next page of each route the merge names
+ * (`refill`), and the page before stays drawn, busy, until those reads answer, so each page is
+ * drawn whole and replaces the one before it. A read that is out, or whose next page failed, is
+ * not sent again here: its line's Retry sends it.
  */
 function useMergedChoice({
   mine,
   on,
+  order,
+  page,
   routes,
-  shown,
+  searching,
+  sort,
 }: {
   /** The reader's login, for Mine (R4). */
   readonly mine?: string;
-  /** Whether the reader has turned the choice on, so its reads go (R15). */
+  /** Whether the choice is the one drawn, so its pages are read further. */
   readonly on: boolean;
+  readonly order: ListView["order"];
+  readonly page: number;
   readonly routes: readonly RouteRead[];
-  readonly shown: number;
-}): ChoiceView {
-  const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  readonly searching: boolean;
+  readonly sort: ListView["sort"];
+}): ChoicePages {
+  const merged = mergeThreads({
+    mine,
+    order,
+    routes: routes.map((route) => route.pages ?? []),
+    shown: page * THREADS_PAGE,
+    sort,
+  });
   useEffect(() => {
     if (!on) return;
     for (const at of merged.refill) {
@@ -203,16 +304,20 @@ function useMergedChoice({
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);
+  const busy = merged.refill.length > 0;
+  const shown = busy ? page - 1 : page;
   return {
-    busy: merged.refill.length > 0,
-    failed: on ? routes.flatMap(failedRoute) : [],
-    left: drawn ? merged.left : 0,
-    olderBuild: on && routes.some((route) => isOlderBuild(route.error)),
-    rows: drawn ? merged.rows : undefined,
+    busy: on && busy,
+    count: drawn ? merged.count : 0,
+    failed: on ? failedRoutes(routes, searching) : [],
+    olderBuild: on ? olderBuildOf(routes) : undefined,
+    read: [],
+    rows: drawn ? merged.rows.slice((shown - 1) * THREADS_PAGE) : undefined,
+    shown,
   };
 }
 
-/** The records of each thread the pages hold, by the thread's id: All's first, then Mine's. */
+/** The records of each thread the pages hold, by the thread's id, the first route's first. */
 function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
   const held = new Map<string, readonly ThreadRecord[]>();
   for (const route of routes) {
@@ -227,54 +332,52 @@ function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly
   return held;
 }
 
-/** The pages Waiting on me draws: its records, and the number the control under them says is
- *  left. */
-interface DrawnPages {
+/** A page of Waiting on me as it was drawn whole. */
+interface DrawnPage {
+  readonly page: number;
   readonly rows: readonly ThreadRecord[];
-  readonly left: number;
 }
 
 /**
- * Waiting on me (R6): `rows`, 20 of them a page, each drawn from its thread, with the records of
- * one thread together at its row's place. A row whose thread a page of All or
- * Mine holds (`held`) is drawn from it. Every other row of a page drawn is read through its
- * thread's own route, as Dashboard's thread item reads it (`threadQuery`): at most 20 such reads
- * for each page, none for a row not drawn, and none before All's first pages have settled, which
- * may hold it. A page waiting on such a read draws none of its rows, so each page is drawn whole.
+ * Waiting on me under the list's own view (R6): `rows`, 20 of them a page, which the `Pager`
+ * pages in the browser (content section 7), each drawn from its thread, with the records of one
+ * thread together at its row's place. A row whose thread a page of All or Mine holds (`held`) is
+ * drawn from it. Every other row of the page asked for is read through its thread's own route, as
+ * Dashboard's thread item reads it (`threadQuery`): at most 20 such reads for each page, none for a
+ * row not on it, and none before All's first pages have settled, which may hold it.
  *
- * Once the pages were drawn whole, a row that waits on its thread's read keeps them as they were
- * drawn (R14): a refresh after a write can put a thread no page holds among the rows, and until
- * that thread's read answers the choice draws the rows it drew, then the new pages whole, so no
- * row drawn goes while a later read answers.
+ * A page waiting on such a read draws none of its rows: the page drawn last stays, busy, until the
+ * page asked for is whole. So a step to the next page replaces one whole page with another, and a
+ * refresh after a write that puts a thread no page holds among the rows (R14) keeps the page as it
+ * was drawn until that thread's read answers, so no row drawn goes while a later read answers.
  */
 function useWaitingChoice({
   held,
   heldSettled,
   issueKey,
   on,
+  page,
   rows,
-  shown,
 }: {
   readonly held: ReadonlyMap<string, readonly ThreadRecord[]>;
   /** Whether each of All's first pages has answered or failed. */
   readonly heldSettled: boolean;
   readonly issueKey: string;
   readonly on: boolean;
+  readonly page: number;
   readonly rows: readonly MyReplyRow[] | undefined;
-  readonly shown: number;
-}): ChoiceView & { readonly read: readonly ThreadRecord[] } {
-  const asked = (rows ?? []).slice(0, shown);
+}): ChoicePages {
+  const start = (page - 1) * THREADS_PAGE;
+  const asked = (rows ?? []).slice(start, start + THREADS_PAGE);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
   // Each read is Dashboard's thread read, under its key, so the page sends one read for both
   // (R6). Dashboard's `select` answers only the thread's texts, and Threads draws the whole read,
   // so the read is taken without it: a `select` is the observer's own, and the key stays shared.
   const reads = useQueries({
-    queries: on
-      ? unheld.map((row) => {
-          const { select: _texts, ...read } = threadQuery(issueKey, row);
-          return { ...read, enabled: heldSettled };
-        })
-      : [],
+    queries: unheld.map((row) => {
+      const { select: _texts, ...read } = threadQuery(issueKey, row);
+      return { ...read, enabled: heldSettled };
+    }),
   });
   // Each unheld row's records: from its own read once that answered, an empty list where that
   // read failed, and absent while it is out.
@@ -289,61 +392,108 @@ function useWaitingChoice({
       failed.push({
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
+        message: ANSWER_LINES.threads_record_unreadable,
         retry: () => void read.refetch(),
         retrying: read.isFetching,
       });
     }
   }
-  let ready = 0;
-  while (ready < asked.length) {
-    const page = asked.slice(ready, ready + THREADS_PAGE);
-    if (page.some((row) => !held.has(row.thread_id) && !fetched.has(row.thread_id))) break;
-    ready += page.length;
-  }
-  const drawn = on && rows !== undefined && (asked.length === 0 || ready > 0);
-  const now: DrawnPages | undefined = drawn
+  const whole =
+    rows !== undefined &&
+    asked.every((row) => held.has(row.thread_id) || fetched.has(row.thread_id));
+  const now: DrawnPage | undefined = whole
     ? {
-        left: (rows?.length ?? 0) - ready,
-        rows: asked
-          .slice(0, ready)
-          .flatMap((row) => held.get(row.thread_id) ?? fetched.get(row.thread_id) ?? []),
+        page,
+        rows: asked.flatMap((row) => held.get(row.thread_id) ?? fetched.get(row.thread_id) ?? []),
       }
     : undefined;
-  // The pages as the choice drew them last with every row it asked for read.
-  const lastWhole = useRef<DrawnPages | undefined>(undefined);
-  const whole = on && rows !== undefined && ready === asked.length;
+  // The page as the choice drew it last with every row it asked for read.
+  const last = useRef<DrawnPage | undefined>(undefined);
   useLayoutEffect(() => {
-    if (whole) lastWhole.current = now;
+    if (on && now !== undefined) last.current = now;
   });
-  const pages = whole || !on ? now : (lastWhole.current ?? now);
+  const drawn = now ?? last.current;
   return {
-    busy: ready < asked.length,
+    busy: on && rows !== undefined && !whole,
+    count: rows?.length ?? 0,
     failed: on ? failed : [],
-    left: pages?.left ?? 0,
-    olderBuild: false,
+    olderBuild: undefined,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
-    rows: pages?.rows,
+    rows: on && rows !== undefined ? drawn?.rows : undefined,
+    shown: drawn?.page ?? page,
   };
 }
 
-/** How many rows each choice draws when Threads opens: its first 20 (R2). */
-const FIRST_SHOWN: Readonly<Record<ThreadChoice, number>> = {
-  agents: THREADS_PAGE,
-  all: THREADS_PAGE,
-  mine: THREADS_PAGE,
-  waiting: THREADS_PAGE,
-};
+/**
+ * A choice whose intersection must be counted exactly before it is paged: Mine with With
+ * (content SF-7), or Waiting on me under a search, filter or sort (SF-3, SF-9). Read Mine's
+ * narrowed routes through their last pages, apply the second actor and optional waiting-thread
+ * set, then count and page the matches in the browser. The server accepts one author, so its
+ * remaining count alone cannot count the intersection. No default cold-open takes this path.
+ */
+function useFilteredChoice({
+  mine,
+  on,
+  order,
+  page,
+  person,
+  ready = true,
+  routes,
+  searching,
+  sort,
+  threads,
+}: {
+  readonly mine?: string;
+  readonly on: boolean;
+  readonly order: ListView["order"];
+  readonly page: number;
+  readonly person: string | undefined;
+  readonly ready?: boolean;
+  readonly routes: readonly RouteRead[];
+  readonly searching: boolean;
+  readonly sort: ListView["sort"];
+  readonly threads?: ReadonlySet<string>;
+}): ChoicePages {
+  useEffect(() => {
+    if (!on) return;
+    for (const route of routes) {
+      if (route.pages !== undefined && route.hasNext && !route.fetching && !route.nextFailed) {
+        route.next();
+      }
+    }
+  });
+  const whole = on && ready && routes.every((route) => route.pages !== undefined && !route.hasNext);
+  const kept = whole
+    ? mergeThreads({
+        mine,
+        order,
+        person,
+        routes: routes.map((route) => route.pages ?? []),
+        shown: Number.MAX_SAFE_INTEGER,
+        sort,
+      }).rows.filter((record) => threads === undefined || threads.has(record.thread))
+    : [];
+  const shown = Math.min(page, Math.max(1, Math.ceil(kept.length / THREADS_PAGE)));
+  return {
+    busy: false,
+    count: kept.length,
+    failed: on ? failedRoutes(routes, searching) : [],
+    olderBuild: on ? olderBuildOf(routes) : undefined,
+    read: [],
+    rows: whole ? kept.slice((shown - 1) * THREADS_PAGE, shown * THREADS_PAGE) : undefined,
+    shown,
+  };
+}
 
 /** What the list draws, as `useThreadLists` answers it. */
 export interface ThreadLists {
   /** The choice that is on. */
   readonly choice: ThreadChoice;
-  /** Turns a choice on, which sends its reads the first time (R15). */
-  readonly choose: (next: ThreadChoice) => void;
-  /** What the choice that is on draws. */
+  /** What the choice that is on draws under the list's view. */
   readonly view: ChoiceView;
-  /** Asks the choice that is on for its next 20 rows. */
-  readonly showNext: () => void;
+  /** Shows the page after the one shown, and the page before it. */
+  readonly next: () => void;
+  readonly previous: () => void;
   /** Each record a page or a thread's read that the view holds gives, by the record's id. */
   readonly records: ReadonlyMap<string, ThreadRecord>;
   /** What each row's mark is read from (R7), once every one of those reads has answered. */
@@ -358,77 +508,153 @@ export interface ThreadLists {
    *  leaves can answer before the one it joins: until that read answers, no page holds the
    *  thread's records, and none of them is gone. */
   readonly reading: boolean;
+  /** Each author of the records the view holds, in the order the view met them, whom With offers
+   *  after the reader and the issue's agents (content SF-7). */
+  readonly people: readonly Actor[];
+  /** The reader's login, undefined while its read is out or fails. */
+  readonly reader: string | undefined;
+  /** Waiting on me's count (content CH-3): its rows, undefined while its read is out or fails. */
+  readonly waitingCount: number | undefined;
 }
 
 /**
- * The reads and the state of the list (dispatch://INFRA-5704/spec#b-r-view to #b-r-row): the
- * choice that is on, All when Threads opens (R2), and how many rows each choice has shown, which
- * the view holds apart from the pages, so a choice turned on again draws the rows it drew. A
- * choice reads its own pages when the reader turns it on and not before, and keeps them (R15).
+ * The reads and the state of the list (dispatch://INFRA-5704/spec#b-r-view to #b-r-row;
+ * dispatch://INFRA-6935, content sections 5 to 7 and 13): the choice that is on and the list's view,
+ * which the address names, and the page each choice shows under each view, which the view holds,
+ * so a choice or a search turned on again shows the page it showed (content PG-4). A choice reads
+ * its own pages when the reader turns it on and not before, and keeps them while the list holds
+ * no narrowing (R15, content CH-4); under a narrowing the choice that is on reads its pages
+ * under it. All's pages are read under the view whatever choice is on: they hold the records
+ * Waiting on me and the record an address opens are drawn from.
  *
  * Every choice draws its rows only once R7's reads have answered as well - the reader's login,
  * the reader's unread threads, the reader's state and the issue's events - so each row is drawn
- * with its mark, and none gains one later as a read lands.
+ * with its mark and none gains one later as a read lands. A failed one of those reads draws its
+ * own line, and the rows stand with no mark (content ST-7).
  */
-export function useThreadLists(issue: IssueDetails): ThreadLists {
+export function useThreadLists(
+  issue: IssueDetails,
+  choice: ThreadChoice,
+  view: ListView
+): ThreadLists {
   const { key, project } = issue;
-  const [choice, setChoice] = useState<ThreadChoice>(FIRST_CHOICE);
-  const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([FIRST_CHOICE]));
-  const [shown, setShown] = useState(FIRST_SHOWN);
+  const [opened, setOpened] = useState<ReadonlySet<ThreadChoice>>(() => new Set([choice]));
+  if (!opened.has(choice)) setOpened(new Set([...opened, choice]));
+  const [pages, setPages] = useState<Readonly<Record<string, number>>>({});
+  const pageKey = JSON.stringify([
+    choice,
+    view.q,
+    view.kind,
+    view.state,
+    view.with ?? null,
+    view.sort,
+    view.order,
+  ]);
+  const page = pages[pageKey] ?? 1;
 
+  // While the login read fails, no row draws a mark or whose turn an open ask is, though a login
+  // an earlier read answered is held (content ST-7b).
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const login = viewer.data?.login;
+  const login = viewer.isError ? undefined : viewer.data?.login;
   const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
-  const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
-  ];
+  const narrowed = narrows(view);
+  const searching = view.q !== "";
+  const narrowing = pageNarrowing(view.q, view.sort, view.order);
+  const plans = routePlans(view);
+  // A choice turned on once keeps its pages fresh while no narrowing stands (R15).
+  const live = (one: ThreadChoice) => choice === one || (opened.has(one) && !narrowed);
+  const all = useRouteReads(
+    "all",
+    key,
+    plans,
+    { author: view.with, narrowing, person: "in" },
+    true
+  );
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
-  // stand off until the login has answered.
-  const mineOn = opened.has("mine") && login !== undefined;
-  const mine = [
-    routeRead(
-      "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
-    ),
-    routeRead(
-      "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
-    ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
-  ];
-  const agentsOn = opened.has("agents");
-  const agents = [
-    routeRead(
-      "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
-    ),
-  ];
+  // stand off until the login has answered. Waiting on me under a narrowing reads them too.
+  const mineOn = login !== undefined && (live("mine") || (choice === "waiting" && narrowed));
+  const mine = useRouteReads(
+    "mine",
+    key,
+    plans,
+    { author: login, narrowing, person: "in" },
+    mineOn
+  );
+  const agents = useRouteReads(
+    "agents",
+    key,
+    routePlans(view, true),
+    { author: view.with, narrowing, person: "none" },
+    live("agents")
+  );
 
-  const allView = useMergedChoice({ on: true, routes: all, shown: shown.all });
-  const mineView = useMergedChoice({
-    mine: login,
-    on: mineOn,
-    routes: mine,
-    shown: shown.mine,
+  const allPages = useMergedChoice({
+    on: choice === "all",
+    order: view.order,
+    page,
+    routes: all,
+    searching,
+    sort: view.sort,
   });
-  const agentsView = useMergedChoice({ on: agentsOn, routes: agents, shown: shown.agents });
-  const held = heldThreads(mineOn ? [...all, ...mine] : all);
+  const mineMerged = useMergedChoice({
+    mine: login,
+    on: choice === "mine" && login !== undefined && view.with === undefined,
+    order: view.order,
+    page,
+    routes: mine,
+    searching,
+    sort: view.sort,
+  });
+  const mineFiltered = useFilteredChoice({
+    mine: login,
+    on: choice === "mine" && login !== undefined && view.with !== undefined,
+    order: view.order,
+    page,
+    person: view.with,
+    routes: mine,
+    searching,
+    sort: view.sort,
+  });
+  const minePages = view.with === undefined ? mineMerged : mineFiltered;
+  const agentsPages = useMergedChoice({
+    on: choice === "agents",
+    order: view.order,
+    page,
+    routes: agents,
+    searching,
+    sort: view.sort,
+  });
+  const held = heldThreads(
+    login === undefined ? [...all, ...agents] : [...all, ...mine, ...agents]
+  );
   const settled = all.every((route) => route.pages !== undefined || route.error !== null);
-  const waitingView = useWaitingChoice({
+  const waiting = replies.isError ? undefined : waitingRows(replies.data, project);
+  const waitingPages = useWaitingChoice({
     held,
     heldSettled: settled,
     issueKey: key,
-    on: opened.has("waiting"),
-    rows: waitingRows(replies.data, project),
-    shown: shown.waiting,
+    on: choice === "waiting" && !narrowed,
+    page,
+    rows: waiting,
+  });
+  const waitingNarrowed = useFilteredChoice({
+    on: choice === "waiting" && narrowed && login !== undefined,
+    order: view.order,
+    page,
+    person: view.with,
+    ready: waiting !== undefined,
+    routes: mine,
+    searching,
+    sort: view.sort,
+    threads: waiting === undefined ? undefined : new Set(waiting.map((row) => row.thread_id)),
   });
 
+  const markFailed = viewer.isError || replies.isError || state.isError || events.isError;
   const marks: MarkReads | undefined =
+    markFailed ||
     login === undefined ||
     replies.data === undefined ||
     state.data === undefined ||
@@ -442,65 +668,122 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
           replies: replies.data,
           state: state.data,
         };
-  const markFailures: FailedRead[] = [
-    { id: "viewer", query: viewer },
-    { id: "replies", query: replies },
-    { id: "state", query: state },
-    { id: "events", query: events },
-  ].flatMap(({ id, query }) =>
-    query.data === undefined && query.isError
-      ? [
-          {
-            failure: query.errorUpdateCount,
-            id,
-            retry: () => void query.refetch(),
-            retrying: query.isFetching,
-          },
-        ]
-      : []
-  );
+  // Each of R7's reads that failed draws its own line under every choice (content ST-7): the
+  // reader's unread threads, the login, and the state and the events the marks are counted from.
+  const markFailures: FailedRead[] = [];
+  if (replies.isError) {
+    markFailures.push({
+      failure: replies.errorUpdateCount,
+      id: "replies",
+      message: ANSWER_LINES.threads_replies_unreadable,
+      retry: () => void replies.refetch(),
+      retrying: replies.isFetching,
+    });
+  }
+  if (viewer.isError) {
+    markFailures.push({
+      failure: viewer.errorUpdateCount,
+      id: "viewer",
+      message: ANSWER_LINES.threads_login_unreadable,
+      retry: () => void viewer.refetch(),
+      retrying: viewer.isFetching,
+    });
+  }
+  if (state.isError || events.isError) {
+    markFailures.push({
+      failure: state.errorUpdateCount + events.errorUpdateCount,
+      id: "marks",
+      message: ANSWER_LINES.threads_marks_unreadable,
+      retry: () => {
+        if (state.isError) void state.refetch();
+        if (events.isError) void events.refetch();
+      },
+      retrying: state.isFetching || events.isFetching,
+    });
+  }
 
-  const choose = useCallback((next: ThreadChoice) => {
-    setChoice(next);
-    setOpened((before) => (before.has(next) ? before : new Set([...before, next])));
-  }, []);
-  const showNext = useCallback(
-    () => setShown((before) => ({ ...before, [choice]: before[choice] + THREADS_PAGE })),
-    [choice]
-  );
-
-  const views: Readonly<Record<ThreadChoice, ChoiceView>> = {
-    agents: agentsView,
-    all: allView,
-    mine: mineView,
-    waiting: waitingView,
+  const choices: Readonly<Record<ThreadChoice, ChoicePages>> = {
+    agents: agentsPages,
+    all: allPages,
+    mine: minePages,
+    waiting: narrowed ? waitingNarrowed : waitingPages,
   };
-  const on = views[choice];
+  const on = choices[choice];
+  const lastPage = Math.max(1, Math.ceil(on.count / THREADS_PAGE));
+  // A write that empties the pages past the one shown leaves the reader on the last page there is.
+  if (on.rows !== undefined && !on.busy && page > lastPage) {
+    setPages((before) => ({ ...before, [pageKey]: lastPage }));
+  }
+  const step = (by: number) => {
+    const to = on.shown + by;
+    if (on.busy || on.rows === undefined || to < 1 || to > lastPage) return;
+    setPages((before) => ({ ...before, [pageKey]: to }));
+  };
+
   const records = new Map<string, ThreadRecord>();
-  for (const record of [
-    ...[...held.values()].flat(),
-    ...waitingView.read,
-    ...(agentsView.rows ?? []),
-  ]) {
+  for (const record of [...[...held.values()].flat(), ...waitingPages.read]) {
     if (!records.has(record.id)) records.set(record.id, record);
   }
+  const people = new Map<string, Actor>();
+  for (const record of records.values()) {
+    for (const write of record.writes) {
+      if (!people.has(write.author.id)) people.set(write.author.id, write.author);
+    }
+  }
+  // A page past the first stays as it was drawn while the reader stays on it (content PG-5, the
+  // state table's "All on page 2"): each row keeps its place, drawn from its newest record, and a
+  // row a write moves onto the page waits until the reader steps to it again. The first page is
+  // live (R14): a write moves its thread first there, and the row it pushes out goes on.
+  const pinned = useRef<{
+    readonly ids: readonly string[];
+    readonly key: string;
+    readonly page: number;
+  }>(undefined);
+  const pin = pinned.current;
+  const fresh = new Map((on.rows ?? []).map((record) => [record.id, record]));
+  const pageRows =
+    on.rows !== undefined &&
+    !on.busy &&
+    on.shown > 1 &&
+    pin !== undefined &&
+    pin.key === pageKey &&
+    pin.page === on.shown
+      ? pin.ids.flatMap((id) => {
+          const record = fresh.get(id) ?? records.get(id);
+          return record === undefined ? [] : [record];
+        })
+      : on.rows;
+  useLayoutEffect(() => {
+    if (pageRows !== undefined && !on.busy) {
+      pinned.current = { ids: pageRows.map((record) => record.id), key: pageKey, page: on.shown };
+    }
+  });
   return {
     choice,
-    choose,
     marks,
-    records,
+    next: () => step(1),
+    people: [...people.values()],
+    previous: () => step(-1),
+    reader: login,
     reading: [...all, ...mine, ...agents].some((route) => route.fetching),
+    records,
     settled,
-    showNext,
     view: {
-      ...on,
+      busy: on.busy,
+      count: on.count,
       failed: [...markFailures, ...on.failed],
-      rows: marks === undefined ? undefined : on.rows,
+      olderBuild: on.olderBuild,
+      page: on.shown,
+      pages: lastPage,
+      // A row is drawn once its mark is known, or once a read the mark needs has failed.
+      rows: marks === undefined && !markFailed ? undefined : pageRows,
     },
+    waitingCount: waiting?.length,
   };
 }
 
-/** The line each choice draws where it holds no row. */
+/** The line each choice draws where it holds no row and nothing narrows it (content ST-3 to
+ *  ST-5). */
 const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   agents: EMPTY_STATE_LINES.threads_agents,
   all: EMPTY_STATE_LINES.threads,
@@ -508,73 +791,292 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
+/** A control of a line of the list, as small as the line: Retry, Clear search, Clear filters, at
+ *  the pointer's height (`THREADS_CONTROL_START`). */
+const LINE_CONTROL = `${THREADS_CONTROL_START} ${pageMutedText}`;
+
+/** Where a part of Threads stays at the top of the page's scroll: under what stays of the page,
+ *  its band and its view row. At 760 px and below both heights name the same row (`styles.css`'s
+ *  `scroll-padding-top`), so the top is the larger of the two, never their sum, which put a
+ *  row's height of the page between the band and the part. */
+export const PAGE_PINNED_TOP =
+  "sticky top-[max(var(--issue-identity-height,0px),var(--issue-view-row-height,0px))]";
+
+/** The list's head, which stays at the top of the page's scroll in one column. */
+const PINNED_HEAD = `${PAGE_PINNED_TOP} z-[5]`;
+
 /**
- * The list column (dispatch://INFRA-5704/spec#b-r-view, R2): the four choices, then the rows of
- * the choice that is on, then the control that shows the next 20 while rows are left, then New
- * thread. A failed read draws the page's failed-read line with its Retry above the rows, an
- * older build's answer its one sentence, and a choice with no row its empty line.
+ * The band the `Pager` stands in, at the foot of the list's view: pinned at the window's foot in
+ * one column, and at the list's own foot in the split, its hairline on top and a shade lifting it
+ * off the rows that pass under it (content PG-2). The `Pager` takes no class of its own, so the
+ * band gives it its rule, its ground and its room.
+ */
+const PAGER_BAND =
+  "sticky bottom-0 z-[2] flex-none [&>*]:border-t [&>*]:border-page-line [&>*]:bg-page-paper [&>*]:px-4 [&>*]:py-2 [&>*]:shadow-[0_-8px_16px_-8px_rgba(28,25,23,0.16)]";
+
+/**
+ * The list column (dispatch://INFRA-6935, content SF-1, sections 6, 7 and 13): the bar, then the
+ * lines of the reads that failed, then the rows of the page shown, or the line that stands in
+ * their place, then the `Pager`. Its groups, top to bottom: the bar; the failed reads' lines; the
+ * rows or their line; the `Pager`.
  *
- * Its groups, top to bottom: the choices; the lines of a read; the rows; the control under them;
- * New thread.
+ * Beside a record (`split`) the column ends at the window's foot and its rows scroll inside it,
+ * between the bar and the `Pager`; alone it runs down the page, its bar pinned at the top of the
+ * page's scroll and its `Pager` at the window's foot. A new page starts at the list's top. The
+ * row of the record open, or last opened, is marked current (content ROW-13), and beside the
+ * record the list scrolls its own column to it. `j` and `k`, or the arrows, move between the rows,
+ * and Enter opens one (content ROW-16).
  */
 export function ThreadList({
+  current,
   issue,
   lists,
+  onChange,
   onNewThread,
+  route,
+  scroll,
+  split,
+  view,
 }: {
+  /** The record whose row is marked current: the one open, or the one last opened. */
+  readonly current: string | undefined;
   readonly issue: IssueDetails;
   readonly lists: ThreadLists;
-  /** Opens New thread in the main column (R10). */
+  /** Writes what a control changes of the list's view into the address. */
+  readonly onChange: (next: ListChange) => void;
+  /** Opens New thread (R10). */
   readonly onNewThread: () => void;
+  /** The address, which each row's link keeps the list's query of. */
+  readonly route: ThreadsRoute;
+  /** The page's scroll the list stood at, where it stands alone in one column (content PH-4): it
+   *  notes the scroll there and gives it back as it comes again; none in the split, and none in a
+   *  column wide enough for the split, where opening a record leaves the list where it is. */
+  readonly scroll?: RefObject<number>;
+  /** Whether the list stands beside a record. */
+  readonly split: boolean;
+  readonly view: ListView;
 }): ReactNode {
-  const { choice, choose, marks, showNext, view } = lists;
+  const { choice, marks } = lists;
+  const shown = lists.view;
   const names = useRowNames(issue.project);
-  return (
-    <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
-      <ThreadChoices choice={choice} onChoose={choose} />
-      {view.failed.map((read) => (
-        <FailedReadLine
-          failure={read.failure}
-          key={read.id}
-          message={ANSWER_LINES.threads_unreadable}
-          onRetry={read.retry}
-          retrying={read.retrying}
-        />
-      ))}
-      {view.olderBuild ? (
-        <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
-          {ANSWER_LINES.threads_older_build}
+  const column = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const rowBox = useOneLineBox(column);
+
+  // A new page starts at the list's top (content PG-6): in the split its own column scrolls to it.
+  // Alone, the page's scroll brings the page's first row to the line under the list's head, which
+  // stays at the top of the page's scroll, wherever the row stood as the page came: above that
+  // head, under the Pager's band at the foot, or below the window. It is measured on the row and
+  // on what stays over and under the rows, not on the list's own top against the window's, which
+  // can stand anywhere while the row is out of view. It waits for the page's rows, and the move is
+  // the page's own (`moveTheBox`).
+  const head = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  const pageDrawn = useRef(shown.page);
+  useLayoutEffect(() => {
+    if (pageDrawn.current === shown.page || shown.rows === undefined) return;
+    pageDrawn.current = shown.page;
+    if (split) {
+      if (scroller.current !== null) scroller.current.scrollTop = 0;
+      return;
+    }
+    const first = scroller.current?.querySelector<HTMLElement>("[data-thread-row]");
+    if (first === null || first === undefined || head.current === null) return;
+    const under = head.current.getBoundingClientRect().bottom;
+    const above = foot.current?.getBoundingClientRect().top ?? window.innerHeight;
+    const row = first.getBoundingClientRect();
+    if (row.top >= under - 0.5 && row.bottom <= above + 0.5) return;
+    moveTheBox(null, row.top - under);
+  }, [shown.page, shown.rows, split]);
+
+  // Beside the record, the list's own column shows the record's row where its page holds it
+  // (content ROW-13), once for each record.
+  const shownRow = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!split || current === undefined || shownRow.current === current) return;
+    const row = [...(scroller.current?.querySelectorAll("[data-thread-row]") ?? [])].find(
+      (one) => one.getAttribute("data-thread-row") === current
+    );
+    if (row === undefined) return;
+    shownRow.current = current;
+    row.scrollIntoView({ block: "nearest" });
+  });
+
+  // Alone in one column, the list comes back at the page's scroll it had before a record or New
+  // thread took its place (content PH-4, the state table). It gives the scroll back once its rows
+  // are drawn at the width it measured (`rowBox`): before that the rows draw their first lines
+  // whole, taller than their cut, and a scroll given back over them stood up to 576 px off once
+  // the cut drew them shorter. From then on it notes the scroll the reader moves to.
+  const restored = useRef(false);
+  const rows = shown.rows;
+  useLayoutEffect(() => {
+    if (scroll === undefined) return;
+    if (!restored.current) {
+      if (rowBox === undefined || rows === undefined) return;
+      restored.current = true;
+      if (scroll.current > 0) window.scrollTo({ top: scroll.current });
+    }
+    const note = () => {
+      scroll.current = window.scrollY;
+    };
+    note();
+    window.addEventListener("scroll", note, { passive: true });
+    return () => window.removeEventListener("scroll", note);
+  }, [rowBox, rows, scroll]);
+
+  // `j` and `k`, or the arrows, move the focus from a row's link to the next or the previous
+  // row's; Enter on it opens the record, as a link's press does.
+  const moveFocus = (event: KeyboardEvent<HTMLOListElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const by =
+      event.key === "j" || event.key === "ArrowDown"
+        ? 1
+        : event.key === "k" || event.key === "ArrowUp"
+          ? -1
+          : 0;
+    if (by === 0) return;
+    const links = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-thread-row] a")];
+    const active = document.activeElement;
+    const at = active instanceof HTMLElement ? links.indexOf(active) : -1;
+    const next = at === -1 ? undefined : links[at + by];
+    if (next === undefined) return;
+    event.preventDefault();
+    next.focus();
+  };
+
+  const narrowing = filterCount(view);
+  const first = (shown.page - 1) * THREADS_PAGE + 1;
+  let body: ReactNode = null;
+  if (rows === undefined) {
+    body =
+      shown.failed.length === 0 && shown.olderBuild === undefined ? (
+        <p className={`px-4 py-2 text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+          {THREADS_WORDS.loading_list}
         </p>
-      ) : null}
-      {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
-        view.failed.length === 0 ? (
-          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
-            {EMPTY_LINES[choice]}
-          </p>
-        ) : null
-      ) : (
-        <ol className="min-w-0">
-          {view.rows.map((record) => (
-            <ThreadRow
-              href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
-              issueKey={issue.key}
-              key={record.id}
-              mark={recordMark(record, marks)}
-              record={record}
-              text={threadRow(record, names)}
-            />
-          ))}
-        </ol>
-      )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
-      <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-        onClick={onNewThread}
-        type="button"
-        {...pageChrome}
+      ) : null;
+  } else if (rows.length === 0) {
+    body =
+      shown.failed.length > 0 ? null : (
+        <p className={`px-4 py-2 text-sm ${pageMutedText}`} data-thread-empty="">
+          {view.q !== "" ? (
+            <>
+              <span {...pageChrome}>{THREADS_ANSWERS.no_match.before}</span>
+              <span {...authorText}>{view.q}</span>
+              <span {...pageChrome}>{THREADS_ANSWERS.no_match.after}</span>{" "}
+              <button className={LINE_CONTROL} onClick={() => onChange({ q: "" })} type="button">
+                {THREADS_WORDS.clear_search}
+              </button>
+            </>
+          ) : narrowing > 0 ? (
+            <>
+              <span {...pageChrome}>{EMPTY_STATE_LINES.threads_filtered}</span>{" "}
+              <button
+                className={LINE_CONTROL}
+                onClick={() => onChange({ filters: {} })}
+                type="button"
+              >
+                {THREADS_WORDS.clear_filters}
+              </button>
+            </>
+          ) : (
+            <span {...pageChrome}>{EMPTY_LINES[choice]}</span>
+          )}
+        </p>
+      );
+  } else {
+    body = (
+      <ol className="min-w-0" onKeyDown={moveFocus}>
+        {rows.map((record) => (
+          <ThreadRow
+            artifacts={issue.artifacts ?? undefined}
+            box={rowBox}
+            current={record.id === current}
+            href={buildIssuePath({ ...route, record: record.id })}
+            issueKey={issue.key}
+            key={record.id}
+            mark={marks === undefined ? undefined : recordMark(record, marks)}
+            reader={lists.reader}
+            record={record}
+            text={threadRow(record, names)}
+          />
+        ))}
+      </ol>
+    );
+  }
+
+  return (
+    <div
+      className={
+        split ? "flex h-full min-h-0 min-w-0 flex-col overflow-hidden" : "flex min-w-0 flex-col"
+      }
+      data-thread-list=""
+      ref={column}
+    >
+      {/* The list's head holds the choices, the bar's switch, under the mark their readers find
+          them by (`data-thread-choices`). */}
+      <div
+        className={`${split ? "flex-none" : PINNED_HEAD} px-4 py-2 ${pagePaperBg}`}
+        data-thread-choices=""
+        ref={head}
       >
-        {THREADS_WORDS.new_thread}
-      </button>
+        <ThreadsBar
+          choice={choice}
+          onChange={onChange}
+          issue={issue}
+          onNewThread={onNewThread}
+          people={lists.people}
+          reader={lists.reader}
+          view={view}
+          waitingCount={lists.waitingCount}
+        />
+      </div>
+      <div
+        className={
+          split
+            ? "min-h-0 flex-[0_1_auto] overflow-x-hidden overflow-y-auto overscroll-contain"
+            : "min-w-0"
+        }
+        ref={scroller}
+      >
+        {shown.failed.map((read) => (
+          <div className="px-4 py-2" key={read.id}>
+            <FailedReadLine
+              failure={read.failure}
+              message={read.message}
+              onRetry={read.retry}
+              retrying={read.retrying}
+            />
+          </div>
+        ))}
+        {shown.olderBuild === undefined ? null : (
+          <div className="px-4 py-2">
+            <FailedReadLine
+              message={ANSWER_LINES.threads_older_build}
+              onRetry={shown.olderBuild.retry}
+              retrying={shown.olderBuild.retrying}
+            />
+          </div>
+        )}
+        {body}
+      </div>
+      {rows === undefined || rows.length === 0 ? null : (
+        <div className={PAGER_BAND} ref={foot}>
+          <Pager
+            counted={{
+              busy: shown.busy,
+              canNext: !shown.busy && shown.page < shown.pages,
+              canPrevious: !shown.busy && shown.page > 1,
+              count: `${THREADS_WORDS.pager.count} ${first}–${first + rows.length - 1} ${THREADS_WORDS.pager.of} ${shown.count}`,
+              onNext: lists.next,
+              onPrevious: lists.previous,
+              page: shown.page,
+              pages: shown.pages,
+            }}
+            size="page"
+            testId="threads-pager"
+          />
+        </div>
+      )}
     </div>
   );
 }

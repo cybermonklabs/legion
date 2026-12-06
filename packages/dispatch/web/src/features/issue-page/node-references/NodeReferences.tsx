@@ -14,7 +14,6 @@ import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
-import { useMarginDrawer } from "../margin-slot";
 import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
@@ -129,7 +128,6 @@ export function NodeReferences({
    *  node the model gives no address, which nothing can reference. */
   reference: string | undefined;
 }): ReactNode {
-  const drawer = useMarginDrawer();
   const panelId = useId();
   // Which row the reader opened the list on. The focus moving to another row closes it, and a
   // reader coming back to the row finds it closed: the row the list was opened on is let
@@ -138,9 +136,13 @@ export function NodeReferences({
   if (openedOn !== undefined && openedOn !== node.id) setOpenedOn(undefined);
   const addressed = node.type === "issue" ? undefined : reference;
   const open = addressed !== undefined && openedOn === node.id;
-  // Outside the shell no drawer holds the panel and it is always open; on the issue page it is
-  // the Details drawer, which opens shut.
-  const reading = open && (drawer === undefined || drawer.open);
+  // The list reads as soon as it is open, wherever it stands. It was gated on the Details
+  // drawer being open as well, which the new issue page's facts no longer stand in: they are
+  // the sidebar's "The row you are on" group (the design's 11.2, 11.4), the drawer this page
+  // still has is the document's threads', and it is shut, so the gate held every read back.
+  // Nothing is lost by dropping it: `open` is the reader's own press on this control, which
+  // they can only make where the list is drawn.
+  const reading = open;
   const query = useQuery({ ...referencesQuery(addressed), enabled: reading });
   // The issue the focused row is of: a citing node of another issue, or of a project, says
   // which, as the old panel's "Comment · LAY-9" did; a citing item of this issue is named

@@ -250,6 +250,11 @@ export interface ProofDocumentProps {
    *  page offers a repair or a rebuild for those; a column beside a list offers neither, so it
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
+  /** The block whose card the host draws around this document, so the block hosts none of its
+   *  own: the Inbox's reading column draws a block ask in the card, which holds the question
+   *  and the answer, and the block would draw both a second time (`inbox/ReadingPane.tsx`; the
+   *  design's Part 2, 9.6 row 3). */
+  hostedBlockId?: string;
   onVersionChange(version: number | null): void;
   /** The live spec's coverage read, whose marks each requirement block carries in the slots of
    *  its own node view (`requirement-marks.tsx`): `requirements` is `undefined` while the read is
@@ -315,6 +320,7 @@ export function ProofDocument({
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
+  hostedBlockId,
   onUnavailable,
   onVersionChange,
   requirementCoverage,
@@ -1346,7 +1352,10 @@ export function ProofDocument({
           {/* A link's words and its `title` hold no markup, so the question is read as its plain
               words: the reading list's `document-open-decision` (`DISPATCH_READING_SURFACES`).
               The question is an ask block of this document, so a `#id` in it names a question
-              of this document. */}
+              of this document. Inside `NoTooltips`, where no title gives back what an ellipsis
+              cut, it wraps on its word bounds (`break-words`) and never inside a word: breaking
+              anywhere put "INFRA-" over "481" and cut "It is not a real q…" mid-word (step 9's
+              review, fix 28; the design's Part 5, 21.2 rules 4 and 10). */}
           <PlainText
             markdown={openDecision.question}
             source={textSource}
@@ -1355,7 +1364,10 @@ export function ProofDocument({
           >
             {(question) => (
               <a
-                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "break-words"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                // The one value that breaks at its spaces and nowhere else, which the wrap
+                // reading of `shared-controls.tooltips.test.tsx` knows by this mark.
+                data-open-decision-link=""
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();
@@ -1438,6 +1450,9 @@ export function ProofDocument({
         />
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
+          // The block whose card the host draws around this document hosts none of its own:
+          // that card holds the question and answers it (`hostedBlockId`).
+          if (blockId === hostedBlockId) return null;
           return (
             <AskBlockCard
               ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
@@ -1466,9 +1481,12 @@ export function ProofDocument({
                   const count = block.references.comments + block.references.asks;
                   return (
                     <li key={block.id}>
+                      {/* Its count centred in the circle at every width: below 80 rem under a
+                          finger every button is an inline flex box (`styles.css`), which set the
+                          count at the circle's left (the triage's item 68). */}
                       <button
                         aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full text-xs font-semibold ${countChip}`}
+                        className={`pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}`}
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);

@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -9,6 +10,8 @@ import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { AskBlockCard } from "../doc/AskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
+import { AskCard } from "../inbox/AskCard";
+import { thread as askThread } from "../inbox/ask-card-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
@@ -147,8 +150,9 @@ test("the card says when it was asked in one time, short under 32rem of body and
     // The container query of the ask body's own width shows one and takes the other out.
     expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
     expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
-    // A record's line wraps as text does and says the long form alone.
-    const recordTime = header(record.container).querySelector("time");
+    // A record's own line says the long form alone: the card's head and byline say the rest
+    // (`inbox/AskFrameHead.tsx`, `ask-body/AskBody.tsx`'s byline).
+    const recordTime = record.container.querySelector("[data-ask-body] time");
     expect(recordTime?.textContent).toBe(relativeTimeLabel(at, now, "long"));
     expect(recordTime?.querySelector("[data-time-form]")).toBeNull();
   } finally {
@@ -158,20 +162,44 @@ test("the card says when it was asked in one time, short under 32rem of body and
   }
 });
 
-test("the answered record draws the urgency mark, the asker's name and the copy control", () => {
-  const view = renderCard(
-    <AskCompletionCard artifactSlug={undefined} ask={answeredAsk} edits={[]} />
+// The fields a record drew in its own header stand in the card this part frames around it: the
+// state in the card's head, once, where the urgency word stands while the ask is open
+// (`inbox/AskFrameHead.tsx`; CR-1 and CR-3), who asked and when in the body's byline over the
+// record (the design's Part 2, 9.2 row 4), and the ask's reference in the head's "⋯" menu,
+// where the card's copy handles stand.
+function cardOf(ask: Ask) {
+  return renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => askThread(ask)}
+      head={{ issueLine: false }}
+      initialThread={askThread(ask)}
+    />
   );
+}
+
+/** The card's head, which the record stands under. */
+function headOf(container: HTMLElement): HTMLElement {
+  const head = container.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (head === null) throw new Error("the card drew no head");
+  return head;
+}
+
+test("the answered record keeps the card's state once, who asked and the copy control", async () => {
+  const user = userEvent.setup();
+  const view = cardOf(answeredAsk);
   try {
-    const head = header(view.container);
-    expect(head.dataset.askUrgency).toBe("blocking");
-    expect(head.dataset.askState).toBe("answered");
-    expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
-    expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
-    expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
-    expect(labels(head)).toEqual(["Answered"]);
-    expect(within(head).getByRole("link", { name: "Architect for CORE-1" })).toBeDefined();
+    const head = headOf(view.container);
+    // The state stands where the urgency word stands while the ask is open, and once (CR-1,
+    // CR-3): the record under the head draws no badge of its own.
+    expect(head.querySelector("[data-ask-state]")?.textContent).toBe("Answered");
+    expect(head.querySelector("[data-ask-urgency]")).toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-state]")).toHaveLength(1);
+    const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
+    if (byline === null) throw new Error("the card drew no byline");
+    expect(await within(byline).findByText(/Architect for CORE-1/)).toBeDefined();
+    expect(byline.querySelector("time")?.dateTime).toBe("2026-09-10T09:00:00Z");
+    await user.click(within(head).getByRole("button", { name: /^More for / }));
     expect(
       within(head).getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     ).toBeDefined();
@@ -180,20 +208,17 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
   }
 });
 
-test("the resolved record draws the urgency mark and the copy control beside its state", () => {
-  const view = renderCard(
-    <AskCompletionCard artifactSlug={undefined} ask={resolvedAsk} edits={[]} />
-  );
+test("the resolved record keeps how it closed once in the card's head, and the copy control", async () => {
+  const user = userEvent.setup();
+  const view = cardOf(resolvedAsk);
   try {
-    const head = header(view.container);
-    expect(head.dataset.askUrgency).toBe("blocking");
-    expect(head.dataset.askState).toBe("resolved");
-    expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
-    expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
-    expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
-    expect(within(head).getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
-    expect(labels(head)).toEqual(["Resolved"]);
+    const head = headOf(view.container);
+    expect(head.querySelector("[data-ask-state]")?.textContent).toBe("Resolved");
+    expect(head.querySelector("[data-ask-urgency]")).toBeNull();
+    // No badge under the head: how it closed is the head's word and the record's sentence (CR-3).
+    expect(view.container.querySelectorAll('[data-testid="ask-resolution-badge"]')).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-ask-state]")).toHaveLength(1);
+    await user.click(within(head).getByRole("button", { name: /^More for / }));
     expect(
       within(head).getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     ).toBeDefined();

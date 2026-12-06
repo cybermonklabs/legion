@@ -86,6 +86,10 @@ export default {
        *  they open (`history-entries.tsx`'s `Entry`). */
       history_list: "Issue activity",
       history_unread: "New since you last read",
+      /** The control the sidebar's History group ends on, which draws the whole list in the
+       *  group's place (the design's Part 2, 11.2: "The three newest events, then 'Show the
+       *  history', which opens the whole list in place"). */
+      show_history: "Show the history",
       history_uploaded: "uploaded",
       /** What the history heads today's entries and yesterday's with (`history-model.ts`), the
        *  Activity tab's words: an older day is headed by its date,

@@ -9,7 +9,15 @@
  */
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -27,6 +35,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /**
  * How long the column waits after the last change of the selected question before it opens
@@ -158,6 +167,11 @@ export function PaneFrame({
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
+  // In the phone's reading view the card takes the window's width, so the column adds no inset
+  // of its own: the card's own 12 px padding is the content edge there (the triage's item 3).
+  // A flow that draws the section bar keeps the inset at every width, since the bar stands in
+  // that room.
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   return (
     <section
       aria-label={label}
@@ -191,7 +205,10 @@ export function PaneFrame({
               style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
             />
           )}
-          <div className="pl-3" ref={content}>
+          <div
+            className={inReadingView && sectionBar === undefined ? undefined : "pl-3"}
+            ref={content}
+          >
             {children}
           </div>
         </div>
@@ -202,7 +219,7 @@ export function PaneFrame({
 
 /** What a column showing a document at one block holds: the refs it measures and scrolls, the
  *  document itself, where the section bar stands, and whether it could be placed at all. */
-interface DocumentAtBlock {
+export interface DocumentAtBlock {
   /** The document, once the read lands. */
   readonly artifact: Artifact | undefined;
   /** Whether the editor has drawn the block the column is opened at; undefined until the editor
@@ -434,12 +451,14 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
+  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
+  hostedBlockId: string | undefined;
   onAskAnswered: (askId: string) => void;
   user: AuthenticatedUser;
 }): ReactNode {
@@ -448,6 +467,7 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
+      hostedBlockId={hostedBlockId}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -486,10 +506,12 @@ function noVersionChange(): void {}
  */
 export function DocumentPane({
   anchoredThread,
+  around,
   artifactId,
   blockId,
   fallback,
   head,
+  hostedBlockId,
   issueKey,
   item,
   label,
@@ -502,13 +524,24 @@ export function DocumentPane({
    *  host that passes one falls back where the document holds no such block: an anchor the
    *  column cannot place leaves the thread nowhere to be drawn. */
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  /** What the column draws around the document: the ask's card, whose question stands over it
+   *  and whose thread and answer box under it (`ReadingPane.tsx`; the design's Part 2, 9.6 row
+   *  3). A host that passes none draws the document alone, as the thread column does. It is
+   *  handed what the column found in the document as well, so the card's own head can open the
+   *  page at the section the column is scrolled to and its document's head can offer the way
+   *  back to the block (`DocumentAtBlock`). */
+  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
    *  the thread alone with the text it is anchored to, marked as the host marks it. */
   fallback: ReactNode;
-  /** The head above the document, given what the column found in it. */
-  head: (document: DocumentAtBlock) => ReactNode;
+  /** The head above the document, given what the column found in it; none where the card's own
+   *  frame head carries every control of the item (the design's Part 2, 9.4). */
+  head?: ((document: DocumentAtBlock) => ReactNode) | null;
+  /** The block whose own card the host draws around this document, so the block draws none of
+   *  its own: the question and the answer would otherwise stand twice (`ProofDocument`). */
+  hostedBlockId?: string;
   issueKey: string | null;
   /** The Inbox row the reader opened, which is what the placement is armed for: the ask's id
    *  for a question, the thread's for a thread. It is the item and not the document and block,
@@ -538,7 +571,7 @@ export function DocumentPane({
     if (failed || (anchoredThread !== undefined && blockFound === false)) {
       return fallback;
     }
-    const drawn =
+    const opened =
       !document.ready || artifact === undefined || user === undefined ? (
         <LoadingSkeleton label={`Opening ${loadingName}`} />
       ) : (
@@ -546,17 +579,21 @@ export function DocumentPane({
           anchoredThread={anchoredThread}
           artifact={artifact}
           document={document}
+          hostedBlockId={hostedBlockId}
           onAskAnswered={onAskAnswered}
           user={user}
         />
       );
+    // The card the host draws around the document stands whether the document has opened or
+    // not: its question and its answer wait on no read of the document's.
+    const drawn = around === undefined ? opened : around(opened, document);
     return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 
   return (
     <PaneFrame
       content={document.content}
-      head={head(document)}
+      head={head === undefined || head === null ? null : head(document)}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

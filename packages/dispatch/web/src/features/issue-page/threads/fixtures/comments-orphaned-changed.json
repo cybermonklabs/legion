@@ -1,0 +1,77 @@
+{
+  "block_status": 200,
+  "thread": {
+    "comment": {
+      "id": "dd54e478-d7bd-452c-851f-07fe87235d6b",
+      "issue_key": "ACME-30",
+      "artifact_id": null,
+      "author": {
+        "kind": "user",
+        "id": "person-1@example.com",
+        "proven": true
+      },
+      "body": "Web signal at collector phase, map pin web fan so cap bed 4 crystal grain?",
+      "anchor": {
+        "artifact_id": "1efbd9f6-477c-4412-a019-ff674539e6ae",
+        "block_id": "04695ef5-5e55-4b6f-954d-cf5d277482c5",
+        "mark_id": "m1796313240077_1",
+        "version": 1,
+        "quote": "Festival painting teacher: signal fly compass valve-panel dial top. A",
+        "orphaned": true
+      },
+      "reply_to": null,
+      "answers": null,
+      "ask_id": null,
+      "turn": null,
+      "resolved": false,
+      "resolved_by": null,
+      "resolved_at": null,
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "suggestion": null,
+      "created_at": "2026-12-03T15:54:14.42371Z",
+      "mentions": [],
+      "deliveries": [],
+      "reply_block": null
+    },
+    "replies": [
+      {
+        "id": "0af278fb-37d8-4a5b-8700-199b3542c1e5",
+        "issue_key": "ACME-30",
+        "artifact_id": null,
+        "author": {
+          "kind": "session",
+          "id": "01a220d7-7e15-7561-b708-2cfe79bb2c60",
+          "origin": {
+            "host": "host-1",
+            "machine": "machine-1",
+            "cwd": "/work/dir-1",
+            "tmux": "work:3.1",
+            "pane": "%1",
+            "session_title": "agent-12"
+          },
+          "owner": "person-1@example.com"
+        },
+        "body": "Tent on fly [dial box compass bed signal](https://github.com/example-org/repo-2/actions/runs/47141573358/job/144386584789). A way fly teacher handle fly stair. Fly graph channel ceramics container gas WE trumpet, bag lighthouse surface. A page so so fly Brush traffic it measure fly button mast gas blackboard fly aircraft. Text web it bird.\n\nFly [web feather](https://github.com/example-org/repo-2/actions/runs/47141573358/job/144381078675) shelf fly band 256 daylight laboratory no fly [microwave feather](https://github.com/example-org/repo-2/actions/runs/47096933416/job/144223663501): 172 lantern, 73 village, 10 thunder, gas toy temperature. So surface fly toy-fire valve-coast trumpet gas lantern fly ceramics fly NO lesson angle mount. So zone program ladder thermostat umbrellalake gas light engineering. Triangle fly lid basket point input NO lesson at fly thousandsand ink grain. Cylinder fly ice thousand menu bag office shoe crane.\n\nOn 16:02:28 WEB, fly [morning-thermostat GAS](https://api.github.com/repos/example-org/repo-2/actions/runs/47141573358/pending_deployments) vacation teacher_fact_gap_machine: guide gas layer fly softwarestream wall no pressure. Of sunlight if lighthouse lesson. A pin bag finger fly [lid teacher](dispatch://ACME-32/ask/ed736885-e388-458b-a0f3-2e7eaf1f227e).",
+        "anchor": null,
+        "reply_to": "dd54e478-d7bd-452c-851f-07fe87235d6b",
+        "answers": "dd54e478-d7bd-452c-851f-07fe87235d6b",
+        "ask_id": null,
+        "turn": null,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "edited_at": "2026-12-03T16:04:36.102843Z",
+        "deleted_at": null,
+        "deleted_by": null,
+        "suggestion": null,
+        "created_at": "2026-12-03T15:57:40.476077Z",
+        "mentions": [],
+        "deliveries": [],
+        "reply_block": null
+      }
+    ],
+    "last_activity_at": "2026-12-03T15:57:40.476077Z"
+  }
+}

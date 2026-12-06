@@ -60,10 +60,10 @@ import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
  *  with a first row and a narrowing that keeps it. */
 const test = stubbed(seedSurfaces);
 
-/** The share of the two columns the Inbox's reading pane takes, which is
- *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
- *  not touch, so it is the share the pane has at the commit before it. */
-const PANE_SHARE = 0.6;
+/** The width the Inbox's list opens at beside its reading pane, `DEFAULT_LIST_WIDTH` in
+ *  `web/src/features/inbox/PaneDivider.tsx`, which this file does not import: the component
+ *  pulls in React and the theme, which Playwright's Node does not load for a test. */
+const LIST_WIDTH = 440;
 
 /** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
@@ -151,11 +151,13 @@ async function expectOneHeaderLine(
   ).toBeLessThanOrEqual(line.room);
 }
 
-/** The page's header line: its `h1`, the search box, and the link to the answers page. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'link "Answered by you"'] as const;
+/** The page's header line: its `h1`, the search box, and Done, which stands where the link to
+ *  the answers page stood (the panels design, 6.2; `DoneControl`). */
+const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "Done"'] as const;
 
-/** The drawer's header line: its title, the search box, and its close button. */
-const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as const;
+/** The drawer's header line: its title, the search box, Done, and its close button. The drawer
+ *  draws Done in its line (the panels design, 6.2; `DoneControl`). */
+const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Done"', 'button "Close"'] as const;
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
  *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
@@ -366,10 +368,24 @@ test("each page draws every shared control its design gives it, and no other @pr
     await surface.narrow();
     if ((await readLayout()).chipsInPanel) {
       const panel = await openFilterPanel(page, surface.root);
-      await expect(
-        control(panel, CONTROL.chip),
-        `${name}: its Filter panel lists no chip`
-      ).not.toHaveCount(0);
+      if (INBOXES.includes(name)) {
+        // The Inbox's panel is one field list: its narrowing stands as the ticked value of its
+        // own field, and the panel draws no chip for it (the panels design, F14), as
+        // `table-controls.e2e.ts` reads the drawer's. Each Inbox surface narrows by project.
+        await expect(
+          panel.getByRole("button", { exact: true, name: "Filter by project" }),
+          `${name}: its Filter panel does not show its narrowing in its field`
+        ).toContainText("CORE");
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel draws a chip`
+        ).toHaveCount(0);
+      } else {
+        await expect(
+          control(panel, CONTROL.chip),
+          `${name}: its Filter panel lists no chip`
+        ).not.toHaveCount(0);
+      }
       await closeControlPanel(surface.root);
     }
     if (surface.select !== undefined) await surface.select();
@@ -574,17 +590,25 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   // list's own box reaches 20 px left of its column into the page's inset, so that its rows'
   // checkboxes are not clipped (`Inbox.tsx`): the list's width is the column's, the grid's own
   // first track.
-  const share = await pane.evaluate((node) => {
+  const widths = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
+    return {
+      listWidth: Number.parseFloat(tracks[0] ?? "0"),
+      paneWidth: node.getBoundingClientRect().width,
+    };
   });
+  // The columns open at the list's own width, 440 px, and the pane takes the rest, the wider of
+  // the two (`DEFAULT_LIST_WIDTH` in `inbox/PaneDivider.tsx`, as `inbox-view.stub.e2e.ts`'s
+  // divider row reads it): `main` opened the pane at a 0.6 share of the two instead, which this
+  // part's Inbox layout replaced.
   expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+    Math.round(widths.listWidth),
+    `the reading pane takes ${widths.paneWidth}px beside a ${widths.listWidth}px list, not the ${LIST_WIDTH}px list the columns open at`
+  ).toBe(LIST_WIDTH);
+  expect(widths.paneWidth, "the reading pane is narrower than the list").toBeGreaterThan(
+    widths.listWidth
+  );
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 

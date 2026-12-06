@@ -29,12 +29,21 @@ import {
 } from "./api";
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
-import { askControls, inboxRow } from "./inbox-pane";
+import { openDrawerRow } from "./inbox-drawer";
+import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
+
+/** The card the Inbox's reading column draws an approval request in, where Approve, the
+ *  request for changes and its reason now stand: the pane's head drew them until this part
+ *  (dispatch://INFRA-6758; the design's Part 2, 9.4 and 9.6 row 4). */
+async function paneApprovalCard(page: Page, askId: string): Promise<Locator> {
+  await selectRow(page, askId);
+  return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
+}
 
 function drawer(page: Page) {
   return page.getByRole("dialog", { name: "Inbox" });
@@ -44,7 +53,7 @@ function drawer(page: Page) {
  * An approval request's own card, as the Inbox draws one.
  *
  * The Inbox page shows an approval as the document under review, in its reading column from
- * `READING_PANE_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
+ * `SPLIT_WIDTH` and in place of the list below it, neither of
  * which carries a card; the drawer is the Inbox that still keeps one (`pane={false}`) at every
  * width: it opens over whatever page is showing, so this navigates to one.
  */
@@ -56,6 +65,9 @@ async function approvalCard(page: Page, askId: string): Promise<Locator> {
   await page.locator("body").focus();
   await page.keyboard.press("i");
   await expect(drawer(page)).toBeVisible();
+  // In the drawer one row is open at a time and a closed row is the short row (the design's
+  // Part 2, 9.1), so the request's own row is opened before its card is read.
+  await openDrawerRow(page, askId);
   return drawer(page).getByTestId(`ask-${askId}`);
 }
 
@@ -80,20 +92,21 @@ test("a spec's approval is a human review pinned to its version: requested by th
     const page = await alice.newPage();
     await page.goto("/");
     // From 1280 px an approval's own surface in the Inbox is the reading column (INFRA-575):
-    // the document at the version under review, with Approve and Request changes in the
-    // column's head. That head is where the reader answers it.
-    const head = await askControls(page, requested.ask.id);
-    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    // the request in the card's frame, the document at the version under review inside it, and
+    // Approve and the request for changes under the thread, which is where the reader answers
+    // it (dispatch://INFRA-6758; the design's Part 2, 9.6).
+    const card = await paneApprovalCard(page, requested.ask.id);
+    const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    const requestChanges = head.getByRole("button", { exact: true, name: "Request changes" });
+    const requestChanges = card.getByRole("button", { exact: true, name: "Request changes" });
     await expect(requestChanges).toBeVisible();
-    // Request changes needs a reason, and says so by holding its own button rather than
-    // refusing the review silently.
+    // Request changes needs a reason, and says so by holding the press that sends it rather
+    // than refusing the review silently.
     await requestChanges.click();
-    const reason = page.getByRole("dialog", { name: "Request changes" });
-    await expect(reason.getByRole("button", { name: "Request changes" })).toBeDisabled();
-    await reason.getByRole("button", { name: "Cancel" }).click();
-    await expect(reason).toHaveCount(0);
+    const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
+    await expect(send).toBeDisabled();
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(send).toHaveCount(0);
     await approve.click();
     await expect(inboxRow(page, requested.ask.id)).toHaveCount(0);
     await expect
@@ -177,7 +190,12 @@ test("a reason longer than the server takes shows the server's own refusal in th
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("button", { exact: true, name: "Request changes" }).click();
+    // The page's own review control: the request's card in the comments margin draws a Request
+    // changes of its own (the design's Part 2, 9.2 row 10d), and this row is the page's dialog.
+    await page
+      .getByTestId("issue-review")
+      .getByRole("button", { exact: true, name: "Request changes" })
+      .click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const field = dialog.getByLabel("Reason");
     await expect(field).toBeVisible();
@@ -207,9 +225,10 @@ test("a reason longer than the server takes shows the server's own refusal in th
   }
 });
 
-// The primary document's approval chip sits in the header's State group, with its two actions
-// beside it at a phone's width; a press of Approve there writes the review the server holds.
-test("Approve in today's issue header approves the primary document at a phone's width", async ({
+// The primary document's approval chip sits in the sidebar's Review group, which a phone draws
+// after the body (dispatch://INFRA-6758; the design's Part 2, 11.2), with its two actions beside
+// it; a press of Approve there writes the review the server holds.
+test("Approve in today's issue sidebar approves the primary document at a phone's width", async ({
   browser,
 }) => {
   await createProject({ key: "HEADAPPR", name: "Header approve" });
@@ -226,7 +245,7 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
+    const state = page.getByTestId("issue-review");
     await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await state.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
@@ -461,7 +480,7 @@ test("an approval request stays in one Inbox card while its document version mov
       `Approve spec.md (version ${movedVersion})? Caps retries at three attempts.`
     );
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents · 1");
 
     const handedBack = withOpenedAsk(
       await requestApproval(artifactID, { summary: "Adds the rollback budget." }, session)
@@ -472,7 +491,7 @@ test("an approval request stays in one Inbox card while its document version mov
     await expect(row).toContainText(
       `Approve spec.md (version ${movedVersion})? Adds the rollback budget.`
     );
-    await (await askControls(page, requested.ask.id))
+    await (await paneApprovalCard(page, requested.ask.id))
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
     await expect(row).toHaveCount(0);
@@ -516,11 +535,11 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The band the question sits in is the row's, at every width: from 1280 px an approval's
+    // The band the question sits in is the row's, at every width: beside the list an approval's
     // card in the Inbox is the reading column's document (INFRA-575), not a card in the list.
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -578,7 +597,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       .map((event) => event.type);
     expect(askEvents).toEqual(["ask.opened", "ask.handed_back"]);
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -662,7 +681,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
   try {
     // No live socket on this page: the card stays as the human loaded it, mid-answer. An
     // answer can be half-made only where the Inbox draws the question's own card, which for an
-    // approval from 1280 px is the drawer rather than the page's reading column (INFRA-575):
+    // approval beside the list is the drawer rather than the page's reading column:
     // the column shows the document under review, whose Approve is one press with no draft to
     // hold. The drawer keeps today's card at every width.
     const answering = await alice.newPage();
@@ -672,11 +691,14 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     await answering.goto("/agents");
     await answering.locator("body").focus();
     await answering.keyboard.press("i");
+    await openDrawerRow(answering, requested.ask.id);
     const shown = drawer(answering)
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
     await expect(shown).toBeVisible();
-    await shown.getByRole("radio", { name: /^Approve/ }).check();
+    // Mid-answer: an approval's card draws no option rows now, so what the reader has written
+    // stands in its note box (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+    await shown.locator("[data-ask-answer]").first().fill("Reading it now.");
 
     await requestApproval(issue.primary_artifact_id, { summary }, session);
 
@@ -691,11 +713,14 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     await watching.goto("/agents");
     await watching.locator("body").focus();
     await watching.keyboard.press("i");
+    await openDrawerRow(watching, requested.ask.id);
     const handedBack = drawer(watching).getByTestId(`ask-${requested.ask.id}`);
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");
 
-    await shown.getByRole("button", { exact: true, name: "Answer" }).click();
+    // The press is the card's own Approve: an approval is answered by it and by the request for
+    // changes, with no Answer button (the design's Part 2, 9.2 row 10d).
+    await shown.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(
       answering.getByText("Your answer was not saved, because the question changed.")
     ).toHaveCount(0);
@@ -797,8 +822,8 @@ test("reading an approved spec and moving the caret through its numbered list le
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The reading column's head is where the Inbox offers the review from 1280 px (INFRA-575).
-    await (await askControls(page, requested.ask.id))
+    // The card in the reading column is where the Inbox offers the review beside the list.
+    await (await paneApprovalCard(page, requested.ask.id))
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
     await expect
@@ -848,7 +873,7 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await (await askControls(page, requested.ask.id))
+    await (await paneApprovalCard(page, requested.ask.id))
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
     await expect
@@ -900,7 +925,7 @@ test("rejecting a suggestion on part of an identifier in an approved spec leaves
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await (await askControls(page, requested.ask.id))
+    await (await paneApprovalCard(page, requested.ask.id))
       .getByRole("button", { exact: true, name: "Approve" })
       .click();
     await expect
@@ -954,10 +979,10 @@ test("an approval request for an unassigned issue's non-primary document remains
     // through the issue itself (the margin below).
     await page.goto("/");
     await expect(inboxRow(page, nonPrimary.ask.id)).toBeVisible();
-    // Actionable means the Inbox offers the review where it reads the request: the head over
-    // the document under review, in the reading column from 1280 px (INFRA-575) and in place of
-    // the list below it (INFRA-5200).
-    const controls = await askControls(page, nonPrimary.ask.id);
+    // Actionable means the Inbox offers the review where it reads the request: in the card
+    // around the document under review, in the reading column from the split width and in
+    // place of the list below it.
+    const controls = await paneApprovalCard(page, nonPrimary.ask.id);
     await expect(controls.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
       controls.getByRole("button", { exact: true, name: "Request changes" })
@@ -976,11 +1001,11 @@ test("an approval request for an unassigned issue's non-primary document remains
     const nonPrimaryMarginCard = margin.getByTestId(`ask-${nonPrimary.ask.id}`);
     await expect(nonPrimaryMarginCard).toBeVisible();
     await expect(nonPrimaryMarginCard).toContainText("supporting-design.md");
-    await nonPrimaryMarginCard
-      .getByRole("radio", { name: "Approve Approve this version of the document." })
-      .check();
     await expect(
-      nonPrimaryMarginCard.getByRole("button", { exact: true, name: "Answer" })
+      nonPrimaryMarginCard.getByRole("button", { exact: true, name: "Approve" })
+    ).toBeVisible();
+    await expect(
+      nonPrimaryMarginCard.getByRole("button", { exact: true, name: "Request changes" })
     ).toBeVisible();
     const issueShot = testInfo.outputPath("approval-non-primary-issue-1280.png");
     await page.screenshot({ path: issueShot, fullPage: true });
@@ -1020,17 +1045,23 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
 
     // The Inbox row's own link for the request lands on the spec, approve control in view — not
     // the Conversation turn `useItemLanding` fell through to before this fix. From 1280 px the
-    // reading column's head carries the selected question's owner link too (INFRA-575), and it
-    // names the same address; following the row's link is the row's click, not the list's
-    // selection, so the issue it opens stays open.
+    // reading column's head carries Open page for the selected question, which names that same
+    // spec: the card's head draws the issue itself, so the column's head draws no second owner
+    // link and `o` follows Open page (`ReadingPaneHead`'s `actionsInCard`). Following the row's
+    // link is the row's click, not the list's selection, so the issue it opens stays open.
     await page.goto("/");
     const head = (await askControls(page, requested.ask.id)).locator("[data-inbox-owner]");
+    await expect(head).toHaveAttribute("href", `/issues/${issue.key}/spec`);
     const owner = inboxRow(page, requested.ask.id).locator("[data-inbox-owner]");
-    await expect(owner).toHaveAttribute("href", (await head.getAttribute("href")) ?? "");
     await owner.click();
     await expect(page).toHaveURL(specPath);
     await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    // The page's own review control, which the landing must put in view: the request's card in
+    // the comments margin draws Approve of its own too (dispatch://INFRA-6758, the design's
+    // Part 2, 9.2 row 10d), so the control is named by the box it stands in.
+    await expect(
+      page.getByTestId("issue-review").getByRole("button", { name: "Approve", exact: true })
+    ).toBeVisible();
 
     // The drawer's card names the document and version it asks about, as a link; following it
     // opens the spec and closes the drawer. The drawer rides the shell the reader is already in,
@@ -1039,6 +1070,7 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await page.locator("body").focus();
     await page.keyboard.press("i");
     await expect(drawer(page)).toBeVisible();
+    await openDrawerRow(page, requested.ask.id);
     const drawerCard = drawer(page).getByTestId(`ask-${requested.ask.id}`);
     await expect(drawerCard).toBeVisible();
     const documentLink = drawerCard.getByRole("link", { name: "spec.md, version 1" });

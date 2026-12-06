@@ -1,51 +1,43 @@
-/**
- * What one row of Threads says of its record (dispatch://INFRA-5704/spec#b-r-row): its kind, who
- * is in it and its last activity (R7). Its first line is the page's one line of a node, drawn by
- * the row itself through the shared projection (`ThreadRow.tsx`), and its mark is `recordMark`'s
- * (`thread-marks.ts`). Every word comes from the page's list (`THREADS_WORDS`, R17), and a name
- * comes from the page's own naming of an author on a row, which the view hands in
- * (`useRowNames` in `ThreadList.tsx`, root R9).
- */
-import type { Actor } from "../../../api/types";
+/** The list row's values (dispatch://INFRA-6935, content ROW-1 to ROW-10 and U5).
+ * Names come from the host's `useAgentText`; identities never come from a name. */
+import type { Actor, Artifact } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
+import { isDecisionAsk } from "../../inbox/ask-decision";
+import { askUrgency, URGENCY_LABELS } from "../../inbox/ask-urgency";
+import { ASK_RESOLUTION_WORDS } from "../../refs/actor";
 import { partyOfAddress } from "../../refs/party-mention";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 
-/** How the view names an author. */
 export interface RowNames {
-  /** The page's name of an author on a row (`useRowNames`): a person as `useAgentText()` names
-   *  them, and an agent by its role's word. */
   readonly author: (actor: Actor) => string;
-  /** The key of the issue's project, whose Legion daemon's session is
-   *  `legion-daemon:<PROJECT>`. */
   readonly project: string;
+  /** Unknown while the login read is out or failed. */
+  readonly reader?: string;
 }
 
-/** What a row draws of its record, but its first line and its mark. */
 export interface RowText {
-  /** The words of the record's kind. */
   readonly kind: string;
-  /** For a message whose root targets an agent, that agent's name, which ends `kind`. A row
-   *  draws it as a value of the page, not a word of its list (`data-author-text`). */
   readonly agent: string | undefined;
-  /** Each author of the record once, in the order of their first write. */
+  /** Each author's name, in the order of their first write. */
   readonly people: readonly string[];
-  /** The record's last activity, a server time. */
+  /** The same authors, deduplicated by kind and id, not by their names. */
+  readonly actors: readonly Actor[];
   readonly activity: string;
+  readonly state: string | undefined;
+  readonly waiting: boolean;
+  readonly urgency: string | undefined;
+  readonly glyph: string;
+  readonly replies: number;
 }
 
-/** An author's name on a row and on an entry of an opened record (R7, R9): the Legion daemon by
- *  the page's words and its project's key, which the page never draws as its session's id, and
- *  every other author as the page names one. */
+/** The daemon keeps its established name, including on records begun by a quoting reply. */
 export function nameOf(actor: Actor, names: RowNames): string {
   return isDaemon(actor, names.project)
     ? `${THREADS_WORDS.daemon} · ${names.project}`
     : names.author(actor);
 }
 
-/** The agent a message's root targets: a role by its token, and a session as the row names the
- *  author of that session, from a write of the record where it wrote one. */
 function targetName(target: string, record: ThreadRecord, names: RowNames): string {
   const party = partyOfAddress(target);
   if (party?.kind === "role") return party.role;
@@ -56,27 +48,206 @@ function targetName(target: string, record: ThreadRecord, names: RowNames): stri
   return nameOf(author ?? { id: session, kind: "session" }, names);
 }
 
-/** What the row of `record` draws but its first line and its mark (R7). */
+/** The row reads state from the page's own record; it makes no block read (S8). */
 export function threadRow(record: ThreadRecord, names: RowNames): RowText {
-  const words = THREADS_WORDS.kinds;
+  const words = THREADS_WORDS;
   const agent =
     record.kind === "message" && record.root.target !== null
       ? targetName(record.root.target, record, names)
       : undefined;
-  const kind =
-    record.kind === "ask"
-      ? words.ask
-      : record.kind === "comment"
-        ? record.onText
-          ? words.text
-          : words.comment
-        : agent === undefined
-          ? words.message
-          : `${words.message_to} ${agent}`;
-  const people: string[] = [];
-  for (const write of record.writes) {
-    const name = nameOf(write.author, names);
-    if (!people.includes(name)) people.push(name);
+  const waiting =
+    record.kind === "ask" &&
+    record.root.state === "open" &&
+    names.reader !== undefined &&
+    record.waitsOn === names.reader;
+  let kind: string;
+  let glyph: string;
+  let state: string | undefined;
+  let urgency: string | undefined;
+  switch (record.kind) {
+    case "ask": {
+      const type =
+        record.root.kind === "approval"
+          ? "approval"
+          : isDecisionAsk(record.root)
+            ? "decision"
+            : "question";
+      kind = words.kind_filters[type];
+      glyph = { approval: "✓", decision: "◆", question: "?" }[type];
+      if (record.root.state === "open") {
+        state = waiting ? words.row_states.waiting : words.row_states.open;
+        urgency = URGENCY_LABELS[askUrgency(record.root.urgency)];
+      } else if (record.root.state === "resolved") {
+        const resolution = record.root.resolution?.kind;
+        state =
+          resolution === "declined" || resolution === "retracted" || resolution === "withdrawn"
+            ? ASK_RESOLUTION_WORDS[resolution]
+            : ASK_RESOLUTION_WORDS.resolved;
+      } else if (type === "approval") {
+        state = record.root.answer?.selected?.includes("Request changes")
+          ? words.row_states.changes
+          : words.row_states.approved;
+      } else {
+        state = words.row_states.answered;
+      }
+      break;
+    }
+    case "comment":
+      kind = record.onText ? words.kinds.text : words.kinds.comment;
+      glyph = record.onText ? "❞" : "↩";
+      if (record.root.anchor?.block_deleted === true) state = words.row_states.deleted;
+      else if (record.root.resolved) state = ASK_RESOLUTION_WORDS.resolved;
+      else if (
+        record.root.anchor?.orphaned === true &&
+        record.root.anchor.block_deleted === false
+      ) {
+        state = words.row_states.changed;
+      }
+      break;
+    case "message": {
+      const note =
+        agent === undefined &&
+        record.root.author.kind === "session" &&
+        record.root.in_reply_to === null;
+      kind =
+        agent === undefined
+          ? note
+            ? words.kind_filters.note
+            : words.kinds.message
+          : `${words.kinds.message_to} ${agent}`;
+      glyph = note ? "✦" : "↗";
+      break;
+    }
   }
-  return { activity: record.lastActivity, agent, kind, people };
+  const actors: Actor[] = [];
+  const identities = new Set<string>();
+  for (const write of record.writes) {
+    const identity = `${write.author.kind}:${write.author.id}`;
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    actors.push(write.author);
+  }
+  return {
+    activity: record.lastActivity,
+    actors,
+    agent,
+    glyph,
+    kind,
+    people: actors.map((actor) => nameOf(actor, names)),
+    replies: record.replies.length,
+    state,
+    urgency,
+    waiting,
+  };
+}
+
+/** The already-read issue names the document. A block ask also carries its document's slug. */
+export function rowDocument(
+  record: ThreadRecord,
+  artifacts: readonly Pick<Artifact, "id" | "name">[]
+): string | undefined {
+  const block = record.kind === "ask" ? record.root.block_artifact : undefined;
+  const id = block?.id ?? (record.kind === "message" ? undefined : record.root.anchor?.artifact_id);
+  if (id === undefined) return undefined;
+  return artifacts.find((artifact) => artifact.id === id)?.name ?? block?.slug;
+}
+
+/** Cut a prefix at a whole word. Only a 16+ character word can be cut inside (U5).
+ * Nonbreaking spaces join a reference's mark, key and separator into one uncut token. */
+export function cutRowWords(text: string, fits: (candidate: string) => boolean): string {
+  if (fits(text)) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(`${text.slice(0, middle).trimEnd()}…`)) low = middle;
+    else high = middle - 1;
+  }
+  const before = text.slice(0, low);
+  const space = before.lastIndexOf(" ");
+  const after = text.indexOf(" ", low);
+  const word = text.slice(space + 1, after < 0 ? undefined : after);
+  const boundary = low === text.length || text[low] === " ";
+  const inside = word.length >= 16 && !word.includes("\u00a0");
+  let end = boundary || inside ? low : Math.max(0, space);
+  // A code point is never cut between its surrogate halves.
+  if (end > 0 && /[\uD800-\uDBFF]/u.test(text[end - 1] ?? "")) end -= 1;
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+/** Fit the first line to two physical lines, without a CSS line clamp or a character limit. */
+export function cutRowLine(text: string, room: number, widthOf: (words: string) => number): string {
+  if (room <= 0) return text;
+  return cutRowWords(text, (candidate) => {
+    let line = "";
+    let lines = 1;
+    for (const word of candidate.split(" ")) {
+      const joined = line === "" ? word : `${line} ${word}`;
+      if (widthOf(joined) <= room) {
+        line = joined;
+        continue;
+      }
+      if (word.replace(/…$/u, "").length < 16 || word.includes("\u00a0")) {
+        lines += 1;
+        line = word;
+        if (widthOf(word) > room) return false;
+      } else {
+        // Long tokens have the same inner break opportunities as their rendered spans.
+        let remaining = word;
+        let prefix = line === "" ? "" : `${line} `;
+        while (widthOf(`${prefix}${remaining}`) > room) {
+          let low = 0;
+          let high = remaining.length;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (widthOf(`${prefix}${remaining.slice(0, middle)}`) <= room) low = middle;
+            else high = middle - 1;
+          }
+          remaining = remaining.slice(low);
+          prefix = "";
+          lines += 1;
+          if (lines > 2) return false;
+        }
+        line = `${prefix}${remaining}`;
+      }
+      if (lines > 2) return false;
+    }
+    return true;
+  });
+}
+
+/** Fit the meta line: the document gives way first, then the author's name, never its first word. */
+export function rowMeta(
+  name: string,
+  document: string | undefined,
+  room: number,
+  widthOf: (text: string) => number
+): { name: string; document: string | undefined } {
+  if (room <= 0) return { document, name };
+  const where = (value: string) => `${THREADS_WORDS.row_in} ${value}`;
+  let shownName = name;
+  let shownDocument = document;
+  if (document !== undefined && widthOf(name) + widthOf(where(document)) > room) {
+    const short = document.length < 16 || document.includes(" ");
+    if (!short) {
+      shownDocument = cutRowWords(
+        document,
+        (value) => widthOf(name) + widthOf(where(value)) <= room
+      );
+    }
+    const first = name.split(" ")[0] ?? name;
+    const minimum = short ? document : shownDocument;
+    shownName = cutRowWords(
+      name,
+      (value) => widthOf(value) + widthOf(where(minimum ?? "")) <= room
+    );
+    if (shownName === "…" || widthOf(shownName) < widthOf(first)) {
+      shownName = name === first ? first : `${first}…`;
+    }
+    if (widthOf(shownName) + widthOf(where(shownDocument ?? "")) > room) shownDocument = "…";
+  } else if (document === undefined) {
+    shownName = cutRowWords(name, (value) => widthOf(value) <= room);
+    if (shownName === "…") shownName = `${name.split(" ")[0] ?? name}…`;
+  }
+  return { document: shownDocument, name: shownName };
 }

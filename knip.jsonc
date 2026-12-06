@@ -110,6 +110,8 @@
         "acceptance/broker-session.ts",
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
+        // acceptance/README.md gives its command.
+        "acceptance/threads-look.ts",
         "fake-github.ts",
         // visual-run.sh.
         "harness-up.ts",

@@ -250,7 +250,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const section = editor.root.querySelector("section[data-dispatch-ask-block]");
     if (section === null) throw new Error("the ask block shell was not mounted");
     const block = within(section as HTMLElement);
-    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
+    // The ask is asked of nobody, so the card's turn reads "Waiting on a person" over its
+    // "Asked of nobody" control (the design's Part 2, 9.2 row 9).
+    expect((await block.findByTestId("turn-ask-1")).textContent).toBe("Waiting on a person");
     await user.click(block.getByLabelText("Your answer"));
     await user.paste("Ship where?");
     await user.click(block.getByRole("button", { name: "Ask back" }));
@@ -319,8 +321,9 @@ test("a closed issue's current document shows a withdrawn block's record from it
     await waitFor(() => expect(editors).toHaveLength(1));
     rerender({ isClosed: true });
     const current = within(mountBlock(0));
-    expect((await current.findByTestId("ask-resolution-badge")).textContent).toBe("Withdrawn");
-    expect(current.getByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    // The record draws no badge: it says how the question closed in words (CR-3).
+    expect(await current.findByText(/Withdrawn when alice closed the issue$/)).toBeDefined();
+    expect(current.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(current.queryByText(/Withdrawn by the close of CORE-1/)).not.toBeInTheDocument();
     expect(current.queryByRole("radio")).not.toBeInTheDocument();
     expect(current.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();

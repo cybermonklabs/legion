@@ -1,11 +1,13 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useContext, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import type { PictureRuns } from "./DispatchPicture";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { type ReferenceStyle, ReferenceStyleContext } from "./reference-style";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
@@ -220,6 +222,12 @@ interface MarkdownBodyProps {
    *  field once for every block of it. */
   markdown: string;
   onRendered?: () => void;
+  /** How the `block` variant draws a run of pictures (`PictureRuns`): `stacked`, the default,
+   *  each under the last, or `side-by-side`, in rows, which Threads' records pass
+   *  (dispatch://INFRA-6935, content REC-19 and O3). */
+  pictureRuns?: PictureRuns;
+  /** Full references are opt-in. With no option this body inherits its card or row's style. */
+  referenceStyle?: ReferenceStyle;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
@@ -270,8 +278,10 @@ interface MarkdownBodyProps {
  * A picture whose address is a Dispatch artifact (`![shot.png](dispatch://…@v1)`, what a pasted
  * picture is written as, or the same without `@vN` for its latest version) shows through
  * `DispatchPicture`: at its own size scaled down to the column, opening at full size on a click,
- * in `block`; as a thumbnail beside its caption in `inline`. A picture on another website renders
- * as Proof renders it.
+ * in `block`; as a thumbnail beside its caption in `inline`. A run of them - two or more in one
+ * paragraph with nothing but line breaks between them - stands each under the last, or in rows
+ * where the host passes `pictureRuns="side-by-side"`. A picture on another website renders as
+ * Proof renders it.
  *
  * Once the schema and Proof's headless engine are loaded (the first body on the page loads
  * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
@@ -316,7 +326,12 @@ interface MarkdownBodyProps {
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
-  return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+  const inherited = useContext(ReferenceStyleContext);
+  return (
+    <ReferenceStyleContext.Provider value={props.referenceStyle ?? inherited}>
+      {hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown}
+    </ReferenceStyleContext.Provider>
+  );
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
@@ -324,6 +339,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 function PaintedBody({
   markdown,
   onRendered,
+  pictureRuns,
   preservePaintedNodes = false,
   referenceText = markdown,
   softBreaks = "space",
@@ -349,6 +365,7 @@ function PaintedBody({
     inline ? paintInline : paintBlock,
     {
       pictures: variant,
+      pictureRuns,
       onRendered,
       ...sliceOptions,
       rawHtml: "text",

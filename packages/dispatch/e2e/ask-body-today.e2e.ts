@@ -6,15 +6,15 @@
 // DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
 // data-ask-answer. Only real options carry data-ask-option. The body's type, author and time
-// stand on a first line of their own above the question, except that the document frame draws
-// the question and type.
+// stand on a first line of their own above the question (INFRA-6757), except that the document
+// frame draws the question and type, and the line holds the author and time at its right end.
 // The decision card sits in its existing section or margin placement; its time is a <time>.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
-import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
+  baseUrl,
   createAsk,
   createIssue,
   createProject,
@@ -36,10 +36,10 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
-import { documentEditor, setSheet } from "./editor";
+import { literal } from "./dashboard-support";
+import { documentEditor } from "./editor";
 import { focusLabel } from "./focus";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
   inboxPane,
@@ -54,7 +54,7 @@ import { replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
-import { isPhone } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -115,7 +115,11 @@ function answerRow(page: Page, id: string): Locator {
   });
 }
 
+/** Opens ask `id` in Done - its card in the reading column, or on a phone its reading view - and
+ *  presses Change answer on the card's record (the panels design, 6.5), which opens the card's
+ *  change form. */
 async function openChangeAnswer(page: Page, id: string): Promise<Locator> {
+  await selectRow(page, id);
   await button(answerRow(page, id), "Change answer").click();
   return ask(page.locator(`[data-answer-card="${id}"]`), id);
 }
@@ -124,8 +128,10 @@ async function wide(page: Page): Promise<void> {
   await page.setViewportSize(viewportAt(1440));
 }
 
+/** A window 2 px below the split width, inside the phone layout, where the Inbox's reading view
+ *  stands in place of the list. */
 async function narrow(page: Page): Promise<void> {
-  await page.setViewportSize(viewportAt(1279));
+  await page.setViewportSize(viewportAt(PHONE_LAYOUT_WIDTH));
 }
 
 interface Surface {
@@ -151,13 +157,13 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.asks.byOption.id,
-    name: "Inbox reading view at 1279 px",
+    name: "Inbox reading view below the split width",
     question: ASK_TODAY.optionQuestion,
     async open(page, seed) {
       await narrow(page);
       await page.goto("/");
-      // Below 1280 px the list's short row only names the ask: the reading view the row opens in
-      // place of the list draws its card (INFRA-5200).
+      // Below the split width the list's phone row only names the ask: the reading view the row
+      // opens in place of the list draws its card.
       const row = inboxRow(page, seed.asks.byOption.id);
       await expect(row).toBeVisible();
       await expect(ask(row, seed.asks.byOption.id)).toHaveCount(0);
@@ -166,10 +172,11 @@ const SURFACES: readonly Surface[] = [
       // the pointer the click left, and a reference link it draws there - its head's owner link,
       // or a reference in the card's words - starts its hover card, whose prefetch is a read the
       // row's own script caused, not the view. So the pointer moves off right after the click,
-      // here rather than in `selectRow`, which rows that read no traffic share. Below 1280 px,
-      // (0, 0) is in the left padding of the top bar, which draws no reference link (`app.tsx`)
-      // and stays at the top of the window: the open view fills the window and scrolls in a box
-      // of its own (`useInboxFillsViewport`), so no scroll puts a link there.
+      // here rather than in `selectRow`, which rows that read no traffic share. Below the split
+      // width, (0, 0) is in the page's left inset beside the reading view's strip, which draws no
+      // reference link (`app.tsx`) and stays at the top of the window: the open view fills the
+      // window and scrolls in a box of its own (`useInboxFillsViewport`), so no scroll puts a link
+      // there.
       await row.locator("time").first().click();
       await page.mouse.move(0, 0);
       return ask(readingView(page), seed.asks.byOption.id);
@@ -183,6 +190,9 @@ const SURFACES: readonly Surface[] = [
       await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
+      // The drawer draws one open row, its card, and every other row short with its mark
+      // checkbox (the design's Part 2, 9.1), so this question's row is pressed open.
+      await openDrawerRow(page, seed.asks.byOption.id);
       return ask(drawer(page), seed.asks.byOption.id);
     },
   },
@@ -288,11 +298,13 @@ async function readFirstLine(
   }, nodes);
 }
 
-/** An open ask's first line: the kind, the asker and the time, in that order, on a line of its
- *  own above the words, from the words' left edge, with the words under it across the row's
- *  whole width. The asker and the time share one line, except when the caller allows a long
- *  name to give up its width and the body is narrower than 32rem. `author` is the asker's
- *  name, or the asker's own element where its words are not known ahead. */
+/** An open ask's first line, the card's source line: the asker and the time, in that order, on a
+ *  line of its own above the words, from the words' left edge, at every width of the body. The
+ *  kind stands in the card's head now, beside the urgency (the design's Part 2, 9.2 rows 1 and
+ *  4), so the line holds who asked and when alone. The asker and the time share one line, except
+ *  where the caller allows a long name to give up its width and the body is narrower than 32rem,
+ *  since a name never breaks inside itself. `author` is the asker's name, or the asker's own
+ *  element where its words are not known ahead. */
 async function expectRow(
   body: Locator,
   question: string,
@@ -300,28 +312,17 @@ async function expectRow(
   { timeMayMoveUnderName = false }: { timeMayMoveUnderName?: boolean } = {}
 ): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
-  const kind = body.getByText(KIND).first();
   const asker =
     typeof author === "string" ? body.getByText(author, { exact: true }).first() : author;
   const time = body.locator("time").first();
-  // The words' own column, and the row it shares with the line (`CardAskHeader`).
-  const column = body.locator("[data-ask-card-words]").first();
-  const row = body.locator("[data-ask-card-row]").first();
-  for (const part of [words, kind, asker, time]) await expect(part).toBeVisible();
+  // The line that holds the asker: its left edge is where the line starts.
+  const line = time.locator("xpath=ancestor::*[self::p or self::div][1]");
+  for (const part of [words, asker, time, line]) await expect(part).toBeVisible();
   // One read of one layout: the visibility waits above say each part is drawn, not that the rows
   // above the ask will not move before a later read.
-  const {
-    first,
-    parts,
-    words: wordsBox,
-  } = await readFirstLine(words, [kind, asker, time, column, row]);
-  const [kindBox, authorBox, timeBox, columnBox, rowBox] = parts;
-  const boxes = [kindBox, authorBox, timeBox];
-  expect(
-    Math.abs(columnBox.width - rowBox.width),
-    "the words under the first line take the whole row"
-  ).toBeLessThanOrEqual(1);
-  // Each part ends at or above the top of the words' first line.
+  const { first, parts: boxes, words: wordsBox } = await readFirstLine(words, [line, asker, time]);
+  const [lineBox, authorBox, timeBox] = boxes;
+  // The line's foot first: beside the words, as the base drew it, it stands below their top.
   for (const box of boxes) {
     expect(
       box.y + box.height,
@@ -329,21 +330,18 @@ async function expectRow(
     ).toBeLessThanOrEqual(first.top + 1);
   }
   expect(
-    Math.abs(kindBox.x - wordsBox.x),
+    Math.abs(lineBox.x - wordsBox.x),
     "the first line does not start at the words' left edge"
   ).toBeLessThanOrEqual(1);
-  for (const [index, box] of boxes.entries()) {
-    const previous = boxes[index - 1];
-    if (previous === undefined) continue;
-    const sameLine = box.y < previous.y + previous.height && previous.y < box.y + box.height;
-    const inOrder = sameLine
-      ? box.x >= previous.x + previous.width - 1
-      : box.y >= previous.y + previous.height - 1;
-    expect(inOrder, "the first line runs out of order").toBe(true);
-  }
+  const sameLine =
+    timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height;
+  const inOrder = sameLine
+    ? timeBox.x >= authorBox.x + authorBox.width - 1
+    : timeBox.y >= authorBox.y + authorBox.height - 1;
+  expect(inOrder, "the first line runs out of order").toBe(true);
   if (timeMayMoveUnderName) {
-    // The body's own box decides, as its container rule does (`@container/ask-body`): the content
-    // box of the root, against 32rem of the root's type.
+    // The body's own box decides, as its container rule does (`@container/ask-body`): the
+    // content box of the root, against 32rem of the root's type.
     const narrowBody = await body.evaluate((node) => {
       const style = getComputedStyle(node);
       const content =
@@ -354,22 +352,22 @@ async function expectRow(
     });
     if (narrowBody) return;
   }
-  expect(
-    timeBox.y < authorBox.y + authorBox.height && authorBox.y < timeBox.y + timeBox.height,
-    "the time opens a line of its own"
-  ).toBe(true);
+  expect(sameLine, "the time opens a line of its own").toBe(true);
 }
 
-/** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
- *  their left and right edges within 2 px of its own; and "Asked of", where `askedOf` says the
- *  ask has it, stands under the words. */
+/** The words of an open ask take the body's whole column - the box beside the bullet's gutter,
+ *  or the body itself in the card, which draws no bullet (CR-4 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: its byline's avatar is
+ *  the first line's mark and the words start at the card's own content edge) - their left and
+ *  right edges within 2 px of its own; and "Asked of", where `askedOf` says the ask has it,
+ *  stands under the words. */
 async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
   // The words are drawn, waited for above, and the column and Asked of are drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
-    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
+    const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling ?? root;
     const handOn = root?.querySelector("[data-ask-hand-on]");
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
@@ -449,28 +447,35 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
       await expect(body.locator(OPTION)).toHaveCount(options.length);
       const other = body.getByRole(role, { exact: true, name: "Other" });
       await expect(other).not.toHaveAttribute("data-ask-option");
+      // The box's one line of controls, left to right: the way out of the question, then what
+      // sends it - Ask back, then Answer, the filled one at the right end (CR-8 of
+      // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
       await expectOrdered([
         ...(surface.block ? [] : [body.getByText(surface.question, { exact: true }).first()]),
         ...options,
         other,
         body.locator(ANSWER),
-        button(body, surface.changing ? "Save answer" : "Answer"),
-        button(body, surface.changing ? "Cancel" : "Ask back"),
         ...(surface.changing ? [] : [button(body, "Decline to answer")]),
+        button(body, surface.changing ? "Cancel" : "Ask back"),
+        button(body, surface.changing ? "Save answer" : "Answer"),
       ]);
 
       if (surface.multiple) {
+        // The card's thread stands in its one body, under the question and its options, with
+        // the box the reader answers in beside its newest reply (dispatch://INFRA-6758 c-fixes
+        // row 12, the owner's finding of 2026-11-30 15:58Z, which replaces rows 8 and 10 of
+        // the design's Part 2, 9.2: the options stood under the thread until then), and only
+        // once.
         const thread = card.getByTestId(`thread-${surface.id(data)}`);
         await expect(thread).toContainText(ASK_TODAY.reply);
-        await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(0);
-        const [bodyBox, threadBox] = await Promise.all([body.boundingBox(), thread.boundingBox()]);
-        expect(
-          bodyBox !== null &&
-            threadBox !== null &&
-            (threadBox.y + threadBox.height <= bodyBox.y ||
-              bodyBox.y + bodyBox.height <= threadBox.y),
-          "AskCard's thread must sit wholly above or below its body"
-        ).toBe(true);
+        await expect(thread).toHaveCount(1);
+        await expect(body.getByTestId(`thread-${surface.id(data)}`)).toHaveCount(1);
+        await expectOrdered([
+          body.getByText(surface.question, { exact: true }).first(),
+          ...options,
+          thread,
+          body.locator(ANSWER),
+        ]);
       }
     });
   }
@@ -480,26 +485,42 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
  *  hers: the first line names her and whom she acted for (`askAsCarol`). */
 const LONG_QUESTION =
   "Which of the three orders should the next batch take, now that the list changes several times an hour and a reader on a phone sees the newest items first?";
-const THREAD_QUESTION = "Which orders work for the next batch?";
 
 /** carol's open ask on the seeded issue, written with a personal token she minted through her
  *  agent's session, so its author is a person acting through a session. It waits on the issue's
  *  assignee, the reader. */
 async function askAsCarol(key: string): Promise<string> {
   const token = await mintAgentToken("rollout helper", "carol");
-  return (
-    await createAsk(
-      key,
-      { question: LONG_QUESTION },
-      { actor: { id: "e2e-carol-helper", kind: "session" }, as: "agent", token }
-    )
-  ).id;
+  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
+    body: JSON.stringify({
+      actor: { id: "e2e-carol-helper", kind: "session" },
+      question: LONG_QUESTION,
+    }),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  const created: unknown = await response.json();
+  if (
+    response.status !== 201 ||
+    typeof created !== "object" ||
+    created === null ||
+    !("id" in created) ||
+    typeof created.id !== "string"
+  ) {
+    throw new Error(`carol's ask was not created: ${response.status} ${JSON.stringify(created)}`);
+  }
+  return created.id;
 }
 
 /** One surface R1 names, opened at the project's own width - 1440 px in chromium, a phone's
  *  390 px in iphone - with the ask it shows, its words and its asker. */
 interface LineSurface {
   readonly name: string;
+  /** The surface draws no open ask at a phone's width: the drawer and the margin's column. */
+  readonly desktopOnly?: boolean;
+  /** The surface draws a record of the seed's own, whose asker `open` names, and not the ask the
+   *  row passes: the reply-thread card and the margin's anchored ask. */
+  readonly ownRecord?: boolean;
   open(
     page: Page,
     seed: AskTodaySeed,
@@ -507,17 +528,17 @@ interface LineSurface {
   ): Promise<{ asker?: string; card: Locator; question: string }>;
 }
 
-/** The asker's own element (`AskHeader.tsx`'s `named`) is the sibling just before the span
- *  that holds the time and its dot. */
+/** The asker's own element on an open ask's first line: the part the time shares a line with,
+ *  before it (`AskBody.tsx`'s `firstLine`). */
 function askerBesideTheTime(body: Locator): Locator {
-  return body.locator("time").first().locator("xpath=../preceding-sibling::*[1]");
+  return body.locator("time").first().locator("xpath=../*[1]");
 }
 
 const LINE_SURFACES: readonly LineSurface[] = [
   {
     name: "Inbox reading pane, or its reading view on a phone",
     async open(page, _seed, long) {
-      if (isPhone(page)) {
+      if (!hasReadingPane(page)) {
         await page.goto("/");
         await selectRow(page, long);
       } else {
@@ -528,65 +549,34 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
+    desktopOnly: true,
     name: "Inbox drawer",
     async open(page, _seed, long) {
-      if (!isPhone(page)) await wide(page);
+      await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
+      await openDrawerRow(page, long);
       return { card: ask(drawer(page), long), question: LONG_QUESTION };
     },
   },
   {
-    // Dashboard only lists unread replies. Open it before either Inbox thread card can mark
-    // the reply read.
-    name: "Dashboard's reply-thread item",
-    async open(page, seed) {
-      if (!isPhone(page)) await wide(page);
-      await page.goto(presetPath(seed.key, "dashboard"));
-      const waiting = waitingOf(page.locator("#issue-dashboard-panel"));
-      const count = countOf(waiting);
-      await expect(count).toHaveText(/^\d+$/);
-      // The count is drawn, waited for above, and the seed writes nothing more after it.
-      const total = Number(await count.innerText());
-      for (let drawn = 5; drawn < total; drawn += 5) await nextFive(waiting).click();
-      return {
-        asker: seed.plannerName,
-        card: waiting.getByTestId(`dashboard-item-thread-${seed.records.thread}`),
-        question: THREAD_QUESTION,
-      };
-    },
-  },
-  {
-    name: "the Inbox drawer's reply-thread card",
-    async open(page, seed) {
-      if (!isPhone(page)) await wide(page);
-      await page.goto("/agents");
-      await peekTrigger(page).click();
-      const row = drawer(page).locator(inboxRow(page, replyRowId(seed.records.thread)));
-      return {
-        asker: seed.plannerName,
-        card: ask(row.locator("[data-inbox-thread-card]"), seed.records.thread),
-        question: THREAD_QUESTION,
-      };
-    },
-  },
-  {
     name: "the Inbox's reply-thread card",
+    ownRecord: true,
     async open(page, seed) {
-      if (!isPhone(page)) await wide(page);
+      if (hasReadingPane(page)) await wide(page);
       await page.goto("/?type=reply");
       await selectRow(page, replyRowId(seed.records.thread));
       return {
         asker: seed.plannerName,
         card: ask(inboxPane(page).locator('[data-inbox-thread-body="ask"]'), seed.records.thread),
-        question: THREAD_QUESTION,
+        question: "Which orders work for the next batch?",
       };
     },
   },
   {
     name: "today's Conversation",
     async open(page, seed, long) {
-      if (!isPhone(page)) await wide(page);
+      if (hasReadingPane(page)) await wide(page);
       await page.goto(conversation(seed));
       return { card: turn(page, long), question: LONG_QUESTION };
     },
@@ -594,7 +584,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
   {
     name: "Dashboard",
     async open(page, seed, long) {
-      if (!isPhone(page)) await wide(page);
+      if (hasReadingPane(page)) await wide(page);
       await page.goto(`/issues/${seed.key}/dashboard`);
       return {
         card: page.getByTestId(`dashboard-item-question-${long}`),
@@ -603,31 +593,22 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    name: "the new page's Dashboard",
-    async open(page, seed, long) {
-      if (!isPhone(page)) await wide(page);
-      await page.goto(`${presetPath(seed.key, "dashboard")}?issue_page=new`);
-      return {
-        card: page.locator("[data-dashboard]").getByTestId(`dashboard-item-question-${long}`),
-        question: LONG_QUESTION,
-      };
-    },
-  },
-  {
-    // The new page's Threads view, with the ask opened as its record, whose root is the ask body.
+    // The new page's Threads view, with the ask opened as its record, whose root is the ask body
+    // (dispatch://INFRA-1196/spec#b-r-one-component).
     name: "the new page's Threads",
     async open(page, seed, long) {
-      if (!isPhone(page)) await wide(page);
+      if (hasReadingPane(page)) await wide(page);
       await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
       return { card: openedRecord(page), question: LONG_QUESTION };
     },
   },
   {
+    desktopOnly: true,
     name: "comments margin",
+    ownRecord: true,
     async open(page, seed) {
-      if (!isPhone(page)) await wide(page);
+      await wide(page);
       await page.goto(spec(seed));
-      await setSheet(page, test.info().project.name, true);
       return {
         asker: seed.plannerName,
         card: ask(margin(page), seed.records.anchored),
@@ -643,6 +624,7 @@ test("the first line stands above the question on every surface @phone", async (
   const data = await seed();
   const long = await askAsCarol(data.key);
   for (const surface of LINE_SURFACES) {
+    if (surface.desktopOnly === true && !hasReadingPane(page)) continue;
     await test.step(surface.name, async () => {
       const shown = await surface.open(page, data, long);
       await expect(shown.card).toBeVisible();
@@ -661,13 +643,118 @@ test("the first line stands above the question on every surface @phone", async (
   }
 });
 
+/** An agent's name with an issue key in it, as a Legion role's session title has. At a phone's
+ *  390 px it fits the first line of each surface alone, beside the asker control's icon, toggle
+ *  and live link. Today's Conversation, whose line is the narrowest, does not hold it beside the
+ *  time: there the base broke it inside itself (builds Job `e2e-rows-7p5gl`), where the time now
+ *  moves under it. */
+const KEYED_NAME = "Tester · INFRA-1196";
+const NAME_KEY = "INFRA-1196";
+
+/** An open ask on the seeded issue of the agent `KEYED_NAME` names, which waits on the issue's
+ *  assignee, the reader. */
+async function askAsKeyedAgent(key: string): Promise<string> {
+  const created = await createAsk(
+    key,
+    { question: LONG_QUESTION },
+    {
+      actor: { id: "e2e-keyed-architect", kind: "session", origin: { session_title: KEYED_NAME } },
+      as: "agent",
+    }
+  );
+  return created.id;
+}
+
+// SLOW(>=2s): seed the real records and read one agent's name on each surface at 390 px.
+test("at 390 px an asker's name and the issue key in it never break @phone @phone-only", async ({
+  page,
+}) => {
+  test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
+  const data = await seed();
+  const keyed = await askAsKeyedAgent(data.key);
+  for (const surface of LINE_SURFACES) {
+    if (surface.desktopOnly === true || surface.ownRecord === true) continue;
+    await test.step(surface.name, async () => {
+      const shown = await surface.open(page, data, keyed);
+      await expect(shown.card).toBeVisible();
+      const body = shown.card.locator(BODY);
+      await expect(body).toHaveCount(1);
+      const asker = askerBesideTheTime(body);
+      await expect(asker).toContainText(NAME_KEY);
+      // The asker's part holds more than the name, such as the live link's arrow beside it, so
+      // the name is read in the innermost element that holds its whole words.
+      const drawn = await asker.evaluate(
+        (node, { key, name }) => {
+          // The lines a range's text stands on: a rectangle that starts below every rectangle
+          // before it opens a line.
+          const lines = (range: Range) => {
+            let count = 0;
+            let bottom = Number.NEGATIVE_INFINITY;
+            const rects = [...range.getClientRects()].filter((one) => one.width > 0);
+            for (const rect of rects.sort((one, other) => one.top - other.top)) {
+              if (rect.top >= bottom - 1) count += 1;
+              bottom = Math.max(bottom, rect.bottom);
+            }
+            return count;
+          };
+          const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          let keyText: Text | null = null;
+          for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+            if (text.textContent?.includes(key)) keyText = text as Text;
+          }
+          if (keyText === null) throw new Error(`the asker's part holds no ${key}`);
+          let holder = keyText.parentElement;
+          while (holder !== null && holder !== node && !holder.textContent?.includes(name)) {
+            holder = holder.parentElement;
+          }
+          if (holder === null || !holder.textContent?.includes(name)) {
+            throw new Error(`the asker's part holds no element with "${name}"`);
+          }
+          const words = document.createRange();
+          words.selectNodeContents(holder);
+          const at = keyText.textContent?.indexOf(key) ?? 0;
+          const keyRange = document.createRange();
+          keyRange.setStart(keyText, at);
+          keyRange.setEnd(keyText, at + key.length);
+          // An ellipsis or a clip cut it: the name's element, or one around it inside the part,
+          // whose words run past its box.
+          let cut = false;
+          for (
+            let element: Element | null = holder;
+            element !== null;
+            element = element.parentElement
+          ) {
+            if (
+              element.scrollWidth > element.clientWidth + 1 &&
+              getComputedStyle(element).overflowX !== "visible"
+            ) {
+              cut = true;
+            }
+            if (element === node) break;
+          }
+          return {
+            cut,
+            keyLines: lines(keyRange),
+            lines: lines(words),
+            text: holder.textContent ?? "",
+          };
+        },
+        { key: NAME_KEY, name: KEYED_NAME }
+      );
+      expect(drawn.lines, `the name "${drawn.text}" breaks inside itself`).toBe(1);
+      expect(drawn.keyLines, `the key ${NAME_KEY} in "${drawn.text}" breaks`).toBe(1);
+      expect(drawn.cut, `the name "${drawn.text}" is cut`).toBe(false);
+    });
+  }
+});
+
 // SLOW(>=2s): seed the real records and open the Answers page in change mode.
 test("the first line of an answered ask stands above it in change mode @phone", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
-  if (!isPhone(page)) await wide(page);
+  if (hasReadingPane(page)) await wide(page);
   await page.goto("/answers");
   const card = await openChangeAnswer(page, data.records.changed);
   const body = card.locator(BODY);
@@ -806,7 +893,7 @@ test("in today's comments margin an agent's decision keeps each word of its head
 });
 
 // SLOW(>=2s): seed an approval and a pictured ask block, then open them in the reading pane.
-test("the reading pane keeps its approval view and the block draws the body without its question", async ({
+test("the reading pane draws its approval in the card and the block draws the body without its question", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -818,9 +905,14 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(
     pane.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
   ).toBeVisible();
-  await expect(button(pane.locator("header"), "Approve")).toBeVisible();
-  await expect(pane.getByTestId(`ask-${data.asks.approval.id}`)).toHaveCount(0);
-  await expect(pane.locator(BODY)).toHaveCount(0);
+  // The request stands in the card's frame, with its document inside it and its Approve under
+  // the thread rather than in the pane's head (dispatch://INFRA-6758; the design's Part 2, 9.4
+  // and 9.6, and c-fixes row 12).
+  const approvalCard = ask(pane, data.asks.approval.id);
+  await expect(approvalCard.locator("[data-ask-card-head]")).toBeVisible();
+  await expect(approvalCard.locator(BODY)).toHaveCount(1);
+  await expect(button(approvalCard, "Approve")).toBeVisible();
+  await expect(button(pane.locator("header"), "Approve")).toHaveCount(0);
 
   for (const id of [data.asks.byOption.id, data.records.anchored, data.records.questionShaped]) {
     await selectRow(page, id);
@@ -829,20 +921,34 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const frame = block(pane);
   await expect(frame.getByText(ASK_TODAY.blockQuestion, { exact: true })).toBeVisible();
-  await expect(frame.locator("[data-dispatch-ask-pill]")).toHaveText("High");
-  const body = ask(frame, data.records.block).locator(BODY);
+  // The urgency stands in the card's head now, once: the card around the document draws the
+  // kind and the urgency, so the block inside it draws neither a second time
+  // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 3, and c-fixes rows 11 and 13).
+  await expect(
+    pane.locator(`[data-ask-card="${data.records.block}"] [data-ask-urgency]`)
+  ).toHaveText("High");
+  // The card around the document draws the question, who asked and the answer, so the block
+  // inside that document draws no card of its own (dispatch://INFRA-6758; the design's Part 2,
+  // 9.6 row 3, and c-fixes row 11).
+  await expect(ask(frame, data.records.block)).toHaveCount(0);
+  const body = ask(pane, data.records.block).locator(BODY);
   await expect(body).toBeVisible();
-  await expect(body).not.toContainText(ASK_TODAY.blockQuestion);
   await expect(body.getByText(KIND)).toHaveCount(0);
   await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
-  // The awaiting pane uses ApprovalChip's Approve; the same request's earlier approval and
-  // Show diff are drawn on its card in the drawer, not duplicated under the header chip.
+  // The card of the row the drawer opens names the kind in its head, and the request's earlier
+  // approval and Show diff are drawn on that card in the drawer, not duplicated under the
+  // header chip.
   await page.goto("/agents");
   await peekTrigger(page).click();
+  await openDrawerRow(page, data.asks.approval.id);
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
-  await expect(approval.getByText("Approval requested", { exact: true })).toBeVisible();
+  // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first line
+  // said "Approval requested".
+  await expect(
+    ask(drawer(page), data.asks.approval.id).locator("[data-ask-card-head] [data-ask-kind]")
+  ).toContainText("Approval request");
   await expect(approval.getByText(/^Approved at version /)).toBeVisible();
   await expect(button(approval, "Show diff")).toBeVisible();
 });
@@ -862,7 +968,7 @@ async function expectRealOptionDigits(page: Page, row: Locator, card: Locator): 
 }
 
 // SLOW(>=2s): the full issue seed and the live document in the Inbox's reading pane, in the
-// reading view a short row opens below 1280 px, and the drawer's cards.
+// reading view a short row opens below the split width, and the drawer's cards.
 test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", async ({ page }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seed();
@@ -878,7 +984,7 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(field).toBeFocused();
 
-  // Below 1280 px the same question's short row holds no box: Enter on it opens its reading
+  // Below the split width the same question's row holds no box: Enter on it opens its reading
   // view, which lands the focus in its scroller, and Enter there reaches the box in the view.
   await narrow(page);
   await page.goto("/?assignee=everyone");
@@ -895,12 +1001,13 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(opened).toBeFocused();
 
-  // The drawer keeps a card in each row, and its keys act on the ask row that holds the focus
-  // itself: not the control that opened the drawer, nor a control inside the card.
+  // The drawer keeps a card in the row it opens, and its keys act on the ask row that holds the
+  // focus itself: not the control that opened the drawer, nor a control inside the card.
   await wide(page);
   await page.goto("/agents");
   await peekTrigger(page).click();
   const id = data.asks.byOption.id;
+  await openDrawerRow(page, id);
   const drawerRow = drawer(page).locator(`[data-inbox-row="${id}"]`);
   const drawerCard = ask(drawerRow, id);
   const drawerField = drawerCard.locator(ANSWER);
@@ -932,9 +1039,11 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   await expect(open.getByRole("group", { name: "Your answer reads as a question" })).toBeVisible();
   await expect(button(open, "Ask back instead")).toBeVisible();
   await expect(button(open, "Answer with it anyway")).toBeVisible();
-  await expect(turn(page, data.records.declined).getByTestId("ask-resolution-badge")).toHaveText(
-    "Declined"
-  );
+  // A settled ask names its state once, in the card's head; the record under it draws no badge
+  // (CR-1 and CR-3).
+  await expect(
+    page.locator(`[data-turn="ask:${data.records.declined}"] [data-ask-state]`)
+  ).toHaveText("Declined");
   await expect(
     turn(page, data.records.changed).getByText("Show 1 earlier answer", { exact: true })
   ).toBeVisible();
@@ -979,10 +1088,11 @@ test("an answer from today's Conversation is drawn the same in the block and Cha
   await expect(edit.locator(ANSWER)).toHaveValue(answer);
   const save = button(edit, "Save answer");
   const cancel = button(edit, "Cancel");
-  await expectOrdered([save, cancel]);
+  // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8).
+  await expectOrdered([cancel, save]);
   const [a, b] = await Promise.all([save.boundingBox(), cancel.boundingBox()]);
   expect(
-    a !== null && b !== null && a.x < b.x && a.y < b.y + b.height && b.y < a.y + a.height
+    a !== null && b !== null && b.x < a.x && a.y < b.y + b.height && b.y < a.y + a.height
   ).toBe(true);
 });
 
@@ -1383,17 +1493,53 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "ThreadBody") return replyPaneReads.has(path);
       // The reading view draws the one row it opened, as the column beside the list does: the
       // pane's read of that row's own ask, and nothing for the rows it hides with the list.
-      if (surface === "Inbox reading view at 1279 px") {
+      if (surface === "Inbox reading view below the split width") {
         return path === askRead(data.asks.byOption.id);
       }
-      // Every row of the drawer holds its own card.
+      // The drawer's one open row holds its card, and the rows it closes are short rows.
       if (surface === "Inbox drawer") {
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
     }
-    if (answers)
-      return sent.pathname === `${api}/me/answers` || path === askRead(data.records.changed);
+    // Done, which `/answers` opens (the panels design, 6.3): the answers read and the dismissed
+    // threads' read, which make its rows, the Inbox's own read of the asks, which says which of
+    // them the Inbox lists ("In Inbox"), and the read of each ask its reading column opens.
+    if (answers) {
+      return (
+        sent.pathname === `${api}/me/answers` ||
+        (sent.pathname === `${api}/me/replies` && sent.searchParams.get("state") === "dismissed") ||
+        sent.pathname === `${api}/inbox` ||
+        askReads.has(path)
+      );
+    }
+    // The header's pull request, with its state and its checks, which today's issue page draws
+    // in its one state line on every tab (dispatch://INFRA-6758; the reviewed design's Part 2,
+    // 11.1 row 5), where main's page read none of them: the read of the pull request the seed's
+    // repository holds (`seedDashboard`), and of its head's check runs and workflow runs.
+    if (
+      /^\/api\/github\/rest\/repos\/acme\/dashboard-[0-9a-f]{8}\/(pulls\/\d+|commits\/[0-9a-f]{40}\/check-runs|actions\/runs)$/.test(
+        sent.pathname
+      )
+    ) {
+      return true;
+    }
+    // The header's count of what waits on the reader, which today's page draws on every tab as
+    // the new page's does (spec R5, the reviewed design's Part 2, 11.1 row 6, root R45), where
+    // `main`'s page counted the open asks the issue read already carries and read none of
+    // these: the issue's decisions, its coverage, and the comments of its decisions document,
+    // which hold the Changes among those items (`features/dashboard/useWaitingItems.ts`). The
+    // reader's unread replies are allowed above, beside the shell's own read of them, and the
+    // issue's asks are the page's own read, which the count takes the open ones from (the
+    // architect's ruling of 2026-12-04,
+    // dispatch://INFRA-6758/comment/b80ff95e-b8cb-40db-a07c-5b8c98966c66).
+    if (
+      path === `${issue}/decisions` ||
+      path === `${issue}/coverage` ||
+      path === `${issue}/comments?artifact=${data.decisionsDocumentId}`
+    ) {
+      return true;
+    }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
@@ -1454,6 +1600,10 @@ interface Control {
 interface Reading {
   readonly controls: readonly Control[];
   readonly sharedAskBody: boolean;
+  /** The state words the card's head names, one for each `[data-ask-state-label]` it draws
+   *  (`ask-body/AskHeader.tsx`): "Answered", "Declined", "Withdrawn". `main` drew the same word
+   *  in a badge of its own, whose test id the compare maps onto these (`RESOLUTION_BADGE`). */
+  readonly states?: readonly string[];
   readonly testIds: readonly string[];
   readonly words: readonly string[];
 }
@@ -1508,12 +1658,17 @@ async function inspect(root: Locator, data: AskTodaySeed): Promise<Reading> {
         .map((node) => node.getAttribute("data-testid"))
         .filter((id): id is string => id !== null),
       sharedAskBody: element.matches(bodySelector) || element.querySelector(bodySelector) !== null,
+      // The word the card's head names the state with, where it names one.
+      states: [...element.querySelectorAll("[data-ask-state-label]")]
+        .map((node) => (node.textContent ?? "").trim())
+        .filter((word) => word !== ""),
       text,
     };
   }, BODY);
   return {
     controls,
     sharedAskBody: drawn.sharedAskBody,
+    states: drawn.states.map((word) => normalize(word, data)),
     testIds: drawn.ids.map((id) => normalize(id, data)),
     words: drawn.text.map((line) => normalize(line, data)),
   };
@@ -1529,6 +1684,7 @@ async function inspectAsk(root: Locator, data: AskTodaySeed): Promise<Reading> {
     return {
       controls: [...first.controls, ...opened.controls],
       sharedAskBody: opened.sharedAskBody,
+      states: [...new Set([...(first.states ?? []), ...(opened.states ?? [])])],
       testIds: [...new Set([...first.testIds, ...opened.testIds])],
       words: [...new Set([...first.words, ...opened.words])],
     };
@@ -1612,6 +1768,8 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await button(drawer(page), "Filter by assignee").click();
   await page.getByRole("button", { name: "Clear assignee" }).click();
   for (const [part, id] of open) {
+    // One row of the drawer is open at a time, as its card (the design's Part 2, 9.1).
+    await openDrawerRow(page, id);
     await capture(
       `Inbox drawer/${part}`,
       ask(drawer(page).locator(`[data-inbox-row="${id}"]`), id),
@@ -1636,8 +1794,12 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await page.goto("/answers");
   const answers = (await listMyAnswers()).rows ?? [];
   for (const [part, id] of all) {
-    const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;
+    if (count === 0) continue;
+    // Each answer and reply of the reader's stands in the record of the card its ask opens as in
+    // Done (the panels design, 6.5).
+    await selectRow(page, id);
+    const rows = page.locator(`[data-answer-card="${id}"] [data-answer-row="${id}"]`);
     for (let index = 0; index < count; index += 1) {
       await capture(`Answers/${part}/${index + 1}`, rows.nth(index));
     }
@@ -1674,6 +1836,10 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Decisions");
   return { reads, records };
 }
+
+/** The test id `main`'s card put on the badge that said how a settled question closed. This
+ *  card names that state once in its head instead (`compareInventory`). */
+const RESOLUTION_BADGE = "ask-resolution-badge";
 
 const OLD_DECLINE =
   "The question closes with no answer. Dispatch tells the agent that asked to decide without one.";
@@ -1718,6 +1884,21 @@ function compareInventory(before: Inventory, after: Inventory): void {
       }
     }
     for (const id of old.testIds) {
+      if (id === RESOLUTION_BADGE) {
+        // `main`'s card drew how a settled question closed in a badge of its own; this card
+        // names it once in its head instead, as the card's state (`ask-body/AskHeader.tsx`'s
+        // `data-ask-state-label`, `inbox/AskFrameHead.tsx`'s `data-ask-state`;
+        // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3).
+        // The mapping holds only while the head names a state and names it with a word the
+        // badge said, so a head that draws none, or another word, is a loss.
+        const said = (now.states ?? []).filter((word) => old.words.includes(word));
+        if (said.length === 0) {
+          losses.push(
+            `${part}: the head names no state of ${JSON.stringify(old.words)} in place of ${id}`
+          );
+        }
+        continue;
+      }
       if (!now.testIds.includes(id)) losses.push(`${part}: test id ${id}`);
     }
     const text = now.words.join(" ");

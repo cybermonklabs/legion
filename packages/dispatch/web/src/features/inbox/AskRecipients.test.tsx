@@ -10,6 +10,7 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
@@ -69,7 +70,7 @@ test("AskRecipients folds its routing list at rest and still names the count", a
   }
 });
 
-test("AskRecipients names followers by registry title, else by shortened id, with the registry's running state and a live link", async () => {
+test("AskRecipients names followers by registry title, else by the page's word, with the registry's running state and a live link", async () => {
   const page = await renderRecipients({ agents: [agent("0123456789abcdef", "Planner")] });
 
   try {
@@ -91,7 +92,9 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
     );
     expect(stopped.dataset.agentState).toBe("not-running");
     expect(within(stopped).getByRole("img", { name: "Not running" })).toBeTruthy();
-    expect(within(stopped).getByRole("link", { name: "session:fedcba98…" })).toBeTruthy();
+    // A session with no title is named by the page's word, never by its id (root R22; step 9's
+    // review, fix 25); its id stays the tooltip.
+    expect(within(stopped).getByRole("link", { name: ASK_CARD_WORDS.unnamed_agent })).toBeTruthy();
   } finally {
     page.unmount();
   }
@@ -658,8 +661,10 @@ test("AskRecipients lists a session route's session via route", async () => {
     const row = within(within(section).getByRole("list", { name: "Via claim or route" })).getByRole(
       "listitem"
     );
+    // The route's session carries no title, so the row draws the page's word for it, with its
+    // id as the tooltip (root R22; step 9's review, fix 25).
     expect(
-      within(row).getByText("session:e2e2e2e2…").closest("[title]")?.getAttribute("title")
+      within(row).getByText(ASK_CARD_WORDS.unnamed_agent).closest("[title]")?.getAttribute("title")
     ).toBe(routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(await within(row).findByRole("img", { name: "Not running" })).toBeTruthy();
@@ -809,7 +814,7 @@ test("AskRecipients still counts a session route's session when its reach is unk
       "listitem"
     );
     expect(
-      within(row).getByText("session:e2e2e2e2…").closest("[title]")?.getAttribute("title")
+      within(row).getByText(ASK_CARD_WORDS.unnamed_agent).closest("[title]")?.getAttribute("title")
     ).toBe(routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(within(row).getByText("Route reach unknown")).toBeTruthy();

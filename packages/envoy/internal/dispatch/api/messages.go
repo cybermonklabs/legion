@@ -1123,7 +1123,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query(), "in", "none")
+	page, err := parseThreadPage(r.URL.Query(), messageThreadRoute)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
