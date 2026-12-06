@@ -809,8 +809,8 @@ test("a sort of the work waits for the whole read, then applies to every issue",
   await description();
 });
 
-// A priority picked on the work table is written over the row in the read the table draws, which
-// holds its pages: the row shows it at once, and keeps showing it once the picker lets go of the
+// A priority picked on the work table is written over the row in the read the table draws, its
+// whole read: the row shows it at once, and keeps showing it once the picker lets go of the
 // value it holds while the save is out (`useIssueFieldWrite`), over a read of the work that
 // answers before Dispatch has it, until a read after the save answers with it.
 test("a priority picked on the work table shows on its row at once, and stays until a read after the save answers", async () => {

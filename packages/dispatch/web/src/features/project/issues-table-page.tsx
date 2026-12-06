@@ -34,6 +34,7 @@ import { useIssueFilters } from "./issue-filters";
 import { AllInContext } from "./issues-table-columns";
 import {
   defaultView,
+  ISSUE_ROWS_WAIT,
   type Item,
   isDefaultStatus,
   readUrl,
@@ -41,7 +42,6 @@ import {
   UNCLAIMED_FACET,
   writeUrl,
 } from "./issues-table-model";
-import { StartNextButton } from "./StartNextButton";
 
 /** The type of a status segment, with its name or with its count alone. */
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
@@ -416,11 +416,12 @@ export function IssueTableToolbar({
  * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next, Move
  * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. "Select
  * all N matching" counts the rows the filters match, and Start next places issues in Legion's
- * whole queue, so the one is drawn and the other waits only once every issue of the listing is
- * in (`AllInContext`). A screen too narrow for one line moves the last groups that do not fit to
- * the next line whole, so every action stays in sight and nothing scrolls sideways. Below `sm`
- * the bar stands under the header; from `sm` up it stands at the foot of the screen, where the
- * List keeps room for its whole height (`SelectionBar`'s `BAR_LINE`).
+ * whole queue, so "Select all N matching" is drawn, and Start next can be pressed, only once
+ * every issue of the listing is in (`AllInContext`); until then Start next says it waits. A
+ * screen too narrow for one line moves the last groups that do not fit to the next line whole, so
+ * every action stays in sight and nothing scrolls sideways. Below `sm` the bar stands under the
+ * header; from `sm` up it stands at the foot of the screen, where the List keeps room for its
+ * whole height (`SelectionBar`'s `BAR_LINE`).
  */
 export function IssueTableSelection({
   barRef,
@@ -483,12 +484,15 @@ export function IssueTableSelection({
     >
       {/* A selection the reader cannot see all of — "Select all N matching" — is asked
           about first: Start next writes once per issue. */}
-      <StartNextButton
-        busy={busy}
+      <StepButton
+        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
-      />
+        size="compact"
+      >
+        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
+      </StepButton>
       {/* Two steps, since a Move reparents every selected issue: the list stages an epic and
           Move commits it, so no press or key in the list writes anything. While a press is out
           the list is held as a `StepButton` is, and for the same reason: it opens on nothing,

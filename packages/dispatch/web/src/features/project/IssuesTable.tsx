@@ -87,7 +87,7 @@ const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
- *  since a sort or a filter over the pages in so far would answer over part of the listing. */
+ *  since a sort or a filter over the first page alone would answer over part of the listing. */
 const NO_ITEMS: Item[] = [];
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags

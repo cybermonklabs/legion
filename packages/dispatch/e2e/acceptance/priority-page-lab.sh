@@ -13,14 +13,16 @@
 # which the build Job sets to its node's name (the downward API's spec.nodeName), names the node in
 # the listAll timing line; unset, the line names it `unnamed`.
 #
-# The form in which the checkout's web app reads the in-flight fault list and listAll is an input
-# of the run, read before the seed. By default requests ask for ISSUE_PAGE_ROWS rows, the count
-# web/src/api/issue-pages.ts exports, and the run cannot measure a checkout that does not
-# export it, however the import fails: a moved module, a renamed constant or a broken import would
-# otherwise read as a checkout whose app reads both whole, and the run would time reads the app no
-# longer sends. READS_WHOLE=1, which only the check's control at the merge base sets, names the
-# whole form, whose web app holds no such module; the run then cannot measure a checkout that does
-# export the count, whose app pages what the run would read whole. It prints the form it reads in.
+# The form in which the checkout's web app reads the in-flight fault list is an input of the run,
+# read before the seed; listAll is the whole read in both forms. By default the list draws a first
+# page of ISSUE_PAGE_ROWS rows, the count web/src/api/issue-pages.ts exports, beside its whole read,
+# and the run times listAll beside such a first page and checks the requests it sends. The run
+# cannot measure a checkout that does not export the count, however the import fails: a moved
+# module, a renamed constant or a broken import would otherwise read as a checkout whose app reads
+# the list whole, and the run would time reads the app no longer sends. READS_WHOLE=1, which only
+# the check's control at the merge base sets, names the whole form, whose web app holds no such
+# module; the run then cannot measure a checkout that does export the count, whose app draws a
+# first page of what the run would read whole. It prints the form it reads in.
 #
 # Its steps, in order:
 #   1. The seed: TestWriteTheListCorpusForABrowser (packages/envoy/internal/dispatch/api) writes
@@ -64,7 +66,7 @@
 #   whole result: the key sort shows the highest key first               (or `does not show`)
 #   while pages load: the filter and the sort show no partial result, then the whole result
 #            (or `while pages load: a filter or a sort shows a partial result (...)`, or `... does
-#            not show the whole result once every page is in (...)`, or `... not measured; held
+#            not show the whole result once the whole read is in (...)`, or `... not measured; held
 #            no whole read and an earlier check failed`)
 #   the in-flight fault list: p90 N ms over M reads, at most 75 ms       (or `, over 75 ms`)
 #   the parked fault list: p90 N ms over M reads, at most 75 ms          (or `, over 75 ms`)
@@ -131,7 +133,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# The form in which the checkout's web app reads the in-flight fault list and listAll (step four),
+# The form in which the checkout's web app reads the in-flight fault list (step four),
 # taken before anything is seeded or built, so that a run that cannot measure ends at once.
 case "${READS_WHOLE:-}" in
   '') reads_whole=0 ;;

@@ -819,7 +819,7 @@ held_pages_line() {
       printf 'while pages load: not measured; held no whole read and an earlier check failed\n'
       return 0
     fi
-    cannot_measure "cannot measure: a paged held-pages load held no whole read"
+    cannot_measure "cannot measure: a paged load held no whole read"
   fi
   # shellcheck disable=SC2016 # jq variables, not shell variables
   held_ok="$(jq -r --arg waits 'Filters and sorts apply once every issue is in.' '.waiting
@@ -832,7 +832,7 @@ held_pages_line() {
       "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$file")"
     failed=1
   elif [[ "$whole_ok" != true ]]; then
-    printf 'while pages load: a filter or a sort does not show the whole result once every page is in (%s)\n' \
+    printf 'while pages load: a filter or a sort does not show the whole result once the whole read is in (%s)\n' \
       "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$file")"
     failed=1
   else

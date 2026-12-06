@@ -65,7 +65,8 @@ declare module "@tanstack/react-table" {
 /** Whether every issue of the table's listing is in (`ListingRead.allIn`), which `IssuesTable`
  *  provides: the one channel its Queue cells, its rows' Start next and its selection bar read.
  *  Until it is, a queue place counted over part of Legion's queue would be wrong, so none is
- *  drawn, no row draws Start next, and the bar's Start next and "Select all N matching" wait. */
+ *  drawn and no row draws Start next. "Select all N matching" is drawn, and the bar's Start next
+ *  can be pressed, only once every issue is in; until then Start next says it waits. */
 export const AllInContext = createContext(true);
 
 /** A row's place in Legion's queue, drawn once every issue is in (`AllInContext`). */

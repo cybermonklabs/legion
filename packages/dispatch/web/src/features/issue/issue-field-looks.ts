@@ -24,8 +24,8 @@ export const everyField: readonly IssueField[] = ["assignee", "due_date", "prior
 
 /** The lists of issues a pick shows on beside the issue's detail: each project's
  *  (`["issues", "project", …]`, its board and its table) and each of the Priorities view
- *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`), read whole or a page at a
- *  time (`listRows`). */
+ *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`), read whole, or as the first
+ *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
 /** The key of the Inbox's read, every row of which a pick of its issue shows on. */
