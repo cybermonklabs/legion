@@ -2781,20 +2781,13 @@ the merge queue runs none of it. The build step runs synchronously after the Go-
 queued, while the job's pool works, and the report runs in a second harness pool of its own
 (`$RUNNER_TEMP/harness-pool/quality`, bounded by `--minutes 15` beside the report's own deadline
 of 14 minutes) with its own wait step after the job pool's wait; the build, worktree
-(`quality-head`), queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so
-the report overlaps the required checks while a finding, a tool that cannot read its input or a
-hang never fails lint, and ci-ok never depends on the report. Between the build and the report's
-queuing, the worktree step, a plain step, makes a worktree of HEAD under
-`$RUNNER_TEMP/quality-head`, and the report reads it through `--repo`, because the report's tools
-write the tree they read (tsc's composite builds into `packages/dispatch/.tsbuild/`, PrepareJS's
-install and the contracts build) and the job's pooled required checks read the checkout,
-`check-ts-filters` among them, which lists `packages/dispatch/.tsbuild/` when it exists. The
-report reads its base, the head's first parent, from the object store the worktree shares with the
-checkout. The cost is the worktree's checkout of the tree, and, when tsc, dependency-cruiser or
-Knip run, an install into the worktree. The deadline starts with the report, so it covers the git
-reads, the base worktree's checkout (the base commit itself is already in the checkout from the
-job's base-fetch step, and a partial clone fetches each base blob then) and the queue read as well
-as the tools.
+(`quality-head`, .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head),
+queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so the report
+overlaps the required checks while a finding, a tool that cannot read its input or a hang never
+fails lint, and ci-ok never depends on the report. The deadline starts with the report, so it
+covers the git reads, the base worktree's checkout (the base commit itself is already in the
+checkout from the job's base-fetch step, and a partial clone fetches each base blob then) and the
+queue read as well as the tools.
 The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
@@ -3201,42 +3194,12 @@ the first four hold every slot: the one that generates en_US.UTF-8 where the run
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
 fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks queues
-its six `go test` calls, each through gotestsum into its own events file, which no other call
-writes: the three modules' text checks, the Dispatch API's source guards and the supervise
-table's two pure pins after setup-go and the gotestsum install, and the tools module's tests
-after the jj install and the step that points origin/main at the commit TestRegistryMoves reads.
-Those three setup steps and that one stay plain steps: a pooled call takes the PATH the steps
-before its own left, and the origin/main step's fetch is the job's one fetch with a depth. The
-wait comes before the job's upload of the go test events, since a call's events file is whole
-only once the call has ended. envoy-go-build queues its fifteen independent check, build, vet and
-test steps (each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs), each as soon as what it needs has run: twelve, longest first, right after the
-two composite actions, Bun, Go, gotestsum and the `go-envoy` restore; the darwin vet right after
-the `go-envoy-darwin-vet` restore, which comes after those twelve so that none of them waits for
-it (the pool admits in queue order, so the vet takes a slot once the twelve have theirs); and the
-edited-migrations check and the pmdoc differential (`--minutes 3`) after the plain step that runs
-.github/scripts/edited-migrations-base.sh and writes its `base` output. Those setup, cache-restore
-and base steps stay plain steps: each pooled command takes the PATH and caches left before it, the
-base step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
-The wait comes before the `legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy
-binaries` and the gotestsum steps write those files in the pool. lint queues its twenty-nine
-independent check commands in its main pool (longest first; each multi-line script an exported
-shell function, as in envoy-go-build), in two groups: twenty-four after checkout, the `ci-filters`
-download, Setup Bun, `bun install`, the bun.lock check (which rewrites bun.lock) and the one
-base-commit fetch for the daemon API contract check,
-ShellCheck and the quality report (the job's one fetch with a depth, so no pooled command fetches
-with a depth); and five after setup-go and the `go-notices` restore (every command that runs `go`
-takes the PATH and cache they leave). The daemon API contract check and ShellCheck share one
-pooled command (the contract check only while `JOB_STATUS` is `success`, then ShellCheck whatever
-the contract check did, failing when either failed), and the citation check's test and check share
-one command (`&&`, so the check runs only when its test passes). The quality report's build and
-its worktree step (a worktree of HEAD under `$RUNNER_TEMP/quality-head`) stay plain steps after
-those five are queued (running while the pool works), and the report itself, which reads that
-worktree, runs in a second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`)
-with its own `continue-on-error` wait after the job pool's wait, so it overlaps the required
-checks without entering their verdict and writes nothing in the checkout they read. Both waits
-come before the quality-report upload and check-run post, and before "Keep the bun test reports".
+(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks,
+envoy-go-build and lint queue their independent commands the same way, and each job's note says
+which and why:
+.github/ci-notes/ci-job-text-checks.md#which-steps-run-in-the-pool-and-which-stay-plain-steps,
+.github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
+.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need

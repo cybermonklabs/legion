@@ -16,7 +16,9 @@ name: CI job envoy-go-build
 # each of their steps queues its command and returns, the commands run beside each other, no more
 # at once than the runner has cores, and the step "Wait for the script harnesses and judge them"
 # before the uploads and the ci-ok report is their verdict, with each command's log, exit status
-# and wall and CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool).
+# and wall and CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool;
+# this job's steps,
+# .github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
 # What stays synchronous: the checkout, the architecture-check and spec-check composite actions and
 # their count steps (both run before setup-go and fail the job early on a refused tree, and their
 # count steps read their outputs), setup-bun, bun install, setup-go, Install gotestsum and the

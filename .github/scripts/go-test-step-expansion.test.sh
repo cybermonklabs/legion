@@ -102,6 +102,13 @@ check "the optional minutes and the quoted name are dropped" \
   "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
 check "a queued non-go command is left for the caller to refuse" \
   "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+line="../../.github/scripts/harness-pool.sh start --minutes 15 supervise-table $gotestsum_quiet go test -json -count=1 -run '^(TestOne|TestTwo)\$' ./pkg"
+check "the text after a --minutes bound and gotestsum keeps the quoting of -run" \
+  "$(is "$(text_of "$line")" "go test -count=1 -run '^(TestOne|TestTwo)\$' ./pkg")"
+check "the pool's path from the repository root is the pool too" \
+  "$(is "$(command_of ".github/scripts/harness-pool.sh start tools $gotestsum_quiet go test -json ./...")" "go test ./...")"
+check "a wait, which queues no command, is left for the caller, which passes over it" \
+  "$(is "$(command_of '.github/scripts/harness-pool.sh wait --allow-none')" ".github/scripts/harness-pool.sh wait --allow-none")"
 
 echo "case: a pooled step yields its go tests and passes over the wait"
 found=$(py 'pool, gotestsum = sys.argv[1:]
@@ -134,18 +141,6 @@ line="${gotestsum_quiet/go-test-events/other-events} go test -json ./pkg"
 check "another jsonfile directory is not rewritten" "$(is "$(text_of "$line")" "$line")"
 line="$gotestsum_jsonfile --format standard-quiet --raw-command go test -json ./pkg"
 check "a missing -- is not rewritten" "$(is "$(text_of "$line")" "$line")"
-
-echo "case: a line queued through the harness pool reads as the command it queues"
-line="../../.github/scripts/harness-pool.sh start text-envoy $gotestsum_quiet go test -json -count=1 ./internal/textcheck/"
-check "the pool, its start and the entry's name are dropped with gotestsum's prefix" \
-  "$(is "$(command_of "$line")" "go test -count=1 ./internal/textcheck/")"
-line="../../.github/scripts/harness-pool.sh start --minutes 15 supervise-table $gotestsum_quiet go test -json -count=1 -run '^(TestOne|TestTwo)\$' ./pkg"
-check "so is a --minutes bound, and the text keeps the quoting of -run" \
-  "$(is "$(text_of "$line")" "go test -count=1 -run '^(TestOne|TestTwo)\$' ./pkg")"
-check "the pool's path from the repository root is the pool too" \
-  "$(is "$(command_of ".github/scripts/harness-pool.sh start tools $gotestsum_quiet go test -json ./...")" "go test ./...")"
-check "a wait, which queues no command, is left for the caller, which passes over it" \
-  "$(is "$(command_of '.github/scripts/harness-pool.sh wait --allow-none')" ".github/scripts/harness-pool.sh wait --allow-none")"
 
 echo "case: what it leaves for the caller to refuse"
 check "a value needing the shell is left in place" \

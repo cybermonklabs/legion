@@ -106,6 +106,9 @@ DOCS_SITE = ".github/workflows/docs-site.yaml"
 BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
 BROWSER_NIGHTLY = ".github/workflows/dispatch-browser-nightly.yaml"
 BUILD_TAGS = ".github/scripts/go_build_tags.py"
+# The pool a job's steps queue independent commands through, each step's command running beside
+# the others on the runner's cores (.github/ci-notes/ci.md#the-harness-pool).
+HARNESS_POOL = ".github/scripts/harness-pool.sh"
 
 
 # A ci.yaml job's `uses:` is the one place that says which file holds its steps: the halves of a
@@ -2600,7 +2603,7 @@ RACE_IMPOSSIBLE_PACKAGES = {under: {n for n in names if not race_impossible_alon
                             if any(not race_impossible_alone(under, n) for n in names)}
 RACE_IMPOSSIBLE_SCRIPT = race_impossible_script(
     RACE_IMPOSSIBLE_PACKAGES, pg_stat_statements_packages(),
-    pool=from_dir(ENVOY, ".github/scripts/harness-pool.sh"),
+    pool=from_dir(ENVOY, HARNESS_POOL),
 )
 RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_ALONE_RUN)
 
@@ -2788,9 +2791,6 @@ LOADTEST_CLUSTER = "Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl
 # The step of envoy-go-checks that runs the scan tests of approve-check's session, which spawn
 # scripts/approve/scan.ts.
 SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispatch, no stack)"
-# The pool a job's steps queue independent commands through, each step's command running beside
-# the others on the runner's cores (.github/ci-notes/ci.md#the-harness-pool).
-HARNESS_POOL = ".github/scripts/harness-pool.sh"
 # The step that waits for the commands a job queued through HARNESS_POOL and is the verdict on
 # them; envoy-go-checks, the test job, envoy-session-stall, text-checks, envoy-go-build and lint
 # each have one.
