@@ -12,13 +12,21 @@
 // A statement is each call a function makes that sends a fragment (Query, QueryRow or Exec),
 // directly or through a helper, named by the function and its order in that function.
 //
-// The walk reads a statement's text through each value its function gives a local (scope), a
-// string parameter's incoming value among them, through every return of a fragment function, one
-// that holds no table text, as "", among them, through each template of the helper the text goes
-// through, and through package-level constants. So one call can send several texts: the walk lists
-// such a call as one Statement for each distinct text it can send, all with the call's name. It
-// reads no control flow, and one limit stays: a local read at two points of one text takes one
-// value at both (reading), though the code can give it another between them. So
+// The walk reads a statement's text by one rule for every string variable: a local, a parameter
+// and a named result alike hold the set of every value their function gives them (scope). That is
+// "" where one is declared with no value (`var x string`, a named result), the caller's argument
+// for a parameter's incoming value, and each value of each `=`, `:=`, `var x = ...` and `+=`, of
+// each multiple assignment, of each call of several results (`a, err := f()`, read through f's
+// returns), of each assignment in a function literal, a deferred one among them, and of each return
+// to a named result. A return in a function whose result is named, bare or not, reads that set; any
+// other return reads its own value, and every return of a fragment function is one text of its
+// call, one that holds no table text among them. Beside variables the walk reads each template of
+// the helper the text goes through and package-level constants, and it writes each part it cannot
+// read as text, a field, an element, a receive or a call of a function that holds no table text, as
+// {part}. So one call can send several texts: the walk lists such a call as one Statement for each
+// distinct text it can send, all with the call's name. It reads no control flow, and one limit
+// stays: a local read at two points of one text takes one value at both (reading), though the code
+// can give it another between them. So
 //
 //	where := " where project = $1"
 //	first := "select token from claims" + where
@@ -28,13 +36,32 @@
 // gives two texts the code never sends, project at both points and issue at both, and misses the
 // one it sends, project then issue.
 //
+// Some forms give a variable a value that is no expression the walk can read (unread): a range, a
+// write through its address (&x, or a method called on it), a function literal's parameter, the
+// zero value of a type that is no string type, an assignment by an operator other than +=, ++ and
+// --, a comma-ok form's second value and an implicitly repeated constant. Such a value is the
+// variable's alone, as Go's blocks resolve the name (resolve), while the values the walk reads of
+// variables of one name in one function all count, which only adds texts. At a send whose text
+// holds table text, the walk writes such a variable as the one part {name} only where every value
+// it takes is of these forms and none can hold table text (writable, noTable): a range over texts
+// the walk reads that hold none, as store's tellKeptDecisions ranges over its two tables, a zero
+// value, a comma-ok form's second value. Where the variable also takes a value the walk reads, or
+// a value of it can hold table text, a doubtful one (a write through its address, a function
+// literal's parameter) among them, the walk fails at that send, naming the send and the place of
+// the form; so it fails at a send that reads a package-level variable to which a function gives a
+// value. A send whose text holds no table text fails where such a value is drawn from table text
+// the walk can see (unreadHeld); any other table text that reaches such a value, through a slice,
+// a pointer, a function literal's argument, a field or a package-level variable's assignment, is a
+// use no statement reads (UnreadUses), so the walk fails there too.
+//
 // Wherever the walk cannot read a use of table text into a statement, it fails, naming the place:
 // the send whose text it cannot read (a read past maxDepth or through values that form a cycle,
-// readings past maxCombinations, a helper that sends through itself), a fragment function's return
-// it cannot read (a read past maxDepth, a bare return of a named result), a call two methods could
-// answer, or each unread use of a literal, constant, variable or fragment function (UnreadUses).
-// Reads are tracked per use: a readable use elsewhere hides no unread use of the same text.
-// This includes parameters given table text, and locals that depend on them, through nested calls.
+// readings past maxCombinations, a helper that sends through itself, a variable of the forms
+// above), a fragment function's return it cannot read (a read past maxDepth), a call two methods
+// could answer, or each unread use of a literal, constant, variable or fragment function
+// (UnreadUses). Reads are tracked per use: a readable use elsewhere hides no unread use of the same
+// text. This includes parameters given table text, and locals that depend on them, through nested
+// calls.
 package claimwalk
 
 import (
@@ -139,25 +166,32 @@ func (m *Matcher) Match(sql string) []Statement {
 
 // Walk lists every statement of the non-test Go files under root that sends a fragment of table,
 // every call of a method named in methods, and every method declaration. It fails naming a send
-// whose text it cannot read (unreadable, maxCombinations, templatesOf), a fragment function's
-// return it cannot read (fragmentReturns), a call two methods could answer (callee), and each use
-// of table text it cannot read into a statement (UnreadUses).
+// whose text it cannot read (unreadable, maxCombinations, templatesOf, writable, unreadHeld), a
+// fragment function's return it cannot read (fragmentReturns), a call two methods could answer
+// (callee), and each use of table text it cannot read into a statement (UnreadUses).
 // Reads are tracked per use, so a readable use elsewhere hides none. On UnreadUses alone the
 // Result is still whole: every statement, call and declaration the walk read. On any other error
 // the Result is empty.
 func Walk(root, table string, methods ...string) (Result, error) {
 	w := &walker{
-		relation:     regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + regexp.QuoteMeta(table) + `\b`),
-		files:        token.NewFileSet(),
-		constants:    map[string]ast.Expr{},
-		short:        map[string]ast.Expr{},
-		constPkg:     map[string]string{},
-		functions:    map[string]*function{},
-		funcShort:    map[string]*function{},
-		methodsNamed: map[string][]*function{},
-		scopes:       map[*function]*scope{},
-		methods:      methods,
-		read:         map[ast.Expr]bool{},
+		relation:        regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + regexp.QuoteMeta(table) + `\b`),
+		files:           token.NewFileSet(),
+		constants:       map[string]ast.Expr{},
+		short:           map[string]ast.Expr{},
+		constPkg:        map[string]string{},
+		packageVars:     map[string]bool{},
+		packageVarShort: map[string]string{},
+		written:         map[string][]packageWrite{},
+		types:           map[string]ast.Expr{},
+		typeShort:       map[string]string{},
+		functions:       map[string]*function{},
+		funcShort:       map[string]*function{},
+		methodsNamed:    map[string][]*function{},
+		scopes:          map[*function]*scope{},
+		results:         map[funcResult][]ast.Expr{},
+		resultOfs:       map[callResult]*resultOf{},
+		methods:         methods,
+		read:            map[ast.Expr]bool{},
 	}
 	if err := w.parse(root); err != nil {
 		return Result{}, err
@@ -199,13 +233,16 @@ type function struct {
 	// way, templated a read kept.
 	templates             []string
 	templating, templated bool
-	// fragment: the function returns table text and sends nothing; returned is each of its
-	// returns, in source order, every one a text its call can take (fragmentReturns).
+	// fragment: the function returns table text and sends nothing; returned is each text its call
+	// can take (fragmentReturns, resultsAt).
 	fragment bool
 	returned []ast.Expr
 	// fragmentParams marks incoming parameters that can receive table text, propagated only
 	// after the statements are read so helper templates do not become extra statements.
 	fragmentParams map[string]bool
+	// declOf is each identifier of a variable the function declares, where declared and where
+	// used, by the identifier that declares it (resolve), made with its scope.
+	declOf map[*ast.Ident]*ast.Ident
 }
 
 type sourceFile struct {
@@ -218,11 +255,22 @@ type walker struct {
 	files    *token.FileSet
 	parsed   []sourceFile
 	// constants keys each package-level constant and variable that has a value by package and
-	// name; short and constPkg key them by the package's last path element, as another package
-	// names them (record.X), and constPkg is the package a short key's value is of.
+	// name, a string variable declared with none its "" among them; short and constPkg key them by
+	// the package's last path element, as another package names them (record.X), and constPkg is
+	// the package a short key's value is of.
 	constants map[string]ast.Expr
 	short     map[string]ast.Expr
 	constPkg  map[string]string
+	// packageVars is each package-level variable by package and name, packageVarShort the same key
+	// by the package's last path element and name, and written each value a function gives one
+	// (scopeOf), which the walk does not read as the variable's value.
+	packageVars     map[string]bool
+	packageVarShort map[string]string
+	written         map[string][]packageWrite
+	// types is each package-level type's declared type by package and name, and typeShort that key
+	// by the package's last path element and name (isStringType).
+	types     map[string]ast.Expr
+	typeShort map[string]string
 	// functions keys each function that is no method by package and name, and funcShort by its
 	// package's last path element and name; methodsNamed is each method of a package by package
 	// and name, whatever its receiver type (callee).
@@ -230,8 +278,12 @@ type walker struct {
 	funcShort    map[string]*function
 	methodsNamed map[string][]*function
 	scopes       map[*function]*scope
-	order        []*function
-	methods      []string
+	// results is each text a function gives each of its results (resultsAt), and resultOfs each
+	// result of a call of several results as a value (resultOf), each made once.
+	results   map[funcResult][]ast.Expr
+	resultOfs map[callResult]*resultOf
+	order     []*function
+	methods   []string
 	// read is each expression textOf visited while reading a Statement's text, per use rather
 	// than per shared value, including uses inside constants, locals, fragments and helpers.
 	read map[ast.Expr]bool
@@ -303,15 +355,29 @@ func (w *walker) parse(root string) error {
 			switch d := decl.(type) {
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
-					value, ok := spec.(*ast.ValueSpec)
-					if !ok {
-						continue
-					}
-					for i, name := range value.Names {
-						if i < len(value.Values) {
-							w.constants[pkg+"."+name.Name] = value.Values[i]
-							w.short[last+"."+name.Name] = value.Values[i]
-							w.constPkg[last+"."+name.Name] = pkg
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						w.types[pkg+"."+spec.Name.Name] = spec.Type
+						w.typeShort[last+"."+spec.Name.Name] = pkg + "." + spec.Name.Name
+					case *ast.ValueSpec:
+						given := w.givenBy(pkg, len(spec.Names), spec.Values)
+						for i, name := range spec.Names {
+							if d.Tok == token.VAR {
+								w.packageVars[pkg+"."+name.Name] = true
+								w.packageVarShort[last+"."+name.Name] = pkg + "." + name.Name
+							}
+							var value ast.Expr
+							switch {
+							case len(spec.Values) == 0 && d.Tok == token.VAR && isString(spec.Type):
+								value = &ast.BasicLit{ValuePos: name.Pos(), Kind: token.STRING, Value: `""`}
+							case len(given[i]) == 1:
+								value = given[i][0]
+							}
+							if value != nil {
+								w.constants[pkg+"."+name.Name] = value
+								w.short[last+"."+name.Name] = value
+								w.constPkg[last+"."+name.Name] = pkg
+							}
 						}
 					}
 				}
@@ -377,20 +443,28 @@ func isString(t ast.Expr) bool {
 // sendMethods are the calls that send a statement.
 var sendMethods = map[string]bool{"Query": true, "QueryRow": true, "Exec": true}
 
-// scope is one function's view of its locals. A local holds every value the function gives it,
-// in source order: a string parameter's incoming value first, then each `:=`, `=` and
-// `var x = ...`, the value "" for `var x string` with none, and for `x += y` the value `x + y`.
-// Where a value names its own local (x = x + y, x += y), that name is each value the local was
-// given before it, or, where it was given none, what the name is outside the locals: a parameter's
-// incoming value, which is how its first value reads, or a constant. The walk reads no control
-// flow, so each value given anywhere in the function, in a closure or to a shadowing name alike, is
-// a value the local can hold at a send. Beside a local's values, a sent text is read through every
-// return of a fragment function, each template of the helper it goes through and package-level
-// constants (reading), and a local it reads at two points takes one value at both. A fragment
-// function's call is read in a scope of its own (id): caller is the calling scope and args the
-// argument it gives each parameter, read the first time the call's text reads that parameter and
-// kept in env. self and before are, in a value, its local and how many values that local was given
-// before it.
+// scope is one function's view of its variables (the package's doc): each local, parameter and
+// named result, by name, holds every value the function gives it, in source order. A parameter's
+// incoming value comes first, its own name, which a call whose returns a text reads takes as the
+// caller's argument and any other read writes {name}; a receiver's likewise. A named result holds
+// its zero value, "" for a string type, and each value a return gives it, a closure's where the
+// closure is written. Then each `:=`, `=` and `var x = ...`, the zero value for `var x T` with none,
+// `x + y` for `x += y`, result i of a call of several results for the i-th variable a multiple
+// assignment gives from it (resultOf), for a comma-ok form the value its one-value form gives (and
+// T's zero value for `v.(T)`), and for each form that gives no expression the walk reads an unread
+// value (unread). A value given to a name the function does not declare that names a
+// package-level variable is that variable's (written). Where a value names its own local
+// (x = x + y, x += y), that name is each value the local was given before it, or, where it was given
+// none, what the name is outside the locals: a parameter's incoming value, which is how its first
+// value reads, or a constant. The walk reads no control flow, so each value given anywhere in the
+// function, in a closure, a deferred one among them, in any branch or case, or to a shadowing name
+// alike, is a value the local can hold at a send. Beside a local's values, a sent text is read
+// through the returns of each call whose result it reads (resultsAt), each template of the helper
+// it goes through and package-level constants (reading), and a local it reads at two points takes
+// one value at both. A call whose returns the text reads is read in a scope of its own (id): caller
+// is the calling scope and args the argument it gives each parameter, read the first time the
+// call's text reads that parameter and kept in env. self and before are, in a value, its local and
+// how many values that local was given before it.
 type scope struct {
 	fn     *function
 	locals map[string][]*value
@@ -402,12 +476,14 @@ type scope struct {
 	before int
 }
 
-// value is one value a function gives a local: the expression, the local, and how many values the
-// function gave the local before it, which a read of the local's own name in expr can take.
+// value is one value a function gives a local: the expression, the local, how many values the
+// function gave the local before it, which a read of the local's own name in expr can take, and
+// the identifier that declares the variable it is given to (resolve), nil where none does.
 type value struct {
 	expr   ast.Expr
 	local  string
 	before int
+	decl   *ast.Ident
 }
 
 // valuesOf is the values name can hold where s reads it: in a value of name, those given before it.
@@ -419,12 +495,81 @@ func (s *scope) valuesOf(name string) []*value {
 	return values
 }
 
+// valuesFor is the values s reads for x, a use of a local's name (valuesOf), and the name a
+// reading's choice keys them by: each value of that name the walk reads, a shadowed variable's as
+// well, since such a value only adds texts, and the unread values of the variable x denotes alone,
+// since another variable's would fail a send that never reads it. Where it holds an unread value,
+// the key names that variable too.
+func (s *scope) valuesFor(x *ast.Ident) ([]*value, string) {
+	values := s.valuesOf(x.Name)
+	if !slices.ContainsFunc(values, func(v *value) bool { _, ok := v.expr.(*unread); return ok }) {
+		return values, x.Name
+	}
+	decl := s.fn.declOf[x]
+	var kept []*value
+	for _, v := range values {
+		if _, ok := v.expr.(*unread); !ok || v.decl == nil || decl == nil || v.decl == decl {
+			kept = append(kept, v)
+		}
+	}
+	return kept, fmt.Sprintf("%s@%p", x.Name, decl)
+}
+
 // in is s as v's expression reads it.
 func (s *scope) in(v *value) *scope {
 	view := *s
 	view.self, view.before = v.local, v.before
 	return &view
 }
+
+// unread is a value a form gives a variable that is no expression the walk reads (the package's
+// doc): Expr is where the form gives it, form names the form, and from is each expression the value
+// is drawn from. A doubtful value comes from code the walk does not read as giving it, a write
+// through the variable's address or a function literal's call, so it can hold any text; a value
+// with neither from nor doubt, a zero value or a comma-ok form's second value, holds no table text.
+type unread struct {
+	ast.Expr
+	form  string
+	from  []ast.Expr
+	doubt bool
+}
+
+// resultOf is result index of call, a call of several results, as a multiple assignment from it
+// (a, err := f()) or a call it gives all its arguments (g(f())) takes it.
+type resultOf struct {
+	*ast.CallExpr
+	index int
+}
+
+// ofSend is whether r is a result of a send, rows, a command tag or an error, which is no text.
+func (r *resultOf) ofSend() bool {
+	_, send := sqlArgument(r.CallExpr)
+	return send
+}
+
+// funcResult is result index of a function, callResult result index of a call.
+type (
+	funcResult struct {
+		f     *function
+		index int
+	}
+	callResult struct {
+		call  *ast.CallExpr
+		index int
+	}
+)
+
+// packageWrite is a value function fn gives a package-level variable at `at`, nil for a write
+// through its address or a method called on it.
+type packageWrite struct {
+	fn    *function
+	at    ast.Node
+	value ast.Expr
+}
+
+// visited is each value, call result and package-level variable a read went through, each read
+// once.
+type visited map[any]bool
 
 func (w *walker) scopeOf(f *function) *scope {
 	if cached, ok := w.scopes[f]; ok {
@@ -435,43 +580,154 @@ func (w *walker) scopeOf(f *function) *scope {
 	if f.decl.Body == nil {
 		return s
 	}
-	give := func(local string, expr ast.Expr) {
-		if local != "_" {
-			s.locals[local] = append(s.locals[local], &value{expr: expr, local: local, before: len(s.locals[local])})
+	f.declOf = resolve(f.decl)
+	// give gives the variable id names, where declared or used, the value expr.
+	give := func(id *ast.Ident, expr ast.Expr) {
+		if id.Name != "_" {
+			s.locals[id.Name] = append(s.locals[id.Name], &value{expr: expr, local: id.Name, before: len(s.locals[id.Name]), decl: f.declOf[id]})
 		}
 	}
-	// A string parameter's incoming value is its own name, read with no value before it.
-	for _, name := range f.params {
-		if f.strings[name] {
-			give(name, ast.NewIdent(name))
+	// doubt gives the variable id names a doubtful value of form once, at the form's first place.
+	type doubtKey struct {
+		decl       *ast.Ident
+		name, form string
+	}
+	doubted := map[doubtKey]bool{}
+	doubt := func(id *ast.Ident, at ast.Expr, form string) {
+		if key := (doubtKey{decl: f.declOf[id], name: id.Name, form: form}); !doubted[key] {
+			doubted[key] = true
+			give(id, &unread{Expr: at, form: form, doubt: true})
 		}
 	}
-	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
-		switch a := n.(type) {
-		case *ast.AssignStmt:
-			if len(a.Lhs) != len(a.Rhs) {
-				return true
+	// variable is the package-level variable e names, by package and name, "" where it names none:
+	// a name no block of f declares, or another package's variable.
+	variable := func(e ast.Expr) string {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			if key := f.pkg + "." + x.Name; x.Name != "_" && f.declOf[x] == nil && w.packageVars[key] {
+				return key
 			}
-			for i, lhs := range a.Lhs {
-				ident, ok := lhs.(*ast.Ident)
-				if !ok {
+		case *ast.SelectorExpr:
+			if p, ok := x.X.(*ast.Ident); ok && f.declOf[p] == nil {
+				return w.packageVarShort[p.Name+"."+x.Sel.Name]
+			}
+		}
+		return ""
+	}
+	// assign gives the variable target names each of values; a field, element or pointer's target
+	// is no variable of the function.
+	assign := func(target ast.Expr, values ...ast.Expr) {
+		if key := variable(target); key != "" {
+			for _, v := range values {
+				w.written[key] = append(w.written[key], packageWrite{fn: f, at: target, value: v})
+			}
+			return
+		}
+		if ident, ok := ast.Unparen(target).(*ast.Ident); ok {
+			for _, v := range values {
+				give(ident, v)
+			}
+		}
+	}
+	// A parameter's or receiver's incoming value is its own name, read with no value before it.
+	for _, list := range []*ast.FieldList{f.decl.Recv, f.decl.Type.Params} {
+		if list == nil {
+			continue
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				incoming := &ast.Ident{NamePos: name.Pos(), Name: name.Name}
+				f.declOf[incoming] = name
+				give(name, incoming)
+			}
+		}
+	}
+	w.giveZeros(f.pkg, f.decl.Type, give)
+	// stack is each node the inspection is inside, for the function a return is of.
+	var stack []ast.Node
+	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
+		switch a := n.(type) {
+		case *ast.FuncLit:
+			for _, field := range a.Type.Params.List {
+				for _, name := range field.Names {
+					doubt(name, name, "a parameter of a function literal, whose calls the walk does not read")
+				}
+			}
+			w.giveZeros(f.pkg, a.Type, give)
+		case *ast.ReturnStmt:
+			t := f.decl.Type
+			for i := len(stack) - 1; i >= 0; i-- {
+				if lit, ok := stack[i].(*ast.FuncLit); ok {
+					t = lit.Type
+					break
+				}
+			}
+			fields := resultFields(t)
+			for i, field := range fields {
+				if field.name == nil || len(a.Results) == 0 {
 					continue
 				}
+				returned := w.returnedAt(f.pkg, a, fields, i)
+				if ident, ok := returned.(*ast.Ident); returned == nil || (ok && f.declOf[ident] == field.name) {
+					continue
+				}
+				give(field.name, returned)
+			}
+		case *ast.AssignStmt:
+			given := w.givenBy(f.pkg, len(a.Lhs), a.Rhs)
+			for i, lhs := range a.Lhs {
 				switch a.Tok {
 				case token.DEFINE, token.ASSIGN:
-					give(ident.Name, a.Rhs[i])
+					assign(lhs, given[i]...)
 				case token.ADD_ASSIGN:
-					give(ident.Name, &ast.BinaryExpr{X: ident, OpPos: a.TokPos, Op: token.ADD, Y: a.Rhs[i]})
+					assign(lhs, &ast.BinaryExpr{X: lhs, OpPos: a.TokPos, Op: token.ADD, Y: a.Rhs[i]})
+				default:
+					assign(lhs, &unread{Expr: a.Rhs[i], form: "x " + a.Tok.String() + " y", from: []ast.Expr{lhs, a.Rhs[i]}})
 				}
 			}
+		case *ast.IncDecStmt:
+			assign(a.X, &unread{Expr: a.X, form: "x" + a.Tok.String(), from: []ast.Expr{a.X}})
 		case *ast.ValueSpec:
+			given := w.givenBy(f.pkg, len(a.Names), a.Values)
 			for i, name := range a.Names {
 				switch {
-				case i < len(a.Values):
-					give(name.Name, a.Values[i])
-				case len(a.Values) == 0 && isString(a.Type):
-					give(name.Name, &ast.BasicLit{Kind: token.STRING, Value: `""`})
+				case len(a.Values) > 0:
+					for _, v := range given[i] {
+						give(name, v)
+					}
+				case a.Type != nil:
+					give(name, w.zeroOf(f.pkg, a.Type, name))
+				default:
+					give(name, &unread{Expr: name, form: "an implicitly repeated constant"})
 				}
+			}
+		case *ast.RangeStmt:
+			if a.Tok != token.ILLEGAL {
+				for _, target := range []ast.Expr{a.Key, a.Value} {
+					if target != nil {
+						assign(target, &unread{Expr: a.X, form: "a range", from: []ast.Expr{a.X}})
+					}
+				}
+			}
+		case *ast.UnaryExpr:
+			if a.Op != token.AND {
+				break
+			}
+			if key := variable(a.X); key != "" {
+				w.written[key] = append(w.written[key], packageWrite{fn: f, at: a})
+			} else if ident, ok := ast.Unparen(a.X).(*ast.Ident); ok {
+				doubt(ident, a, "a write through its address")
+			}
+		case *ast.SelectorExpr:
+			if key := variable(a.X); key != "" {
+				w.written[key] = append(w.written[key], packageWrite{fn: f, at: a})
+			} else if ident, ok := a.X.(*ast.Ident); ok && f.declOf[ident] != nil {
+				doubt(ident, a, "a method called on it, which can write it through its address")
 			}
 		}
 		return true
@@ -479,10 +735,362 @@ func (w *walker) scopeOf(f *function) *scope {
 	return s
 }
 
+// resolve maps each identifier in d that names a variable d declares, where declared and where
+// used, to the identifier that declares it, by Go's block scopes: d's receiver, parameters and
+// named results and each function literal's, each `:=` name its block does not declare yet, each
+// var and const, and a range's and a type switch's variables, each from where it is declared to
+// its block's end. A name no block of d declares, a package-level one, maps to none.
+func resolve(d *ast.FuncDecl) map[*ast.Ident]*ast.Ident {
+	r := &resolver{of: map[*ast.Ident]*ast.Ident{}}
+	r.open()
+	r.fields(d.Recv)
+	r.fields(d.Type.Params)
+	r.fields(d.Type.Results)
+	if d.Body != nil {
+		r.stmts(d.Body.List)
+	}
+	return r.of
+}
+
+// resolver is resolve's state: the names each open block declares, innermost last, and each
+// identifier resolved so far.
+type resolver struct {
+	blocks []map[string]*ast.Ident
+	of     map[*ast.Ident]*ast.Ident
+}
+
+func (r *resolver) open() { r.blocks = append(r.blocks, map[string]*ast.Ident{}) }
+
+func (r *resolver) close() { r.blocks = r.blocks[:len(r.blocks)-1] }
+
+func (r *resolver) declare(id *ast.Ident) {
+	if id.Name != "_" {
+		r.blocks[len(r.blocks)-1][id.Name] = id
+	}
+	r.of[id] = id
+}
+
+func (r *resolver) fields(list *ast.FieldList) {
+	if list == nil {
+		return
+	}
+	for _, field := range list.List {
+		for _, name := range field.Names {
+			r.declare(name)
+		}
+	}
+}
+
+// expr resolves each name e uses, a selector's selected name aside, and opens a block for each
+// function literal in it.
+func (r *resolver) expr(e ast.Expr) {
+	if e == nil {
+		return
+	}
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			r.open()
+			r.fields(x.Type.Params)
+			r.fields(x.Type.Results)
+			r.stmts(x.Body.List)
+			r.close()
+			return false
+		case *ast.SelectorExpr:
+			r.expr(x.X)
+			return false
+		case *ast.Ident:
+			for i := len(r.blocks) - 1; i >= 0; i-- {
+				if declared, ok := r.blocks[i][x.Name]; ok {
+					r.of[x] = declared
+					break
+				}
+			}
+		}
+		return true
+	})
+}
+
+func (r *resolver) stmts(list []ast.Stmt) {
+	for _, s := range list {
+		r.stmt(s)
+	}
+}
+
+func (r *resolver) stmt(s ast.Stmt) {
+	switch x := s.(type) {
+	case *ast.BlockStmt:
+		r.open()
+		r.stmts(x.List)
+		r.close()
+	case *ast.ExprStmt:
+		r.expr(x.X)
+	case *ast.SendStmt:
+		r.expr(x.Chan)
+		r.expr(x.Value)
+	case *ast.IncDecStmt:
+		r.expr(x.X)
+	case *ast.GoStmt:
+		r.expr(x.Call)
+	case *ast.DeferStmt:
+		r.expr(x.Call)
+	case *ast.ReturnStmt:
+		for _, e := range x.Results {
+			r.expr(e)
+		}
+	case *ast.LabeledStmt:
+		r.stmt(x.Stmt)
+	case *ast.AssignStmt:
+		for _, e := range x.Rhs {
+			r.expr(e)
+		}
+		for _, lhs := range x.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			switch {
+			case x.Tok != token.DEFINE || !ok:
+				r.expr(lhs)
+			case r.blocks[len(r.blocks)-1][id.Name] != nil:
+				r.of[id] = r.blocks[len(r.blocks)-1][id.Name]
+			default:
+				r.declare(id)
+			}
+		}
+	case *ast.DeclStmt:
+		if d, ok := x.Decl.(*ast.GenDecl); ok {
+			for _, spec := range d.Specs {
+				if v, ok := spec.(*ast.ValueSpec); ok {
+					r.expr(v.Type)
+					for _, e := range v.Values {
+						r.expr(e)
+					}
+					for _, name := range v.Names {
+						r.declare(name)
+					}
+				}
+			}
+		}
+	case *ast.IfStmt:
+		r.open()
+		r.stmt(x.Init)
+		r.expr(x.Cond)
+		r.stmt(x.Body)
+		r.stmt(x.Else)
+		r.close()
+	case *ast.ForStmt:
+		r.open()
+		r.stmt(x.Init)
+		r.expr(x.Cond)
+		r.stmt(x.Post)
+		r.stmt(x.Body)
+		r.close()
+	case *ast.RangeStmt:
+		r.expr(x.X)
+		r.open()
+		for _, e := range []ast.Expr{x.Key, x.Value} {
+			if id, ok := e.(*ast.Ident); ok && x.Tok == token.DEFINE {
+				r.declare(id)
+			} else {
+				r.expr(e)
+			}
+		}
+		r.stmt(x.Body)
+		r.close()
+	case *ast.SwitchStmt:
+		r.open()
+		r.stmt(x.Init)
+		r.expr(x.Tag)
+		r.clauses(x.Body)
+		r.close()
+	case *ast.TypeSwitchStmt:
+		r.open()
+		r.stmt(x.Init)
+		r.stmt(x.Assign)
+		r.clauses(x.Body)
+		r.close()
+	case *ast.SelectStmt:
+		r.clauses(x.Body)
+	}
+}
+
+// clauses resolves each case or communication clause of body, each in a block of its own.
+func (r *resolver) clauses(body *ast.BlockStmt) {
+	for _, clause := range body.List {
+		r.open()
+		switch c := clause.(type) {
+		case *ast.CaseClause:
+			for _, e := range c.List {
+				r.expr(e)
+			}
+			r.stmts(c.Body)
+		case *ast.CommClause:
+			r.stmt(c.Comm)
+			r.stmts(c.Body)
+		}
+		r.close()
+	}
+}
+
+// givenBy is each value an assignment or declaration of rhs gives each of its n variables: each
+// expression its own where they pair, result i of a call of several results for the i-th, and for
+// a comma-ok form, the value its one-value form gives (with T's zero value for `v.(T)`) for the
+// first and an unread value for the second. A declaration with no value gives none.
+func (w *walker) givenBy(pkg string, n int, rhs []ast.Expr) [][]ast.Expr {
+	given := make([][]ast.Expr, n)
+	if len(rhs) == n {
+		for i := range given {
+			given[i] = []ast.Expr{rhs[i]}
+		}
+		return given
+	}
+	if len(rhs) != 1 || n < 2 {
+		return given
+	}
+	switch x := ast.Unparen(rhs[0]).(type) {
+	case *ast.CallExpr:
+		for i := range given {
+			given[i] = []ast.Expr{w.resultOf(x, i)}
+		}
+		return given
+	case *ast.TypeAssertExpr:
+		given[0] = []ast.Expr{rhs[0], w.zeroOf(pkg, x.Type, rhs[0])}
+	default:
+		given[0] = []ast.Expr{rhs[0]}
+	}
+	for i := 1; i < n; i++ {
+		given[i] = []ast.Expr{&unread{Expr: rhs[0], form: "a comma-ok form's second value"}}
+	}
+	return given
+}
+
+// resultOf is result i of call as a value, one for each call and i.
+func (w *walker) resultOf(call *ast.CallExpr, i int) *resultOf {
+	key := callResult{call: call, index: i}
+	if r, ok := w.resultOfs[key]; ok {
+		return r
+	}
+	r := &resultOf{CallExpr: call, index: i}
+	w.resultOfs[key] = r
+	return r
+}
+
+// resultField is one result of a function: its name, nil where it has none, and its type.
+type resultField struct {
+	name *ast.Ident
+	typ  ast.Expr
+}
+
+func resultFields(t *ast.FuncType) []resultField {
+	if t.Results == nil {
+		return nil
+	}
+	var fields []resultField
+	for _, field := range t.Results.List {
+		if len(field.Names) == 0 {
+			fields = append(fields, resultField{typ: field.Type})
+		}
+		for _, name := range field.Names {
+			fields = append(fields, resultField{name: name, typ: field.Type})
+		}
+	}
+	return fields
+}
+
+// giveZeros gives each named result of t its zero value, which it holds until a value is given.
+func (w *walker) giveZeros(pkg string, t *ast.FuncType, give func(*ast.Ident, ast.Expr)) {
+	for _, field := range resultFields(t) {
+		if field.name != nil {
+			give(field.name, w.zeroOf(pkg, field.typ, field.name))
+		}
+	}
+}
+
+// zeroOf is the zero value of type t in package pkg: "" for a string type, else an unread value,
+// which holds no table text.
+func (w *walker) zeroOf(pkg string, t ast.Expr, at ast.Expr) ast.Expr {
+	if w.isStringType(pkg, t, 0) {
+		return &ast.BasicLit{ValuePos: at.Pos(), Kind: token.STRING, Value: `""`}
+	}
+	return &unread{Expr: at, form: "the zero value of a type that is no string type"}
+}
+
+// isStringType is whether t, in package pkg, is string or a package-level type declared as one.
+func (w *walker) isStringType(pkg string, t ast.Expr, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	switch x := ast.Unparen(t).(type) {
+	case *ast.Ident:
+		if x.Name == "string" {
+			return true
+		}
+		if declared, ok := w.types[pkg+"."+x.Name]; ok {
+			return w.isStringType(pkg, declared, depth+1)
+		}
+	case *ast.SelectorExpr:
+		if p, ok := x.X.(*ast.Ident); ok {
+			if key, ok := w.typeShort[p.Name+"."+x.Sel.Name]; ok {
+				return w.isStringType(key[:strings.LastIndex(key, ".")], w.types[key], depth+1)
+			}
+		}
+	}
+	return false
+}
+
+// resultsAt is each text a call of f takes for f's result i (resultOf), nil where f is no function
+// of the walk or has no such result: where the result is named, the name, whose values are each
+// value the function gives it, every return's among them (scope); else, outside f's closures, in
+// source order, each return's (returnedAt).
+func (w *walker) resultsAt(f *function, i int) []ast.Expr {
+	if f == nil || f.decl.Body == nil {
+		return nil
+	}
+	key := funcResult{f: f, index: i}
+	if cached, ok := w.results[key]; ok {
+		return cached
+	}
+	var returned []ast.Expr
+	if fields := resultFields(f.decl.Type); i < len(fields) {
+		if name := fields[i].name; name != nil && name.Name != "_" {
+			returned = []ast.Expr{name}
+		} else {
+			ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+				if _, ok := n.(*ast.FuncLit); ok {
+					return false
+				}
+				if ret, ok := n.(*ast.ReturnStmt); ok {
+					if e := w.returnedAt(f.pkg, ret, fields, i); e != nil {
+						returned = append(returned, e)
+					}
+				}
+				return true
+			})
+		}
+	}
+	w.results[key] = returned
+	return returned
+}
+
+// returnedAt is the value ret gives result i of fields: its i-th value, result i of the one call of
+// several results it returns, or, for a bare return of a result named _, its zero value.
+func (w *walker) returnedAt(pkg string, ret *ast.ReturnStmt, fields []resultField, i int) ast.Expr {
+	switch {
+	case len(ret.Results) == len(fields):
+		return ret.Results[i]
+	case len(ret.Results) == 1:
+		if call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr); ok {
+			return w.resultOf(call, i)
+		}
+	case len(ret.Results) == 0:
+		return w.zeroOf(pkg, fields[i].typ, fields[i].typ)
+	}
+	return nil
+}
+
 // fragmentful reports whether e holds table text in any value of each local it reads, including
-// incoming parameters marked by fragmentParameters. read is the values read so far, each read
-// once. It fails past maxDepth.
-func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read map[*value]bool) (bool, error) {
+// incoming parameters marked by fragmentParameters and the returns of a call of several results
+// it reads; an unread value holds none it can tell (unreadHeld). read is the values read so far,
+// each read once. It fails past maxDepth.
+func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read visited) (bool, error) {
 	if depth > maxDepth {
 		return false, tooDeep
 	}
@@ -494,6 +1102,8 @@ func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read map[*value]bo
 		text, err := strconv.Unquote(x.Value)
 		return err == nil && w.relation.MatchString(text), nil
 	case *ast.ParenExpr:
+		return w.fragmentful(s, x.X, depth+1, read)
+	case *ast.TypeAssertExpr:
 		return w.fragmentful(s, x.X, depth+1, read)
 	case *ast.BinaryExpr:
 		return w.anyFragmentful(s, depth, read, x.X, x.Y)
@@ -534,12 +1144,35 @@ func (w *walker) fragmentful(s *scope, e ast.Expr, depth int, read map[*value]bo
 			return true, nil
 		}
 		return w.anyFragmentful(s, depth, read, x.Args...)
+	case *resultOf:
+		if read[x] || x.ofSend() {
+			return false, nil
+		}
+		read[x] = true
+		found := w.callees(s, x.CallExpr)
+		if len(found) == 0 {
+			return w.anyFragmentful(s, depth, read, x.Args...)
+		}
+		// The call fails as callee says only where a method it can name returns table text.
+		for _, f := range found {
+			if held, err := w.anyFragmentful(w.scopeOf(f), depth, read, w.resultsAt(f, x.index)...); !held || err != nil {
+				if err != nil {
+					return false, err
+				}
+				continue
+			}
+			if _, err := w.callee(s, x.CallExpr); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		return false, nil
 	}
 	return false, nil
 }
 
 // anyFragmentful reports whether any of exprs, read below depth, holds table text (fragmentful).
-func (w *walker) anyFragmentful(s *scope, depth int, read map[*value]bool, exprs ...ast.Expr) (bool, error) {
+func (w *walker) anyFragmentful(s *scope, depth int, read visited, exprs ...ast.Expr) (bool, error) {
 	for _, e := range exprs {
 		if found, err := w.fragmentful(s, e, depth+1, read); found || err != nil {
 			return found, err
@@ -550,13 +1183,17 @@ func (w *walker) anyFragmentful(s *scope, depth int, read map[*value]bool, exprs
 
 // paramsIn is the string parameters of s's function that e's text holds in any value of each local
 // it reads; read is the values read so far, each read once. It fails past maxDepth.
-func (w *walker) paramsIn(s *scope, e ast.Expr, depth int, read map[*value]bool) ([]string, error) {
+func (w *walker) paramsIn(s *scope, e ast.Expr, depth int, read visited) ([]string, error) {
 	if depth > maxDepth {
 		return nil, tooDeep
 	}
 	switch x := e.(type) {
 	case *ast.ParenExpr:
 		return w.paramsIn(s, x.X, depth+1, read)
+	case *ast.TypeAssertExpr:
+		return w.paramsIn(s, x.X, depth+1, read)
+	case *resultOf:
+		return w.paramsIn(s, x.CallExpr, depth+1, read)
 	case *ast.BinaryExpr:
 		return w.paramsOfEach(s, depth, read, x.X, x.Y)
 	case *ast.Ident:
@@ -589,7 +1226,7 @@ func (w *walker) paramsIn(s *scope, e ast.Expr, depth int, read map[*value]bool)
 }
 
 // paramsOfEach is the string parameters each of exprs, read below depth, holds (paramsIn).
-func (w *walker) paramsOfEach(s *scope, depth int, read map[*value]bool, exprs ...ast.Expr) ([]string, error) {
+func (w *walker) paramsOfEach(s *scope, depth int, read visited, exprs ...ast.Expr) ([]string, error) {
 	var found []string
 	for _, e := range exprs {
 		names, err := w.paramsIn(s, e, depth+1, read)
@@ -608,35 +1245,50 @@ func (w *walker) paramsOfEach(s *scope, depth int, read map[*value]bool, exprs .
 // package that is a helper or a fragment function, and where two or more are, the call fails the
 // walk, naming it.
 func (w *walker) callee(s *scope, call *ast.CallExpr) (*function, error) {
+	found := w.callees(s, call)
+	switch len(found) {
+	case 0:
+		return nil, nil
+	case 1:
+		return found[0], nil
+	}
+	var meant []string
+	for _, m := range found {
+		meant = append(meant, m.name)
+	}
+	position := w.files.Position(call.Pos())
+	return nil, fmt.Errorf("%s %s calls %s at %s:%d, which can be any of the methods %s of its package that send or return table text: the walk cannot tell which one's text the call sends",
+		s.fn.pkg, s.fn.name, exprName(call.Fun), position.Filename, position.Line, strings.Join(meant, ", "))
+}
+
+// callees is each function of the walk call can name (callee): none, the one it names, or each
+// method of its name in the package that is a helper or a fragment function.
+func (w *walker) callees(s *scope, call *ast.CallExpr) []*function {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		return w.functions[s.fn.pkg+"."+fun.Name], nil
+		if f := w.functions[s.fn.pkg+"."+fun.Name]; f != nil {
+			return []*function{f}
+		}
 	case *ast.SelectorExpr:
 		named := w.methodsNamed[s.fn.pkg+"."+fun.Sel.Name]
 		if ident, ok := fun.X.(*ast.Ident); ok {
 			if s.fn.recv != "" && ident.Name == s.fn.recvName {
 				if at := slices.IndexFunc(named, func(m *function) bool { return m.recv == s.fn.recv }); at >= 0 {
-					return named[at], nil
+					return named[at : at+1]
 				}
 			} else if f, ok := w.funcShort[ident.Name+"."+fun.Sel.Name]; ok {
-				return f, nil
+				return []*function{f}
 			}
 		}
-		var meant []string
-		var only *function
+		var meant []*function
 		for _, m := range named {
 			if m.fragment || len(m.helperParams) > 0 {
-				meant, only = append(meant, m.name), m
+				meant = append(meant, m)
 			}
 		}
-		if len(meant) > 1 {
-			position := w.files.Position(call.Pos())
-			return nil, fmt.Errorf("%s %s calls %s at %s:%d, which can be any of the methods %s of its package that send or return table text: the walk cannot tell which one's text the call sends",
-				s.fn.pkg, s.fn.name, exprName(call.Fun), position.Filename, position.Line, strings.Join(meant, ", "))
-		}
-		return only, nil
+		return meant
 	}
-	return nil, nil
+	return nil
 }
 
 // sqlArgument is the argument of a send call that holds its statement: the second, after the
@@ -688,7 +1340,7 @@ func (w *walker) classify() error {
 				continue
 			}
 			for _, send := range f.sends {
-				owns, err := w.fragmentful(w.scopeOf(f), send.arg.expr, 0, map[*value]bool{})
+				owns, err := w.fragmentful(w.scopeOf(f), send.arg.expr, 0, visited{})
 				if err != nil {
 					return w.atSend(w.scopeOf(f), send.call, "sends", err)
 				}
@@ -702,48 +1354,26 @@ func (w *walker) classify() error {
 	return nil
 }
 
-// fragmentReturns is every return of s's function outside its closures, in source order, where one
-// of them holds table text, and none where none does: each is a text a call of the function can
-// take, one that holds no table text, as "", among them. Where one holds table text, a bare return
-// of a named result, whose text the walk does not read, fails the walk, naming it. A helper's
-// returned rows are not a SQL fragment.
+// fragmentReturns is each text a call of s's function takes (resultsAt) where one of them holds
+// table text, and none where none does: a function of one string result whose result is named
+// gives its name, whose values are every value the function gives it, each return's, bare or not,
+// among them; any other gives each return outside its closures, in source order, one that holds no
+// table text, as "", among them. A helper's returned rows are not a SQL fragment.
 func (w *walker) fragmentReturns(s *scope) ([]ast.Expr, error) {
-	if results := s.fn.decl.Type.Results; results == nil || len(results.List) != 1 ||
-		len(results.List[0].Names) > 1 || !isString(results.List[0].Type) {
+	if fields := resultFields(s.fn.decl.Type); len(fields) != 1 || !isString(fields[0].typ) {
 		return nil, nil
 	}
-	var returned []ast.Expr
-	var bare *ast.ReturnStmt
+	returned := w.resultsAt(s.fn, 0)
 	holds := false
-	var err error
-	ast.Inspect(s.fn.decl.Body, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok || err != nil {
-			return false
-		}
-		ret, ok := n.(*ast.ReturnStmt)
-		if !ok {
-			return true
-		}
-		if len(ret.Results) != 1 {
-			if bare == nil {
-				bare = ret
-			}
-			return true
-		}
-		found, ferr := w.fragmentful(s, ret.Results[0], 0, map[*value]bool{})
-		if ferr != nil {
-			err = w.atSend(s, ret, "returns", ferr)
-			return false
+	for _, e := range returned {
+		found, err := w.fragmentful(s, e, 0, visited{})
+		if err != nil {
+			return nil, w.atSend(s, e, "returns", err)
 		}
 		holds = holds || found
-		returned = append(returned, ret.Results[0])
-		return true
-	})
-	switch {
-	case err != nil || !holds:
-		return nil, err
-	case bare != nil:
-		return nil, w.atSend(s, bare, "returns", unreadable("that is its named result's value, which the walk does not read"))
+	}
+	if !holds {
+		return nil, nil
 	}
 	return returned, nil
 }
@@ -784,7 +1414,7 @@ func (w *walker) helperOf(s *scope) ([]int, []helperSend, error) {
 		}
 		for _, arg := range args {
 			var names []string
-			if names, err = w.paramsIn(s, arg.expr, 0, map[*value]bool{}); err != nil {
+			if names, err = w.paramsIn(s, arg.expr, 0, visited{}); err != nil {
 				err = w.atSend(s, call, "sends", err)
 				return false
 			}
@@ -848,7 +1478,7 @@ type sent struct {
 }
 
 // sentArguments is each argument of call that becomes a statement's text: a send's statement, or
-// the argument a helper sends.
+// the argument a helper sends (argument).
 func (w *walker) sentArguments(s *scope, call *ast.CallExpr) ([]sent, error) {
 	if arg, ok := sqlArgument(call); ok {
 		return []sent{{expr: arg}}, nil
@@ -859,24 +1489,41 @@ func (w *walker) sentArguments(s *scope, call *ast.CallExpr) ([]sent, error) {
 	}
 	var out []sent
 	for _, i := range f.helperParams {
-		if i < len(call.Args) {
-			out = append(out, sent{expr: call.Args[i], through: f})
+		if arg := w.argument(s, call, i, len(f.params)); arg != nil {
+			out = append(out, sent{expr: arg, through: f})
 		}
 	}
 	return out, nil
 }
 
-// reading is one reading of a sent text: the value each local it reads takes, a string parameter's
-// incoming value among them, the return each call of a fragment function takes, of all its
-// returns, and the template of the helper it goes through; a package-level constant has its
-// one value. Each call of a fragment function reads that function's locals anew. A local read
-// twice takes one value both times, directly or through another local's value, though the code
-// can give it another between the two reads: such a text is the one limit of the walk, which
-// lists texts the code never sends and misses the one it sends (the package's doc).
+// argument is the value call, in s's function, gives its callee's parameter i of n: its i-th
+// argument, or, where its one argument is a call of several results that gives them all (f(g())),
+// that call's result i (resultOf); nil where it gives none.
+func (w *walker) argument(s *scope, call *ast.CallExpr, i, n int) ast.Expr {
+	if len(call.Args) == 1 && n > 1 {
+		if inner, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok {
+			if f, err := w.callee(s, inner); err != nil || f == nil || len(resultFields(f.decl.Type)) > 1 {
+				return w.resultOf(inner, i)
+			}
+		}
+	}
+	if i < len(call.Args) {
+		return call.Args[i]
+	}
+	return nil
+}
+
+// reading is one reading of a sent text: the value each local it reads takes, a parameter's
+// incoming value and a named result's zero value among them, the return each call whose result it
+// reads takes, of all its returns (resultsAt), and the template of the helper it goes through; a
+// package-level constant has its one value. Each such call reads its function's locals anew. A
+// local read twice takes one value both times, directly or through another local's value, though
+// the code can give it another between the two reads: such a text is the one limit of the walk,
+// which lists texts the code never sends and misses the one it sends (the package's doc).
 type reading struct {
 	chosen map[choice]int
 	order  []choice
-	// scopes counts the fragment functions' calls read so far, each the id of its scope.
+	// scopes counts the calls whose returns the reading read so far, each the id of its scope.
 	scopes int
 	// open is each value the reading is inside, by its scope's id: a value read again inside
 	// itself is a cycle, whose text has no end.
@@ -890,9 +1537,8 @@ type openValue struct {
 }
 
 // choice is one read a reading takes a value for: the local name of the scope whose id is scope,
-// which can take `of` values there; with name "return", the call of a fragment function whose
-// scope's id is scope, which can take `of` returns; or, with scope -1, the helper name whose `of`
-// templates the text fills.
+// which can take `of` values there; with name "return", the call whose scope's id is scope, which
+// can take `of` returns; or, with scope -1, the helper name whose `of` templates the text fills.
 type choice struct {
 	scope int
 	name  string
@@ -969,7 +1615,10 @@ func (w *walker) text(s *scope, e ast.Expr, through *function, templates []strin
 }
 
 // textOf is e's text in reading r, each expression it visits marked read (unreadUses). It fails
-// past maxDepth, and where a value is read again inside itself.
+// past maxDepth, where a value is read again inside itself, where a local it reads takes a value
+// of a form the walk does not read as an expression and cannot be written as one part
+// (writable), and where a package-level variable it reads takes a value from a function
+// (written).
 func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, error) {
 	if depth > maxDepth {
 		return "", tooDeep
@@ -983,6 +1632,8 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 		return x.Value, nil
 	case *ast.ParenExpr:
 		return w.textOf(s, x.X, depth+1, r)
+	case *ast.TypeAssertExpr:
+		return w.textOf(s, x.X, depth+1, r)
 	case *ast.BinaryExpr:
 		if x.Op == token.ADD {
 			left, err := w.textOf(s, x.X, depth+1, r)
@@ -993,8 +1644,14 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 			return left + right, err
 		}
 	case *ast.Ident:
-		if values := s.valuesOf(x.Name); len(values) > 0 {
-			v := values[r.take(choice{scope: s.id, name: x.Name, of: len(values)})]
+		if values, key := s.valuesFor(x); len(values) > 0 {
+			v := values[r.take(choice{scope: s.id, name: key, of: len(values)})]
+			if _, ok := v.expr.(*unread); ok {
+				if err := w.writable(s, v); err != nil {
+					return "", err
+				}
+				return "{" + x.Name + "}", nil
+			}
 			open := openValue{scope: s.id, value: v}
 			if r.open[open] {
 				return "", unreadable("that reads the local " + x.Name + " inside one of its own values: the values form a cycle, and the text has no end")
@@ -1017,12 +1674,18 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 			}
 			return "{" + x.Name + "}", nil
 		}
+		if writes := w.written[s.fn.pkg+"."+x.Name]; len(writes) > 0 {
+			return "", w.writtenReason(x.Name, writes[0], "")
+		}
 		if value, ok := w.constants[s.fn.pkg+"."+x.Name]; ok {
 			return w.textOf(packageScope(s.fn.pkg), value, depth+1, r)
 		}
 		return "{" + x.Name + "}", nil
 	case *ast.SelectorExpr:
 		if pkg, ok := x.X.(*ast.Ident); ok {
+			if writes := w.written[w.packageVarShort[pkg.Name+"."+x.Sel.Name]]; len(writes) > 0 {
+				return "", w.writtenReason(exprName(x), writes[0], "")
+			}
 			if value, ok := w.short[pkg.Name+"."+x.Sel.Name]; ok {
 				return w.textOf(packageScope(w.constPkg[pkg.Name+"."+x.Sel.Name]), value, depth+1, r)
 			}
@@ -1051,19 +1714,369 @@ func (w *walker) textOf(s *scope, e ast.Expr, depth int, r *reading) (string, er
 			return "", err
 		}
 		if f != nil && f.fragment {
-			r.scopes++
-			inner := &scope{fn: f, locals: w.scopeOf(f).locals, caller: s, args: map[string]ast.Expr{}, env: map[string]string{}, id: r.scopes}
-			for i, name := range f.params {
-				if i < len(x.Args) {
-					inner.args[name] = x.Args[i]
-				}
-			}
+			inner := w.callScope(s, f, x, r)
 			returned := f.returned[r.take(choice{scope: inner.id, name: "return", of: len(f.returned)})]
 			return w.textOf(inner, returned, depth+1, r)
 		}
 		return "{" + exprName(x.Fun) + "()}", nil
+	case *resultOf:
+		if x.ofSend() {
+			return "{" + exprName(x.Fun) + "()}", nil
+		}
+		f, err := w.callee(s, x.CallExpr)
+		if err != nil {
+			return "", err
+		}
+		if returned := w.resultsAt(f, x.index); len(returned) > 0 {
+			inner := w.callScope(s, f, x.CallExpr, r)
+			return w.textOf(inner, returned[r.take(choice{scope: inner.id, name: "return", of: len(returned)})], depth+1, r)
+		}
+		return "{" + exprName(x.Fun) + "()}", nil
 	}
 	return "{" + exprName(e) + "}", nil
+}
+
+// callScope is the scope in which reading r reads the returns of call, in s's function, of f:
+// a scope of its own, whose parameters take call's arguments (argument).
+func (w *walker) callScope(s *scope, f *function, call *ast.CallExpr, r *reading) *scope {
+	r.scopes++
+	inner := &scope{fn: f, locals: w.scopeOf(f).locals, caller: s, args: map[string]ast.Expr{}, env: map[string]string{}, id: r.scopes}
+	for i, name := range f.params {
+		if arg := w.argument(s, call, i, len(f.params)); arg != nil {
+			inner.args[name] = arg
+		}
+	}
+	return inner
+}
+
+// writable is nil where the walk can write picked, a value of a form it does not read as an
+// expression (unread), as the one part {name} of its local: where every value the variable picked is
+// given to takes is of such a form and none can hold table text (cannotHold). Else it is why a
+// send cannot read a text that reads the variable: it takes a value the walk reads beside picked,
+// or a value that can hold table text.
+func (w *walker) writable(s *scope, picked *value) error {
+	for _, v := range s.locals[picked.local] {
+		if v.decl != nil && picked.decl != nil && v.decl != picked.decl {
+			continue
+		}
+		u, ok := v.expr.(*unread)
+		if !ok {
+			return w.unreadReason(picked.local, picked.expr.(*unread), "beside a value the walk reads")
+		}
+		if !w.cannotHold(s, u, 0, visited{}) {
+			return w.unreadReason(picked.local, u, "and that value can hold table text")
+		}
+	}
+	return nil
+}
+
+// unreadReason is why a send cannot read a text that reads the local name, which takes u.
+func (w *walker) unreadReason(name string, u *unread, why string) error {
+	position := w.files.Position(u.Pos())
+	return unreadable(fmt.Sprintf("that reads the local %s, which takes a value the walk does not read (%s) at %s:%d, %s",
+		name, u.form, position.Filename, position.Line, why))
+}
+
+// writtenReason is why a send cannot read a text that reads the package-level variable name, to
+// which write gives a value.
+func (w *walker) writtenReason(name string, write packageWrite, why string) error {
+	position := w.files.Position(write.at.Pos())
+	return unreadable(fmt.Sprintf("that reads the package-level variable %s, which %s %s gives a value the walk does not read at %s:%d%s",
+		name, write.fn.pkg, write.fn.name, position.Filename, position.Line, why))
+}
+
+// cannotHold is whether the walk can tell that u, a value of a local of s's function, holds no
+// table text: u is no doubtful value, and each expression it is drawn from holds none (noTable).
+func (w *walker) cannotHold(s *scope, u *unread, depth int, seen visited) bool {
+	if u.doubt {
+		return false
+	}
+	for _, from := range u.from {
+		if !w.noTable(s, from, depth+1, seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// noTable is whether the walk can tell that e, in s's function, holds no table text: a literal
+// that holds none, a sum, a composite literal or a type assertion of such texts, a call whose text
+// comes from such arguments alone (fromArguments), a constant whose value holds none, and a local
+// each of whose values holds none (cannotHold for an unread one). A parameter's incoming value, a
+// package-level variable a function gives a value, and each other expression, any other call among
+// them, can hold any text.
+func (w *walker) noTable(s *scope, e ast.Expr, depth int, seen visited) bool {
+	if depth > maxDepth {
+		return false
+	}
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind != token.STRING {
+			return true
+		}
+		text, err := strconv.Unquote(x.Value)
+		return err == nil && !w.relation.MatchString(text)
+	case *ast.ParenExpr:
+		return w.noTable(s, x.X, depth+1, seen)
+	case *ast.TypeAssertExpr:
+		return w.noTable(s, x.X, depth+1, seen)
+	case *ast.BinaryExpr:
+		return w.noTable(s, x.X, depth+1, seen) && w.noTable(s, x.Y, depth+1, seen)
+	case *ast.CompositeLit:
+		_, isMap := x.Type.(*ast.MapType)
+		for _, element := range x.Elts {
+			if keyed, ok := element.(*ast.KeyValueExpr); ok {
+				if _, field := keyed.Key.(*ast.Ident); (isMap || !field) && !w.noTable(s, keyed.Key, depth+1, seen) {
+					return false
+				}
+				element = keyed.Value
+			}
+			if !w.noTable(s, element, depth+1, seen) {
+				return false
+			}
+		}
+		return true
+	case *ast.CallExpr:
+		if !w.fromArguments(s, x) {
+			return false
+		}
+		for _, arg := range x.Args {
+			if !w.noTable(s, arg, depth+1, seen) {
+				return false
+			}
+		}
+		return true
+	case *unread:
+		return w.cannotHold(s, x, depth+1, seen)
+	case *ast.Ident:
+		if values, _ := s.valuesFor(x); len(values) > 0 {
+			for _, v := range values {
+				if seen[v] {
+					continue
+				}
+				seen[v] = true
+				if !w.noTable(s.in(v), v.expr, depth+1, seen) {
+					return false
+				}
+			}
+			return true
+		}
+		if slices.Contains(s.fn.params, x.Name) {
+			return false
+		}
+		if x.Name == "true" || x.Name == "false" || x.Name == "nil" || x.Name == "iota" {
+			return true
+		}
+		return w.constantHoldsNone(s.fn.pkg+"."+x.Name, depth, seen)
+	case *ast.SelectorExpr:
+		if p, ok := x.X.(*ast.Ident); ok {
+			if pkg, ok := w.constPkg[p.Name+"."+x.Sel.Name]; ok {
+				return w.constantHoldsNone(pkg+"."+x.Sel.Name, depth, seen)
+			}
+		}
+	}
+	return false
+}
+
+// constantHoldsNone is whether the package-level constant or variable key, by package and name,
+// holds no table text: it has a value, which holds none, and no function gives it another.
+func (w *walker) constantHoldsNone(key string, depth int, seen visited) bool {
+	value, ok := w.constants[key]
+	if !ok || len(w.written[key]) > 0 {
+		return false
+	}
+	if seen[key] {
+		return true
+	}
+	seen[key] = true
+	return w.noTable(packageScope(key[:strings.LastIndex(key, ".")]), value, depth+1, seen)
+}
+
+// fromArguments is whether call, in s's function, makes its text from its arguments alone: a call
+// of the builtin append, string, min or max, or of a function of the packages fmt, strings, strconv
+// or slices, where no local and no function of the walk takes that name.
+func (w *walker) fromArguments(s *scope, call *ast.CallExpr) bool {
+	switch fun := call.Fun.(type) {
+	case *ast.Ident:
+		switch fun.Name {
+		case "append", "string", "min", "max":
+			return s.fn.declOf[fun] == nil && w.functions[s.fn.pkg+"."+fun.Name] == nil
+		}
+	case *ast.SelectorExpr:
+		if p, ok := fun.X.(*ast.Ident); ok && s.fn.declOf[p] == nil {
+			switch p.Name {
+			case "fmt", "strings", "strconv", "slices":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// unreadHeld is why a send cannot read a text that reads e, in s's function, nil where there is
+// none: e reads, as textOf reads a text, a local that takes a value of a form the walk does not read
+// as an expression which is drawn from table text the walk can see (sourceHolds), or a
+// package-level variable to which a function gives such a value. The walk asks it at every send
+// (statementTexts), so a send whose text holds no other table text fails too. Any other table text
+// that reaches such a value, through a slice, a pointer, a function literal's argument or a field,
+// is a use no statement reads (UnreadUses); a send whose text holds table text is held to more
+// (writable).
+func (w *walker) unreadHeld(s *scope, e ast.Expr, depth int, seen visited) error {
+	if depth > maxDepth {
+		return tooDeep
+	}
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return w.unreadHeld(s, x.X, depth+1, seen)
+	case *ast.TypeAssertExpr:
+		return w.unreadHeld(s, x.X, depth+1, seen)
+	case *ast.BinaryExpr:
+		if x.Op != token.ADD {
+			return nil
+		}
+		if err := w.unreadHeld(s, x.X, depth+1, seen); err != nil {
+			return err
+		}
+		return w.unreadHeld(s, x.Y, depth+1, seen)
+	case *ast.Ident:
+		if values, _ := s.valuesFor(x); len(values) > 0 {
+			for _, v := range values {
+				if seen[v] {
+					continue
+				}
+				seen[v] = true
+				if u, ok := v.expr.(*unread); ok {
+					held, err := w.sourceHolds(s, u, 0, visited{})
+					if err != nil {
+						return err
+					}
+					if held {
+						return w.unreadReason(x.Name, u, "and that value is drawn from table text")
+					}
+					continue
+				}
+				if err := w.unreadHeld(s.in(v), v.expr, depth+1, seen); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if !slices.Contains(s.fn.params, x.Name) {
+			return w.packageHeld(s.fn.pkg+"."+x.Name, x.Name, depth, seen)
+		}
+	case *ast.SelectorExpr:
+		if p, ok := x.X.(*ast.Ident); ok {
+			if key, ok := w.packageVarShort[p.Name+"."+x.Sel.Name]; ok {
+				return w.packageHeld(key, exprName(x), depth, seen)
+			}
+			if pkg, ok := w.constPkg[p.Name+"."+x.Sel.Name]; ok {
+				return w.packageHeld(pkg+"."+x.Sel.Name, exprName(x), depth, seen)
+			}
+		}
+	case *ast.CallExpr:
+		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" && sel.Sel.Name == "Sprintf" {
+				for _, arg := range x.Args {
+					if err := w.unreadHeld(s, arg, depth+1, seen); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	case *resultOf:
+		if seen[x] || x.ofSend() {
+			return nil
+		}
+		seen[x] = true
+		for _, f := range w.callees(s, x.CallExpr) {
+			for _, returned := range w.resultsAt(f, x.index) {
+				if err := w.unreadHeld(w.scopeOf(f), returned, depth+1, seen); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// packageHeld is unreadHeld of the package-level constant or variable key, named name where read.
+func (w *walker) packageHeld(key, name string, depth int, seen visited) error {
+	if seen[key] {
+		return nil
+	}
+	seen[key] = true
+	for _, write := range w.written[key] {
+		if write.value == nil {
+			continue
+		}
+		held, err := w.sourceHolds(w.scopeOf(write.fn), write.value, 0, visited{})
+		if err != nil {
+			return err
+		}
+		if held {
+			return w.writtenReason(name, write, ", and that value is drawn from table text")
+		}
+	}
+	if value, ok := w.constants[key]; ok {
+		return w.unreadHeld(packageScope(key[:strings.LastIndex(key, ".")]), value, depth+1, seen)
+	}
+	return nil
+}
+
+// sourceHolds is whether e, in s's function, an expression an unread value is drawn from, holds
+// table text the walk can see: where fragmentful finds it, or in an element of a composite
+// literal, an argument of a call that makes its text from its arguments (fromArguments), or an
+// expression an unread value of a local it reads is drawn from.
+func (w *walker) sourceHolds(s *scope, e ast.Expr, depth int, seen visited) (bool, error) {
+	if depth > maxDepth {
+		return false, tooDeep
+	}
+	var parts []ast.Expr
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		parts = []ast.Expr{x.X}
+	case *ast.CompositeLit:
+		_, isMap := x.Type.(*ast.MapType)
+		for _, element := range x.Elts {
+			if keyed, ok := element.(*ast.KeyValueExpr); ok {
+				if _, field := keyed.Key.(*ast.Ident); isMap || !field {
+					parts = append(parts, keyed.Key)
+				}
+				element = keyed.Value
+			}
+			parts = append(parts, element)
+		}
+	case *ast.CallExpr:
+		if !w.fromArguments(s, x) {
+			return w.fragmentful(s, e, depth+1, seen)
+		}
+		parts = x.Args
+	case *unread:
+		parts = x.from
+	case *ast.Ident:
+		values, _ := s.valuesFor(x)
+		if len(values) == 0 {
+			return w.fragmentful(s, e, depth+1, seen)
+		}
+		for _, v := range values {
+			if seen[v] {
+				continue
+			}
+			seen[v] = true
+			if found, err := w.sourceHolds(s.in(v), v.expr, depth+1, seen); found || err != nil {
+				return found, err
+			}
+		}
+		return false, nil
+	default:
+		return w.fragmentful(s, e, depth+1, seen)
+	}
+	for _, part := range parts {
+		if found, err := w.sourceHolds(s, part, depth+1, seen); found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
 }
 
 func exprName(e ast.Expr) string {
@@ -1078,11 +2091,11 @@ func exprName(e ast.Expr) string {
 
 // result lists the statements of every function that is no helper, or that sends a fragment
 // whose text holds none of its parameters, in source order, each call once for each distinct text
-// it can send (sentTexts): through each value its function gives each local the text reads, a
-// string parameter's incoming value among them, each return of each fragment function it calls,
-// each template of the helper it goes through, and package-level constants, a local read at two
-// points of one text taking one value at both. It lists the named calls and the methods too. It
-// fails naming a send whose text it cannot read and a call two methods could answer.
+// it can send (sentTexts): through each value its function gives each variable the text reads (the
+// package's doc), each return of each call whose result it reads, each template of the helper it
+// goes through, and package-level constants, a local read at two points of one text taking one
+// value at both. It lists the named calls and the methods too. It fails naming a send whose text
+// it cannot read and a call two methods could answer.
 func (w *walker) result() (Result, error) {
 	var out Result
 	for _, f := range w.order {
@@ -1136,21 +2149,26 @@ func (w *walker) result() (Result, error) {
 
 // statementTexts is each distinct flattened text call, in s's function, sends as a statement,
 // sorted, and nil where the call sends no statement: where it sends no fragment, or sends a text
-// its function's parameters give, which makes the function a helper whose callers send it.
+// its function's parameters give, which makes the function a helper whose callers send it. Every
+// send, a statement or not, fails where its text can hold table text through a value the walk does
+// not read (unreadHeld).
 func (w *walker) statementTexts(s *scope, call *ast.CallExpr) ([]string, error) {
 	args, err := w.sentArguments(s, call)
 	if err != nil {
 		return nil, err
 	}
 	for _, arg := range args {
-		params, err := w.paramsIn(s, arg.expr, 0, map[*value]bool{})
+		if err := w.unreadHeld(s, arg.expr, 0, visited{}); err != nil {
+			return nil, w.atSend(s, call, "sends", err)
+		}
+		params, err := w.paramsIn(s, arg.expr, 0, visited{})
 		if err != nil {
 			return nil, w.atSend(s, call, "sends", err)
 		}
 		if len(params) > 0 {
 			continue
 		}
-		found, err := w.fragmentful(s, arg.expr, 0, map[*value]bool{})
+		found, err := w.fragmentful(s, arg.expr, 0, visited{})
 		if err != nil {
 			return nil, w.atSend(s, call, "sends", err)
 		}
@@ -1214,11 +2232,12 @@ func (w *walker) fragmentParameters() error {
 					return err == nil
 				}
 				for i, name := range f.params {
-					if i >= len(call.Args) || !f.strings[name] || f.fragmentParams[name] {
+					arg := w.argument(s, call, i, len(f.params))
+					if arg == nil || !f.strings[name] || f.fragmentParams[name] {
 						continue
 					}
 					var found bool
-					found, err = w.fragmentful(s, call.Args[i], 0, map[*value]bool{})
+					found, err = w.fragmentful(s, arg, 0, visited{})
 					if err != nil {
 						err = w.atSend(s, call, "passes", err)
 						return false
@@ -1306,7 +2325,7 @@ func (w *walker) unreadUses() (*UnreadUses, error) {
 				return true
 			}
 			var found bool
-			found, err = w.fragmentful(s, e, 0, map[*value]bool{})
+			found, err = w.fragmentful(s, e, 0, visited{})
 			if err != nil {
 				err = w.atSend(s, e, "uses", err)
 				return false

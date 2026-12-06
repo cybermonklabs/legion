@@ -109,18 +109,23 @@ const everyClaimStandalone = "internal/store Store.EveryClaimOfProject EveryClai
 
 // Every statement in packages/daemon that reads claims is a line of the inventory, and each line is
 // a statement the walk finds: a statement added with no line, or a line whose statement is gone,
-// fails here, naming it. The walk reads each text a statement can send, through each value its
-// function gives a local, a string parameter's incoming value, each return of a fragment function
-// that holds table text, the templates of a helper and constants (claimwalk's package doc), and it
-// fails, naming each use of claims text it cannot read into a statement, so this test fails with
-// it. Reads are tracked per use: a readable use elsewhere hides none. With -dump-statements alone,
-// a walk that fails only on unread uses (claimwalk.UnreadUses) writes its statements and logs each
-// use, since another commit's tree, as main's, can hold one; any other failure of the walk fails
-// the dump too. A statement with no where on claims fails whatever its line says, as
-// readClaims(ctx, tx, "") did (store.Claims), but an upsert, whose arbiter is the token's index; a
-// page with no token range or no limit fails. A statement that can send several texts is held to
-// these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared, and
-// only the paths everyClaimReaders names read every claim of the project.
+// fails here, naming it. The walk reads each text a statement can send by one rule for every string
+// variable, a local, a parameter and a named result alike: the set of every value its function
+// gives it, "" where it is declared with none and a parameter's incoming value among them, each
+// return of each call whose result the text reads, the templates of a helper and constants
+// (claimwalk's package doc). It fails at a send whose text reads a variable given a value in a form
+// it does not read, where it cannot write that variable as one part, and it fails, naming each use
+// of claims text it cannot read into a statement, so this test fails with it. Reads are tracked per
+// use: a readable use elsewhere hides none. With -dump-statements alone, a walk that fails only on
+// unread uses (claimwalk.UnreadUses) writes its statements and logs each use, since another
+// commit's tree, as main's, can hold one; any other failure of the walk fails the dump too. A
+// statement with no where on claims fails whatever its line says, as readClaims(ctx, tx, "") did
+// (store.Claims), but an upsert, whose arbiter is the token's index; a page with no token range or
+// no limit fails. An unread part of a text (claimwalk.Unread) never stands for a where clause, a
+// token range or a limit, since the code can send the text with that part empty
+// (TestTheClaimsRulesReadNoClauseInAnUnreadPart). A statement that can send several texts is held
+// to these rules in each. Neither Store.Claims, Store.ClaimsTx nor supervisor.Claims is declared,
+// and only the paths everyClaimReaders names read every claim of the project.
 func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	result, err := claimsWalk()
 	if *dumpStatements != "" {
@@ -151,7 +156,9 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// inventoryFailures is each way result breaks inventory and the rules of the walk.
+// inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
+// statement's text with each part the walk could not read (claimwalk.Unread) removed, so such a
+// part, whatever its name, never stands for a where clause, a token range or a limit.
 func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[string]inventoryLine) []string {
 	t.Helper()
 	var failures []string
@@ -164,7 +171,7 @@ func inventoryFailures(t *testing.T, result claimwalk.Result, inventory map[stri
 				statement.File, statement.Line, statement.Key(), claimsInventory, statement.Text))
 			continue
 		}
-		lower := strings.ToLower(statement.Text)
+		lower := strings.ToLower(claimwalk.Unread.ReplaceAllString(statement.Text, ""))
 		if !strings.Contains(lower, "where") && !(line.kind == "upsert" && strings.Contains(lower, "on conflict (token)")) {
 			failures = append(failures, fmt.Sprintf("%s:%d: %s reads claims with no where:\n\t%s", statement.File, statement.Line, statement.Key(), statement.Text))
 		}
@@ -271,5 +278,91 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
+	}
+}
+
+// An unread part of a statement's text (claimwalk.Unread) never stands for a where clause, a token
+// range or a limit, whatever its name: the code can send the text with the part empty. So the rules
+// fail a whole-table read whose only where is the part a range over texts the walk reads gives
+// ({where}) or the call of a function that holds no table text ({whereClause()}), and a page whose
+// only limit is such a call's part ({pageLimit()}); they pass a page whose where, token range and
+// limit are its own text beside an unread part.
+func TestTheClaimsRulesReadNoClauseInAnUnreadPart(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "internal", "store")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := `package store
+
+type querier interface{ Query(any, string, ...any) (any, error) }
+
+func whereClause(byIssue bool) string {
+	if byIssue {
+		return " where issue = $1"
+	}
+	return ""
+}
+
+func pageLimit() string { return " limit 100" }
+
+func pageOrder() string { return " order by token" }
+
+func ranged(ctx any, tx querier) {
+	for _, where := range []string{"", " where issue = $1"} {
+		tx.Query(ctx, "select token from claims"+where)
+	}
+}
+
+func called(ctx any, tx querier, byIssue bool) {
+	tx.Query(ctx, "select token from claims"+whereClause(byIssue))
+}
+
+func paged(ctx any, tx querier) {
+	tx.Query(ctx, "select token from claims where project = $1 and token > $2 order by token"+pageLimit())
+}
+
+func boundedPage(ctx any, tx querier) {
+	tx.Query(ctx, "select token from claims where project = $1 and token > $2"+pageOrder()+" limit 100")
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "planted.go"), []byte(planted), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := claimwalk.Walk(root, "claims")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, statement := range result.Statements {
+		got[statement.Key()] = statement.Text
+	}
+	want := map[string]string{
+		"internal/store ranged 1":      "select token from claims{where}",
+		"internal/store called 1":      "select token from claims{whereClause()}",
+		"internal/store paged 1":       "select token from claims where project = $1 and token > $2 order by token{pageLimit()}",
+		"internal/store boundedPage 1": "select token from claims where project = $1 and token > $2{pageOrder()} limit 100",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the walk read the planted sends as %v, want %v", got, want)
+	}
+	kinds := map[string]string{"ranged": "token", "called": "token", "paged": "project-page", "boundedPage": "project-page"}
+	inventory := map[string]inventoryLine{}
+	for function, kind := range kinds {
+		key := "internal/store " + function + " 1"
+		inventory[key] = inventoryLine{pkg: "internal/store", function: function, order: "1", changed: "same", kind: kind}
+	}
+	failures := strings.Join(inventoryFailures(t, result, inventory), "\n")
+	for _, wanted := range []string{
+		"internal/store ranged 1 reads claims with no where",
+		"internal/store called 1 reads claims with no where",
+		"internal/store paged 1 is a page with no token range or no limit",
+	} {
+		if !strings.Contains(failures, wanted) {
+			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
+		}
+	}
+	if strings.Contains(failures, "boundedPage") {
+		t.Errorf("the rules report boundedPage, whose where, token range and limit are its own text:\n%s", failures)
 	}
 }
