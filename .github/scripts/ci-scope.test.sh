@@ -326,15 +326,14 @@ for event in pull_request merge_group pull_request_review; do
     "$(is "$status|$outputs|$said|$calls" "0|{}||")"
 done
 
-# flags_of <workflow>: every flag of its changes job, an output whose expression reads its own
-# filter's verdict, sorted, a space after each; read here, not through the selector, off the
-# ci-job-ci-filters.yaml beside <workflow>, the file its changes job calls.
+# flags_of <workflow>: the filter keys callers read, independently inventoried from their text.
 flags_of() {
-  yq -o=json '.jobs.changes.outputs' "${1%/*}/ci-job-ci-filters.yaml" | jq -r 'to_entries[] | .key as $name
-    | select(.value | tostring | test("steps\\.filter\\.outputs\\.\($name)(?![A-Za-z0-9_-])")) | $name' | sort | tr '\n' ' '
+  yq -o=json '.jobs' "$1" | jq -r '[.. | strings
+    | match("fromJSON\\(needs\\.changes\\.outputs\\.(?:scope|filter_verdicts) \\|\\| \u0027\\{\\}\u0027\\)\\.([A-Za-z0-9_-]+)"; "g")
+    | .captures[0].string] | unique | .[]' | sort | tr '\n' ' '
 }
 ci_flags=$(flags_of "$ci")
-check "the test reads flags off ci-job-ci-filters.yaml (it finds $(wc -w <<<"$ci_flags"))" "$(is "$([ "$(wc -w <<<"$ci_flags")" -gt 40 ] && echo many)" many)"
+check "the test reads caller selection keys (it finds $(wc -w <<<"$ci_flags"))" "$(is "$([ "$(wc -w <<<"$ci_flags")" -gt 40 ] && echo many)" many)"
 
 echo "case: a scheduled run and a dispatch of exactly refs/heads/main select every job"
 every="$(printf '%s\n' $ci_flags every_job matched_filters | sort | tr '\n' ' ')"
@@ -381,7 +380,7 @@ edges_of_workflow() {
 # tests_of_workflow <workflow>: {each job: the outputs of changes its `if:` names, sorted} as JSON.
 tests_of_workflow() {
   yq -o=json '.jobs' "$1" | jq -c 'map_values([.if // "" | tostring
-    | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)'
+    | match("fromJSON\\(needs\\.changes\\.outputs\\.(?:scope|filter_verdicts) \\|\\| \u0027\\{\\}\u0027\\)\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)'
 }
 # prepare <workflow> <producers>: fills the caches above outside any subshell, so inventory does not
 # re-parse the workflow on every job.
@@ -558,10 +557,8 @@ check "job=text-checks writes go_notices and dispatch_two_builds_go true" \
   "$(is "$(out go_notices)|$(out dispatch_two_builds_go)" "true|true")"
 check "and requested_jobs is [\"text-checks\"] alone" "$(is "$(out requested_jobs)" '["text-checks"]')"
 
-# fixture_copy <dir>: a copy of ci.yaml with the jobs of testdata/ci-scope/fixture-jobs.yaml before
-# its ci-ok job and exempt-report in its CI_OK_EXEMPT, beside a copy of ci-job-ci-filters.yaml with
-# the output exempt_report in its changes job in the flag shape, handed on as the workflow_call
-# output of that name; echoes the copy of ci.yaml.
+# fixture_copy <dir>: a copy of ci.yaml with the fixture's caller-local formulas and exempt-report
+# in CI_OK_EXEMPT. Its changes host keeps only the unchanged shared aggregate interface.
 fixture_copy() {
   mkdir -p "$1/.github/workflows"
   python3 - "$ci" "$fixtures/fixture-jobs.yaml" "$1/.github/workflows/ci.yaml" <<'PY' || return 1
@@ -579,23 +576,7 @@ if body.count(text) != 1:
     sys.exit(f"fixture_copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
 open(out, "w").write(body.replace(text, new))
 PY
-  python3 - "${ci%/*}/ci-job-ci-filters.yaml" "$1/.github/workflows/ci-job-ci-filters.yaml" <<'PY' || return 1
-import sys
-
-host, out = sys.argv[1:3]
-body = open(host).read()
-for text, new in [
-    ("    outputs:\n      # why, for each output below with a hold term",
-     "    outputs:\n      exempt_report: ${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}\n"
-     "      # why, for each output below with a hold term"),
-    ("    outputs:\n      typecheck:\n",
-     "    outputs:\n      exempt_report:\n        value: ${{ jobs.changes.outputs.exempt_report }}\n      typecheck:\n"),
-]:
-    if body.count(text) != 1:
-        sys.exit(f"fixture_copy: ci-job-ci-filters.yaml holds {text!r} {body.count(text)} times, not once")
-    body = body.replace(text, new)
-open(out, "w").write(body)
-PY
+  cp "${ci%/*}/ci-job-ci-filters.yaml" "$1/.github/workflows/ci-job-ci-filters.yaml"
   echo "$1/.github/workflows/ci.yaml"
 }
 fixture=$(fixture_copy "$work/fixture")
@@ -696,16 +677,16 @@ main_tip=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd
 fork_tip=7837abb79bf34b4bad9ef886b8fe742e32dbc562
 # A run at each commit on scope's default branch, which no open pull request has as its head, with
 # the stand-in gh's answers for the commit's pull requests and for the open list (default `[]`).
-at_head=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-head.json")
-at_closed=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-closed-head.json")
-at_inside=(GITHUB_SHA=$inside CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-inside.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
-at_main=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-none-at-head.json")
-at_main_open=(GITHUB_SHA=$main_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-main.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-main-head.json")
-at_fork=(GITHUB_SHA=$fork_tip CI_SCOPE_GH_COMMIT_PULLS="$fixtures/commit-pulls-fork-head.json"
-  CI_SCOPE_GH_OPEN_PULLS="$fixtures/pulls-open-fork-head.json")
+at_head=("GITHUB_SHA=$pr_tip" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-head.json")
+at_closed=("GITHUB_SHA=$pr_tip" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-closed-head.json")
+at_inside=("GITHUB_SHA=$inside" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-inside.json"
+  "CI_SCOPE_GH_OPEN_PULLS=$fixtures/pulls-open-none-at-head.json")
+at_main=("GITHUB_SHA=$main_tip" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-main.json"
+  "CI_SCOPE_GH_OPEN_PULLS=$fixtures/pulls-open-none-at-head.json")
+at_main_open=("GITHUB_SHA=$main_tip" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-main.json"
+  "CI_SCOPE_GH_OPEN_PULLS=$fixtures/pulls-open-main-head.json")
+at_fork=("GITHUB_SHA=$fork_tip" "CI_SCOPE_GH_COMMIT_PULLS=$fixtures/commit-pulls-fork-head.json"
+  "CI_SCOPE_GH_OPEN_PULLS=$fixtures/pulls-open-fork-head.json")
 # The four values that name #7207 at its head.
 four_at_head=(PULL_REQUEST=7207 "HEAD_SHA=$pr_tip" ISSUE=INFRA-7843 CHECK=c-test-at-head)
 # at_commit <sha> <pull requests> <missing values>: the refusal at a commit that is the head of an
@@ -783,7 +764,7 @@ list_read "the open list" repos/cybermonklabs/legion/pulls -f state=open -f per_
 # 100 open pull requests whose head is another commit, then #7207, whose head is the commit.
 jq -c --arg other "$inside" '[range(100) as $i | .[0] | .number = 9001 + $i | .head.sha = $other] + .' \
   "$fixtures/commit-pulls-head.json" > "$work/commit-pulls-page-two.json"
-at_page_two=(GITHUB_SHA=$pr_tip CI_SCOPE_GH_COMMIT_PULLS="$work/commit-pulls-page-two.json")
+at_page_two=("GITHUB_SHA=$pr_tip" "CI_SCOPE_GH_COMMIT_PULLS=$work/commit-pulls-page-two.json")
 refused "#7207 on page two of the commit's pull requests, behind a full page whose heads are another commit" \
   "$(at_commit "$pr_tip" "#7207" "$none_named")" JOB=text-checks "${at_page_two[@]}"
 check "  naming #7207 alone" "$(is "$(out refusal)" "$(at_commit "$pr_tip" "#7207" "$none_named")")"
@@ -900,7 +881,7 @@ copy=$(scripts_with "$work/scope-selected-by" ci-scope.sh \
   'writes=$(graph -r --argjson flags "$flags"' \
   'writes=$(graph -r --argjson selected "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml)" --argjson flags "$flags"' \
   '([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested' \
-  '([$selected.selected_by[]] | unique) as $tested')
+  '([$selected.selected_by[].key] | unique) as $tested')
 check "a selector that reads job flags from selected_by turns exempt_report on for a request of text-checks" \
   "$(is "$(SCRIPTS=$copy text_checks_in_fixture)" false)"
 copy=$(scripts_with "$work/scope-no-gates" ci-scope.sh \

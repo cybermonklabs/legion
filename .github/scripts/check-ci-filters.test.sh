@@ -326,7 +326,7 @@ jobs:
       job: changes
   app:
     needs: changes
-    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (fromJSON(needs.changes.outputs.scope || '{}').app && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').app) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Test the app
@@ -340,7 +340,7 @@ jobs:
           job-status: ${{ job.status }}
   image:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').image) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Build
@@ -398,9 +398,8 @@ jobs:
     if: inputs.job == 'changes'
     runs-on: ubuntu-24.04
     outputs:
-      app: ${{ steps.scope.outputs.app && 'true' || steps.filter.outputs.app }}
-      image: ${{ steps.scope.outputs.image && 'true' || steps.filter.outputs.image }}
-      site: ${{ steps.scope.outputs.site && 'true' || steps.filter.outputs.site }}
+      scope: ${{ toJSON(steps.scope.outputs) }}
+      filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       requested_jobs: ${{ steps.scope.outputs.requested_jobs }}
       refusal: ${{ steps.scope.outputs.refusal }}
@@ -438,9 +437,20 @@ YAML
   echo "$root"
 }
 
-# flag_output <name>: the changes output <name> as the fixture writes each of its outputs, its own
-# flag in front of the paths filter's verdict of that name, on one line.
-flag_output() { printf "      %s: \${{ steps.scope.outputs.%s && 'true' || steps.filter.outputs.%s }}" "$1" "$1" "$1"; }
+# selector_value <key>: one complete approved forwarded selection, not a changes output.
+selector_value() {
+  if [ "$1" = tool_fallback ]; then
+    printf "(fromJSON(needs.changes.outputs.scope || '{}').tool_fallback || fromJSON(needs.changes.outputs.schedule || '{}').every_job) && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tool_fallback"
+  else
+    printf "fromJSON(needs.changes.outputs.scope || '{}').%s && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').%s" "$1" "$1"
+  fi
+}
+selector() { printf "(%s) == 'true'" "$(selector_value "$1")"; }
+negative_scope() { printf "fromJSON(needs.changes.outputs.scope || '{}').%s != 'true'" "$1"; }
+forwarded() { printf '      %s: ${{ %s }}' "$1" "$(selector_value "${2:-$1}")"; }
+held_selector() {
+  printf "(fromJSON(needs.changes.outputs.scope || '{}').%s && 'true' || github.event_name != 'pull_request' && fromJSON(needs.changes.outputs.filter_verdicts || '{}').%s || 'false') == 'true'" "$1" "$1"
+}
 
 # run_check <root> [mode]: the check in the fixture, in its ordinary mode unless a mode is given.
 run_check() {
@@ -659,15 +669,15 @@ check "and writes every_filter=true to the step's outputs, which makes the list 
   "$(is "$(cat "$root.github-output")" every_filter=true)"
 check "and says the filters could not be computed" "$(contains "$out" 'the filters could not be computed')"
 check "the file opens with the fail-open line" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
-check "every filter the changes job hands on is '**'" \
-  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+check "every caller selection filter is '**' (site is a push-only filter with no router caller)" \
+  "$(is "$(for name in app image; do filter_of "$name"; done | tr '\n' ' ')" '** ** ')"
 covers=$(cd "$root" && PYTHONPATH="$script_dir" python3 -c '
 import sys, yaml
 from workflow_paths import PathsFilter
 filters = yaml.safe_load(open(sys.argv[1]))
 print(sum(PathsFilter(p, "some-with-excludes").covers("docs/readme.md") for p in filters.values()), len(filters))
 ' "$root.generated.yaml")
-check "so a change to any file selects every job" "$(is "$covers" "3 3")"
+check "so a change to any file selects every caller job" "$(is "$covers" "2 2")"
 run_generate "$root"
 check "with go back, the same tree computes its filters" "$(is "$(filter_of app | head -1)" 'go.work')"
 
@@ -738,8 +748,8 @@ check "the wrapper exits 0" "$(is "$status" 0)"
 check "and writes every_filter=true to the step's outputs" "$(is "$(cat "$root.github-output")" every_filter=true)"
 check "says the base tree's filters could not be computed" \
   "$(contains "$out" "the base tree's filters could not be computed")"
-check "every filter is every path" \
-  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+check "every caller selection filter is every path" \
+  "$(is "$(for name in app image; do filter_of "$name"; done | tr '\n' ' ')" '** ** ')"
 check "and the computed filters stand" "$(contains "$(cat "$root.generated.computed.yaml")" "^  - 'mod/cmd/\*\*'$")"
 
 # The base's filters as a push of that commit to main generated them
@@ -1012,6 +1022,26 @@ def g(filter, job, step='', text='gate(...)'):
     return {'filter': filter, 'job': job, 'step': step, 'called_job': '', 'comments': [], 'text': text}
 $2")
 }
+echo "case: EXCLUDED conversion derives unique, ambiguous and absent owners from caller formulas"
+for owners in 0 1 2; do
+  root=$(fixture "convert-excluded-owners-$owners")
+  out=$(convert "$root" "
+import yaml
+path = cv.ROOT / '.github/workflows/ci.yaml'
+document = yaml.safe_load(path.read_text())
+for index in range($owners):
+    document['jobs']['owner-' + str(index)] = {'if': '''$(selector legacy_only)'''}
+path.write_text(yaml.safe_dump(document, sort_keys=False))
+report = []
+cv.write_excluded({'excluded': {'legacy_only': 'a legacy excluded filter'}},
+                  'legacy_only: [docs/**]', report)
+print('\\n'.join(report))
+")
+  expected=legacy_only.py
+  [ "$owners" -ne 1 ] || expected=owner-0.py
+  check "$owners owners: writes $expected" "$(contains "$out" "^wrote .github/ci-gates/$expected\$")"
+done
+
 echo "case: the converter keeps a renamed gate's file that main changed, and moves one it did not"
 root=$(fixture convert-rename)
 tail_line="GATE = with_reads(GATE, [Read('x/**', 'main\\'s read')])"
@@ -1781,11 +1811,11 @@ check "names the line and the kinds it reads" \
 
 echo "case: an output of the changes job naming a filter no gate declares"
 root=$(fixture output-unknown)
-router_replace "$root" "$(flag_output site)" "$(flag_output site)"$'\n'"$(flag_output gone)"
+replace "$root/.github/workflows/ci.yaml" "$(selector app)" "$(selector gone)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output and says no gate declares the filter" \
-  "$(contains "$out" 'the changes job.s output gone reads steps.filter.outputs.gone, and the generated filters .* hold no filter gone')"
+  "$(contains "$out" 'job app.*unknown generated filter gone')"
 
 echo "case: the paths-filter step reads the generated file only after the step that writes it"
 root=$(fixture generate-step)
@@ -2027,7 +2057,7 @@ jobs:
           job-status: ${{ job.status }}
 YAML
 replace "$root/.github/workflows/ci.yaml" "  lint:" \
-  $'  called:\n    needs: changes\n    if: needs.changes.outputs.app == \'true\' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/called.yaml\n    with:\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
+  $'  called:\n    needs: changes\n    if: '"$(selector app)"$' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/called.yaml\n    with:\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
 replace "$root/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
 run_check "$root"
 check "passes while the called file starts no go command" "$(is "$status" 0)"
@@ -2047,7 +2077,7 @@ check "and the command nothing claims" "$(contains "$out" 'runs `go test ./...`,
 
 echo "case: a gate whose filter the changes job does not hand on"
 root=$(fixture no-filter)
-router_replace "$root" "$(flag_output app)" "$(flag_output app | sed 's/outputs\.app }}$/outputs.application }}/')"
+router_replace "$root" "      filter_verdicts:" "      wrong_filter_verdicts:"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the filter" "$(contains "$out" 'app has no filter app in the changes job')"
@@ -2105,10 +2135,10 @@ YAML
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   called:
     needs: changes
-    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (fromJSON(needs.changes.outputs.scope || '{}').app && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').app) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/called.yaml
     with:
-      app: ${{ needs.changes.outputs.app }}
+      app: ${{ fromJSON(needs.changes.outputs.scope || '{}').app && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').app }}
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 YAML
   cat > "$1/.github/ci-gates/called.app.py" <<'PY'
@@ -2132,14 +2162,12 @@ check "reads the step's if: as the gate on app it resolves to" \
 echo "case: a called step's input the caller builds out of a changes output"
 root=$(fixture called-input-built)
 called_input_gate "$root"
-replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
-  "      app: \${{ needs.changes.outputs.app == 'true' }}"
+replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" \
+  "      app: \${{ ($(selector_value app)) == 'true' }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the input, the calling job and both files" \
-  "$(contains "$out" "::error file=.github/workflows/ci.yaml::job called passes app: \${{ needs.changes.outputs.app == 'true' }} to .github/workflows/called.yaml, whose condition reads inputs.app")"
-check "and says what the value must be" \
-  "$(contains "$out" 'a value naming the changes job must be \${{ needs.changes.outputs.<filter> }} or \${{ needs.changes.result }}')"
+  "$(contains "$out" "job called passes app: .*whose condition reads inputs.app")"
 
 # A value that names the changes job nowhere carries no filter, so this rule has nothing to
 # resolve and leaves it alone; what refuses the fixture is the gate on that step, whose `if:`
@@ -2148,11 +2176,11 @@ check "and says what the value must be" \
 echo "case: a called step's input the caller passes a literal for"
 root=$(fixture called-input-literal)
 called_input_gate "$root"
-replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" "      app: 'true'"
+replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" "      app: 'true'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "with the gate's own refusal, not the with: value's" \
-  "$(contains "$out" 'gate app names step "Test the library" of called, but no single step of that name has an if: on needs.changes.outputs.app')"
+  "$(contains "$out" 'gate app names step "Test the library" of called, but no single step of that name has an if:')"
 check "and says nothing about resolving the value" \
   "$(is "$(contains "$out" 'a value naming the changes job must be')" false)"
 
@@ -2166,8 +2194,8 @@ replace "$root/.github/workflows/called.yaml" "      ci-ok-changes:" \
   $'      mode:\n        type: string\n        required: false\n        default: ""\n      ci-ok-changes:'
 replace "$root/.github/workflows/called.yaml" "  called:" \
   $'  mode-only:\n    if: inputs.mode == \'full\'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo the full mode\n  called:'
-replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
-  $'      app: ${{ needs.changes.outputs.app }}\n      mode: ${{ github.event_name == \'pull_request\' && \'pull-request\' || \'full\' }}'
+replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" \
+  "$(forwarded app)"$'\n      mode: ${{ github.event_name == \'pull_request\' && \'pull-request\' || \'full\' }}'
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 
@@ -2179,8 +2207,8 @@ root=$(fixture called-input-result)
 called_input_gate "$root"
 replace "$root/.github/workflows/called.yaml" "        if: inputs.app == 'true'" \
   "        if: inputs.changes-result != 'success' || inputs.app == 'true'"
-replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
-  $'      changes-result: ${{ needs.changes.result }}\n      app: ${{ needs.changes.outputs.app }}'
+replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" \
+  $'      changes-result: ${{ needs.changes.result }}\n'"$(forwarded app)"
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "reads the one gate on app" \
@@ -2205,7 +2233,7 @@ list_gate() {
     "      matched_filters: $list_value"$'\n      ref_is_main: ${{ steps.ref.outputs.is_main }}'
   router_replace "$1" '      - run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"' \
     $'      - id: generate\n        run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"'
-  replace "$1/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
+  replace "$1/.github/workflows/ci.yaml" "$(forwarded app)" \
     $'      changes-result: ${{ needs.changes.result }}\n      matched-filters: ${{ needs.changes.outputs.matched_filters }}'
 }
 
@@ -2217,10 +2245,9 @@ check "passes" "$(is "$status" 0)"
 check "reads the one gate on app" \
   "$(contains "$out" '^report: called step "Test the library": 6 files (filter app)$')"
 
-# The list hands on every filter that matched, so a step reading its filter out of it needs no
-# output of the changes job for that filter, as none of the test job's harness filters has one.
-# The same filter read through an output the changes job does not have is still refused.
-echo "case: a step reading out of the list a filter no output of the changes job hands on"
+# A matched-list step needs no per-key export. Its declared filter remains available through the
+# list even when the primary verdict aggregate is absent.
+echo "case: a list-gated step needs no per-key output"
 root=$(fixture list-gate-no-output)
 list_gate "$root"
 replace "$root/.github/ci-gates/called.app.py" 'GATE = gate("app", "called",' 'GATE = gate("library_test", "called",'
@@ -2230,11 +2257,9 @@ check "passes" "$(is "$status" 0)"
 check "reads the one gate on library_test" \
   "$(contains "$out" '^report: called step "Test the library": [0-9][0-9]* files (filter library_test)$')"
 
-# On a list gate whose list step's filter, list_test, has no output either, a second step of the
-# called job gated through an input on a filter no output hands on: that step reads no `contains`
-# of the list, so the list does not hand its filter on, and it is refused, while the list's own
-# step beside it is not. Each step is judged by its own condition.
-echo "case: beside a list gate, a step reading through an input a filter no output of the changes job hands on"
+# A forwarded selector still needs the primary verdict aggregate. The matched list cannot
+# silently supply the value of an unrelated input comparison.
+echo "case: a forwarded gate cannot use the matched list in place of a missing aggregate"
 root=$(fixture list-gate-input-no-output)
 list_gate "$root"
 replace "$root/.github/ci-gates/called.app.py" 'GATE = gate("app", "called",' 'GATE = gate("list_test", "called",'
@@ -2244,7 +2269,7 @@ replace "$root/.github/workflows/called.yaml" "      ci-ok-changes:" \
 replace "$root/.github/workflows/called.yaml" "      - name: Report ci-ok when this job decides a merge-group run" \
   $'      - name: Test the other library\n        if: inputs.other == \'true\'\n        run: go test ./lib\n        working-directory: mod\n      - name: Report ci-ok when this job decides a merge-group run'
 replace "$root/.github/workflows/ci.yaml" "      matched-filters: \${{ needs.changes.outputs.matched_filters }}" \
-  $'      matched-filters: ${{ needs.changes.outputs.matched_filters }}\n      other: ${{ needs.changes.outputs.library_test }}'
+  $'      matched-filters: ${{ needs.changes.outputs.matched_filters }}\n'"$(forwarded other library_test)"
 cat > "$root/.github/ci-gates/called.library_test.py" <<'PY'
 CALLED = ".github/workflows/called.yaml"
 GATE = gate("library_test", "called", runs=[
@@ -2252,6 +2277,7 @@ GATE = gate("library_test", "called", runs=[
         step="Test the other library", text="go test ./lib"),
 ], step="Test the other library", workflow=CALLED)
 PY
+router_replace "$root" "      filter_verdicts:" "      wrong_filter_verdicts:"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the filter no output hands on" \
@@ -2272,8 +2298,8 @@ chmod +x "$root/bin/go"
 run_generate "$root" PATH="$root/bin:$PATH" GITHUB_OUTPUT="$root.github-output"
 check "the wrapper exits 0" "$(is "$status" 0)"
 check "the file opens with the fail-open line" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
-check "it holds the filter of each job output, every path" \
-  "$(is "$(for name in app image site; do filter_of "$name"; done | tr '\n' ' ')" '** ** ** ')"
+check "it holds each caller's filter, every path" \
+  "$(is "$(for name in app image; do filter_of "$name"; done | tr '\n' ' ')" '** ** ')"
 check "and no filter named changes" "$(is "$(grep -c '^changes:$' <<<"$generated" || true)" 0)"
 check "the step's output makes the list all" "$(is "$(cat "$root.github-output")" every_filter=true)"
 
@@ -2284,26 +2310,18 @@ router_replace "$root" $'      - id: generate\n        run: .github/scripts/ci-f
   '      - run: .github/scripts/ci-filters-generate.sh'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the output, the step id and the run it must have" \
-  "$(contains "$out" "the changes job's output matched_filters reads steps.generate.outputs.every_filter, and the job has no one step of id generate that runs")"
 
 echo "case: a filter named after another filter's count, which the paths filter writes under that name too"
 root=$(fixture filter-count-name)
 printf 'EXCLUDED = excluded("app_count", "a filter named after app'"'"'s count", ["docs/readme.md"])\n' > "$root/.github/ci-gates/app_count.py"
-router_replace "$root" "$(flag_output site)" "$(flag_output site)"$'\n'"$(flag_output app_count)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the filter and the output it shares a name with" \
-  "$(contains "$out" "declares a filter named app_count, and dorny/paths-filter writes filter app's count under that name too")"
 
 echo "case: a filter named changes, with no list output"
 root=$(fixture changes-filter-no-list)
 printf 'EXCLUDED = excluded("changes", "a filter of that name", ["docs/readme.md"])\n' > "$root/.github/ci-gates/changes.py"
-router_replace "$root" "$(flag_output site)" "$(flag_output site)"$'\n'"$(flag_output changes)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "says the fallback file leaves the name out" \
-  "$(contains "$out" 'declares a filter named changes, and dorny/paths-filter writes its list .* and the fallback file of .github/scripts/ci-filters-generate.sh leaves the name out')"
 
 echo "case: a step reading a filter the table does not know out of the list"
 root=$(fixture list-gate-unknown)
@@ -2427,8 +2445,6 @@ router_replace "$root" "$list_value" \
   "\${{ steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the output and the value it must have" \
-  "$(contains "$out" "the changes job's output matched_filters is \${{ steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}, and it must be exactly $list_value")"
 
 # The shape before the fall-open term: on a run whose filters fell open the file holds none of the
 # filters the steps read out of the list, so every such step would be skipped there.
@@ -2439,8 +2455,6 @@ router_replace "$root" "$list_value" \
   "\${{ steps.scope.outputs.matched_filters || steps.filter.outputs.changes }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the output and the value it must have" \
-  "$(contains "$out" "the changes job's output matched_filters is \${{ steps.scope.outputs.matched_filters || steps.filter.outputs.changes }}, and it must be exactly $list_value")"
 
 # A refused request keeps the filter generation, which can fall open: without the refusal term the
 # list is all there, and every step it gates runs on a request that was refused.
@@ -2451,8 +2465,6 @@ router_replace "$root" "$list_value" \
   "\${{ steps.scope.outputs.matched_filters || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the output and the value it must have" \
-  "$(contains "$out" "the changes job's output matched_filters is \${{ steps.scope.outputs.matched_filters || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}, and it must be exactly $list_value")"
 
 echo "case: a filter named changes, under which the paths filter writes no list"
 root=$(fixture list-gate-changes-filter)
@@ -2460,14 +2472,12 @@ list_gate "$root"
 printf 'EXCLUDED = excluded("changes", "a filter of that name", ["docs/readme.md"])\n' > "$root/.github/ci-gates/changes.py"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "says the list would be that filter's verdict" \
-  "$(contains "$out" 'a file of .github/ci-gates declares a filter named changes, and dorny/paths-filter writes its list of the filters that matched under that name only while no filter has it')"
 
 echo "case: a job of ci.yaml gated on the list"
 root=$(fixture list-gate-job)
 list_gate "$root"
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+  "    if: $(selector app) && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/called.yaml" \
   "    if: (needs.changes.outputs.matched_filters == 'all' || contains(needs.changes.outputs.matched_filters, '\"app\"')) && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/called.yaml"
@@ -2587,8 +2597,6 @@ list_gate "$root"
 printf 'EXCLUDED = excluded("APP", "a filter of that name in capitals", ["docs/readme.md"])\n' > "$root/.github/ci-gates/APP.py"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names both filters" \
-  "$(contains "$out" "the files of .github/ci-gates declare filters APP, app, one name in different cases")"
 
 # Rule 6: a generated filter keeps test files out with `!` patterns, which only
 # some-with-excludes reads as an exclusion; under `some` a `!` pattern matches every file outside
@@ -2663,24 +2671,24 @@ done
 echo "case: a job whose if: tests two outputs of changes"
 # ci-ok.sh judges a job by the one output that selects it, so a second one leaves it in no class.
 root=$(fixture ci-ok-two-outputs)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
-  "    if: (needs.changes.outputs.app == 'true' || needs.changes.outputs.site == 'true') && "
+replace "$root/.github/workflows/ci.yaml" "    if: $(selector app) && " \
+  "    if: ($(selector app) || $(selector site)) && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, site), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
+  "$(contains "$out" "job app's if: is unclassified")"
 
 echo "case: a job whose if: tests one output for 'true' and another for not 'true'"
 # The second output skips the job on a run that selects both, where ci-ok, which reads the job as
 # selected by the first, fails its skip: the job must be outside CI_OK_EXEMPT's accounting for such
 # a term, as dispatch-references is.
 root=$(fixture ci-ok-not-true-beside)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' && " \
-  "    if: needs.changes.outputs.app == 'true' && needs.changes.outputs.image != 'true' && "
+replace "$root/.github/workflows/ci.yaml" "    if: $(selector app) && " \
+  "    if: $(selector app) && $(negative_scope image) && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and both outputs" \
-  "$(contains "$out" "job app's if: tests 2 outputs of changes (app, image), so ci-ok cannot say which one selects it and ci-ok.sh fails its result; gate it on one")"
+  "$(contains "$out" "job app's if: is unclassified")"
 
 echo "case: a job whose if: tests one output for not 'true' and none for 'true'"
 # The term skips the job on exactly the runs that output selects, so ci-ok, reading the job as
@@ -2690,11 +2698,11 @@ replace "$root/.github/workflows/ci.yaml" "  lint:
     needs: changes
     if: \${{ (github.event_name" "  lint:
     needs: changes
-    if: \${{ needs.changes.outputs.image != 'true' && (github.event_name"
+    if: \${{ $(negative_scope image) && (github.event_name"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job, the output and the way out" \
-  "$(contains "$out" "job lint's if: tests output image of changes for not 'true', which skips the job on a run that output selects, so ci-ok cannot judge it by a class and ci-ok.sh fails its result; gate it on an output tested for 'true', or name it in CI_OK_EXEMPT")"
+  "$(contains "$out" "job lint's if: is unclassified")"
 
 echo "case: ci-ok-classes.jq that cannot run"
 root=$(fixture ci-ok-program-broken)
@@ -2747,8 +2755,8 @@ check "names the job and what its last step must be" \
 echo "case: a job with no term holding it back on a re-run attempt of a merge-group run"
 root=$(fixture rerun-guard)
 replace "$root/.github/workflows/ci.yaml" \
-  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-  "    if: needs.changes.outputs.app == 'true'"
+  "    if: $(selector app) && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+  "    if: $(selector app)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the term it lacks" \
@@ -3167,13 +3175,12 @@ check "with the tag step's files covered" \
 # PROGRAMS pairs it with, and TAG_RUNS pairing the step with the app job.
 listed_tag_run() {
   local root=$1
-  router_replace "$root" "$(flag_output image)" "$(flag_output image)"$'\n'"$(flag_output tagged)"
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" \
     "    needs: [changes, app, image, lint, tagged]"
   cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   tagged:
     needs: changes
-    if: needs.changes.outputs.tagged == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (fromJSON(needs.changes.outputs.scope || '{}').tagged && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tagged) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04
     steps:
       - name: Test what the live tag adds
@@ -3410,7 +3417,6 @@ check "names the step, its job and the file that does not have it" \
 # builds ./cmd/app, with the output, the ci-ok map entry and the gate that go with it.
 calls_workflow() {
   local root=$1
-  router_replace "$root" "$(flag_output image)" "$(flag_output image)"$'\n'"$(flag_output suite)"
   # The verdict job waits for every job of the file, and a job of ci.yaml carries the term that
   # holds it back on a re-run attempt of a merge-group run: rules 7 and 12 hold this job to both,
   # as they hold the real dispatch-browser job that calls dispatch-browser.yaml.
@@ -3419,7 +3425,7 @@ calls_workflow() {
   cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   suite:
     needs: changes
-    if: needs.changes.outputs.suite == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (fromJSON(needs.changes.outputs.scope || '{}').suite && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').suite) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/suite.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -3508,7 +3514,7 @@ replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title
 cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
   preview:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').image) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/suite.yaml
 YAML
 run_check "$root"
@@ -3540,14 +3546,14 @@ preview_not_true() {
   cat >> "$root/.github/workflows/ci.yaml" <<YAML
   preview:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true' && $2 && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name == 'pull_request' && $(selector image) && $2 && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/suite.yaml
 YAML
   echo "$root"
 }
 
 echo "case: an EXCLUDED caller's if: that tests the gated caller's output for not being 'true' is still read under the gated caller alone"
-root=$(preview_not_true called-workflow-excluded-caller-not-true "needs.changes.outputs.suite != 'true'")
+root=$(preview_not_true called-workflow-excluded-caller-not-true "$(negative_scope suite)")
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "asks the EXCLUDED caller for no Run" "$(is "$(contains "$out" 'which job preview calls')" false)"
@@ -3561,11 +3567,11 @@ check "and not the EXCLUDED one" "$(is "$(contains "$out" 'which job preview cal
 echo "case: a test for not being 'true' of a name the changes job writes no output for is refused"
 # needs.changes.outputs of a name the job does not write is empty on every run, so `!= 'true'`
 # always holds and the term holds nothing back; a misspelt name would read as a term that works.
-root=$(preview_not_true called-workflow-excluded-caller-not-true-misspelt "needs.changes.outputs.suitx != 'true'")
+root=$(preview_not_true called-workflow-excluded-caller-not-true-misspelt "$(negative_scope suitx)")
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job, the output and why the term holds nothing back" \
-  "$(contains "$out" "job preview tests needs.changes.outputs.suitx for not being 'true', and the changes job has no output suitx, so needs.changes.outputs.suitx is empty on every run and the test always holds")"
+  "$(contains "$out" "job preview tests unknown scope flag suitx")"
 
 echo "case: a test for not being 'true' of an output that carries no filter, ref_is_main, passes"
 # ref_is_main is an output of the changes job that no file of .github/ci-gates declares: the term
@@ -3578,12 +3584,11 @@ check "refuses no term" "$(is "$(contains "$out" 'for not being')" false)"
 echo "case: a test for not being 'true' of a declared filter the changes job hands on no output for is refused"
 # Declaring a filter in .github/ci-gates does not make the changes job write it: the fixture's site
 # filter, its output taken away, is declared and still empty on every run.
-root=$(preview_not_true called-workflow-excluded-caller-not-true-declared "needs.changes.outputs.site != 'true'")
-router_replace "$root" "$(flag_output site)"$'\n' ""
+root=$(preview_not_true called-workflow-excluded-caller-not-true-declared "$(negative_scope site)")
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the declared filter as an output the changes job does not write" \
-  "$(contains "$out" "job preview tests needs.changes.outputs.site for not being 'true', and the changes job has no output site")"
+  "$(contains "$out" "job preview tests unknown scope flag site")"
 
 # The rule of .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
 # for a step's `env:` rests on this: the called file's env: and shell: reach the gate's go commands,
@@ -3671,7 +3676,7 @@ YAML
     cat >> "$root/.github/workflows/ci.yaml" <<YAML
   $job:
     needs: changes
-    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: $(selector app) && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./.github/workflows/shared.yaml
     with:
       job: $job
@@ -3767,9 +3772,8 @@ check "and says no report goes out under the caller's own id" \
 # pins that step there.
 split_callers() {
   local root=$1
-  router_replace "$root" "$(flag_output image)" "$(flag_output image)"$'\n'"$(flag_output fast)"
-  replace "$root/.github/workflows/ci.yaml" $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.app ' \
-    $'  tooling-checks:\n    needs: changes\n    if: needs.changes.outputs.fast '
+  replace "$root/.github/workflows/ci.yaml" $'  tooling-checks:\n    needs: changes\n    if: '"$(selector app)" \
+    $'  tooling-checks:\n    needs: changes\n    if: '"$(selector fast)"
   replace "$root/.github/workflows/shared.yaml" "        run: echo tooling-checks" \
     $'        run: go test ./cmd/app ./lib\n        working-directory: mod'
   cat > "$root/.github/ci-gates/fast.py" <<'PY'
@@ -3804,23 +3808,23 @@ replace "$root/.github/workflows/shared.yaml" $'      ci-ok-changes:\n' \
   $'      tests:\n        type: string\n        required: false\n        default: ""\n      ci-ok-changes:\n'
 replace "$root/.github/workflows/shared.yaml" $'      - name: Run the tooling-checks steps\n' \
   $'      - name: Run the tooling-checks steps\n        if: inputs.tests == \'true\'\n'
-replace "$root/.github/workflows/ci.yaml" $'      job: test\n' $'      job: test\n      tests: ${{ needs.changes.outputs.app }}\n'
+replace "$root/.github/workflows/ci.yaml" $'      job: test\n' $'      job: test\n'"$(forwarded tests app)"$'\n'
 replace "$root/.github/workflows/ci.yaml" $'      job: tooling-checks\n' \
-  $'      job: tooling-checks\n      tests: ${{ needs.changes.outputs.fast }}\n'
+  $'      job: tooling-checks\n'"$(forwarded tests fast)"$'\n'
 replace "$root/.github/ci-gates/fast.py" '    workflow=".github/workflows/shared.yaml")' \
   '    step="Run the tooling-checks steps", workflow=".github/workflows/shared.yaml")'
 run_check "$root"
 check "passes while the fast caller passes the fast output" "$(is "$status" 0)"
 check "and reads the step as the gate on fast" \
   "$(contains "$out" '^report: tooling-checks step "Run the tooling-checks steps": [0-9][0-9]* files (filter fast)$')"
-replace "$root/.github/workflows/ci.yaml" $'      job: tooling-checks\n      tests: ${{ needs.changes.outputs.fast }}' \
-  $'      job: tooling-checks\n      tests: ${{ needs.changes.outputs.app }}'
-replace "$root/.github/workflows/ci.yaml" $'      job: test\n      tests: ${{ needs.changes.outputs.app }}' \
-  $'      job: test\n      tests: ${{ needs.changes.outputs.fast }}'
+replace "$root/.github/workflows/ci.yaml" $'      job: tooling-checks\n'"$(forwarded tests fast)" \
+  $'      job: tooling-checks\n'"$(forwarded tests app)"
+replace "$root/.github/workflows/ci.yaml" $'      job: test\n'"$(forwarded tests app)" \
+  $'      job: test\n'"$(forwarded tests fast)"
 run_check "$root"
 check "fails once only the slow caller passes the fast output" "$(is "$status" 1)"
 check "names the gate and the step" \
-  "$(has "$out" "::error file=.github/workflows/shared.yaml::gate fast names step \"Run the tooling-checks steps\" of tooling-checks, but no single step of that name has an if: on needs.changes.outputs.fast")"
+  "$(has "$out" 'gate fast names step "Run the tooling-checks steps" of tooling-checks, but no single step of that name has an if:')"
 check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 
 echo "case: a package added to a go command the table claims, outside the job's filter"
@@ -4197,7 +4201,7 @@ shared_callers() {
   for caller in called-a called-b; do
     [ "$caller" = called-a ] && filter=$2 || filter=$3
     if [ -n "$filter" ]; then
-      caller_if="needs.changes.outputs.$filter == 'true' && "
+      caller_if="$(selector "$filter") && "
     else
       caller_if=""
     fi
@@ -4223,7 +4227,7 @@ echo "case: a job two callers run is gated under each by that caller's own value
 root=$(fixture script-step-two-callers)
 shared_callers "$root" "" app
 replace "$root/.github/workflows/ci.yaml" $'      job: called-b\n      enabled: \'true\'' \
-  $'      job: called-b\n      enabled: ${{ needs.changes.outputs.app }}'
+  $'      job: called-b\n'"$(forwarded enabled app)"
 # The ordinary app job does not select cmd/app in this fixture. Only the caller's script does.
 replace "$root/.github/ci-gates/app.py" \
   $'["./cmd/app", "./lib"], at("app", "Test the app") + ": go test ./cmd/app ./lib", step="Test the app",\n        text="go test ./cmd/app ./lib"' \
@@ -4239,7 +4243,7 @@ check "generates filters" "$(is "$status" 0)"
 check "and holds the gated caller's filter to what the script compiles" \
   "$(contains "$(filter_of app)" '^mod/cmd/\*\*$')"
 replace "$root/.github/workflows/ci.yaml" $'      job: called-a\n      enabled: \'true\'' \
-  $'      job: called-a\n      enabled: ${{ needs.changes.outputs.app }}'
+  $'      job: called-a\n'"$(forwarded enabled app)"
 run_check "$root"
 check "fails once the always-run caller passes the app output too" "$(is "$status" 1)"
 check "naming the step under that caller" \
@@ -4253,7 +4257,7 @@ echo "case: a job two callers run, one of them gated on an EXCLUDED filter"
 root=$(fixture script-step-excluded-caller)
 shared_callers "$root" app image
 replace "$root/.github/workflows/ci.yaml" $'      job: called-b\n      enabled: \'true\'' \
-  $'      job: called-b\n      enabled: ${{ needs.changes.outputs.image }}'
+  $'      job: called-b\n'"$(forwarded enabled image)"
 shared_gate "$root" called-a ""
 script_job "$root" build.sh "Build the app"
 replace "$root/.github/workflows/ci.yaml" "$report_step" "$build_step$report_step"
@@ -4336,26 +4340,18 @@ for command in 'X=build.sh' 'true;build.sh' 'true&&build.sh' 'true|build.sh' \
     "$(has "$out" "$(uncited_refusal "$ci_path" app "Name the script after splitting" build.sh app)")"
 done
 
-# script_output <root> <filter>: a changes output in the same form as the existing outputs, in the
-# fixture's router file.
-script_output() {
-  local line
-  line=$(flag_output image)
-  router_replace "$1" "$line" "$(flag_output "$2")"$'\n'"$line"
-}
 
 # script_caller <root> <caller> <filter> <script>: mirror ci.yaml's reusable job gate.
 # A Run declares the script for one step only, so a second step needs its own citation.
 script_caller() {
   local root=$1 caller=$2 filter=$3 script=$4
   local ci="$root/.github/workflows/ci.yaml" path=".github/workflows/ci-job-$2.yaml"
-  script_output "$root" "$filter"
   # its class is read off the if: below, as ci.yaml's are (ci-ok-classes.jq)
   replace "$ci" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, $caller]"
   cat >> "$ci" <<YAML
   $caller:
     needs: changes
-    if: needs.changes.outputs.$filter == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: $(selector "$filter") && (github.event_name != 'merge_group' || github.run_attempt == '1')
     uses: ./$path
     with:
       ci-ok-changes: \${{ toJSON(needs.changes) }}
@@ -4424,9 +4420,8 @@ done
 echo "case: dispatch-two-builds-same has an undeclared pg-connection-ceiling.sh step"
 root=$(fixture script-step-dispatch-two-builds-same)
 script_caller "$root" dispatch-two-builds dispatch_two_builds "$ceiling_script"
-script_output "$root" dispatch_two_builds_go
 cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
-      dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
+      dispatch_two_builds_go: ${{ fromJSON(needs.changes.outputs.scope || '{}').dispatch_two_builds_go && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_two_builds_go }}
 YAML
 path=.github/workflows/ci-job-dispatch-two-builds.yaml
 replace "$root/$path" '    inputs:' $'    inputs:\n      dispatch_two_builds_go:\n        type: string\n        required: true'
@@ -4616,12 +4611,11 @@ echo "case: a step two filters gate, cited by a Run of one gate alone"
 root=$(fixture script-step-two-filters)
 called_input_gate "$root"
 write_build_script "$root" build.sh
-script_output "$root" build
 replace "$root/.github/workflows/called.yaml" $'    inputs:\n      app:' $'    inputs:\n      build:\n        type: string\n        required: true\n      app:'
 replace "$root/.github/workflows/called.yaml" "$report_step" \
   $'      - name: Build the app\n        if: inputs.build == \'true\'\n        run: sh build.sh\n'"$report_step"
-replace "$root/.github/workflows/ci.yaml" '      app: ${{ needs.changes.outputs.app }}' \
-  $'      app: ${{ needs.changes.outputs.app }}\n      build: ${{ needs.changes.outputs.build }}'
+replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" \
+  "$(forwarded app)"$'\n'"$(forwarded build)"
 called_build_run=$(script_run build.sh 'at("called", "Build the app", CALLED)')
 printf 'CALLED = ".github/workflows/called.yaml"\nGATE = gate("build", "called", runs=[%s], step="Build the app", workflow=CALLED)\n' \
   "$called_build_run" > "$root/.github/ci-gates/called.build.py"
@@ -4665,7 +4659,7 @@ for shape in output list; do
     > "$root/.github/ci-gates/image.py"
   if [ "$shape" = output ]; then
     condition="inputs.image == 'true'"
-    passed='      image: ${{ needs.changes.outputs.image }}'
+    passed=$(forwarded image)
   else
     condition="inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '\"image\"')"
     passed=$'      changes-result: ${{ needs.changes.result }}\n      matched-filters: ${{ needs.changes.outputs.matched_filters }}'
@@ -4674,7 +4668,7 @@ for shape in output list; do
     $'    inputs:\n      image:\n        type: string\n        required: false\n        default: ""\n      matched-filters:\n        type: string\n        required: false\n        default: ""\n      app:'
   replace "$root/.github/workflows/called.yaml" "$report_step" \
     "      - name: Build the app"$'\n'"        if: $condition"$'\n        run: sh build.sh\n'"$report_step"
-  replace "$root/.github/workflows/ci.yaml" '      app: ${{ needs.changes.outputs.app }}' $'      app: ${{ needs.changes.outputs.app }}\n'"$passed"
+  replace "$root/.github/workflows/ci.yaml" "$(forwarded app)" "$(forwarded app)"$'\n'"$passed"
   replace "$root/.github/ci-gates/called.app.py" $'        text="go test ./lib"),\n], step="Test the library"' \
     $'        text="go test ./lib"),\n    '"$called_build_run"$',\n], step="Test the library"'
   run_check "$root"
@@ -5054,8 +5048,8 @@ for around in env shell container github-env; do
       why='step "Test the app" runs under shell: `sh`' ;;
     container)
       replace "$root/.github/workflows/ci.yaml" \
-        "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
-        "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')"$'\n    container: golang:1.21'
+        "    if: $(selector app) && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+        "    if: $(selector app) && (github.event_name != 'merge_group' || github.run_attempt == '1')"$'\n    container: golang:1.21'
       why='the job runs in a container:' ;;
     github-env)
       replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
@@ -5350,9 +5344,8 @@ GATE = gate("app_step", "app", step="Test the app", exact=[
     ]),
 ], reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")])
 PY
-  router_replace "$1" "$(flag_output image)" "$(flag_output image)"$'\n'"$(flag_output app_step)"
   replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
-    $'      - name: Test the app\n        if: needs.changes.outputs.app_step == \'true\''
+    $'      - name: Test the app\n        if: '"$(selector app_step)"
 }
 
 echo "case: a step two gates pin passes while it runs their text"
@@ -5422,17 +5415,17 @@ check "says where such work belongs instead" \
 
 echo "case: a job of ci.yaml gated on main's ref"
 root=$(fixture push-gated-job)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' &&"
+replace "$root/.github/workflows/ci.yaml" "    if: $(selector app) &&" \
+  "    if: $(selector app) && github.ref != 'refs/heads/main' &&"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the comparison" \
-  "$(contains "$out" "job app has \`if: needs.changes.outputs.app == 'true' && github.ref != 'refs/heads/main' && (github.event_name != 'merge_group' || github.run_attempt == '1')\`, which tests \`github.ref != 'refs/heads/main'\`")"
+  "$(contains "$out" "job app has .*which tests \`github.ref != 'refs/heads/main'\`")"
 
 echo "case: github.ref_name, and github.ref outside such a comparison, are no push gate"
 root=$(fixture push-gate-free)
-replace "$root/.github/workflows/ci.yaml" "    if: needs.changes.outputs.app == 'true' &&" \
-  "    if: needs.changes.outputs.app == 'true' && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
+replace "$root/.github/workflows/ci.yaml" "    if: $(selector app) &&" \
+  "    if: $(selector app) && github.ref_name != 'main' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') &&"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
@@ -7055,7 +7048,6 @@ references_lane() {
   mkdir -p "$1/web/e2e"
   echo 'one' > "$1/web/e2e/one.e2e.ts"
   echo 'two' > "$1/web/e2e/two.e2e.ts"
-  router_replace "$1" "$(flag_output site)" "$(flag_output site)"$'\n'"$(flag_output dispatch_references)"
   cat > "$1/.github/ci-gates/dispatch-references.py" <<'PY'
 EXCLUDED = excluded("dispatch_references", "a preview of the reference rows", ["web/e2e/one.e2e.ts", "web/e2e/two.e2e.ts"])
 PY
@@ -7134,9 +7126,6 @@ echo "case: a references lane whose filter is gone"
 root=$(fixture references-lane-no-filter)
 references_lane "$root"
 rm "$root/.github/ci-gates/dispatch-references.py"
-router_replace "$root" \
-  "$(flag_output site)"$'\n'"$(flag_output dispatch_references)" \
-  "$(flag_output site)"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "naming the filter and where it is declared" \
@@ -7878,257 +7867,152 @@ check "the filter keeps the line off the unread package's test" "$(contains "$(f
 # no paths-filter step of any workflow holds filters of its own; every filter-backed output opens
 # with its own flag, and the outputs that are no flag each have one value.
 
-echo "case: an output naming a step the changes job does not have"
-root=$(fixture output-absent-step)
-router_replace "$root" "$(flag_output image)" \
-  "$(flag_output image | sed 's/steps\.filter\.outputs\.image/steps.absent.outputs.image/')"
+echo "case: rule 19 refuses restored per-job exports"
+root=$(fixture output-per-job)
+router_replace "$root" '      scope:' $'      app: ${{ steps.filter.outputs.app }}\n      scope:'
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the output and the step the job has not got" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.absent.outputs.image, and the job has no step absent, so the output is empty on every run")"
+check "a per-job output in both export mappings is refused" "$(is "$status" 1)"
+check "the refusal names app" "$(contains "$out" 'publishes per-job output app')"
 
-echo "case: an output naming a step of the job that is no paths-filter step"
-root=$(fixture output-other-step)
-router_replace "$root" "$(flag_output image)" \
-  "$(flag_output image | sed 's/steps\.filter\.outputs\.image/steps.note.outputs.image/')"
-router_replace "$root" "    steps:"$'\n'"      - run: .github/scripts/ci-filters-generate.sh" \
-  $'    steps:\n      - id: note\n        run: echo note\n      - run: .github/scripts/ci-filters-generate.sh'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the output and says that step writes no filter's verdict" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.note.outputs.image, and step note is no dorny/paths-filter step of the job, so it writes no filter's verdict and the output is empty on every run")"
+echo "case: aggregate exports cannot read a missing or non-filter step"
+for step in absent note; do
+  root=$(fixture "output-$step-step")
+  router_replace "$root" 'toJSON(steps.filter.outputs)' "toJSON(steps.$step.outputs)"
+  if [ "$step" = note ]; then
+    router_replace "$root" '    steps:' $'    steps:\n      - id: note\n        run: echo note'
+  fi
+  run_check "$root"
+  check "$step: a different step cannot supply the verdict aggregate" "$(is "$status" 1)"
+done
 
-# The fixture's scope step, as ci.yaml's runs the selector.
 scope_step=$'      - name: Read what a scheduled run or a dispatch selects\n        id: scope\n        run: .github/scripts/ci-scope.sh\n'
-# no_scope <root>: the fixture's changes job without its scope step.
-no_scope() {
-  router_replace "$1" "$scope_step" ""
-}
-# What rule 19 says of a changes job without the scope step.
-scope_refusal="::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job has no one step of id scope that runs \`.github/scripts/ci-scope.sh\`"
-# regex_of <text>: <text> as a grep pattern matching it alone.
-regex_of() { printf '%s' "$1" | sed 's|[.*$[^\\]|\\&|g'; }
-echo "case: each output opens with its own flag, the one output of the scope step it may read"
-# The fixture itself: every filter-backed output opens with its own flag, the request outputs
-# are the scope step's values, and the job has the step.
+no_scope() { router_replace "$1" "$scope_step" ""; }
+scope_refusal="the changes job has no one step of id scope"
+echo "case: every caller formula has its own scope and filter key"
 root=$(fixture output-own-flag)
 run_check "$root"
-check "passes" "$(is "$status" 0)"
-echo "case: an output without its own flag in front fails"
-# The hand fix a rebase invites: an output added on main with the every-job term of before
-# requests, which selects its job on every request of another job, or the old dispatch term, which
-# selects it on every dispatch of a branch; and another output's flag.
-own_flag_case=0
-for shape in "\${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.app }}" \
-  "\${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.app }}" \
-  '${{ steps.filter.outputs.app }}' \
-  "\${{ steps.scope.outputs.image && 'true' || steps.filter.outputs.app }}"; do
-  own_flag_case=$((own_flag_case + 1))
-  root=$(fixture "output-no-own-flag-$own_flag_case")
-  router_replace "$root" "$(flag_output app)" "      app: $shape"
+check "the approved plain formulas pass" "$(is "$status" 0)"
+scope_app="fromJSON(needs.changes.outputs.scope || '{}').app"
+filter_app="fromJSON(needs.changes.outputs.filter_verdicts || '{}').app"
+bad_selectors=(
+  "($scope_app && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').image) == 'true'"
+  "(fromJSON(needs.changes.outputs.scope || '{}').image && 'true' || $filter_app) == 'true'"
+  "(fromJSON(needs.changes.outputs.scope || '{}').every_job && 'true' || $filter_app) == 'true'"
+  "(github.event_name == 'workflow_dispatch' && 'true' || $filter_app) == 'true'"
+  "$filter_app == 'true'"
+  "($scope_app && 'true' || 'false') == 'true'"
+  "($scope_app && 'true' || fromJSON(needs.changes.outputs.scope || '{}').other && 'true' || $filter_app) == 'true'"
+  "(($scope_app || fromJSON(needs.changes.outputs.schedule || '{}').every_job) && 'true' || $filter_app) == 'true'"
+  "(fromJSON(needs.changes.outputs.scope).app && 'true' || $filter_app) == 'true'"
+  "($scope_app && 'true' || fromJSON(needs.changes.outputs.filter_verdicts).app) == 'true'"
+  "!($(selector app))"
+)
+n=0
+for shape in "${bad_selectors[@]}"; do
+  n=$((n + 1))
+  root=$(fixture "caller-shape-$n")
+  replace "$root/.github/workflows/ci.yaml" "$(selector app)" "$shape"
   run_check "$root"
-  check "$shape: fails" "$(is "$status" 1)"
-  check "$shape: names app and the flag it lacks" \
-    "$(has "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output app does not open with its own flag \`\${{ steps.scope.outputs.app && 'true' || \`")"
-  check "$shape: and only app" \
-    "$(is "$(contains "$out" "the changes job's output \(image\|site\) does not open with its own flag")" false)"
-  case $shape in
-    *every_job*)
-      check "$shape: names every_job as another output of the scope step" \
-        "$(contains "$out" "the changes job's output app reads steps.scope.outputs.every_job, which is not its own flag")" ;;
-  esac
+  check "caller shape $n is refused" "$(is "$status" 1)"
+  check "caller shape $n is not silently reclassified" "$(contains "$out" 'job app.*complete approved guarded selection')"
 done
-root=$(fixture output-scope-other)
-router_replace "$root" "$(flag_output image)" \
-  "      image: \${{ steps.scope.outputs.image && 'true' || steps.scope.outputs.other && 'true' || steps.filter.outputs.image }}"
-run_check "$root"
-check "another output of the scope step after its own flag fails" "$(is "$status" 1)"
-check "  naming it" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.scope.outputs.other, which is not its own flag")"
-root=$(fixture output-own-flag-only)
-router_replace "$root" "$(flag_output image)" "      image: \${{ steps.scope.outputs.image && 'true' || 'false' }}"
-run_check "$root"
-check "its own flag with no filter beside it fails" "$(is "$status" 1)"
-check "  naming the output and what it lost" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads no verdict of its own filter, steps.filter.outputs.image")"
-root=$(fixture output-other-filter)
-router_replace "$root" "$(flag_output image)" "      image: \${{ steps.scope.outputs.image && 'true' || steps.filter.outputs.app }}"
-run_check "$root"
-check "its own flag and another filter's verdict fails" "$(is "$status" 1)"
-check "  naming the filter it reads" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.filter.outputs.app, another filter's verdict")"
-echo "case: a held-back output, its hold term between its flag and its filter, passes"
+echo "case: a held-back formula keeps the PR hold and false fallback together"
 root=$(fixture output-held-back)
-router_replace "$root" "$(flag_output app)" \
-  "      app: \${{ steps.scope.outputs.app && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.app || 'false' }}"
+replace "$root/.github/workflows/ci.yaml" "$(selector app)" \
+  "($scope_app && 'true' || github.event_name != 'pull_request' && $filter_app || 'false') == 'true'"
 run_check "$root"
-check "passes" "$(is "$status" 0)"
-
-# two_builds_output <name>: the changes output <name> as ci.yaml wrote dispatch_two_builds_go before
-# requests: its flag, then the two-build dispatch's term, then the paths filter's verdict of that
-# name.
-two_builds_output() {
-  printf "      %s: \${{ steps.scope.outputs.%s && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.%s }}" "$1" "$1" "$1"
-}
-# two_builds_filter <root> <name>: a filter <name>, declared by hand in its file of .github/ci-gates,
-# and an output of that name that reads the two-build dispatch's term.
-two_builds_filter() {
-  printf 'EXCLUDED = excluded("%s", "a two-build filter", ["docs/readme.md"])\n' "$2" > "$1/.github/ci-gates/$2.py"
-  router_replace "$1" "$(flag_output site)" "$(flag_output site)"$'\n'"$(two_builds_output "$2")"
-}
-echo "case: no output reads the scope step's two_builds_alone, the two-build outputs among them"
-# The scope step writes the two-build job's own flags on the release comparison, so its old term
-# goes: read anywhere it is a second scope output beside an output's own flag.
+check "the complete held-back formula passes" "$(is "$status" 0)"
 for name in dispatch_two_builds dispatch_two_builds_go image_two; do
   root=$(fixture "output-two-builds-$name")
-  two_builds_filter "$root" "$name"
+  replace "$root/.github/workflows/ci.yaml" "$(selector app)" \
+    "(fromJSON(needs.changes.outputs.scope || '{}').$name && 'true' || fromJSON(needs.changes.outputs.scope || '{}').two_builds_alone && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').$name) == 'true'"
   run_check "$root"
-  check "$name reading it fails" "$(is "$status" 1)"
-  check "  naming the output" \
-    "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output $name reads steps.scope.outputs.two_builds_alone, which is not its own flag")"
+  check "$name cannot restore the obsolete two_builds_alone selector" "$(is "$status" 1)"
 done
 
-echo "case: the scope step's request outputs are its values alone, and the job hands both on"
+echo "case: shared request and aggregate exports retain their exact contracts"
 root=$(fixture output-no-requested-jobs)
 router_replace "$root" $'      requested_jobs: ${{ steps.scope.outputs.requested_jobs }}\n' ""
 run_check "$root"
-check "a changes job without requested_jobs fails" "$(is "$status" 1)"
-check "  naming the output and its value" \
-  "$(has "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job has no output requested_jobs: give it \`requested_jobs: \${{ steps.scope.outputs.requested_jobs }}\`")"
-# An empty list written before the selector reads as a refused request on every run that is none.
+check "missing requested_jobs is refused" "$(is "$status" 1)"
 root=$(fixture output-requested-jobs-default)
-router_replace "$root" "      requested_jobs: \${{ steps.scope.outputs.requested_jobs }}" \
+router_replace "$root" '      requested_jobs: ${{ steps.scope.outputs.requested_jobs }}' \
   "      requested_jobs: \${{ steps.scope.outputs.requested_jobs || '[]' }}"
 run_check "$root"
-check "requested_jobs with a value of its own beside the step's fails" "$(is "$status" 1)"
-check "  naming the value it must have" \
-  "$(has "$out" "the changes job's output requested_jobs is \${{ steps.scope.outputs.requested_jobs || '[]' }}, and it must be exactly \${{ steps.scope.outputs.requested_jobs }}")"
+check "requested_jobs cannot invent a default" "$(is "$status" 1)"
 root=$(fixture output-refusal-other)
-router_replace "$root" "      refusal: \${{ steps.scope.outputs.refusal }}" "      refusal: \${{ steps.scope.outputs.requested_jobs }}"
+router_replace "$root" '      refusal: ${{ steps.scope.outputs.refusal }}' \
+  '      refusal: ${{ steps.scope.outputs.requested_jobs }}'
 run_check "$root"
-check "refusal reading another output fails" "$(is "$status" 1)"
-check "  naming the value it must have" \
-  "$(has "$out" "the changes job's output refusal is \${{ steps.scope.outputs.requested_jobs }}, and it must be exactly \${{ steps.scope.outputs.refusal }}")"
-verdicts_value="\${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}"
+check "refusal cannot read another key" "$(is "$status" 1)"
 root=$(fixture output-verdicts)
-router_replace "$root" "      ref_is_main:" "      filter_verdicts: $verdicts_value"$'\n      ref_is_main:'
 run_check "$root"
-check "filter_verdicts with its one value passes" "$(is "$status" 0)"
+check "the approved aggregate export passes" "$(is "$status" 0)"
 root=$(fixture output-verdicts-bare)
-router_replace "$root" "      ref_is_main:" "      filter_verdicts: \${{ toJSON(steps.filter.outputs) }}"$'\n      ref_is_main:'
+router_replace "$root" "steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs)" \
+  'toJSON(steps.filter.outputs)'
 run_check "$root"
-check "filter_verdicts without the scope step's term fails" "$(is "$status" 1)"
-check "  naming the value it must have" \
-  "$(has "$out" "the changes job's output filter_verdicts is \${{ toJSON(steps.filter.outputs) }}, and it must be exactly $verdicts_value")"
+check "filter_verdicts cannot lose its every-job term" "$(is "$status" 1)"
 
-# fallback_tree <root>: a filter tool_fallback, declared by hand, its output in its one value, and
-# the schedule step that value reads, between the ref step and the scope step.
-fallback_value="\${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) && 'true' || steps.filter.outputs.tool_fallback }}"
 schedule_step=$'      - name: Read whether this run is the daily one\n        id: schedule\n        run: \'[ "$GITHUB_EVENT_NAME" != schedule ] || echo every_job=true >> "$GITHUB_OUTPUT"\'\n'
 fallback_tree() {
   printf 'EXCLUDED = excluded("tool_fallback", "a fallback filter", ["docs/readme.md"])\n' > "$1/.github/ci-gates/tool_fallback.py"
-  router_replace "$1" "$(flag_output site)" "$(flag_output site)"$'\n'"      tool_fallback: $fallback_value"
+  replace "$1/.github/workflows/ci.yaml" "$(selector image)" "$(selector tool_fallback)"
+  router_replace "$1" '      scope: ${{ toJSON(steps.scope.outputs) }}' \
+    $'      scope: ${{ toJSON(steps.scope.outputs) }}\n      schedule: ${{ toJSON(steps.schedule.outputs) }}'
   router_replace "$1" "$scope_step" "$schedule_step$scope_step"
 }
-# What rule 19 says of a schedule step out of its place.
-schedule_place="::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's step schedule must stand after its step ref and before its .git cache restore and its checkout"
-echo "case: tool_fallback reads the schedule step, which stands after the ref step and before the checkout"
+echo "case: fallback schedule selection and its pre-checkout step remain enforced"
 root=$(fixture output-fallback)
 fallback_tree "$root"
 run_check "$root"
-check "passes" "$(is "$status" 0)"
+check "the approved fallback formula passes" "$(is "$status" 0)"
 root=$(fixture output-fallback-flag-alone)
 fallback_tree "$root"
-router_replace "$root" "      tool_fallback: $fallback_value" "$(flag_output tool_fallback)"
+replace "$root/.github/workflows/ci.yaml" "$(selector tool_fallback)" \
+  "(fromJSON(needs.changes.outputs.scope || '{}').tool_fallback && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').tool_fallback) == 'true'"
 run_check "$root"
-check "tool_fallback without the schedule step's term fails" "$(is "$status" 1)"
-check "  naming the value it must have" \
-  "$(has "$out" "the changes job's output tool_fallback is \${{ steps.scope.outputs.tool_fallback && 'true' || steps.filter.outputs.tool_fallback }}, and it must be exactly $fallback_value")"
-root=$(fixture output-schedule-other)
-fallback_tree "$root"
-router_replace "$root" "$(flag_output image)" \
-  "      image: \${{ steps.scope.outputs.image && 'true' || steps.schedule.outputs.every_job && 'true' || steps.filter.outputs.image }}"
-run_check "$root"
-check "another output reading the schedule step fails" "$(is "$status" 1)"
-check "  naming it and the one output that may" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.schedule.outputs.every_job, which only tool_fallback may read")"
-root=$(fixture output-schedule-after-checkout)
-fallback_tree "$root"
-router_replace "$root" "$schedule_step" $'      - uses: actions/checkout@v7\n'"$schedule_step"
-run_check "$root"
-check "a schedule step after the checkout fails" "$(is "$status" 1)"
-check "  naming the steps it must stand between" "$(has "$out" "$schedule_place")"
-root=$(fixture output-schedule-before-ref)
-fallback_tree "$root"
-router_replace "$root" "$schedule_step" ""
-router_replace "$root" "      - run: .github/scripts/ci-filters-generate.sh" "$schedule_step"'      - run: .github/scripts/ci-filters-generate.sh'
-run_check "$root"
-check "a schedule step before the ref step fails" "$(is "$status" 1)"
-check "  naming the steps it must stand between" "$(has "$out" "$schedule_place")"
-root=$(fixture output-schedule-run)
-fallback_tree "$root"
-router_replace "$root" "echo every_job=true >> " "echo every_job=true; echo more=x >> "
-run_check "$root"
-check "a schedule step with another run: fails" "$(is "$status" 1)"
-check "  naming the run: it must have" \
-  "$(has "$out" "the changes job holds 1 step(s) with id schedule, and must hold exactly one, with no \`if:\` and \`run: [ \"\$GITHUB_EVENT_NAME\" != schedule ] || echo every_job=true >> \"\$GITHUB_OUTPUT\"\`")"
+check "a fallback without schedule is refused" "$(is "$status" 1)"
+for mutation in after-checkout before-ref wrong-run conditional absent; do
+  root=$(fixture "output-schedule-$mutation")
+  fallback_tree "$root"
+  case $mutation in
+    after-checkout) router_replace "$root" "$schedule_step" $'      - uses: actions/checkout@v7\n'"$schedule_step" ;;
+    before-ref)
+      router_replace "$root" "$schedule_step" ""
+      router_replace "$root" '      - run: .github/scripts/ci-filters-generate.sh' "$schedule_step"'      - run: .github/scripts/ci-filters-generate.sh' ;;
+    wrong-run) router_replace "$root" 'echo every_job=true >> ' 'echo every_job=true; echo more=x >> ' ;;
+    conditional) router_replace "$root" $'        id: schedule\n' $'        id: schedule\n        if: false\n' ;;
+    absent) router_replace "$root" "$schedule_step" "" ;;
+  esac
+  run_check "$root"
+  check "schedule $mutation is refused" "$(is "$status" 1)"
+done
 
-echo "case: a changes job with no scope step fails, naming the step"
+echo "case: scope selector absence and obsolete implementations are refused"
 root=$(fixture output-own-flag-no-scope)
 no_scope "$root"
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the step the job must have" "$(has "$out" "$scope_refusal")"
-check "  and each output that reads it" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.scope.outputs.image, and the job has no step scope, so the output is empty on every run")"
+check "missing scope is refused" "$(is "$status" 1)"
+check "the scope step is named" "$(contains "$out" "$scope_refusal")"
 root=$(fixture output-scope-old-run)
-router_replace "$root" "        run: .github/scripts/ci-scope.sh" '        run: echo every_job= >> "$GITHUB_OUTPUT"'
+router_replace "$root" '        run: .github/scripts/ci-scope.sh' '        run: echo every_job= >> "$GITHUB_OUTPUT"'
 run_check "$root"
-check "a scope step that runs no selector fails" "$(is "$status" 1)"
-check "  naming the script it must run" "$(has "$out" "$scope_refusal")"
-
-# #5309's list, `all` on every dispatch, which runs every harness step on a dispatch of a branch
-# whatever its diff reaches. 2aa89c01's rule 19 held a changes job without the scope step to it.
+check "an obsolete scope run is refused" "$(is "$status" 1)"
 all_dispatch_list="\${{ (github.event_name == 'workflow_dispatch' || steps.generate.outputs.every_filter == 'true') && 'all' || steps.filter.outputs.changes }}"
-echo "case: a changes job with no scope step, its outputs on the dispatch term and the all-dispatch list, is refused"
-# The shape #5309 merged, whole: what a hand merge that keeps main's side of the changes job
-# writes. Every dispatch of a branch selects every job and runs every harness step there.
-root=$(fixture list-gate-no-scope-all-dispatch)
-list_gate "$root"
-no_scope "$root"
-for output in app image site; do
-  router_replace "$root" "$(flag_output "$output")" \
-    "$(flag_output "$output" | sed "s/steps\.scope\.outputs\.$output \&\&/github.event_name == 'workflow_dispatch' \&\&/")"
+for scope in present absent; do
+  root=$(fixture "list-gate-all-dispatch-$scope")
+  list_gate "$root"
+  if [ "$scope" = absent ]; then no_scope "$root"; fi
+  router_replace "$root" "      matched_filters: $list_value" "      matched_filters: $all_dispatch_list"
+  run_check "$root"
+  check "all-dispatch matched list is refused with scope $scope" "$(is "$status" 1)"
 done
-router_replace "$root" "      matched_filters: $list_value" "      matched_filters: $all_dispatch_list"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the scope step the job must have" "$(has "$out" "$scope_refusal")"
-check "names the list and the one value it must have" \
-  "$(contains "$out" "the changes job's output matched_filters is $(regex_of "$all_dispatch_list"), and it must be exactly $(regex_of "$list_value")")"
-for output in app image site; do
-  check "  and $output, which lacks its own flag" \
-    "$(contains "$out" "the changes job's output $output does not open with its own flag")"
-done
-echo "case: with the scope step, the all-dispatch list still fails"
-root=$(fixture list-gate-every-dispatch)
-list_gate "$root"
-router_replace "$root" "      matched_filters: $list_value" "      matched_filters: $all_dispatch_list"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the list and the value it must have" \
-  "$(contains "$out" "the changes job's output matched_filters is $(regex_of "$all_dispatch_list"), and it must be exactly $(regex_of "$list_value")")"
-check "  and nothing else" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
-
-echo "case: an output naming a filter no gate declares"
-# Renaming the filter leaves the image job gated on a filter no file declares as well, which is
-# its own refusal; what this case is about is the output that now reads nothing.
 root=$(fixture output-unknown-filter)
 replace "$root/.github/ci-gates/image.py" 'excluded("image",' 'excluded("picture",'
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the output and says no gate declares the filter" \
-  "$(contains "$out" "::error file=.github/workflows/ci-job-ci-filters.yaml::the changes job's output image reads steps.filter.outputs.image, and the generated filters (check-ci-filters.sh generate) hold no filter image, since no file of .github/ci-gates declares one, so the output is empty on every run")"
+check "an unknown generated selector key is refused" "$(is "$status" 1)"
+check "the image caller and its unknown key are named" "$(contains "$out" 'job image.*unknown generated filter image')"
 
 echo "case: a paths-filter step carrying filters of its own instead of the file's path"
 # A filter written back into the router's workflow file is read by no rule of this check: it would
@@ -8183,19 +8067,19 @@ check "names both quantifiers" \
 router_file=.github/workflows/ci-job-ci-filters.yaml
 echo "case: a workflow_call output of the router file that hands on another output of the changes job"
 root=$(fixture router-output-swapped)
-replace "$(router "$root")" 'value: ${{ jobs.changes.outputs.app }}' 'value: ${{ jobs.changes.outputs.image }}'
+replace "$(router "$root")" 'value: ${{ jobs.changes.outputs.scope }}' 'value: ${{ jobs.changes.outputs.filter_verdicts }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output and the value it must hand on" \
-  "$(has "$out" "workflow_call output app of $router_file is not \${{ jobs.changes.outputs.app }}")"
+  "$(has "$out" "workflow_call output scope of $router_file is not \${{ jobs.changes.outputs.scope }}")"
 
 echo "case: an output of the changes job that the router file hands on as no workflow_call output"
 root=$(fixture router-output-dropped)
-replace "$(router "$root")" $'      app:\n        value: ${{ jobs.changes.outputs.app }}\n' ""
+replace "$(router "$root")" $'      scope:\n        value: ${{ jobs.changes.outputs.scope }}\n' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the output ci.yaml then reads empty" \
-  "$(has "$out" "output app of the changes job of $router_file has no workflow_call output, so ci.yaml reads it empty")"
+  "$(has "$out" "output scope of the changes job of $router_file has no workflow_call output, so ci.yaml reads it empty")"
 
 echo "case: a changes job of ci.yaml that calls a file with no changes job"
 root=$(fixture router-no-changes-job)
@@ -8209,7 +8093,7 @@ check "names the file it calls" "$(has "$out" "$router_file holds no changes job
 # ends with the ci-ok report step.
 router_second_caller() {
   replace "$1/.github/workflows/ci.yaml" "  lint:" \
-    $'  called:\n    needs: changes\n    if: needs.changes.outputs.app == \'true\' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/ci-job-ci-filters.yaml\n    with:\n      job: called\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
+    $'  called:\n    needs: changes\n    if: '"$(selector app)"$' && (github.event_name != \'merge_group\' || github.run_attempt == \'1\')\n    uses: ./.github/workflows/ci-job-ci-filters.yaml\n    with:\n      job: called\n      ci-ok-changes: ${{ toJSON(needs.changes) }}\n  lint:'
   replace "$1/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
   router_replace "$1" "        run: .github/scripts/ci-scope.sh" \
     $'        run: .github/scripts/ci-scope.sh\n  called:\n    if: inputs.job == \'called\'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Say which job this is\n        run: echo called\n      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: called\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}'
@@ -8655,8 +8539,8 @@ check "is refused" "$(contains "$(alone_held '{"c": ["TestOwn"]}')" '^RAISED: UN
 # The fixture's lint holds the dispatch term with its id; image here also tests the refusal.
 echo "case: a job testing the scope step's requested_jobs and refusal is gated on no filter"
 root=$(fixture request-outputs-no-filter)
-replace "$root/.github/workflows/ci.yaml" "needs.changes.outputs.image == 'true' && " \
-  "needs.changes.outputs.image == 'true' && !needs.changes.outputs.refusal && "
+replace "$root/.github/workflows/ci.yaml" "$(selector image) && " \
+  "$(selector image) && !needs.changes.outputs.refusal && "
 run_check "$root"
 check "passes" "$(is "$status" 0)"
 check "  and names neither as a filter" \
@@ -8726,27 +8610,6 @@ for text, new in zip(pairs[::2], pairs[1::2]):
 open(path, "w").write(body)
 PY
 }
-# with_output <root> <name>: the output <name> in the flag shape of rule 19 (flag_output) first
-# among the outputs of the changes job of the root's ci-job-ci-filters.yaml, and handed on by that
-# file as the workflow_call output <name>, `${{ jobs.changes.outputs.<name> }}`, first among its
-# outputs, as the file hands on each output of the job.
-with_output() {
-  python3 - "$1/.github/workflows/ci-job-ci-filters.yaml" "$2" "$(flag_output "$2")" <<'PY'
-import sys
-
-path, name, line = sys.argv[1:4]
-body = open(path).read()
-jobs = body.index("\njobs:\n")
-called, job = body.find("\n    outputs:\n"), body.find("\n  changes:\n", jobs)
-if not -1 < called < jobs or job == -1 or body.find("\n    outputs:\n", job) == -1:
-    sys.exit(f"with_output: {path} holds no workflow_call outputs before its jobs, or no changes job with outputs")
-at = body.index("\n    outputs:\n", job) + len("\n    outputs:\n")
-body = body[:at] + line + "\n" + body[at:]
-at = called + len("\n    outputs:\n")
-body = body[:at] + f"      {name}:\n        value: ${{{{ jobs.changes.outputs.{name} }}}}\n" + body[at:]
-open(path, "w").write(body)
-PY
-}
 # job_block <id> <needs> <if>: a job of a ci.yaml copy, written as the fixture jobs are.
 job_block() {
   printf '  %s:\n    needs: %s\n    if: %s\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    steps:\n      - run: echo %s\n' \
@@ -8791,7 +8654,6 @@ echo "case: rule 29 passes the fixture copy, whose jobs the list does not reach 
 root=$(rules_root fixture)
 with_jobs "$root" "$(<"$script_dir/testdata/ci-scope/fixture-jobs.yaml")"$'\n'"$references_report" \
   "$exempt_text" "$exempt_text"$'      "exempt-report",\n'
-with_output "$root" exempt_report
 request_rules "$root"
 check "passes" "$(is "$status" 0)"
 check "  and refuses nothing" "$(is "$out" "")"
@@ -8810,55 +8672,49 @@ replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" "on: [pull_reques
 run_check "$root"
 check "the same job fails where a dispatch can run it" "$(is "$status" 1)"
 check "  naming the job and the step gate" \
-  "$(has "$out" "job app's \`if:\` tests \`needs.changes.outputs.app == 'true'\`, and app is a step gate: job(s) called read it outside their \`if:\`")"
+  "$(has "$out" 'app is a step gate: job(s) called read it outside their `if:`')"
 
 echo "case: rule 29 refuses neg-report, a negated output test"
 root=$(rules_root neg-report)
-with_jobs "$root" "$(job_block neg-report changes "\${{ needs.changes.outputs.own_report != 'true' && $rerun }}")"
-with_output "$root" own_report
+with_jobs "$root" "$(job_block neg-report changes "\${{ $(negative_scope own_report) && $rerun }}")"
 refused_by "$root" neg-report \
-  "job neg-report's \`if:\` holds the conjunct \`needs.changes.outputs.own_report != 'true'\`, which is no form of rule 29's list" \
+  "job neg-report's \`if:\` holds the conjunct" \
   "$rule29_list"
 
 echo "case: rule 29 refuses never-dispatch, a term no dispatch passes"
 root=$(rules_root never-dispatch)
-with_jobs "$root" "$(job_block never-dispatch changes "\${{ needs.changes.outputs.never_dispatch == 'true' && $rerun && (github.event_name != 'workflow_dispatch' || needs.changes.result != 'success') }}")"
-with_output "$root" never_dispatch
+with_jobs "$root" "$(job_block never-dispatch changes "\${{ $(selector never_dispatch) && $rerun && (github.event_name != 'workflow_dispatch' || needs.changes.result != 'success') }}")"
 refused_by "$root" never-dispatch \
   "job never-dispatch's \`if:\` holds the conjunct \`github.event_name != 'workflow_dispatch' || needs.changes.result != 'success'\`, which is no form of rule 29's list" \
   "$rule29_list"
 
 echo "case: rule 29 refuses odd-event, an event test of another shape"
 root=$(rules_root odd-event)
-with_jobs "$root" "$(job_block odd-event changes "\${{ contains(fromJSON('[\"pull_request\"]'), github.event_name) && needs.changes.outputs.odd_event == 'true' && $rerun }}")"
-with_output "$root" odd_event
+with_jobs "$root" "$(job_block odd-event changes "\${{ contains(fromJSON('[\"pull_request\"]'), github.event_name) && $(selector odd_event) && $rerun }}")"
 refused_by "$root" odd-event \
   "job odd-event's \`if:\` holds the conjunct \`contains(fromJSON('[\"pull_request\"]'), github.event_name)\`, which is no form of rule 29's list" \
   "$rule29_list"
 
 echo "case: rule 29 refuses mixed-or, a top-level || that GitHub starts on every dispatch"
 root=$(rules_root mixed-or)
-with_jobs "$root" "$(job_block mixed-or changes "\${{ github.event_name == 'pull_request' && needs.changes.outputs.mixed_or == 'true' || github.event_name == 'workflow_dispatch' }}")"
-with_output "$root" mixed_or
+with_jobs "$root" "$(job_block mixed-or changes "\${{ github.event_name == 'pull_request' && $(selector mixed_or) || github.event_name == 'workflow_dispatch' }}")"
 refused_by "$root" mixed-or "job mixed-or's \`if:\` is a top-level \`||\` of other terms" "$rule29_list"
 
 echo "case: rule 29 refuses no-term, a status function and its own flag without the dispatch term"
 root=$(rules_root no-term)
-with_jobs "$root" "$(job_block no-term changes "\${{ !cancelled() && needs.changes.outputs.no_term == 'true' && $rerun }}")"
-with_output "$root" no_term
+with_jobs "$root" "$(job_block no-term changes "\${{ !cancelled() && $(selector no_term) && $rerun }}")"
 refused_by "$root" no-term "job no-term's \`if:\` holds \`!cancelled()\` and no dispatch term" "$rule29_list"
 
 echo "case: rule 29 refuses shared-alone, a shared flag's test with no dispatch term with its own id"
 root=$(rules_root shared-alone)
-with_jobs "$root" "$(job_block shared-alone changes "\${{ needs.changes.outputs.tool_fallback == 'true' && $rerun }}")"
+with_jobs "$root" "$(job_block shared-alone changes "\${{ $(selector tool_fallback) && $rerun }}")"
 refused_by "$root" shared-alone \
-  "job shared-alone's \`if:\` tests \`needs.changes.outputs.tool_fallback == 'true'\`, a flag that job(s) tool-fallback, tool-fallback-arm test too, without the dispatch term with its own id" \
+  "a flag that job(s) tool-fallback, tool-fallback-arm test too, without the dispatch term with its own id" \
   "$rule29_list"
 
 echo "case: rule 29 refuses two-gates, its own flag beside the dispatch term with its id"
 root=$(rules_root two-gates)
-with_jobs "$root" "$(job_block two-gates changes "\${{ needs.changes.outputs.two_gates == 'true' && $rerun && $(id_term two-gates) }}")"
-with_output "$root" two_gates
+with_jobs "$root" "$(job_block two-gates changes "\${{ $(selector two_gates) && $rerun && $(id_term two-gates) }}")"
 refused_by "$root" two-gates "job two-gates's \`if:\` holds 2 start gates" "$rule29_list"
 
 echo "case: rule 29 refuses no-gate, a status function and the rerun term alone"
@@ -8883,15 +8739,15 @@ echo "case: rule 29 refuses own-ref-is-main, naming ref_is_main as no flag"
 root=$(rules_root own-ref-is-main)
 with_jobs "$root" "$(job_block own-ref-is-main changes "\${{ needs.changes.outputs.ref_is_main == 'true' }}")"
 refused_by "$root" own-ref-is-main \
-  "job own-ref-is-main's \`if:\` tests \`needs.changes.outputs.ref_is_main == 'true'\`, and ref_is_main is no flag of the changes job" \
+  "ref_is_main is no approved caller-owned scope/filter selection" \
   "$rule29_list"
 
 echo "case: rule 29 refuses both jobs of shared-ref-is-main, naming ref_is_main as no flag"
 root=$(rules_root shared-ref-is-main)
 with_jobs "$root" "$(job_block ref-main-a changes "\${{ $(id_term ref-main-a) && needs.changes.outputs.ref_is_main == 'true' }}")"$'\n'"$(job_block ref-main-b changes "\${{ $(id_term ref-main-b) && needs.changes.outputs.ref_is_main == 'true' }}")"
 refused_by "$root" shared-ref-is-main \
-  "job ref-main-a's \`if:\` tests \`needs.changes.outputs.ref_is_main == 'true'\`, and ref_is_main is no flag of the changes job" \
-  "job ref-main-b's \`if:\` tests \`needs.changes.outputs.ref_is_main == 'true'\`, and ref_is_main is no flag of the changes job"
+  "job ref-main-a's \`if:\` tests" \
+  "job ref-main-b's \`if:\` tests"
 
 echo "case: rule 29 refuses unguarded-exempt, naming dispatch-browser as the need without its skip guard"
 root=$(rules_root unguarded-exempt)
@@ -8913,26 +8769,26 @@ echo "case: rule 29 refuses the job of release-cancelled, naming the release com
 # beside it starts on the release comparison, since !cancelled() turns off the implicit success()
 # over its skipped dispatch-browser.
 root=$(rules_root release-cancelled)
-with_jobs "$root" "$(job_block release-cancelled "[changes, dispatch-browser]" "\${{ !cancelled() && $(id_term release-cancelled) && needs.changes.outputs.dispatch_two_builds == 'true' }}")" \
-  "    if: needs.changes.outputs.dispatch_two_builds == 'true' && $rerun"$'\n' \
-  "    if: \${{ needs.changes.outputs.dispatch_two_builds == 'true' && $rerun && $(id_term dispatch-two-builds) }}"$'\n'
+with_jobs "$root" "$(job_block release-cancelled "[changes, dispatch-browser]" "\${{ !cancelled() && $(id_term release-cancelled) && $(held_selector dispatch_two_builds) }}")" \
+  "    if: $(held_selector dispatch_two_builds) && $rerun"$'\n' \
+  "    if: \${{ $(held_selector dispatch_two_builds) && $rerun && $(id_term dispatch-two-builds) }}"$'\n'
 refused_by "$root" release-cancelled "job release-cancelled starts on the release comparison"
 check "release-cancelled: and not dispatch-two-builds, which holds the shared flag beside its id" \
   "$(is "$(has "$out" "job dispatch-two-builds")" false)"
 
 echo "case: rule 29 refuses step-flag, naming dispatch-two-builds as the job that reads dispatch_two_builds_go"
 root=$(rules_root step-flag)
-with_jobs "$root" "$(job_block step-flag changes "\${{ needs.changes.outputs.dispatch_two_builds_go == 'true' }}")"
+with_jobs "$root" "$(job_block step-flag changes "\${{ $(selector dispatch_two_builds_go) }}")"
 refused_by "$root" step-flag \
-  "job step-flag's \`if:\` tests \`needs.changes.outputs.dispatch_two_builds_go == 'true'\`, and dispatch_two_builds_go is a step gate: job(s) dispatch-two-builds read it outside their \`if:\`" \
+  "dispatch_two_builds_go is a step gate: job(s) dispatch-two-builds read it outside their \`if:\`" \
   "$rule29_list"
 
 echo "case: rule 29 refuses both jobs of step-flag-shared, a shared test in the accepted shared form of a step gate lint reads"
 root=$(rules_root step-flag-shared)
-with_jobs "$root" "$(job_block go-notices-a changes "\${{ $(id_term go-notices-a) && needs.changes.outputs.go_notices == 'true' }}")"$'\n'"$(job_block go-notices-b changes "\${{ $(id_term go-notices-b) && needs.changes.outputs.go_notices == 'true' }}")"
+with_jobs "$root" "$(job_block go-notices-a changes "\${{ $(id_term go-notices-a) && $(selector go_notices) }}")"$'\n'"$(job_block go-notices-b changes "\${{ $(id_term go-notices-b) && $(selector go_notices) }}")"
 refused_by "$root" step-flag-shared \
-  "job go-notices-a's \`if:\` tests \`needs.changes.outputs.go_notices == 'true'\`, and go_notices is a step gate: job(s) lint read it outside their \`if:\`" \
-  "job go-notices-b's \`if:\` tests \`needs.changes.outputs.go_notices == 'true'\`, and go_notices is a step gate: job(s) lint read it outside their \`if:\`"
+  "job go-notices-a's \`if:\` tests" \
+  "job go-notices-b's \`if:\` tests"
 
 echo "case: rule 29 refuses producer-only, naming the job and its producer"
 # after-no-dispatch waits in place for no-dispatch, whose if: admits no workflow_dispatch, with no

@@ -3,12 +3,10 @@
 
 The paths filter's own log prints `Filter <name> = true` for every filter whose paths matched,
 which for a slow suite on a pull-request push says the opposite of what the run does:
-the suite's output is false and the suite does not run on this head. This step prints one line for
-each output of `.github/workflows/ci.yaml#changes` that a pull request holds back
-(ci_router_outputs.held_back), the job read as ci.yaml reads it (workflow_paths.router), in the file
-ci.yaml's changes job calls for its steps. Whether the line says the suite runs is the output's own
-expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
-beside it is a
+the caller's selection is false and the suite does not run on this head. This step prints one
+line for each held-back caller formula, read through ci-ok's closed reader. It evaluates the
+selection subexpression with ci_router_outputs.Evaluator, never the caller's retry, draft or
+dependency guards; the reason beside it is a
 fact the step is handed too: that the run selects every job, that the scope step selected the
 suite, that the filter dorny read was widened to every path, or that the suite's paths matched. A
 line that would contradict the output (paths matched on a merge group and the output false, or the
@@ -172,20 +170,32 @@ def main():
         print(f"::error::lane-verdicts.py cannot read ci-ok's classes off {WORKFLOW}, so it cannot say which "
               f"outputs hold a suite back or which job each selects: {refusal}")
         return 1
+    if read["unclassified"]:
+        print(f"::error::lane-verdicts.py cannot classify caller selections: "
+              f"{', '.join(sorted(read['unclassified']))}")
+        return 1
     jobs_of = {}
-    for job, output in read["selected_by"].items():
-        jobs_of.setdefault(output, []).append(job)
-    context = {
+    for job, formula in read["selected_by"].items():
+        jobs_of.setdefault(formula["key"], []).append(job)
+    step_context = {
         "github": {"event_name": event},
         "steps": {"scope": {"outputs": scope_outputs},
                   "filter": {"outputs": filter_outputs}},
     }
+    try:
+        aggregate_outputs = {name: text_of(Evaluator(step_context).evaluate(expression_of(outputs[name])))
+                             for name in ("scope", "filter_verdicts")}
+    except (KeyError, Refused) as refusal:
+        print(f"::error::lane-verdicts.py cannot read the shared selection aggregates: {refusal}")
+        return 1
+    context = {"github": {"event_name": event},
+               "needs": {"changes": {"outputs": aggregate_outputs}}}
     decided = {}
-    for name in held_back(outputs, read):
+    for name, expression in held_back(document, read).items():
         try:
-            decided[name] = text_of(Evaluator(context).evaluate(expression_of(outputs[name]))) == "true"
+            decided[name] = text_of(Evaluator(context).evaluate(expression)) == "true"
         except Refused as refusal:
-            print(f"::error::lane-verdicts.py cannot read the output {name}: {refusal}")
+            print(f"::error::lane-verdicts.py cannot read selection {name}: {refusal}")
             return 1
     print("What decided each slow suite on this run (the paths filter's log above says only whether its paths "
           "matched):")

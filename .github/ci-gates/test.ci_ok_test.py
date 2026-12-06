@@ -9,6 +9,7 @@ GATE = harness("ci_ok_test", "Test ci-ok's verdict", f"{SCRIPTS}/ci-ok.test.sh",
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok.test.sh#ci-ok-classes.sh` reads ci-ok's classes off ci.yaml through it "
      "for the cases of the jobs split into legs"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "`.github/scripts/ci-ok-classes.sh#ci-ok-classes.jq` is the program it runs"),
+    (f"{SCRIPTS}/ci-job-graph.jq", "ci-ok-classes.jq includes its closed caller-selection reader"),
     (".github/workflows/*.yaml",
      "`.github/scripts/ci-ok.test.sh#gate_facts` reads ci.yaml and the file each caller of a job split into legs calls"),
 ])

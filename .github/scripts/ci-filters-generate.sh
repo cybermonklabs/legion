@@ -35,12 +35,10 @@
 # starts with `# FAIL-OPEN:` and says why, and the lint job's readers refuse such a file, so the
 # run is red where the cause shows. A base tree whose filters cannot be computed, or a base commit
 # that cannot be read, makes every filter `'**'` in <out> alone: the computed filters stand, and the
-# lint job holds them. The names are every `steps.filter.outputs.<name>` of the file that holds the
-# changes job's steps (router below: the one .github/workflows/ci.yaml's changes job calls, or
-# ci.yaml while it holds them), which needs no engine to find and is the one form in which the
-# changes job hands a job its filter (check-ci-filters.sh's rule 2), but `changes`: that is the
-# action's own list of the filters that matched, which it writes only while no filter has the name
-# (rule 19).
+# lint job holds them. The names come from
+# each caller's guarded fromJSON(needs.changes.outputs.filter_verdicts || '{}').<name> read,
+# which needs no engine to find. The aggregate is only a carrier; caller formulas own which
+# key selects which job. `changes` remains the paths-filter action's own matched-filter list.
 # A step reads its filter out of that list instead (the test job's harness steps), and the file
 # holds no such filter, so either fallback also writes `every_filter=true` to the step's outputs
 # (GITHUB_OUTPUT), which the changes job's matched_filters reads as `all`, as on a dispatch of
@@ -85,7 +83,7 @@ router() {
 # with the step's output every_filter=true, which hands every step gated on the list `all`.
 every_filter() {
   local names
-  names=$(grep -o 'steps\.filter\.outputs\.[A-Za-z0-9_-]*' "$(router)" | sed 's/.*\.//' | grep -vx changes | sort -u)
+  names=$(grep -o "fromJSON(needs\\.changes\\.outputs\\.filter_verdicts || '{}')\\.[A-Za-z0-9_-]*" .github/workflows/ci.yaml | sed 's/.*\.//' | sort -u)
   [ -n "$names" ] || return 1
   echo "$1"
   while IFS= read -r name; do
@@ -104,7 +102,7 @@ if [ "$status" -ne 0 ] || [ ! -s "$computed" ]; then
   why="check-ci-filters.sh generate exited $status"
   [ "$status" -eq 124 ] && why="check-ci-filters.sh generate ran past ${LIMIT} s"
   if ! every_filter "# FAIL-OPEN: the filters could not be computed ($why), so every filter matches every path and every job runs." >"$out"; then
-    echo "::error file=$(router)::the filters could not be computed ($why), and no output of $(router) reads steps.filter.outputs.<name>, so no file that selects every job can be written either" >&2
+    echo "::error file=.github/workflows/ci.yaml::the filters could not be computed ($why), and no caller reads a guarded filter_verdicts key, so no file that selects every job can be written either" >&2
     exit 1
   fi
   cp "$out" "$computed" || exit 1

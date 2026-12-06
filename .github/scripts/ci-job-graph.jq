@@ -1,12 +1,11 @@
 # The jobs of .github/workflows/ci.yaml that a request of one job starts, whether a request may
 # name a job at all, and the flags a request writes, read off each job's own `needs:` and `if:`,
-# the changes job's outputs and the producers file, so a job that another pull request adds needs
-# no list of this program's.
+# and the producers file. Selection facts come only from the caller formulas, including forwarded
+# step gates; this library is the closed reader shared by classes, rules and scope discovery.
 #
 # A library, included and never run alone:
 #   jq -L .github/scripts 'include "ci-job-graph"; prerequisites("tool-fallback")'
-# Its input is one object, {"workflow": <ci.yaml>, "changes_outputs": <the outputs of the changes
-# job, in the file ci.yaml's changes job calls>, "producers": <.github/wait-in-place-producers.yaml>},
+# Its input is {"workflow": <ci.yaml>, "producers": <.github/wait-in-place-producers.yaml>},
 # each as `yq -o=json` prints it; with no "producers", no job has a producer.
 #
 #   prerequisites($job)    the jobs a request of $job starts beside it, sorted: its `needs:` jobs
@@ -36,18 +35,14 @@
 #                          true and the one part is the whole condition, else `or` is false and the
 #                          parts are its top-level `&&` conjuncts, each with its enclosing
 #                          parentheses taken off.
-#   flags                  the flags of the changes job, read off "changes_outputs" in the file's
-#                          order: each output whose expression opens with its own scope output's
-#                          term, `${{ steps.scope.outputs.<name> && 'true' || ` (tool_fallback's
-#                          also reads the schedule step: `${{ (steps.scope.outputs.tool_fallback ||
-#                          steps.schedule.outputs.every_job) && 'true' || `), and reads its own
-#                          filter, `steps.filter.outputs.<name>`.
-#   read_flags($flags)     the members of $flags that the input names as
-#                          `needs.changes.outputs.<name>`, sorted: a job's `if:`, or any part of a
-#                          job, read as its JSON text.
-#   step_gates($flags)     {a step gate: the jobs that read it}: each member of $flags a job reads by
-#                          name outside its `if:`, in its `with:`, `env:` or steps, whether or not
-#                          some `if:` tests it too.
+#   selection_formula     one complete D5 formula, or null. Returns its key, hold and schedule
+#                          facts and its exact expression, never an evaluation of that expression.
+#   selection_condition   approved positive tests and negative scope tests in a condition, plus
+#                          text left unread. Only conjuncts and the existing fail-open OR are read.
+#   selection_sources     every approved selection in a caller if or forwarded with value.
+#   flags                  selection keys from those sources, including exempt jobs.
+#   read_flags($flags)     scope/filter keys read by the input condition or forwarded value.
+#   step_gates($flags)     {key: callers reading it outside their if}, including forwarded gates.
 #
 # Read by .github/scripts/ci-scope.sh, whose harness, ci-scope.test.sh, holds what it selects, and
 # by rule 29 of .github/scripts/check-ci-filters.sh (GRAPH_PROGRAM in ci_workflow_rules.py), so the
@@ -147,18 +142,92 @@ def dispatch_reason($job):
         else null end
     end;
 
+# The only aggregate property spelling this cutover permits. No arbitrary fromJSON expression
+# becomes a gate merely because it mentions an aggregate.
+def _selection_key($aggregate):
+  ("^fromJSON\\(\\s*needs\\.changes\\.outputs\\." + $aggregate
+    + "\\s*\\|\\|\\s*'\\{\\}'\\s*\\)\\.(?<key>[A-Za-z0-9_-]+)$") as $pattern
+  | if test($pattern) then capture($pattern).key else null end;
+
+def selection_formula:
+  _unwrap as $expression
+  | ($expression | _split_top("||")) as $either
+  | ($either[0] | _split_top("&&")) as $start
+  | ($start[0] | _unwrap | _split_top("||")) as $scope
+  | ($scope[0] | _selection_key("scope")) as $key
+  | (($scope | length) == 2) as $scheduled
+  | (($either | length) == 3) as $held
+  | ($either[1] // "" | _split_top("&&")) as $filter
+  | if $key != null and ($start | length) == 2 and $start[1] == "'true'"
+      and (($scope | length) == 1 or
+        ($scheduled and $key == "tool_fallback"
+          and ($scope[1] | _selection_key("schedule")) == "every_job"))
+      and ((($either | length) == 2 and ($filter | length) == 1)
+        or ($held and $either[2] == "'false'" and ($filter | length) == 2
+          and $filter[0] == "github.event_name != 'pull_request'"))
+      and ($filter[-1] | _selection_key("filter_verdicts")) == $key
+      and ($scheduled and $held | not)
+      and ($scheduled == ($key == "tool_fallback"))
+    then {key: $key, hold: $held, schedule: $scheduled, expression: $expression}
+    else null end;
+
+def selection_test:
+  _unwrap as $text
+  | if ($text | startswith("(")) and ($text | test("\\)\\s*==\\s*'true'$")) then
+      ($text | sub("\\s*==\\s*'true'$"; "") | selection_formula) as $formula
+      | if $formula == null then null else $formula + {text: $text} end
+    else null end;
+
+def _negative_selection:
+  _unwrap as $text
+  | if $text | test("\\s*!=\\s*'true'$") then
+      ($text | sub("\\s*!=\\s*'true'$"; "") | _selection_key("scope")) as $key
+      | if $key == null then null else {key: $key, text: $text} end
+    else null end;
+
+# This reads structure, not truth values. In particular it never turns a negation or a mixed OR
+# containing a valid selector into a positive selection.
+def _selection_terms:
+  _unwrap as $text
+  | ($text | selection_test) as $positive
+  | ($text | _negative_selection) as $negative
+  | if $positive != null then {positive: $positive}
+    elif $negative != null then {negative: $negative}
+    else ($text | _split_top("||")) as $either
+      | if ($either | length) > 1 then
+          if ($either | length) == 2 and $either[0] == "needs.changes.result != 'success'"
+          then $either[1] | _selection_terms else empty end
+        else ($text | _split_top("&&")) as $both
+          | if ($both | length) > 1 then $both[] | _selection_terms else empty end
+        end
+    end;
+
+def selection_condition:
+  tostring as $text
+  | [$text | _selection_terms] as $terms
+  | {selectors: [$terms[] | .positive // empty],
+     negative: [$terms[] | .negative // empty],
+     remainder: (reduce $terms[] as $term ($text;
+       split(($term.positive // $term.negative).text) | join("")))};
+
+def selection_sources:
+  [.workflow.jobs // {} | to_entries[] as $job
+   | (($job.value.if // "" | selection_condition | .selectors[]
+       | . + {job: $job.key, place: "if"}),
+      (($job.value.with // {}) | to_entries[]
+       | .key as $input | .value | tostring | selection_formula
+       | select(. != null) | . + {job: $job.key, place: ("with." + $input)}))];
+
 def flags:
-  .changes_outputs // {} | to_entries
-  | map(.key as $name | (.value | tostring) as $text
-    | select(($text | startswith("${{ steps.scope.outputs.\($name) && 'true' || ")
-        or startswith("${{ (steps.scope.outputs.\($name) || steps.schedule.outputs.every_job) && 'true' || "))
-      and ($text | test("steps\\.filter\\.outputs\\.\($name)(?![A-Za-z0-9_-])")))
-    | $name);
+  [selection_sources[].key] | unique;
 
 def read_flags($flags):
-  [tostring | match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g").captures[0].string]
+  tostring
+  | [match("fromJSON\\(\\s*needs\\.changes\\.outputs\\.(?:scope|filter_verdicts)\\s*\\|\\|\\s*'\\{\\}'\\s*\\)\\.([A-Za-z0-9_-]+)"; "g")
+     | .captures[0].string]
   | map(select(IN($flags[]))) | unique;
 
 def step_gates($flags):
   reduce (.workflow.jobs // {} | to_entries[]) as $job ({};
-    reduce ($job.value | del(.if) | read_flags($flags))[] as $gate (.; .[$gate] += [$job.key]));
+    reduce ($job.value | del(.if) | .. | strings | read_flags($flags)[]) as $gate
+      (.; .[$gate] = ((.[$gate] // []) + [$job.key] | unique)));

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ci-ok's three classes of a router's jobs, read off each job's own `if:` by ci-ok-classes.jq
-# (its header says how), printed as one JSON object: selected_by, pull_request_only, always_run
-# and unclassified. With --outputs, the same four as step outputs, one `name=<JSON>` line each,
+# (its header says how), printed as one JSON object: selected_by (job to {key, hold, schedule}),
+# pull_request_only, always_run and unclassified. With --outputs, the same four as step outputs,
 # for `>> "$GITHUB_OUTPUT"`.
 #
 # The ci-ok job runs it before its verdict, and ci-ok-report.sh before the verdict it posts; both
-# hand the three classes to ci-ok.sh. No list of the classes is written in ci.yaml: a job's `if:`
-# is the one place that says what selects it.
+# hand the derived facts to ci-ok.sh. Each caller's if: is its one selection source; no second
+# job-to-filter map is authored here.
 #
 # Exits non-zero, printing nothing on standard output, when the file cannot be read as YAML or
 # CI_OK_EXEMPT is not a JSON array.

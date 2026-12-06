@@ -60,9 +60,7 @@ from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
     EXPRESSION,
-    GATE_REF,
     REPO,
-    REQUEST_OUTPUTS,
     WORKFLOW,
     RepositoryInputError,
     around_reason,
@@ -1683,11 +1681,20 @@ FIXED_FORMS = {
     RERUN_GUARD[0][1:-1]: "rerun",
     DISPATCH_TERM[1:-1]: "bare",
 }
-# A positive test of an output, bare (an own flag's, or a shared flag's) or inside today's
-# fail-open term (an own flag's alone); ID_TERM, below id_term, is the dispatch term with a job's id.
-FLAG_TEST = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+) == 'true'")
-FAIL_OPEN_TEST = re.compile(r"needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.([A-Za-z0-9_-]+) == "
-                            r"'true'")
+# Read exactly a complete D5 selection test, bare or under the existing fail-open OR.
+# The shape and key come from the same closed reader as ci-ok and the request graph.
+def flag_test(conjunct: str):
+    from ci_ok_classes import selection_read
+    prefix = "needs.changes.result != 'success' || "
+    fail_open = conjunct.startswith(prefix)
+    text = conjunct[len(prefix):] if fail_open else conjunct
+    tested = selection_read(text, "selection_test")
+    if tested is None:
+        shared = re.fullmatch(r"needs\.changes\.outputs\.(ref_is_main|matched_filters|requested_jobs|refusal) == 'true'", text)
+        if shared:
+            return shared.group(1), fail_open
+    return (tested["key"], fail_open) if tested else None
+
 # Every status function but a bare success(), each of which turns off GitHub's implicit success()
 # over a job's needs.
 STATUS_FUNCTION = re.compile(r"!?\s*\b(?:always|cancelled|failure)\s*\(\s*\)", re.I)
@@ -1710,12 +1717,12 @@ def id_term(job_id: str) -> str:
 # what LIST_SHOWN tells the author.
 ID_TERM = re.compile(re.escape(id_term("JOBID")[1:-1]).replace("JOBID", "([A-Za-z0-9_-]+)"))
 LIST_SHOWN = (f"rule 29's list holds, at the top level of the `if:` of a job a request may name, exactly one start "
-              f"gate, its own flag `needs.changes.outputs.<own> == 'true'` (an output of changes no other such job "
-              f"tests, in the flag shape of rule 19), bare or inside `(needs.changes.result != 'success' || "
-              f"needs.changes.outputs.<own> == 'true')` beside the bare dispatch term, or the dispatch term with its "
-              f"own id `{id_term('<id>')}`; and beside it only `!cancelled()` or `always()` with a dispatch term, "
+              f"gate, its own complete guarded scope/filter selection tested `== 'true'` (no other requestable "
+              f"job tests that key), bare or inside `(needs.changes.result != 'success' || <selection> == 'true')` "
+              f"beside the bare dispatch term, or the dispatch term with its own id `{id_term('<id>')}`; "
+              f"and beside it only `!cancelled()` or `always()` with a dispatch term, "
               f"`!github.event.pull_request.draft`, `{RERUN_GUARD[0]}`, the bare dispatch term `{DISPATCH_TERM}`, and "
-              f"`needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too, beside the dispatch "
+              f"a complete guarded selection for a key another such job tests too, beside the dispatch "
               f"term with its own id")
 
 
@@ -1767,11 +1774,9 @@ def check_request_conditions(document: dict, problems: list) -> None:
     # The changes job's outputs are handed to it as `changes_outputs` beside ci.yaml, read as ci.yaml
     # reads them (read_router), in the file ci.yaml's changes job calls for its steps; a refusal
     # of that reading is rule 19's to report.
-    changes, _ = read_router()
     try:
         graph = ci_ok_classes.run_jq(["-L", str(REPO / Path(JOB_GRAPH).parent), GRAPH_PROGRAM],
-                                     {"workflow": document, "changes_outputs": changes.outputs if changes else {},
-                                      "producers": producers or {}})
+                                     {"workflow": document, "producers": producers or {}})
     except ci_ok_classes.Unreadable as refusal:
         problems.append(error(JOB_GRAPH, f"rule 29 runs {JOB_GRAPH} over {WORKFLOW}, and jq cannot: "
                                          f"{' '.join(str(refusal).split())}"))
@@ -1785,9 +1790,8 @@ def check_request_conditions(document: dict, problems: list) -> None:
     flags, gates = set(graph["flags"]), graph["gates"]
     testers: dict = defaultdict(set)
     for j in held:
-        for name in GATE_REF.findall(str((jobs[j] or {}).get("if", ""))):
-            if name not in REQUEST_OUTPUTS:
-                testers[name].add(j)
+        for selector in ci_ok_classes.selection_read(str((jobs[j] or {}).get("if", "")))["selectors"]:
+            testers[selector["key"]].add(j)
 
     def refuse(j: str, what: str) -> None:
         problems.append(error(WORKFLOW, f"job {j}'s `if:` {what}; {LIST_SHOWN}"))
@@ -1801,7 +1805,7 @@ def check_request_conditions(document: dict, problems: list) -> None:
         # A condition that is one `||` whole, its parentheses off, is one conjunct when it is a form
         # of the list (the dispatch term with an id, alone, is exempt-report's whole `if:`).
         if entry["or"] and not (FIXED_FORMS.get(conjuncts[0]) or ID_TERM.fullmatch(conjuncts[0])
-                                or FAIL_OPEN_TEST.fullmatch(conjuncts[0])):
+                                or (flag_test(conjuncts[0]) and flag_test(conjuncts[0])[1])):
             refuse(j, f"is a top-level `||` of other terms, `{squash(str((jobs[j] or {}).get('if', '')))}`, which GitHub "
                       f"starts on every dispatch one side admits, whatever the request names")
             continue
@@ -1809,18 +1813,18 @@ def check_request_conditions(document: dict, problems: list) -> None:
         for conjunct in conjuncts:
             fixed = FIXED_FORMS.get(conjunct)
             identified = ID_TERM.fullmatch(conjunct)
-            tested = FAIL_OPEN_TEST.fullmatch(conjunct) or FLAG_TEST.fullmatch(conjunct)
+            tested = flag_test(conjunct)
             if fixed:
                 kinds.append((fixed, conjunct, None))
             elif identified and identified.group(1) == j:
                 kinds.append(("id", conjunct, None))
             elif tested:
-                name, fail_open = tested.group(1), tested.re is FAIL_OPEN_TEST
+                name, fail_open = tested
                 others = sorted(testers[name] - {j})
                 if name not in flags:
-                    refuse(j, f"tests `{conjunct}`, and {name} is no flag of the changes job, no output that opens "
-                              f"with its own flag and reads its own filter, so the scope step turns it on for no "
-                              f"request and it gates nothing a request of {j} can start")
+                    refuse(j, f"tests `{conjunct}`, and {name} is no approved caller-owned scope/filter selection, "
+                              f"so the scope step turns it on for no request and it gates nothing a request of "
+                              f"{j} can start")
                 elif name in gates:
                     refuse(j, f"tests `{conjunct}`, and {name} is a step gate: job(s) {', '.join(sorted(gates[name]))} "
                               f"read it outside their `if:`, so an accepted request of any job writes it true and "

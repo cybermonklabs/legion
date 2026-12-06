@@ -1,46 +1,39 @@
-# ci-ok's one reading of whether `changes` selected a job, so no reading of it disagrees with
-# another.
-#
-# `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
-# and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
-# SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY and $event is `github.event_name`. A job is selected when its output is 'true'
-# and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
-# reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
-#
-# `$out.filter_verdicts` is the paths filter's own answer for every filter, which the `changes`
-# job publishes beside the outputs
-# (.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-hold-term
-# says why). It is what tells a job a pull request held back from one its paths never selected:
-# a slow suite's output is written `false` on every pull-request push whether the filter said yes
-# or no, so the output alone reads the same in both cases. Only a pull request can hold a job back
-# that way - on every other event the hold term of those expressions is already true, so the
-# output is the filter's verdict and this reading never fires. The verdict itself does not move:
-# such a job was not selected, and ci-ok accepts its skip exactly as before. `gated` marks it, so
-# ci-ok.sh can name it apart from the jobs that ran: its paths chose it and it did not run at this
-# head, and a request of it runs it there.
+# ci-ok's one verdict reading of caller-derived {key, hold, schedule} facts. The caller owns the
+# formula; ci-job-graph.jq admits only the D5 forms that this reconstruction implements.
+# Scope and schedule use GitHub truthiness, not jq truthiness: the string "false" is truthy,
+# whereas null, false, zero and the empty string are false. AND/OR return operands.
+def gh_truthy: . != null and . != false and . != 0 and . != "";
+def _is_true: type == "string" and ascii_downcase == "true";
+def _aggregate($name):
+  (.[$name] // "") as $text
+  | (if $text == "" then {} else $text | fromjson end)
+  | if type == "object" then . else error("changes.outputs.\($name) is not a JSON object") end;
 
-# `and_list` is a list of names written as a sentence names them: "a", "a and b", "a, b and c". It
-# is read by ci-ok.sh's request line and its pass line.
 def and_list: if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] end;
-
-# `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
-# why and ci-ok.sh's not-run line both give it.
 def queue_runs:
   "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
+
 def selection($job; $map; $out; $pr; $event):
-  $map[$job] as $output
-  | ($out[$output] // "unset") as $value
-  | ($pr | any(. == $job)) as $pr_only
-  | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
-  | if $value != "true" then
-      if $event == "pull_request" and $verdicts[$output] == "true" then
-        {selected: false, gated: true,
-         why: "selected by paths, held back on a pull request: \(queue_runs)"}
-      else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
-      end
-    elif $pr_only and $event != "pull_request" then
-      {selected: false, why: "it runs only on pull_request, and this run is \($event)"}
-    else {selected: true,
-          why: "needs.changes.outputs.\($output) is true\(if $pr_only then " on a \($event)" else "" end)"}
-    end;
+  $map[$job] as $formula
+  | $formula.key as $key
+  | try (
+      ($out | _aggregate("scope")) as $scope
+      | ($out | _aggregate("filter_verdicts")) as $verdicts
+      | (if $formula.schedule then $out | _aggregate("schedule") else {} end) as $schedule
+      | (($scope[$key] | gh_truthy) or ($formula.schedule and ($schedule.every_job | gh_truthy))) as $forced
+      | (if $forced then "true"
+         elif $formula.hold and $event == "pull_request" then "false"
+         elif $formula.hold and ($verdicts[$key] | gh_truthy | not) then "false"
+         else $verdicts[$key] end) as $value
+      | ($pr | any(. == $job)) as $pr_only
+      | if ($value | _is_true | not) then
+          if $formula.hold and $event == "pull_request" and ($verdicts[$key] | _is_true) then
+            {selected: false, gated: true,
+             why: "selected by paths, held back on a pull request: \(queue_runs)"}
+          else {selected: false, why: "selection \($key) is \($value // "unset")"} end
+        elif $pr_only and $event != "pull_request" then
+          {selected: false, why: "it runs only on pull_request, and this run is \($event)"}
+        else {selected: true,
+              why: "selection \($key) is true\(if $pr_only then " on a \($event)" else "" end)"}
+        end)
+    catch {selected: false, error: ., why: "unreadable selection \($key): \(.)"};

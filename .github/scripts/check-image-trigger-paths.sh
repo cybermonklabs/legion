@@ -222,6 +222,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from ci_ok_classes import selection_read
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
@@ -1048,6 +1049,10 @@ def gate_outputs(
     outputs = []
     for term in split_top(clauses[0], "||"):
         term = unwrap(term)
+        selector = selection_read(term, "selection_test")
+        if selector:
+            outputs.append(("changes", selector))
+            continue
         tested = EQUALS_TRUE.fullmatch(term)
         if tested:
             outputs.append(tested.groups())
@@ -1103,6 +1108,8 @@ def gating_filters(
             )
     found = []
     for needed, output in outputs:
+        selected_by = (f"guarded caller selection {output['key']}" if isinstance(output, dict)
+                       else f"needs.{needed}.outputs.{output}")
         upstream, _ = needed_job(workflow, needed)
         reference = output_filter(workflow, needed, output)
         step = None
@@ -1114,19 +1121,19 @@ def gating_filters(
         if step is None:
             problems.append(
                 f"::error::{describe} builds or calls an image and is gated on "
-                f"needs.{needed}.outputs.{output}, which is not a dorny/paths-filter filter "
+                f"{selected_by}, which is not a dorny/paths-filter filter "
                 f"this check can read; make that output a paths-filter filter, or drop the gate"
             )
             continue
         narrowing = reference[2]
         refusal = "" if not narrowing else (
             f"::error::{describe} builds or calls an image its job publishes, and is gated "
-            f"on needs.{needed}.outputs.{output}, which hands it "
+            f"on {selected_by}, which hands it "
             f"steps.{reference[0]}.outputs.{reference[1]} only while "
             f"`{' '.join(narrowing.split())}` holds, so a change that filter selects "
             f"publishes no image and no pin can name that commit; drop the narrowing term "
-            f"from that output, which leaves the filter deciding the job, or keep the "
-            f"narrowed output for a job whose every docker/build-push-action step publishes "
+            f"from {'that caller formula' if isinstance(output, dict) else 'that output'}, which leaves the filter deciding the job, or keep the "
+            f"narrowed {'caller' if isinstance(output, dict) else 'output'} for a job whose every docker/build-push-action step publishes "
             f"nothing (no push:, and outputs: exporters that write no registry)"
         )
         name = reference[1]
@@ -1180,7 +1187,7 @@ def filter_label(needed: str, name: str) -> str:
     return f"jobs.{needed} filter {name}"
 
 
-def output_filter(workflow: Path, needed: str, output: str) -> tuple[str, str, str] | None:
+def output_filter(workflow: Path, needed: str, output: str | dict) -> tuple[str, str, str] | None:
     """(step id, filter name, narrowing term) for the paths-filter output
     `needs.<needed>.outputs.<output>` hands the job, or None when the whole expression is in
     neither shape this check reads. The output and the step are read in the job needed_job finds:
@@ -1214,6 +1221,17 @@ def output_filter(workflow: Path, needed: str, output: str) -> tuple[str, str, s
     cannot read: the reference in two disjuncts, a conjunct beside it that is not last, a
     widening disjunct this check cannot prove yields 'true', any other fallback."""
     upstream, handed = needed_job(workflow, needed)
+    if isinstance(output, dict):
+        # A caller-owned D5 formula is not a per-job export. Verify the aggregate really hands
+        # on this router's generated filter step, then retain its PR hold as a narrowing term.
+        if (handed.get("scope") != "${{ toJSON(steps.scope.outputs) }}"
+                or handed.get("filter_verdicts") !=
+                "${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}"
+                or not any(s.get("id") == "filter" for s in paths_filter_steps(upstream))):
+            return None
+        if output["schedule"] and handed.get("schedule") != "${{ toJSON(steps.schedule.outputs) }}":
+            return None
+        return "filter", output["key"], "github.event_name != 'pull_request'" if output["hold"] else ""
     expression = str(handed.get(output, "")).strip()
     if not (expression.startswith("${{") and expression.endswith("}}")):
         return None
@@ -2065,12 +2083,16 @@ def jobs_selected_by(workflow: Path, label: str) -> list[str]:
     jobs = document.get("jobs") or {}
 
     def names(condition) -> set[str]:
-        return {
-            filter_label(needed, reference[1])
-            for needed, output in NEEDS_OUTPUT.findall(str(condition or ""))
-            for reference in [output_filter(workflow, needed, output)]
-            if reference
-        }
+        text = str(condition or "")
+        read = selection_read(text)
+        selectors = read["selectors"] + [
+            {"key": term["key"], "hold": False, "schedule": False} for term in read["negative"]]
+        references = [(needed, output) for needed, output in NEEDS_OUTPUT.findall(text)
+                      if output not in {"scope", "filter_verdicts", "schedule"}]
+        references += [("changes", selector) for selector in selectors]
+        return {filter_label(needed, reference[1])
+                for needed, output in references
+                for reference in [output_filter(workflow, needed, output)] if reference}
 
     selected = []
     for job_name, job in jobs.items():

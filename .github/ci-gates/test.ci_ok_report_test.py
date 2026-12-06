@@ -16,4 +16,5 @@ GATE = harness("ci_ok_report_test", "Test ci-ok's report and the check-run post 
     (f"{SCRIPTS}/ci-ok-classes.sh", "`.github/scripts/ci-ok-report.sh#$script_dir/ci-ok-classes.sh` reads the classes "
                                     "through it, and the harness's class cases run it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it"),
+    (f"{SCRIPTS}/ci-job-graph.jq", "the class program and its copied mutation controls include this closed reader"),
 ])

@@ -34,6 +34,8 @@ fixture() {
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
+  ln -s "$script_dir/ci_ok_classes.py" "$root/.github/scripts/ci_ok_classes.py"
+  ln -s "$script_dir/ci-job-graph.jq" "$root/.github/scripts/ci-job-graph.jq"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"
@@ -2907,11 +2909,8 @@ run_check "$root"
 check "another file no build reads is still refused" "$(is "$status" 1)"
 check "  and named" "$(contains "$out" 'jobs.changes filter worker_image) matches packages/other/readme.md, which no image build reads')"
 
-# The router's shape this repository has: ci.yaml's changes job calls ci-job-ci-filters.yaml, which
-# holds its paths-filter step and hands on worker_image as a workflow_call output. A gate kept by
-# hand names both files, as it names the workflow whose trigger it is (CI_SELF names ci.yaml and
-# that file), so the reverse check passes over the file that holds the router as it passes over
-# that workflow; any other workflow file the filter names is still refused.
+# The real router's shared aggregate interface and caller-local guarded selector. Its filter
+# names the called host beside ci.yaml; another workflow is still refused by reverse accounting.
 # ci_router_called <root> <filter>: that shape, its worker_image filter <filter> under
 # predicate-quantifier: some-with-excludes, beside a workflow file no build reads, other.yaml.
 ci_router_called() {
@@ -2925,6 +2924,9 @@ body = open(path).read()
 start = body.index("    runs-on: ubuntu-24.04\n", body.index("  changes:\n"))
 end = body.index("  worker-image:\n")
 call = "    uses: ./.github/workflows/ci-job-ci-filters.yaml\n    with:\n      job: changes\n"
+body = body.replace("needs.changes.outputs.worker_image == 'true'",
+                    "(fromJSON(needs.changes.outputs.scope || '{}').worker_image && 'true' || "
+                    "fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image) == 'true'")
 open(path, "w").write(body[:start] + call + body[end:])
 PY
   cat > "$root/.github/workflows/ci-job-ci-filters.yaml" <<'YAML'
@@ -2936,14 +2938,17 @@ on:
         type: string
         required: true
     outputs:
-      worker_image:
-        value: ${{ jobs.changes.outputs.worker_image }}
+      scope:
+        value: ${{ jobs.changes.outputs.scope }}
+      filter_verdicts:
+        value: ${{ jobs.changes.outputs.filter_verdicts }}
 jobs:
   changes:
     if: inputs.job == 'changes'
     runs-on: ubuntu-24.04
     outputs:
-      worker_image: ${{ steps.filter.outputs.worker_image }}
+      scope: ${{ toJSON(steps.scope.outputs) }}
+      filter_verdicts: ${{ steps.scope.outputs.every_job && '{}' || toJSON(steps.filter.outputs) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -2982,6 +2987,69 @@ run_check "$root"
 check "a filter naming another workflow file in the router's file's place is refused" "$(is "$status" 1)"
 check "  naming that file" \
   "$(contains "$out" 'jobs.changes filter worker_image) matches .github/workflows/other.yaml, which no image build reads')"
+
+echo "case: aggregate caller selection preserves reverse accounting for a shared filter"
+root=$(fixture aggregate-reverse-shared-filter)
+ci_router_called "$root" "$excluding_inputs
+  - '.github/workflows/ci.yaml'
+  - '.github/workflows/ci-job-ci-filters.yaml'
+  - 'packages/other/**'"
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+  test:
+    needs: changes
+    if: (fromJSON(needs.changes.outputs.scope || '{}').worker_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image) == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo a suite reads more than the image
+YAML
+run_check "$root"
+check "a filter also selecting non-build work is not treated as build-only" "$(is "$status" 0)"
+check "reverse accounting discovers the non-image caller through its guarded formula" \
+  "$(contains "$out" 'jobs.test, which does more than build an image')"
+python3 - "$root/.github/workflows/ci.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+body = open(path).read()
+assert body.count("\n  test:\n") == 1
+open(path, "w").write(body.rsplit("\n  test:\n", 1)[0] + "\n")
+PY
+run_check "$root"
+check "without that reader the same unread image path is refused" "$(is "$status" 1)"
+check "the overbroad path remains named" "$(contains "$out" 'matches packages/other/readme.md, which no image build reads')"
+
+echo "case: aggregate selectors retain whole-shape and publishing refusals"
+root=$(fixture aggregate-unguarded)
+ci_router_called "$root" "$excluding_inputs
+  - '.github/workflows/ci.yaml'
+  - '.github/workflows/ci-job-ci-filters.yaml'"
+python3 - "$root/.github/workflows/ci.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+body = open(path).read()
+old = "fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image"
+assert body.count(old) == 1
+open(path, "w").write(body.replace(old, "fromJSON(needs.changes.outputs.filter_verdicts).worker_image"))
+PY
+run_check "$root"
+check "an unguarded aggregate read is refused rather than treated as ungated" "$(is "$status" 1)"
+root=$(fixture aggregate-held-published)
+ci_router_called "$root" "$excluding_inputs
+  - '.github/workflows/ci.yaml'
+  - '.github/workflows/ci-job-ci-filters.yaml'"
+python3 - "$root/.github/workflows/ci.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+body = open(path).read()
+old = "fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image"
+assert body.count(old) == 1
+open(path, "w").write(body.replace(old, "github.event_name != 'pull_request' && " + old + " || 'false'"))
+PY
+run_check "$root"
+check "the approved held form is still read for an unpublished build" "$(is "$status" 0)"
+publishing_build "$root"
+run_check "$root"
+check "the same hold refuses a published image" "$(is "$status" 1)"
+check "the refusal still identifies the narrowing term" "$(contains "$out" "only while \`github.event_name != 'pull_request'\` holds")"
 
 # The file a paths-filter step names is read where the action reads it, and one that is not
 # there, or is there and refuses the open, is refused naming it, never read as a gate with no

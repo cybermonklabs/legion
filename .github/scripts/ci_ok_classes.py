@@ -1,7 +1,6 @@
-"""ci-ok's three classes of a router's jobs, as ci-ok-classes.jq reads them off each job's `if:`
-(its header says how), for the Python readers: lane-verdicts.py, which names each gated output's
-job, ci_router_outputs.py, whose held-back outputs leave out a job selected on a pull request only,
-and check-ci-filters.sh, which refuses each job the program leaves unclassified.
+"""ci-ok's classes and caller-selection facts, through the one closed jq reader.
+selected_by maps jobs to {key, hold, schedule}. selection_sources also retains each exact
+caller/forwarded expression for ci_router_outputs and lane-verdicts; these helpers never evaluate it.
 
 One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and these never read a
 job's class two ways. It needs jq on PATH, as the shell readers do. run_jq is the one way the
@@ -9,10 +8,12 @@ Python readers run a jq program: check-ci-filters.sh's rule 29 runs ci-job-graph
 """
 
 import json
+from functools import lru_cache
 import subprocess
 from pathlib import Path
 
 PROGRAM = Path(__file__).resolve().parent / "ci-ok-classes.jq"
+GRAPH = PROGRAM.with_name("ci-job-graph.jq")
 
 
 class Unreadable(Exception):
@@ -36,3 +37,17 @@ def classes(document: dict, program: Path = PROGRAM) -> dict:
     """{selected_by, pull_request_only, always_run, unclassified} of a workflow loaded with
     yaml.safe_load."""
     return run_jq(["-f", str(program)], document)
+
+
+@lru_cache(maxsize=4096)
+def selection_read(value: str, mode: str = "selection_condition") -> dict | None:
+    """The same closed reader the classes and request graph use; never evaluate a condition."""
+    if mode not in {"selection_condition", "selection_formula", "selection_test"}:
+        raise ValueError(f"unknown selection reader {mode}")
+    return run_jq(["-L", str(GRAPH.parent), f'include "ci-job-graph"; {mode}'], value)
+
+
+def selection_sources(document: dict) -> list:
+    """Every caller if/with selection, including exempt callers and forwarded step gates."""
+    return run_jq(["-L", str(GRAPH.parent), 'include "ci-job-graph"; selection_sources'],
+                  {"workflow": document})

@@ -3,7 +3,7 @@
   # The README beside this file says what each one proves.
   exempt-report:
     needs: [changes, dispatch-browser]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && needs.changes.outputs.exempt_report == 'true' }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (fromJSON(needs.changes.outputs.scope || '{}').exempt_report && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').exempt_report) == 'true' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -16,14 +16,14 @@
       - run: echo pr-report
   pr-only:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.typecheck == 'true'
+    if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').typecheck && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').typecheck) == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - run: echo pr-only
   no-dispatch:
     needs: changes
-    if: github.event_name != 'workflow_dispatch' && needs.changes.outputs.typecheck == 'true'
+    if: github.event_name != 'workflow_dispatch' && (fromJSON(needs.changes.outputs.scope || '{}').typecheck && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').typecheck) == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:

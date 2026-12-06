@@ -91,15 +91,10 @@
 #                      are written on a request alone: `requested_jobs`, whose presence turns the
 #                      request's judgement on (above), and `refusal`.
 #   EVENT              `github.event_name`.
-#   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
-#                      `changes` output its `if:` tests; the job is selected when that output is
-#                      'true' (ci-ok.jq). ci-ok-classes.sh reads it off ci.yaml's jobs.
-#   PULL_REQUEST_ONLY  a JSON array of the SELECTED_BY jobs whose `if:` also admits only
-#                      pull_request: one is selected only when EVENT is pull_request too.
-#                      ci-ok-classes.sh reads it off ci.yaml's jobs. (A job an event must hold back
-#                      otherwise needs no list: `changes` sets its output false there, as it does
-#                      for the slow suites on every pull-request push, whose skip this verdict
-#                      accepts and whose line says the pull request held it back.)
+#   SELECTED_BY        a JSON object mapping jobs to {key, hold, schedule}, derived from the
+#                      caller's guarded D5 formula by ci-ok-classes.sh. ci-ok.jq reconstructs its
+#                      operand-valued selection from scope, filter_verdicts and schedule.
+#   PULL_REQUEST_ONLY  a JSON array of selected jobs whose caller admits only pull_request.
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
@@ -166,8 +161,10 @@ if ! jq -e 'type == "object"' <<<"$NEEDS" >/dev/null 2>&1; then
   echo "::error::NEEDS is not a JSON object: $NEEDS"
   exit 1
 fi
-if ! jq -e 'type == "object" and all(.[]; type == "string")' <<<"$SELECTED_BY" >/dev/null 2>&1; then
-  echo "::error::SELECTED_BY is not a JSON object of job to output name: $SELECTED_BY"
+if ! jq -e 'type == "object" and all(.[]; type == "object" and
+    (.key | type == "string") and (.hold | type == "boolean") and (.schedule | type == "boolean"))' \
+  <<<"$SELECTED_BY" >/dev/null 2>&1; then
+  echo "::error::SELECTED_BY is not a JSON object of job to {key, hold, schedule}: $SELECTED_BY"
   exit 1
 fi
 if ! jq -e --argjson map "$SELECTED_BY" 'type == "array" and all(.[]; type == "string" and (. as $job | $map | has($job)))' \
@@ -268,7 +265,9 @@ include "ci-ok";
         (select($s.gated and $result == "skipped")
          | ["not_run", "not run at this head: \($job) (selected by paths, held back on a pull request; \(queue_runs), and `gh workflow run ci.yaml --ref <branch> -f job=\($job) -f pull-request=<n> -f head-sha=<sha> -f issue=<key> -f check=<id>` runs it here only for a check that names it)"]),
         if $result == "absent" then
-          ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to needs.changes.outputs.\($map[$job]); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
+          ["error", "\($job) is absent from NEEDS, but SELECTED_BY maps it to selection \($map[$job].key); the ci-ok job's toJSON(needs) and ci-ok-report.sh both give every SELECTED_BY job a result, so this is a defect of whichever of them built NEEDS"]
+        elif $s.error then
+          ["error", "\($job): \($s.why); unreadable selection data cannot justify a passing skip"]
         elif $s.selected and $result != "success" then
           ["error", "\($job) ended \($result), but changes selected it (\($s.why)); a selected job must succeed, and \(cut_off($job; $result))"]
         elif ($s.selected | not) and $result != "success" and $result != "skipped" then
@@ -276,7 +275,7 @@ include "ci-ok";
         else empty end
     else
       ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
-      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; gate its if: on exactly one output of changes, leave every output of changes out of its if: when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
+      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; use one complete guarded scope/filter selection in its if:, omit selection reads when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
   . as $needs
   | if $request then
@@ -291,6 +290,10 @@ include "ci-ok";
            if $outside == [] then ""
            else "; ci-ok does not need \($outside | and_list), so \($outside | map("\(.)'s own check run") | and_list) \(if ($outside | length) == 1 then "carries its result" else "carry their results" end)" end)"])
     else
+      (select($changes == "success")
+       | ["scope", "filter_verdicts"][] as $aggregate
+       | select(($out[$aggregate] | type) != "string" or $out[$aggregate] == "")
+       | ["error", "changes succeeded but its \($aggregate) aggregate is absent; no passing skip may be inferred from missing selector data"]),
       ($always[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
       ($needs | to_entries[] | rows(.key; .value.result // "absent")),
       ($map | keys_unsorted[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent"))

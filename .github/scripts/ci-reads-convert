@@ -707,14 +707,14 @@ def write_excluded(branch: dict, filters_text: str, report: list, names=None) ->
     """A file of .github/ci-gates for each EXCLUDED filter of the old table (each of `names`, where
     given), its patterns the old filters file's."""
     import yaml
-    from ci_filter_coverage import flatten
+    from ci_filter_coverage import flatten, gated_filters
     filters = yaml.safe_load(filters_text) or {}
     document = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
     for name, why in sorted(branch["excluded"].items()):
         if names is not None and name not in names:
             continue
         jobs = [job for job, body in (document.get("jobs") or {}).items()
-                if f"needs.changes.outputs.{name}" in str((body or {}).get("if", ""))]
+                if name in gated_filters(str((body or {}).get("if", "")))]
         path = f"{GATES_DIR}/{jobs[0] if len(jobs) == 1 else name}.py"
         patterns = [path if p == FILTERS else p for p in flatten(filters.get(name, []))]
         lines = [f"# The {name} filter, kept by hand: {why}.", f"EXCLUDED = excluded({name!r}, {why!r}, ["]

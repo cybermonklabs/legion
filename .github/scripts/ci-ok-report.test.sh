@@ -123,20 +123,20 @@ jobs:
   lint:
     if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"lint"'))) }}
   typecheck:
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || (fromJSON(needs.changes.outputs.scope || '{}').typecheck && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').typecheck) == 'true') }}
   envoy-client:
-    if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (fromJSON(needs.changes.outputs.scope || '{}').envoy_client && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').envoy_client) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
   worker-image:
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
+    if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').worker_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image) == 'true'
   docs:
-    if: needs.changes.outputs.docs == 'true'
+    if: (fromJSON(needs.changes.outputs.scope || '{}').docs && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').docs) == 'true'
   ci-ok:
     if: ${{ always() }}
 YAML
 
 # What `changes` gave the reporting job on a merge group: typecheck and envoy-client selected,
 # worker-image held back by its pull_request-only `if:`.
-selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false"}}'
+selects='{"result":"success","outputs":{"scope":"{}","filter_verdicts":"{\"typecheck\":\"true\",\"envoy_client\":\"true\",\"worker_image\":\"false\",\"docs\":\"false\"}"}}'
 
 # jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
 # object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
@@ -503,7 +503,7 @@ check "names the file" "$(contains "$out" "could not read ci-ok's classes off $w
 echo "case: ci-ok-classes.sh reads each job's class off its if:"
 classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
 check "maps each job one output of changes selects to that output" \
-  "$(is "$(jq -c .selected_by <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs"}')"
+  "$(is "$(jq -c '.selected_by | map_values(.key)' <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs"}')"
 check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["worker-image"]')"
 check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
 check "leaves the exempt job out of every class" \
@@ -519,13 +519,13 @@ echo "case: a test that an output is not 'true' counts, and the list of matched 
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
   beside:
-    if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
+    if: (fromJSON(needs.changes.outputs.scope || '{}').preview && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').preview) == 'true' && fromJSON(needs.changes.outputs.scope || '{}').full != 'true'
   alone:
-    if: needs.changes.outputs.preview != 'true'
+    if: fromJSON(needs.changes.outputs.scope || '{}').preview != 'true'
   steps-only:
     if: contains(needs.changes.outputs.matched_filters, 'x')
   two:
-    if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
+    if: (fromJSON(needs.changes.outputs.scope || '{}').a && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').a) == 'true' && (fromJSON(needs.changes.outputs.scope || '{}').b && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').b) == 'true'
 YAML
 classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
 check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
@@ -545,12 +545,12 @@ jobs:
   every-change:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"every-change"'))) }}
   own-output:
-    if: ${{ !cancelled() && needs.changes.outputs.fallback == 'true' && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"own-output"'))) }}
+    if: ${{ !cancelled() && (fromJSON(needs.changes.outputs.scope || '{}').fallback && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').fallback) == 'true' && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"own-output"'))) }}
   not-refused:
     if: needs.changes.outputs.refusal != 'true' && needs.changes.outputs.requested_jobs != 'TRUE'
 YAML
 request_always='["every-change","not-refused"]'
-request_selected='{"own-output":"fallback"}'
+request_selected='{"own-output":{"key":"fallback","hold":false,"schedule":false}}'
 classes=$("$script_dir/ci-ok-classes.sh" "$work/request-classes.yaml")
 check "a job that tests no other output runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" "$request_always")"
 check "a job its own output selects is selected by that output alone" "$(is "$(jq -c .selected_by <<<"$classes")" "$request_selected")"
@@ -561,7 +561,7 @@ check "and no job is in no class" "$(is "$(jq -c .unclassified <<<"$classes")" '
 # ci-ok-classes.sh, or fails, naming the text, when the program does not hold it exactly once.
 classes_copy() {
   mkdir -p "$work/$1"
-  cp "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$work/$1/"
+  cp "$script_dir/ci-ok-classes.sh" "$script_dir/ci-ok-classes.jq" "$script_dir/ci-job-graph.jq" "$work/$1/"
   python3 - "$work/$1/ci-ok-classes.jq" "$2" "$3" <<'PY' || return 1
 import sys
 path, text, replacement = sys.argv[1:]
@@ -574,7 +574,7 @@ PY
 }
 
 echo "case: control, a copy of ci-ok-classes.jq whose tested outputs count requested_jobs fails that case"
-if copy=$(classes_copy counts-requested $'map(select(unclassed | not))\n  | unique;' $'map(select(. == "requested_jobs" or (unclassed | not)))\n  | unique;'); then
+if copy=$(classes_copy counts-requested 'IN("matched_filters", "requested_jobs", "refusal")' 'IN("matched_filters", "refusal")'); then
   classes=$("$copy" "$work/request-classes.yaml")
   check "takes the job that runs on every change out of always_run" \
     "$(is "$(is "$(jq -c .always_run <<<"$classes")" "$request_always")" false)"
@@ -585,7 +585,7 @@ else
 fi
 
 echo "case: control, a copy of ci-ok-classes.jq that counts a test of refusal for not 'true' fails that case"
-if copy=$(classes_copy counts-refusal 'map(select(unclassed | not));' 'map(select(. == "refusal" or (unclassed | not)));'); then
+if copy=$(classes_copy counts-refusal 'IN("matched_filters", "requested_jobs", "refusal")' 'IN("matched_filters", "requested_jobs")'); then
   classes=$("$copy" "$work/request-classes.yaml")
   check "puts not-refused in no class" "$(is "$(jq -c '.unclassified | has("not-refused")' <<<"$classes")" true)"
 else
@@ -599,7 +599,7 @@ check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")
 check "runs changes, lint and priority-conflicts on every change, as ci.yaml's dispatch terms leave them" \
   "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint" or . == "priority-conflicts")]' <<<"$classes")" '["changes","lint","priority-conflicts"]')"
 check "and selects both fallbacks by tool_fallback" \
-  "$(is "$(jq -c '[.selected_by["tool-fallback"], .selected_by["tool-fallback-arm"]]' <<<"$classes")" '["tool_fallback","tool_fallback"]')"
+  "$(is "$(jq -c '[.selected_by["tool-fallback"].key, .selected_by["tool-fallback-arm"].key]' <<<"$classes")" '["tool_fallback","tool_fallback"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
@@ -630,7 +630,7 @@ for job in document["jobs"]:
     if job in marked:
         label = "marked"
     elif job in classes["selected_by"]:
-        label = "selected by " + classes["selected_by"][job]
+        label = "selected by " + classes["selected_by"][job]["key"]
     elif job in classes["always_run"]:
         label = "always run"
     else:

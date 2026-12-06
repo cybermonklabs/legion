@@ -183,7 +183,7 @@ def load_yaml(path):
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from ci_ok_classes import classes  # noqa: E402
+from ci_ok_classes import Unreadable, classes, selection_sources  # noqa: E402
 from workflow_paths import RouterUnreadable, router  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
@@ -1177,17 +1177,12 @@ def jobs_started(document, context, changes_ran, changes_result, changes_outputs
     return started
 
 
-def held_back(outputs, read):
-    """The outputs of the changes job that a pull request holds back: the slow suites'. `outputs`
-    are the job's outputs as ci.yaml reads them (workflow_paths.router's), in the file its changes
-    job calls. Each carries the bare `github.event_name != 'pull_request'` hold term, found in its
-    text rather than by evaluating it, so a broken term elsewhere in the expression cannot drop it
-    from the list. The output of a job ci-ok reads as pull request only (`read`, the caller's
-    reading of ci-ok's classes through ci_ok_classes.py, off each job's own if: in ci.yaml) is
-    left out. --held-back prints them, and lane-verdicts.py reads them."""
-    pr_only = {read["selected_by"][job] for job in read["pull_request_only"]}
-    return [name for name, expression in outputs.items()
-            if name not in pr_only and "github.event_name != 'pull_request'" in str(expression)]
+def held_back(document, read):
+    """Caller selection subexpressions held back on pull requests, keyed by filter.
+    Do not evaluate retry, draft, request or dependency guards when explaining path selection."""
+    pr_only = set(read["pull_request_only"])
+    return {source["key"]: source["expression"] for source in selection_sources(document)
+            if source["place"] == "if" and source["hold"] and source["job"] not in pr_only}
 
 
 def main():
@@ -1212,6 +1207,8 @@ def main():
     parser.add_argument("--gh-log")
     parser.add_argument("--input", action="append", default=[])
     parser.add_argument("--held-back", action="store_true")
+    parser.add_argument("--selections", action="store_true",
+                        help="also print selection.<key>=<value>, evaluating caller-owned selection subexpressions")
     parser.add_argument("--filter-step", action="store_true")
     parser.add_argument("--generate-step", action="store_true")
     parser.add_argument("--concurrency", action="store_true")
@@ -1243,7 +1240,7 @@ def main():
     called = changes.path != Path(args.workflow)
     outputs = changes.outputs
     if args.held_back:
-        for name in held_back(outputs, classes(document)):
+        for name in held_back(document, classes(document)):
             print(name)
         return 0
     if args.job and not args.concurrency:
@@ -1442,6 +1439,21 @@ def main():
             print(f"ci_router_outputs: --all-steps {args.all_steps}: {refusal}", file=sys.stderr)
             return 2
         return 0
+    if args.selections:
+        selection_context = dict(context, needs={"changes": {"result": changes_result, "outputs": values}})
+        seen = {}
+        try:
+            for source in selection_sources(document):
+                key, expression = source["key"], source["expression"]
+                if key in seen and seen[key] != expression:
+                    raise Refused(f"selection {key} has conflicting caller formulas")
+                if key not in seen:
+                    value = Evaluator(selection_context).evaluate(expression)
+                    print(f"selection.{key}={text_of(value)}")
+                    seen[key] = expression
+        except (Refused, Unreadable) as refusal:
+            print(f"ci_router_outputs: --selections: {refusal}", file=sys.stderr)
+            return 2
     for name, value in values.items():
         print(f"{name}={value}")
     return 0

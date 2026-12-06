@@ -51,32 +51,27 @@
 #      inside a reusable workflow the only context carrying a caller's value is `inputs`. Such a
 #      gate is written `inputs.<name>` and read through the calling job's `with:`, the reference
 #      resolved to the expression the caller passes for that input before the filter is read off
-#      it. A `with:` value a condition of the called file reads must therefore be
-#      `${{ needs.changes.outputs.<filter> }}` or `${{ needs.changes.result }}` (the ci-ok
-#      payload `${{ toJSON(needs.changes) }}`, which names no output, is the one other value
-#      read here) wherever it names the changes job at all, and one naming it in any other
-#      shape - an output inside a larger expression, a value built from one - is
-#      refused naming the input, the calling job and both files, since the resolution may never
-#      be guessed. A value naming the changes job nowhere carries no filter and is read as no
-#      gate: `.github/workflows/dispatch-browser.yaml#lane`, which each of ci.yaml's three callers of it passes as
-#      a literal, chooses which projects the browser suite runs, never whether it runs,
+#      it. A forwarded selection must be one complete approved guarded scope/filter formula;
+#      shared outputs, changes.result and the ci-ok payload may also be forwarded. Compound
+#      selector values are parenthesized before substitution, so an input comparison tests the
+#      whole operand-valued formula. Other changes-derived values are refused, not guessed.
+#      A literal such as dispatch-browser.yaml's lane chooses projects rather than path selection
+#      and is left unresolved,
 #      and where such a value stands in for a gate the table declares, this rule's own first
 #      half refuses that gate. A `with:` value no condition reads gates nothing and is left alone.
 #      A step may read its filter out of the changes job's one list of the filters that matched
 #      instead, `contains(needs.changes.outputs.matched_filters, '"<filter>"')` once resolved, as
 #      the test job's steps do (rule 23 holds that shape): the filter each `contains` names is a
 #      gate of the step, and the list itself is none. The list hands on every filter that
-#      matched, so a filter a step reads out of it needs no output of the changes job of its own,
-#      as one read through an output does,
+#      matched. Both aggregate interfaces avoid per-job exports,
 #   3. a job or step gated on a filter the table neither lists in GATES nor EXCLUDES, in ci.yaml
 #      or in a workflow it calls, where the filter is the one the resolved condition names, or
-#      the one it reads out of the list. A term that tests an output for not being 'true'
-#      (`needs.changes.outputs.<x> != 'true'`) gates on no filter: it holds the job back where
-#      <x> selected its own job, as dispatch-references' holds the preview off a run whose full
-#      lane runs (.github/ci-notes/ci.md#the-reference-rows-preview-job), and reads none of <x>'s
-#      paths; the same rule refuses one whose <x> is no output of the changes job, since
-#      needs.changes.outputs.<x> is then empty on every run and the term always holds. Nor does a
-#      test of the scope step's two request outputs, requested_jobs and refusal, which a job's
+#      the one it reads out of the list. A guarded scope-key test for not 'true' gates on no
+#      positive filter: dispatch-references uses it to avoid duplicating dispatch-browser.
+#      Its key must nevertheless occur in an approved positive caller selection; a misspelling
+#      would otherwise read empty on every run and always hold. Shared ref_is_main remains
+#      a non-filter output,
+#      as are the scope step's two request outputs, requested_jobs and refusal, which a job's
 #      dispatch term reads (`!needs.changes.outputs.requested_jobs ||
 #      contains(needs.changes.outputs.requested_jobs, '"<job>"')`): neither carries a filter's
 #      verdict, as ref_is_main carries none,
@@ -112,9 +107,9 @@
 #      is then unknown, and a `!` pattern of a computed filter under `some`, or a brace in a
 #      pattern written by hand,
 #   7. a job of ci.yaml that ci-ok-classes.jq leaves in none of ci-ok's classes (its header says
-#      how it reads each job's if:): one whose if: tests two outputs of changes, or tests one for
-#      not 'true', since ci-ok.sh judges a job by the one output that selects it and fails a job in
-#      no class on every run; or an env that still binds CI_OK_SELECTED_BY,
+#      how it reads each job's if:): multiple selectors, a negative test, or an unsupported
+#      aggregate formula is unclassified. ci-ok reconstructs selection from the derived key,
+#      hold and schedule facts, and fails an unclassified job; or an env that still binds CI_OK_SELECTED_BY,
 #      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
 #      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
@@ -335,55 +330,24 @@
 #  17. retired: the `!` patterns that keep a filter off the Go test files its job does not compile
 #      are computed with the filter (above), where they were a committed block this rule held.
 #  18. retired: the `filters` input is now a path, which cannot reach the environment-variable cap.
-#  19. an output of the changes job reading `steps.<id>.outputs.<name>` where <id> is no step of
-#      the job, or is a step that is not its dorny/paths-filter step, or where <name> is no
-#      computed filter (no file of .github/ci-gates declares it), naming the output and the
-#      reference. Such an output is empty on every run, which reads as a filter that never
-#      matched: the job it gates would be skipped on every change it selects, and nothing else
-#      here would say so. Every filter-backed output opens with its own flag, `${{
-#      steps.scope.outputs.<its name> && 'true' || `, the scope step's output of its own name, and
-#      then reads its own filter, `steps.filter.outputs.<its name>` (held back on a pull request,
-#      for a slow suite, by `github.event_name != 'pull_request' &&` before it), and no other step's
-#      output: one opened with an older term (the every-job term `${{ steps.scope.outputs.every_job
-#      && `, or `github.event_name == 'workflow_dispatch' && 'true'`) selects its job on every run
-#      that selects every job or every dispatch of a branch, a request of another job among them;
-#      one that reads another output of the scope step (the release comparison's two_builds_alone
-#      among them), or another filter's verdict, selects its job where the step or the filter
-#      selects another. The scope step, which ci-router-outputs.test.sh and ci-scope.test.sh run and
-#      hold to what it selects, is a step of id `scope` that is no paths-filter step and runs
-#      `.github/scripts/ci-scope.sh`. The outputs that are no flag each have one exact value:
-#      tool_fallback `${{ (steps.scope.outputs.tool_fallback || steps.schedule.outputs.every_job) &&
-#      'true' || steps.filter.outputs.tool_fallback }}`, the one output that reads the step of id
-#      `schedule`, which has no `if:` and the one `run:` `[ "$GITHUB_EVENT_NAME" != schedule ] ||
-#      echo every_job=true >> "$GITHUB_OUTPUT"`, and stands after the ref step and before the .git
-#      cache restore and the checkout, so a scheduled run whose restore, checkout or a later step
-#      fails still starts both fallbacks; filter_verdicts `${{ steps.scope.outputs.every_job && '{}'
-#      || toJSON(steps.filter.outputs) }}`; and requested_jobs `${{ steps.scope.outputs.requested_jobs
-#      }}` and refusal `${{ steps.scope.outputs.refusal }}`, the scope step's values alone, which the
-#      job must hand on, since each job's dispatch term and the verdict read them (ref_is_main is
-#      rule 7's). The one name no filter holds that an output may read is the paths
-#      filter's own `changes`, the list of the filters that matched, in the output
-#      matched_filters alone, which must be exactly `${{ steps.scope.outputs.matched_filters ||
-#      !steps.scope.outputs.refusal && steps.generate.outputs.every_filter == 'true' && 'all' ||
-#      steps.filter.outputs.changes }}` - a list that is not `all` on a run whose filter step is
-#      skipped (one that selects every job, and an accepted request), or on one whose filters
-#      fell open, whose fallback file holds no filter a step reads out of the list, skips there
-#      every step it gates; one that is `all` on a refused request, whose filter generation can
-#      still fall open, turns a selection output on there; and #5309's `github.event_name ==
-#      'workflow_dispatch'` term, `all` on every dispatch, runs every step on a dispatch of a branch
-#      whose diff reaches few - in a job
-#      whose one step of id `generate` runs the generation (ci-filters-generate.sh writes
-#      every_filter=true to that step's outputs when it writes the fallback file), while every
-#      filter's name is letters, digits, `_` and `-` (which JSON writes as they are) and no two
-#      names differ only in case (GitHub's `contains` ignores case). And with or without the
-#      list, a gate declaring a filter whose name the action writes another output under:
-#      `changes`, under which it would write that filter's verdict in place of the list, and which
-#      the fallback file leaves out, or `<another filter>_count` or `_files`. It reads the job as
-#      ci.yaml reads it (workflow_paths.router), and names the file that holds its outputs; it also
-#      refuses that reading: `.github/workflows/ci.yaml#changes` when it calls no workflow file
-#      of this repository, a called file that holds no `changes` job, a `workflow_call` output whose value
-#      is not `${{ jobs.changes.outputs.<its own name> }}`, and an output of the job that no
-#      `workflow_call` output hands on, which ci.yaml reads empty,
+#  19. a per-job output in either changes export mapping; an altered or missing shared aggregate,
+#      request or matched-list contract; or a caller/forwarded selection outside the complete
+#      approved D5 forms. ci-job-graph.jq is the closed reader of those forms. Each pairs its own
+#      guarded scope flag with its same-key filter_verdicts value, optionally with the existing
+#      pull-request hold and false fallback. Only tool_fallback reads schedule.every_job.
+#      No caller may substitute another scope key, another filter, an unguarded fromJSON, the
+#      obsolete every-job/dispatch/two_builds_alone selectors, or a scope-only formula.
+#      scope and schedule export their step outputs whole. filter_verdicts keeps its existing
+#      every-job shortcut and complete filter-step export. The scope step must run ci-scope.sh,
+#      and the filter step must be the generated-file dorny/paths-filter step.
+#      The schedule step still has its exact run, no if, and stands after ref but before checkout
+#      and cache restore, so scheduled fallbacks can start after checkout fails. A missing step is
+#      refused whenever a caller reads schedule, even if the schedule export is missing too.
+#      matched_filters retains its exact accepted-request/fail-open/refusal behavior and generate
+#      step contract. Filter keys retain their quoted-list alphabet and case uniqueness, and no
+#      filter may collide with changes or another filter's _count/_files outputs.
+#      Router readability and exact same-name workflow_call pass-throughs remain required:
+#      missing/swapped exports, a missing hosted changes job, and an inline router are refused,
 #  20. a step's vets for another platform - the Runs of mode vet whose env sets GOOS, one per
 #      tag set, today the three darwin vet steps ci_job_reads.py's darwin_vet pins - that
 #      between them pass over a file go builds for that platform under some tags, naming the
@@ -429,14 +393,13 @@
 #      as inputs.<name> (`needs['changes']`, `outputs['x']`, `INPUTS.x`, `inputs['x']`,
 #      `inputs. x`, `toJSON(inputs)`): GitHub reads those spellings as the same values, and no rule
 #      here reads them, so a read so spelt would be held to nothing. An input's name is read in any
-#      case, as GitHub reads it. Also a condition reading the ci-ok payload
-#      (`toJSON(needs.changes)`, which holds the list and filter_verdicts), filter_verdicts,
-#      `toJSON(needs)` or every job's outputs (`needs.*` but `needs.*.result`) other than as the
-#      payload's `!= ''`, which asks only whether ci.yaml is the caller; and a `run:`, `env:`,
-#      `with:` or other text of a job that reads any of them, but ci.yaml's own `with:` to a
-#      workflow it calls, the ci-ok report action's `changes:` and ci.yaml's ci-ok job: each of
-#      these names every filter on every run, so a step reading one for a filter
-#      (`case '${{ inputs.matched-filters }}' in *apx*)`) is gated on a filter no rule reads. Rules
+#      case, as GitHub reads it. Complete guarded per-key D5 selectors and the approved negative
+#      scope-key test are the only condition reads of scope, schedule and filter_verdicts.
+#      Whole-object use or other aggregate expressions remain refused. A payload may be tested
+#      only for presence; other payload/list reads remain limited to caller forwarding, the
+#      ci-ok report action's changes input and ci.yaml's ci-ok job. A script or value reading a
+#      forwarded selector can gate arbitrary work, so selection belongs in a condition:
+#      a script reading the full list or payload can gate work on a filter no rule reads.
 #      2 and 3 read the filter out of each `contains`
 #      (.github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates).
 #  24. a spec file the `references` lane of .github/workflows/dispatch-browser.yaml runs - an entry
@@ -608,16 +571,16 @@
 #      those whose closure holds one. The `if:` of each of those, one CI_OK_EXEMPT names included,
 #      is split as the program splits a condition, at its top-level `||`, then `&&`, and each
 #      conjunct, its enclosing parentheses off and its spaces collapsed, is one of a closed list:
-#      exactly one start gate, its own flag `needs.changes.outputs.<own> == 'true'` (an output in
-#      rule 19's flag shape that no other such job tests), bare or inside today's fail-open term
-#      `(needs.changes.result != 'success' || needs.changes.outputs.<own> == 'true')`, or the
+#      exactly one start gate: its own complete guarded D5 selection tested for 'true', bare or
+#      inside the existing fail-open OR, or the dispatch term with its own id. A shared key still
+#      needs that own-ID dispatch term; step-gate keys are never job start gates. The
 #      dispatch term with its own id `(github.event_name != 'workflow_dispatch' ||
 #      needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs ||
 #      contains(needs.changes.outputs.requested_jobs, '"<id>"')))`; and beside it `!cancelled()`,
 #      `always()`, `!github.event.pull_request.draft`, rule 12's rerun term, the bare dispatch term
 #      `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')`, and
-#      `needs.changes.outputs.<flag> == 'true'` of a flag another such job tests too (the two
-#      fallbacks' tool_fallback) beside the dispatch term with its own id, which is then its start
+#      complete guarded selection of a key another requestable job tests too (the two fallbacks'
+#      tool_fallback) beside the dispatch term with its own id, which is then its start
 #      gate: a request of the job writes every flag its closure tests, and a request of the other
 #      job leaves this one's dispatch term false. It refuses, naming the job, the conjunct and the
 #      list: a top-level `||`; any other conjunct (a negated output test, a term no dispatch
