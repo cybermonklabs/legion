@@ -36,8 +36,6 @@ import (
 const (
 	// resultsRetentionDays is the results family's nominal retention and the run-discovery lookback.
 	resultsRetentionDays = 90
-	// browserReportProducer is the static producer outside the shard plan's matrices.
-	browserReportProducer = "browser-report"
 	// githubRead is the day GitHub's billing page and publicRepository's visibility were read.
 	githubRead = "2026-12-06"
 	// githubBilling is GitHub's page of what Actions bills: its "Storage measurement units" and
@@ -62,8 +60,7 @@ var artifactFamilies = [2]artifactFamily{{github.ResultsPrefix, resultsRetention
 func (f artifactFamily) String() string { return f.prefix + "*" }
 
 // stampAllowance is the symmetric allowance for recognizing nominal retention from independently
-// stamped creation and expiry in the cutover producer contract. One hour allows one producer-job
-// window. It is not a measured bound on clock skew or retries.
+// stamped creation and expiry: expires_at must be within one hour of created_at plus retention-days.
 const stampAllowance = time.Hour
 
 // showsRetention says a's metadata shows f's nominal retention: a's expires_at, stamped apart
@@ -289,13 +286,13 @@ func producers(jobs []Job) []string {
 	for _, j := range jobs {
 		out = append(out, j.Artifact)
 	}
-	return append(out, browserReportProducer)
+	return append(out, "browser-report")
 }
 
 // newPrototype reads arts as a full run of the jobs that expected names. Each job's newest
 // attempt over both families must hold both artifacts, whose metadata must show their families'
 // nominal retention. An earlier attempt never supplies a missing artifact or proves retention.
-// Missing and unexpected jobs refuse the run, named, rather than count as no bytes.
+// Missing, unexpected or repeated expected producers refuse the run, named.
 func newPrototype(run int64, arts []github.Artifact, expected []string) (artifactPrototype, error) {
 	p := artifactPrototype{run: run}
 	type jobAttempt struct {
@@ -304,6 +301,7 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 	}
 	pairs := map[jobAttempt][2]*github.Artifact{}
 	newest := map[string]int{}
+	members := 0
 	for ai := range arts {
 		a := &arts[ai]
 		for i, f := range artifactFamilies {
@@ -319,8 +317,7 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 			pair[i] = a
 			pairs[key] = pair
 			newest[m.Job] = max(newest[m.Job], m.Attempt)
-			// Count every member now; subtract the selected members below.
-			p.older++
+			members++
 			break
 		}
 	}
@@ -328,7 +325,7 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 	want := map[string]bool{}
 	for _, job := range expected {
 		if want[job] {
-			continue
+			return p, fmt.Errorf("run %d has duplicate expected producer %s", run, job)
 		}
 		want[job] = true
 		attempt, ok := newest[job]
@@ -349,7 +346,6 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 			}
 			p.bytes[i] += a.SizeInBytes
 			p.artifacts[i]++
-			p.older--
 		}
 	}
 	for _, job := range slices.Sorted(maps.Keys(newest)) {
@@ -364,6 +360,11 @@ func newPrototype(run int64, arts []github.Artifact, expected []string) (artifac
 		return p, fmt.Errorf("run %d cannot establish prototype retention: %s", run, strings.Join(retention, "; "))
 	}
 	p.jobs = len(want)
+	selected := 0
+	for _, count := range p.artifacts {
+		selected += count
+	}
+	p.older = members - selected
 	return p, nil
 }
 
@@ -446,7 +447,7 @@ func printArtifactForecast(w io.Writer, repo string, p artifactPrototype, runs [
 	for _, f := range artifactFamilies {
 		fmt.Fprintf(w, " %s %d days;", f, f.days)
 	}
-	fmt.Fprintf(w, " the selected prototype artifacts' independently stamped created_at and expires_at show those nominal retentions within %s (one producer-job window); the window's scheduled and dispatched runs are not counted\n", stampAllowance)
+	fmt.Fprintf(w, " the selected prototype artifacts' independently stamped created_at and expires_at show those nominal retentions within %s; the window's scheduled and dispatched runs are not counted\n", stampAllowance)
 	printArtifactRows(w, repo, forecastArtifacts(p, runs), merged)
 }
 
@@ -547,7 +548,7 @@ func (r artifactReading) print(w io.Writer, repo string, merged int) {
 	fmt.Fprintf(w, "  required input coverage: all ci.yaml runs created from %s through %s (%d-day lookback, all events); run IDs alone cannot verify that coverage\n",
 		github.Stamp(r.since.AddDate(0, 0, -resultsRetentionDays)), github.Stamp(r.until), resultsRetentionDays)
 	fmt.Fprintln(w, "  supported lower bound: kept hours of artifacts in lists captured at or after the window's end; an earlier capture cannot establish survival to that end")
-	fmt.Fprintln(w, "  UNMEASURED: artifacts deleted before capture, their kept hours and any omitted runs; the lists provide no deletion timestamps, so empty lists do not establish zero historical accrual")
+	fmt.Fprintln(w, "  UNMEASURED: artifacts deleted before capture, their kept hours and any omitted runs, including later reruns of runs created before the discovery lookback; the lists provide no deletion timestamps, so empty lists do not establish zero historical accrual")
 	fmt.Fprintf(w, "runs: %d listed, %d read, %d UNKNOWN (the sums leave them out)\n", r.read+len(r.unknown), r.read, len(r.unknown))
 	for _, line := range r.unknown {
 		fmt.Fprintln(w, line)
@@ -560,8 +561,11 @@ func (r artifactReading) print(w io.Writer, repo string, merged int) {
 		fmt.Fprintf(w, "  %-7s %18.0f\n", month.Format("2006-01"), next.Sub(month).Hours())
 		month = next
 	}
-	fmt.Fprintf(w, "  each %s and %s artifact counts only from max(created_at, since) to min(expires_at, until): %d and %d artifacts; %d listed members with no window overlap and %d of other names, excluded\n",
-		artifactFamilies[0], artifactFamilies[1], r.use[0].Artifacts, r.use[1].Artifacts, r.outside, r.other)
+	fmt.Fprint(w, "  each listed artifact counts only from max(created_at, since) to min(expires_at, until):")
+	for i, f := range artifactFamilies {
+		fmt.Fprintf(w, " %s %d artifacts;", f, r.use[i].Artifacts)
+	}
+	fmt.Fprintf(w, " %d listed members with no window overlap and %d of other names, excluded\n", r.outside, r.other)
 	for _, s := range r.strays {
 		fmt.Fprintf(w, "  not charged: %s takes a family's prefix but has no <job>-<attempt> suffix\n", s)
 	}

@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,27 +107,12 @@ func TestReplayCLIDistinguishesCompleteAndIncompleteMeasurements(t *testing.T) {
 				"bazel-results-*": 3.0 * 3 * 3 / 2,
 				"bazel-cache-*":   3.0 * 1.5 * (30.0 / 31) / 2,
 			}
-			seen := map[string]bool{}
-			for _, line := range strings.Split(stdout.String(), "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 0 {
-					continue
+			rows := familyRows(t, stdout.String())
+			for family, want := range wantGBMonths {
+				got := rows[family][3]
+				if !(math.Abs(got-want) <= 0.0000005) {
+					t.Errorf("%s: printed GB-months %v; want %.6f (3 selected runs / 2 merged changes)", family, got, want)
 				}
-				want, family := wantGBMonths[fields[0]]
-				if !family {
-					continue
-				}
-				if seen[fields[0]] || len(fields) != 7 {
-					t.Fatalf("ambiguous family row %q", line)
-				}
-				seen[fields[0]] = true
-				got, err := strconv.ParseFloat(fields[4], 64)
-				if err != nil || math.Abs(got-want) > 0.0000005 {
-					t.Errorf("%s: printed GB-months %q, error %v; want %.6f (3 selected runs / 2 merged changes)", fields[0], fields[4], err, want)
-				}
-			}
-			if len(seen) != len(wantGBMonths) {
-				t.Errorf("forecast lacks a family quantity:\n%s", stdout.String())
 			}
 			data, err := os.ReadFile(outPath)
 			if err != nil {

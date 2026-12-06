@@ -75,24 +75,9 @@
 //
 //	gh api --paginate 'repos/<owner/name>/actions/runs/<run id>/artifacts?per_page=100'
 //
-// prints. Every artifact of the list must be that run's, and the list may not give one artifact
-// id two sizes, creations, expiries, names or runs. The run must be a full run of the shard plan:
-// for changes, each entry of the plan (its matrix and entry, as ci.yaml names the artifacts:
-// shard-x86-64-1, lint-lint) and browser-report, the job's newest attempt over both families
-// must hold both its bazel-results-* and its bazel-cache-* artifact, and the run may hold no
-// other job's. An earlier attempt's artifact never stands in for one the newest lacks. Otherwise
-// the replay fails, naming each job missing, each artifact the newest attempt lacks and each job
-// the plan does not hold. The selected artifacts' independently stamped created_at and expires_at
-// must show their families' nominal retention: 90 days for bazel-results-*, 30 for bazel-cache-*.
-// Each expiry must be within one hour of creation plus that retention (one producer-job window).
-// Metadata outside that allowance cannot establish the required retention, so the replay fails,
-// naming the artifact, its job and its actual and required retention. Superseded attempts need not
-// show this retention. The forecast assumes that each run of the window stores what the full run
-// stored in those newest attempts. It assumes that GitHub keeps each artifact from its run's start
-// for its family's retention-days in ci.yaml, and it prints those assumptions.
-// It prices that storage as costs does: $0 for cybermonklabs/legion,
-// a public repository, and unknown for another --repo. The artifacts' downloads are not measured,
-// and print at $0. The forecast changes neither the measurement status nor --cost-out.
+// prints. See artifacts.go for list validation, required producer pairs and the lifetime forecast's
+// nominal retention assumptions and one-hour metadata stamp allowance. The forecast changes neither
+// measurement status nor --cost-out.
 // With --dry-run it reads and maps the runs only, and prints how many it could map. With
 // --cost-out it also writes its cost per merged change as JSON, for the cost reading.
 //
@@ -103,12 +88,8 @@
 // be that token, on the one architecture the plan runs the configuration on. The output names
 // each stream that no configuration of the plan takes, and why, and the replay reads nothing of it.
 //
-// Its subcommand costs reads the cache's cost after the cut-over (costs.go), using the jobs'
-// request records and the bucket's listings, beside this estimate. GitHub artifact window accrual
-// counts only kept hours overlapping [since, until), unlike the lifetime forecast. Its input
-// procedure queries every day from since minus 90 days through until for current and prior runs.
-// Later artifact lists cannot reconstruct deleted artifacts, so the reading states its supported
-// lower bound and unmeasured history. See costs.go for the collection commands and their bounds.
+// Its subcommand costs reads the cache's window cost and GitHub artifact window accrual beside the
+// replay's estimates. See costs.go for the collection procedure, lookback and supported bounds.
 //
 // Exit codes: 0 complete measured replay (or dry run/cost reading), 1 failure, 2 usage error,
 // 3 incomplete measurements (figures and --cost-out are still written).

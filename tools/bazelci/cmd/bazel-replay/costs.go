@@ -49,7 +49,7 @@ package main
 // before the listing was captured. Lists captured at or after until establish a lower bound:
 // the listed artifacts' overlapping kept hours. Deleted artifacts' hours and omitted runs remain
 // unmeasured; an empty list does not establish zero historical accrual. Earlier lists cannot
-// establish survival to until. No deletion field is inferred or added to the API's schema.
+// establish survival to until.
 // --repo, cybermonklabs/legion by default, sets the price: $0 for that public repository, and
 // unknown for any other. Downloads are not measured and print at $0 (artifacts.go says why).
 
@@ -103,7 +103,7 @@ func newCosts(stdout io.Writer) *cobra.Command {
 	f.StringVar(&o.lifecycle, "lifecycle", "", "the bucket's lifecycle configuration, as get-bucket-lifecycle-configuration answers it (default: tools/bazelci/bytehours/lifecycle.json)")
 	f.StringVar(&o.estimate, "estimate", "", "the replay's cost per merged change, the file its --cost-out wrote, printed beside the reading")
 	f.StringVar(&o.repo, "repo", publicRepository, "the repository, whose visibility sets the price of its artifact storage")
-	f.StringVar(&o.artifactLists, "artifact-lists", "", "all ci.yaml runs from --since minus 90 days through --until, all events; one line: <run id> <artifact-list file>, relative to this file; capture lists at or after --until (deleted history remains unmeasured)")
+	f.StringVar(&o.artifactLists, "artifact-lists", "", fmt.Sprintf("all ci.yaml runs from --since minus %d days through --until, all events; one line: <run id> <artifact-list file>, relative to this file; capture lists at or after --until (deleted history remains unmeasured)", resultsRetentionDays))
 	return cmd
 }
 

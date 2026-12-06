@@ -38,6 +38,37 @@ func sameUsage(got, want artifactUsage) bool {
 	return got.Artifacts == want.Artifacts && got.Bytes == want.Bytes && near(got.ByteHours, want.ByteHours) && near(got.GBMonths, want.GBMonths)
 }
 
+// familyRows reads the two artifact families' quantity columns from CLI stdout:
+// artifacts, stored bytes, byte-hours and GB-months.
+func familyRows(t *testing.T, out string) map[string][4]float64 {
+	t.Helper()
+	rows := make(map[string][4]float64, 2)
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "bazel-results-*" && fields[0] != "bazel-cache-*" {
+			continue
+		}
+		if _, seen := rows[fields[0]]; seen || len(fields) != 7 {
+			t.Fatalf("ambiguous artifact-family row %q", line)
+		}
+		var row [4]float64
+		for column := range row {
+			got, err := strconv.ParseFloat(fields[column+1], 64)
+			if err != nil || math.IsNaN(got) || math.IsInf(got, 0) {
+				t.Fatalf("%s quantity column %d: %q is not finite, error %v", fields[0], column, fields[column+1], err)
+			}
+			row[column] = got
+		}
+		rows[fields[0]] = row
+	}
+	for _, family := range []string{"bazel-results-*", "bazel-cache-*"} {
+		if _, seen := rows[family]; !seen {
+			t.Fatalf("missing %s quantity row:\n%s", family, out)
+		}
+	}
+	return rows
+}
+
 func TestGitHubArtifactForecastKeepsEachFamilyForItsRetention(t *testing.T) {
 	// The change's own full run 5 has two jobs. The shard was re-run, and the list gives its
 	// second attempt first: its first attempt's two artifacts are left out. The newest attempts
@@ -281,6 +312,44 @@ func TestGitHubArtifactPrototypeCoversEveryJobOfTheShardPlan(t *testing.T) {
 	}
 }
 
+func TestGitHubArtifactPrototypeRejectsDuplicateProducers(t *testing.T) {
+	plan, err := ReadShardPlan(writeShardPlan(t,
+		`{"head":"h","shard":[],"browser":[{"entry":"report","architecture":"x86-64","groups":[{"configuration":"browser","command":"test","labels_file":"browser.txt","count":1}]}],"lint":[]}`,
+		map[string]string{"browser.txt": "//:pass_test\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, duplicate string
+		unique, jobs    []string
+	}{
+		{"repeated matrix producer", "lint-lint", []string{"lint-lint"}, []string{"lint-lint", "lint-lint"}},
+		{"browser entry collides with static producer", "browser-report", []string{"changes", "browser-report"}, producers(plan.Jobs)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var listed []string
+			for i, job := range tc.unique {
+				listed = append(listed,
+					listedJSON(int64(2*i+1), 5, "bazel-results-"+job+"-1", gib, made, made.AddDate(0, 0, 90)),
+					listedJSON(int64(2*i+2), 5, "bazel-cache-"+job+"-1", gib/2, made, made.AddDate(0, 0, 30)))
+			}
+			arts, err := readArtifactPages(strings.NewReader(pageJSON(len(listed), listed...)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := newPrototype(5, arts, tc.unique)
+			n := len(tc.unique)
+			if err != nil || p.jobs != n || p.artifacts != [2]int{n, n} || p.bytes != [2]int64{int64(n) * gib, int64(n) * gib / 2} || p.older != 0 {
+				t.Fatalf("complete pairs with unique producers: prototype %+v, error %v", p, err)
+			}
+			if _, err := newPrototype(5, arts, tc.jobs); err == nil {
+				t.Fatalf("duplicate producer %q was accepted", tc.duplicate)
+			}
+		})
+	}
+}
+
 func TestGitHubArtifactListRefusesTwoBillingsForOneID(t *testing.T) {
 	made := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
 	name := "bazel-results-shard-x86-64-1-1"
@@ -345,7 +414,7 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 		t.Errorf("read %d, unknown %q, outside %d, other %d, strays %q; want 2 read, 3 outside, 1 other and 1 stray", r.read, r.unknown, r.outside, r.other, r.strays)
 	}
 	// Exercise the quantities consumers receive, including the divisor, both calendar-month
-	// lengths and an unread run alongside the known lists. No forecast helper supplies expectations.
+	// lengths and an unread run alongside the known lists.
 	writeFile(t, filepath.Join(dir, "artifact-lists.txt"), "10 10.json\n11 11.json\n12 missing.json\n")
 	writeFile(t, filepath.Join(dir, "jobs.txt"), "101 missing-records\n")
 	writeFile(t, filepath.Join(dir, "start.json"), `{}`)
@@ -363,8 +432,21 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 		"bazel-results-*": {0.5, float64(gib) / 2, float64(gib) * 144 / 2, (72.0/672 + 72.0/744) / 2},
 		"bazel-cache-*":   {0.5, float64(gib), float64(2*gib) * 36 / 2, (2 * 36.0 / 672) / 2},
 	}
+	rows := familyRows(t, stdout.String())
+	for family, row := range wantRows {
+		for column, want := range row {
+			tolerance := 0.5 // Byte counts and byte-hours print with no fractional digits.
+			if column == 0 || column == 3 {
+				tolerance = 0.0000005
+			}
+			got := rows[family][column]
+			if !(math.Abs(got-want) <= tolerance) {
+				t.Errorf("%s column %d: %v; want %v", family, column, got, want)
+			}
+		}
+	}
 	wantMonths := map[string]int{"2027-02": 672, "2027-03": 744}
-	seenRows, seenMonths := map[string]bool{}, map[string]bool{}
+	seenMonths := map[string]bool{}
 	for _, line := range strings.Split(stdout.String(), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -380,25 +462,9 @@ func TestGitHubArtifactReadingChargesEachFamilyItsHoursInsideTheWindow(t *testin
 				t.Errorf("%s: billing divisor %q, error %v; want %d hours", fields[0], fields[1], err, hours)
 			}
 		}
-		if row, family := wantRows[fields[0]]; family {
-			if seenRows[fields[0]] || len(fields) != 7 {
-				t.Fatalf("ambiguous artifact-family row %q", line)
-			}
-			seenRows[fields[0]] = true
-			for column, want := range row {
-				tolerance := 0.5 // Byte counts and byte-hours print with no fractional digits.
-				if column == 0 || column == 3 {
-					tolerance = 0.0000005
-				}
-				got, err := strconv.ParseFloat(fields[column+1], 64)
-				if err != nil || !(math.Abs(got-want) <= tolerance) {
-					t.Errorf("%s column %d: %q, error %v; want %v", fields[0], column, fields[column+1], err, want)
-				}
-			}
-		}
 	}
-	if len(seenRows) != len(wantRows) || len(seenMonths) != len(wantMonths) {
-		t.Errorf("missing artifact quantity or monthly divisor:\n%s", stdout.String())
+	if len(seenMonths) != len(wantMonths) {
+		t.Errorf("missing monthly divisor:\n%s", stdout.String())
 	}
 }
 

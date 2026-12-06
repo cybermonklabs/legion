@@ -119,8 +119,7 @@ func readJSON(path string, v any) error {
 // ReadShardPlan reads a --shard-plan file and the label file of each of its groups. A label file
 // is relative to the plan's directory, and its count of labels must be the group's count.
 // A configured target that the plan holds twice is refused. One label in two configurations,
-// or on both architectures, is two configured targets. An entry whose artifact token collides
-// with the static browser-report producer is refused.
+// or on both architectures, is two configured targets.
 func ReadShardPlan(path string) (*ShardPlan, error) {
 	var f planFile
 	if err := readJSON(path, &f); err != nil {
@@ -144,9 +143,6 @@ func ReadShardPlan(path string) (*ShardPlan, error) {
 			}
 			jobOf[name] = true
 			j := Job{Name: name, Artifact: m.matrix + "-" + e.Entry, Arch: arch}
-			if j.Artifact == browserReportProducer {
-				return nil, fmt.Errorf("%s: %s entry %q: artifact token %s collides with the static %s producer", path, m.matrix, e.Entry, j.Artifact, browserReportProducer)
-			}
 			for _, g := range e.Groups {
 				if g.Configuration == "" || g.Command != "test" && g.Command != "build" {
 					return nil, fmt.Errorf("%s: job %s: a group needs a configuration and the command test or build, and it gives %q and %q", path, name, g.Configuration, g.Command)

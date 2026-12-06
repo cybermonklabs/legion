@@ -38,9 +38,10 @@ type served struct {
 
 // upstream is an HTTPS stand-in of S3 that logs each request it answers and the bytes it wrote.
 type upstream struct {
-	srv *httptest.Server
-	mu  sync.Mutex
-	log []served
+	srv      *httptest.Server
+	handlers sync.WaitGroup
+	mu       sync.Mutex
+	log      []served
 }
 
 // blobBytes is larger than any head of a body a record keeps, so the count is of the whole body.
@@ -50,6 +51,8 @@ func newUpstream(t *testing.T) *upstream {
 	t.Helper()
 	u := &upstream{}
 	u.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.handlers.Add(1)
+		defer u.handlers.Done()
 		n, _ := io.Copy(io.Discard, r.Body)
 		cw := &countingWriter{ResponseWriter: w}
 		answer(cw, r)
@@ -62,6 +65,8 @@ func newUpstream(t *testing.T) *upstream {
 }
 
 func (u *upstream) served() []served {
+	// A client can finish reading its response before the handler appends the log entry.
+	u.handlers.Wait()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return slices.Clone(u.log)
