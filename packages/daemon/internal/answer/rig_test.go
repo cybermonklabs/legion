@@ -504,6 +504,8 @@ type rig struct {
 	// agentNote is what the stand-in answers the agent's own prompt with as the agent's session is
 	// made (agentSession, withAgentNote); "" is a short note.
 	agentNote string
+	// agentRole names the model role the agent selects at start (withAgentRole).
+	agentRole string
 	engine    *Engine
 	answers   config.Answers
 	gh        *fakeGH
@@ -520,6 +522,10 @@ func withBounds(change func(*config.AnswerBounds)) rigOption {
 
 // withAgentNote makes note the stand-in's answer to the agent's own prompt as its session is made.
 func withAgentNote(note string) rigOption { return func(r *rig) { r.agentNote = note } }
+
+// withAgentRole has the agent select role, assigned its usual model, so the session records the
+// live role hint before either the answer or a reference run resumes it.
+func withAgentRole(role string) rigOption { return func(r *rig) { r.agentRole = role } }
 
 // withCredential gives the rig's provider credential in place of the key file newRig writes.
 func withCredential(credential config.AnswerCredential) rigOption {
@@ -632,6 +638,15 @@ func newRig(t *testing.T, api apiCase, options ...rigOption) *rig {
 	return r
 }
 
+// anotherAgentSession makes a second session in the same store, through the same stand-in. Its
+// home and working directory are new: OMPHome links natives into a home only once.
+func (r *rig) anotherAgentSession() (string, string) {
+	r.t.Helper()
+	other := *r
+	other.dir = r.t.TempDir()
+	return other.agentSession()
+}
+
 // agentSession makes the agent's own session as a pane's Oh My Pi would: the pinned Oh My Pi in RPC
 // mode with its built-in tools off, in a home and a working directory of the agent's own, routed to
 // the stand-in by the agents' routes file, given one prompt the stand-in answers. On a files store
@@ -648,7 +663,11 @@ func (r *rig) agentSession() (string, string) {
 	testbin.OMPHome(t, r.omp, home)
 	agent := filepath.Join(home, ".omp", "agent")
 	writeFile(t, filepath.Join(agent, "models.yml"), agentRoutes(r.stand.api, r.stand.baseURL()))
-	writeFile(t, filepath.Join(agent, "config.yml"), "modelRoles:\n  default: "+r.stand.api.provider+"/"+r.stand.api.model+"\n")
+	roleSettings := "modelRoles:\n  default: " + r.stand.api.provider + "/" + r.stand.api.model + "\n"
+	if r.agentRole != "" {
+		roleSettings += "  " + r.agentRole + ": " + r.stand.api.provider + "/" + r.stand.api.model + "\n"
+	}
+	writeFile(t, filepath.Join(agent, "config.yml"), roleSettings)
 	work := filepath.Join(r.dir, "agent-work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		t.Fatal(err)
@@ -658,6 +677,9 @@ func (r *rig) agentSession() (string, string) {
 	if r.dsnFile != "" {
 		args = []string{"--mode", "rpc"}
 		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+r.dsnFile)
+	}
+	if r.agentRole != "" {
+		args = append(args, "--model", r.agentRole)
 	}
 	note := r.agentNote
 	if note == "" {
@@ -688,7 +710,86 @@ func (r *rig) agentSession() (string, string) {
 	if state.SessionID == "" || state.SessionFile == "" {
 		t.Fatalf("the agent's Oh My Pi named the session %q in the file %q; want both named", state.SessionID, state.SessionFile)
 	}
+	if r.agentRole != "" {
+		response, err := client.Call(ctx, "get_entries", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded struct {
+			Entries []struct {
+				Type string `json:"type"`
+				Role string `json:"role"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(response.Data, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		role := ""
+		for _, entry := range recorded.Entries {
+			if entry.Type == "model_change" {
+				role = entry.Role
+			}
+		}
+		if role != r.agentRole {
+			t.Fatalf("the session's last model change names role %q; want %q", role, r.agentRole)
+		}
+	}
 	return state.SessionID, state.SessionFile
+}
+
+// referenceFallback resumes a copied session as the agent does, in its own home, with the original
+// input objects in an independent overlay. It uses neither settings nor the answer's settings file,
+// so a broken answer writer cannot change the reference. Its routes reach the same two stand-ins.
+func (r *rig) referenceFallback(sessions, overlay, question string) omprpc.PromptResult {
+	t := r.t
+	t.Helper()
+	home := filepath.Join(r.dir, "agent-home")
+	routes, err := os.ReadFile(r.answers.RoutesFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(home, ".omp", "agent", "models.yml"), string(routes))
+	path := filepath.Join(t.TempDir(), "reference.json")
+	writeFile(t, path, overlay)
+	args := []string{"--mode", "rpc", "--resume", r.session, "--session-dir", sessions, "--config", path}
+	client, err := omprpc.Start(omprpc.Spec{
+		Path: r.omp, Args: append(args, offFlags...),
+		Env: []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TMPDIR=" + os.Getenv("TMPDIR"), "AWS_EC2_METADATA_DISABLED=true"},
+		Dir: filepath.Join(r.dir, "agent-work"), Start: procgroup.NoReaper,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := client.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id, err := client.Prompt(ctx, question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case frame, ok := <-client.Events():
+			if !ok {
+				t.Fatalf("the reference Oh My Pi exited: %s", client.Stderr())
+			}
+			if frame.Type != omprpc.TypePromptResult {
+				continue
+			}
+			var result omprpc.PromptResult
+			if err := frame.Decode(&result); err != nil {
+				t.Fatal(err)
+			}
+			if result.ID == id {
+				return result
+			}
+		case <-ctx.Done():
+			t.Fatalf("the reference prompt did not end: %v; %s", ctx.Err(), client.Stderr())
+		}
+	}
 }
 
 // waitPromptResult reads client's events until the prompt id's result, which must be completed.

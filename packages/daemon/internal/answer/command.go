@@ -298,32 +298,34 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 	"# is lost.\n"
 
 // settings are the settings an answer's Oh My Pi reads, at two layers of its settings (Settings in
-// config/settings.ts at the pin). With no request's chains (writeConfiguration) they are its global
-// layer, its agent directory's config.yml, the same for every answer. With the request's fallback
-// chains and the role assignments they carry, none where it carries none (writeAnswerSettings), they
-// are the answer's own settings file (settingsFile), which process hands Oh My Pi as the --config
-// overlay that outranks a project's settings. Oh My Pi resumes a session into its recorded working
-// directory whenever it can enter it, and reads that directory as its project
-// (switchToResumedProject, main.ts at the pin): on a host the daemon shares with its agents, the
-// agent's own working copy, whose .omp/config.yml the overlay outranks. They set:
+// config/settings.ts at the pin). With no request's chains or roles (writeConfiguration) they are
+// its global layer, its agent directory's config.yml, the same for every answer. With a request's
+// configured chains and raw merged modelRoles record (writeAnswerSettings), they are the
+// answer's own settings file (settingsFile). process hands it to Oh My Pi as the --config overlay,
+// above a project's settings. Oh My Pi resumes into the recorded working directory whenever it can
+// enter it, and reads that directory as its project (switchToResumedProject, main.ts at the pin):
+// on a host the daemon shares with its agents, the agent's own working copy. They set:
 //
 //   - mcp.enableProjectConfig false, so Oh My Pi loads no MCP server a project's .mcp.json or
 //     mcp.json names (mcp/settings.ts and loadAllMCPConfigs in mcp/config.ts at the pin). Other
 //     sources add tools too, so run.checkTools's reading of get_state stays what refuses any tool
 //     the engine did not offer;
-//   - under modelRoles, the asking agent's assignment of each model role a request's chain key
-//     names (FallbackChains), in the chains' key order, and no other role's: Oh My Pi resolves a
-//     chain key with no "/" as a model role, through modelRoles, and matches a model to that role's
-//     chain only through the role's assignment (getRetryFallbackPrimarySelector and
-//     resolveRetryFallbackChainKey in session/retry-fallback-chains.ts at the pin), so a role-keyed
-//     chain applies to the answer as it applies to the agent's own run, and not only where the
-//     resumed project's settings assign that role. The answer still starts on the session's own
-//     model, whatever the request assigns default: Oh My Pi resumes a session on the model the
-//     session recorded, and takes modelRoles.default only where it restores none
-//     (createAgentSession in sdk.ts at the pin);
-//   - after them, the judge role, over any assignment the asking agent's modelRoles hold for judge
-//     (ParseFallbackChains keeps none): the model of the call a session whose thinking level is
-//     `auto` makes before its prompt to pick the prompt's level (classifyDifficulty in
+//   - under modelRoles, the asking agent's raw merged record, as omp config list --json prints it,
+//     each entry unchanged and in request order, except judge. The answering Oh My Pi normalizes
+//     it (Settings.getModelRoles and modelRoleValueFromUnknown in config/settings.ts at the pin):
+//     it keeps a string, joins an all-string array with commas and drops any other value. It
+//     expands the configured default chain onto assigned roles without their own chain
+//     (getRetryFallbackChains in session/retry-fallback-chains.ts at the pin). It matches a role's
+//     chain through its assignment, except default:
+//     resolveRetryFallbackChainKey uses the default chain when no other key matches, assigned or
+//     not, with the current model as its primary where default has no assignment
+//     (getRetryFallbackEffectiveChain). The answer starts on the session's recorded model, never
+//     on modelRoles.default. Where Oh My Pi cannot restore it, the RPC process has no UI and exits
+//     with SessionModelRestoreError (createAgentSession in sdk.ts at the pin), which the engine
+//     reports as OmpFailed;
+//   - after them, the engine's judge role, over any assignment the request holds for judge: the
+//     model of the call a session whose thinking level is `auto` makes before its prompt to pick
+//     the prompt's level (classifyDifficulty in
 //     auto-thinking/classifier.ts and ModelControls.applyAutoThinkingLevel at the pin), which reads
 //     the prompt: the models answers.prices prices, cheapest first (judgeModels), of which Oh My Pi
 //     takes the first it holds a route and a key for, and no other model of the role's chain
@@ -343,11 +345,11 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     fallback). The run counts each judge call's tokens and cost (run.judge);
 //   - contextPromotion.enabled false, so no context overflow moves the answer to a larger model
 //     (cfgContextPromotionEnabled in session/context-settings.ts at the pin);
-//   - with chains, retry.modelFallback true and the chains under retry.fallbackChains
-//     (cfgRetryModelFallback and cfgRetryFallbackChains in session/settings.ts at the pin), so a
-//     model call that fails moves the answer to the next model of its chain under Oh My Pi's own
-//     retry rules, as the agent's own run moves (TurnRecovery in session/turn-recovery.ts at the
-//     pin): a call the provider refuses goes on on the next model of the chain whose route Oh My Pi
+//   - with a non-judge chain, retry.modelFallback true and the configured chains under
+//     retry.fallbackChains (cfgRetryModelFallback and cfgRetryFallbackChains in session/settings.ts
+//     at the pin). Oh My Pi expands them itself (getRetryFallbackChains), so a failed model call
+//     follows the agent's own chain under its own retry rules (TurnRecovery in
+//     session/turn-recovery.ts at the pin): a refused call goes on on the next model whose route it
 //     does not hold cooling. Each such call counts against the model_calls bound, and run.count
 //     prices it at its own model's price. The chains keep the request's JSON key order and each
 //     chain's selector order: Oh My Pi takes the first of keys that match a model equally
@@ -362,24 +364,27 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 // higher layer's keys first, then base-only keys, so the overlay keeps the request's key order even
 // where a project's settings hold the same keys. Its chain for a key replaces the chain the layers
 // below hold for it, and judge's empty chain outranks any other; its assignment of a role replaces
-// theirs, judge's among them; but no layer takes out a key a layer below it holds. That is why the
-// global layer, which every answer's Oh My Pi reads, holds no request's chains and no request's
-// role assignments: one answer's there would reach every answer started meanwhile, and no overlay
-// could take them out. For the same reason a chain a project's settings hold for a key the
-// request's chains do not name stays, and so does a project's assignment of a role they do not
-// name, as both stay in the agent's own run in that working copy; each call on such a chain is
-// still counted and priced.
+// theirs, judge's among them. An overlay's null replaces a lower layer's value (#mergeOwnLayers
+// and #deepMerge); only a project's null roles are filtered. A null or another dropped role value
+// in the answer's overlay replaces the same project-layer key, as in the agent's run. The engine
+// writes no null of its own elsewhere. A key below stays unless the overlay names it. The global
+// layer holds no request's chains or roles: answers run at once, and one answer's there would
+// reach every answer started meanwhile.
+// A project's chain or role assignment whose key the overlay does not name can still
+// apply, as it can in the agent's own run in that working copy; each call is counted and priced.
 func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]byte, error) {
 	str := func(value string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value} }
 	var document settingsDocument
-	roles := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
+	roles := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.roles)+1))}
 	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
+	for _, role := range chains.roles {
+		if role.role != "judge" {
+			roles.Content = append(roles.Content, str(role.role), role.value)
+		}
+	}
 	for _, entry := range chains.entries {
 		if entry.key == "judge" {
 			continue
-		}
-		if entry.assignment != "" {
-			roles.Content = append(roles.Content, str(entry.key), str(entry.assignment))
 		}
 		selectors := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: make([]*yaml.Node, 0, len(entry.selectors))}
 		for _, selector := range entry.selectors {
@@ -448,12 +453,13 @@ func (e *Engine) writeConfiguration() error {
 	return e.writeAgentFile("models.yml", routes)
 }
 
-// writeAnswerSettings writes the settings of req's answer, whose working directory is work, with
-// req's fallback chains and the role assignments they carry (settings), into the answer's own
-// settings file (settingsFile), 0600, before its process starts. Each answer has its own: answers
-// run at once, each on its own session (internal/answerloop runs a worker for each conversation,
-// several at a time), and two of them can carry different chains and assignments, so no request's
-// chains or assignments go into a file another answer's Oh My Pi reads.
+// writeAnswerSettings writes req's configured fallback chains and raw merged modelRoles record
+// (settings), both in request order, into the answer's own settings file (settingsFile), 0600,
+// before its process starts. Each role entry is unchanged, null included. Oh My Pi normalizes the
+// record (Settings.getModelRoles) and expands default chains itself (getRetryFallbackChains at the
+// pin). Each answer has its own file: answers run at once, each on its own session
+// (internal/answerloop runs several workers), and can carry different chains and roles. No
+// request's chains or assignments go into a file another answer's Oh My Pi reads.
 func (e *Engine) writeAnswerSettings(req Request, work string) error {
 	content, err := settings(e.answers.Prices, req.FallbackChains)
 	if err != nil {

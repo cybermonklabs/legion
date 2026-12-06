@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,19 +176,14 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 	}
 }
 
-// TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own settings, the --config overlay
-// beside its working directory, for requests with chains, no chains, an empty parsed object, an
-// empty chain, only a judge chain, and empty assignments of a model key, of judge and of a role no
-// chain key names, none of which ParseFallbackChains keeps or refuses. With non-judge chains they
-// set retry.modelFallback true and hold the request's chains under retry.fallbackChains, the
-// judge's chain empty over the one the request gives it; with none they hold the judge's empty
-// chain alone and no retry.modelFallback. Their modelRoles hold the asking agent's assignment of
-// each role a chain key names, in the chains' key order, then the judge's models: no role a chain
-// key does not name, no assignment for a role key the agent's modelRoles do not assign or for a
-// model key, and the judge's models over the agent's judge. Reusing the parsed JSON's bytes and
-// the modelRoles map changes none of them. Each file keeps the settings every answer shares
-// (mcp.enableProjectConfig and contextPromotion.enabled false), is 0600, and leaves the shared
-// config.yml holding no request's chains and no request's role assignments.
+// TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own --config overlay for
+// requests with chains, no chains, empty objects, an empty chain and only a judge chain. It keeps
+// configured chains and the raw merged modelRoles record in their separate request orders, even
+// roles no chain names and roles with no chains at all. Every role value stays unchanged, null
+// included. Judge's assignment stays the engine's own and its chain stays empty. Non-judge chains
+// set retry.modelFallback true; none leave it unset. Reusing either input changes nothing. Each
+// file keeps mcp.enableProjectConfig and contextPromotion.enabled false, is 0600, and leaves the
+// shared config.yml holding no request's chains or role entries.
 func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	shared := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
@@ -216,27 +212,35 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		"plan": ["anthropic/claude-opus-5-5"],
 		"judge": ["openai/gpt-5.2"]
 	}`)
-	modelRoles := map[string]string{
-		"default":                   "anthropic/claude-opus-5-5:high",
-		"vision":                    "openai/gpt-5.2, anthropic/claude-sonnet-5-5",
-		"smol":                      "anthropic/claude-haiku-5-5",
-		"judge":                     "openai/gpt-5.2",
+	modelRoles := []byte(`{
+		"vision": ["openai/gpt-5.2", "anthropic/claude-sonnet-5-5"],
+		"default": "anthropic/claude-opus-5-5:high",
+		"smol": null,
+		"judge": ["openai/gpt-5.2"],
 		"anthropic/claude-opus-5-5": "openai/gpt-5.2",
-	}
+		"empty": "",
+		"whitespace": " \t\n",
+		"mixed": ["openai/gpt-5.2", null, 2, true, {"z":2,"a":1}],
+		"number": 1.25,
+		"boolean": true,
+		"object": {"z":1,"a":{"last":2,"first":1}},
+		"unicode": "\u0085\u2028\u2029"
+	}`)
 	chains, err := ParseFallbackChains(rawChains, modelRoles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear(rawChains) // The caller may discard or reuse the JSON bytes and the map after parsing.
+	wantRoles := string(modelRoles)
+	clear(rawChains) // The caller may discard or reuse both JSON objects after parsing.
 	clear(modelRoles)
 	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"
 	for _, tc := range []struct {
-		name     string
-		chains   FallbackChains
-		fallback bool
-		want     map[string][]string
-		// roles are the request's role assignments modelRoles holds, `<role>=<assignment>` in the
-		// file's order, before the judge's.
+		name      string
+		chains    FallbackChains
+		fallback  bool
+		want      map[string][]string
+		rolesJSON string
+		// roles are the raw record's keys in the file's order, before judge.
 		roles []string
 	}{
 		{name: "a request with chains", chains: chains, fallback: true, want: map[string][]string{
@@ -246,15 +250,19 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			"default":                   {"anthropic/claude-haiku-5-5"},
 			"plan":                      {"anthropic/claude-opus-5-5"},
 			"judge":                     {},
-		}, roles: []string{"vision=openai/gpt-5.2, anthropic/claude-sonnet-5-5", "default=anthropic/claude-opus-5-5:high"}},
+		}, rolesJSON: wantRoles,
+			roles: []string{"vision", "default", "smol", "anthropic/claude-opus-5-5", "empty", "whitespace", "mixed", "number", "boolean", "object", "unicode"}},
 		{name: "a request with none", want: map[string][]string{"judge": {}}},
-		{name: "an empty object", chains: parsedFallbackChains(t, "{} \n", map[string]string{"default": "openai/gpt-5.2"}), want: map[string][]string{"judge": {}}},
-		{name: "an empty chain", chains: parsedFallbackChains(t, `{"default":[]}`, map[string]string{"default": "openai/gpt-5.2"}), fallback: true,
-			want: map[string][]string{"default": {}, "judge": {}}, roles: []string{"default=openai/gpt-5.2"}},
-		{name: "only a judge chain", chains: parsedFallbackChains(t, `{"judge":["openai/gpt-5.2"]}`, map[string]string{"judge": "openai/gpt-5.2"}),
-			want: map[string][]string{"judge": {}}},
-		{name: "empty assignments it keeps none of", chains: parsedFallbackChains(t, `{"openai/gpt-5.2":[],"judge":[]}`,
-			map[string]string{"openai/gpt-5.2": "", "judge": " ", "smol": ""}), fallback: true,
+		{name: "empty objects", chains: parsedFallbackChains(t, "{} \n", "{}"), want: map[string][]string{"judge": {}}},
+		{name: "roles without chains", chains: parsedFallbackChains(t, "{}",
+			`{"plan":"openai/gpt-5.2","default":"anthropic/claude-sonnet-5-5"}`),
+			want: map[string][]string{"judge": {}}, rolesJSON: `{"plan":"openai/gpt-5.2","default":"anthropic/claude-sonnet-5-5"}`,
+			roles: []string{"plan", "default"}},
+		{name: "an empty chain", chains: parsedFallbackChains(t, `{"default":[]}`, `{"default":"openai/gpt-5.2"}`), fallback: true,
+			want: map[string][]string{"default": {}, "judge": {}}, rolesJSON: `{"default":"openai/gpt-5.2"}`, roles: []string{"default"}},
+		{name: "only a judge chain", chains: parsedFallbackChains(t, `{"judge":["openai/gpt-5.2"]}`, `{"judge":null,"plan":"openai/gpt-5.2"}`),
+			want: map[string][]string{"judge": {}}, rolesJSON: `{"plan":"openai/gpt-5.2"}`, roles: []string{"plan"}},
+		{name: "chains without roles", chains: parsedFallbackChains(t, `{"openai/gpt-5.2":[],"judge":[]}`, "{}"), fallback: true,
 			want: map[string][]string{"openai/gpt-5.2": {}, "judge": {}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,12 +299,35 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			if promotion := got.ContextPromotion.Enabled; promotion == nil || *promotion {
 				t.Errorf("the settings do not set contextPromotion.enabled false")
 			}
-			var roles []string
-			for i := 0; i+1 < len(got.ModelRoles.Content); i += 2 {
-				roles = append(roles, got.ModelRoles.Content[i].Value+"="+got.ModelRoles.Content[i+1].Value)
+			assertSettingsKeyOrder(t, "modelRoles", got.ModelRoles, append(slices.Clone(tc.roles), "judge")...)
+			want := map[string]any{}
+			if tc.rolesJSON != "" {
+				if err := json.Unmarshal([]byte(tc.rolesJSON), &want); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if want := append(slices.Clone(tc.roles), "judge="+judge); got.ModelRoles.Kind != yaml.MappingNode || !slices.Equal(roles, want) {
-				t.Errorf("modelRoles = %q; want %q", roles, want)
+			want["judge"] = judge
+			var have map[string]any
+			if err := got.ModelRoles.Decode(&have); err != nil {
+				t.Fatal(err)
+			}
+			// JSON gives YAML's integer and float representations the same comparison type.
+			encoded, err := json.Marshal(have)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(encoded, &have); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(have, want) {
+				t.Errorf("modelRoles values = %#v; want %#v", have, want)
+			}
+			for i := 0; i+1 < len(got.ModelRoles.Content); i += 2 {
+				if got.ModelRoles.Content[i].Value == "object" {
+					object := got.ModelRoles.Content[i+1]
+					assertSettingsKeyOrder(t, "role object", *object, "z", "a")
+					assertSettingsKeyOrder(t, "nested role object", *object.Content[3], "last", "first")
+				}
 			}
 			switch fallback := got.Retry.ModelFallback; {
 			case tc.fallback && (fallback == nil || !*fallback):
