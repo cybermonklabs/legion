@@ -1,54 +1,40 @@
 #!/usr/bin/env python3
-"""Carry a branch made before ci-ok's classes and the TAG_RUNS entries left their shared lists.
+"""Carry an author's chosen forward merge across the CI router's source moves.
 
-Before the change that brought this script, three lists of ci.yaml's env (CI_OK_SELECTED_BY,
-CI_OK_PULL_REQUEST_ONLY and CI_OK_ALWAYS_RUN) named every job's ci-ok class, and
-.github/scripts/ci_job_reads.py held TAG_RUNS, every tag step's pairing, and SHARED_FILE, every job
-that calls another job's file. Every pull request that added a job edited those lists beside every
-other one. Now ci-ok reads each job's class off its own `if:` (.github/scripts/ci-ok-classes.jq),
-each TAG_RUNS entry is bound in the gate file of its tag step's filter, and a job's `uses:` says
-which file holds its steps. A branch made before takes one forward merge of main, which leaves
-those two files in conflict where the branch added to a list. This script finishes that merge:
+Index mode runs during `git merge` and stages clean results:
+    .github/scripts/ci-router-carry [--move-map /path/to/reviewed.json]
 
-  git merge origin/main          # stops on the conflicts
-  .github/scripts/ci-router-carry
-  # resolve what it reports, `git add` each file you resolved, then commit the merge
+Object mode also works in a colocated jj workspace, immediately after the author
+creates the merge. It writes working-copy files only, never the index or refs:
+    .github/scripts/ci-router-carry --merge-base B --branch-head H --target U \\
+        --move-map /path/to/reviewed.json
 
-For each of .github/workflows/ci.yaml and .github/scripts/ci_job_reads.py that the merge left
-unmerged, it takes the merge base's text and the branch's (index stages 1 and 2), takes the three
-env lists out of both, and SHARED_FILE and TAG_RUNS, each with the comment lines directly above it,
-merges them with main's (stage 3) through `git merge-file` (.github/scripts/ci_table_merge.py),
-writes the result and stages it when it merged cleanly. A conflict that is left stays marked and
-unmerged: an edit of the branch's and one of main's to the same lines, for the branch's author to
-resolve as both meant.
+The reviewed runtime map is a JSON array, not a committed job roster. Each row has
+source, passage, anchor, base_range ([first, last], inclusive, 1-based), target,
+and target_anchor. Paths are repository-relative Markdown notes below
+.github/ci-notes. Rows for common/multi-job passages point back to their source.
+Ranges must belong to one uniquely headed section. A section split across
+destinations is deliberately manual. Supply the map for the actual merge base.
 
-The TAG_RUNS entries the branch added or changed move as the branch wrote them. Each entry the
-branch added, its changed ones among them, is written into the gate file of its filter, into the
-list that file binds, or as `TAG_RUNS = [...]` at the end of the file; an entry whose gate file it
-cannot find is printed for a hand move. Then main's copy of each entry of the merge base that the
-branch changed or removed is taken out of the gate file that holds it, found as the merge base
-wrote it (whitespace aside) on lines of its own, so an entry the branch changed stays under main's
-comment above the list; a list left empty goes with its assignment and that comment. An entry no
-gate file holds so (main changed it too, or wrote it beside other code) is printed for a hand. An
-entry whose code the branch left as the merge base wrote it, but whose comment lines above it the
-branch changed, is printed for a hand too: its code is main's copy, which this script leaves as it
-is, so the comment would otherwise go out with the old list in silence. Every gate file it writes is
-staged. An entry the branch added to SHARED_FILE is dropped: the job's
-`.github/workflows/ci.yaml#uses:` already names the file, and the script prints it.
+Old ci-ok class lists, SHARED_FILE and TAG_RUNS keep their historical carry.
+Per-job outputs move into their consumers without changing the old expression.
+CI_OK_EXEMPT members become job-key comments. Caller, needs and dispatch-input
+blocks use bytewise key order. Matching producer-file copies disappear only
+after the native wait metadata agrees.
 
-It refuses to run while a rebase is in progress: a rebase's index stages hold the two sides the
-other way round from a merge's, main at stage 2 and the branch's commit at stage 3. Merge main
-instead.
-
-It prints what it did and exits 1 when it left anything for a hand: a conflict, or an entry it could
-not place or take out. check-ci-filters.sh refuses a ci.yaml env or a ci_job_reads.py that still
-binds one of the old names, so nothing it leaves is lost in silence.
-
-Run anywhere in the checkout, during the merge: .github/scripts/ci-router-carry
-Its tests are in ci-router-carry.test.sh, which ci.yaml's test job runs.
+Unsupported prose, selection and metadata edits are preserved and printed with
+their exact original text or diff and destination guidance. Exit 1 means resolve
+every LEFT item: port every reported original entry to its owner, remove only
+the obsolete shared copy, and rerun the prose, selection and D14 metadata proofs
+before completing the chosen merge. Report-only cases are not automatic carries.
+Shared-algorithm edits still merge normally. Conflicts keep both sides marked.
+No rebase is supported. Tests live in ci-router-carry.test.sh.
 """
 
+import argparse
 import ast
+import difflib
+import json
 import os
 import re
 import shlex
@@ -56,7 +42,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from ci_table_merge import merge_file, strip_assignments
+from ci_router_outputs import TOKEN
 
 CI = ".github/workflows/ci.yaml"
 READS = ".github/scripts/ci_job_reads.py"
@@ -65,6 +54,107 @@ OLD_ENV = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
 OLD_TABLES = ("SHARED_FILE", "TAG_RUNS")
 # How a conflict this script leaves marks its sides, the branch's first, as git marks a merge's.
 LABELS = ("the branch", "the merge base", "main")
+HOST = ".github/workflows/ci-job-ci-filters.yaml"
+PRODUCERS = ".github/wait-in-place-producers.yaml"
+SHARED_OUTPUTS = {"scope", "filter_verdicts", "schedule", "matched_filters",
+                  "ref_is_main", "requested_jobs", "refusal"}
+STAGE_WRITES = True
+
+
+def stage_written(path):
+    if STAGE_WRITES:
+        git("add", "--", str(path))
+
+
+def original_diff(path, base, branch):
+    return "".join(difflib.unified_diff((base or "").splitlines(keepends=True),
+                                      (branch or "").splitlines(keepends=True),
+                                      fromfile=f"merge-base/{path}", tofile=f"branch/{path}"))
+
+
+def yaml_node(text, keys=()):
+    """Use the harness's YAML reader for locations; never re-serialize a document."""
+    node = yaml.compose(text or "", Loader=yaml.BaseLoader)
+    for key in keys:
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        matches = [value for name, value in node.value if name.value == key]
+        if len(matches) > 1:
+            raise ValueError(f"duplicate YAML key {key}")
+        node = matches[0] if matches else None
+    return node
+
+
+def members(text, keys):
+    node = yaml_node(text, keys)
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    result = {}
+    for key, value in node.value:
+        if key.value in result:
+            raise ValueError(f"duplicate YAML key {key.value}")
+        result[key.value] = (key, value)
+    return result
+
+
+def line_end(node):
+    return node.end_mark.line + bool(node.end_mark.column)
+
+
+def cut_members(text, keys, names):
+    lines = text.splitlines(keepends=True)
+    spans = [(key.start_mark.line, line_end(value)) for name, (key, value) in members(text, keys).items()
+             if name in names]
+    for first, last in sorted(spans, reverse=True):
+        del lines[first:last]
+    return "".join(lines)
+
+
+def scalar(value):
+    return value.value if isinstance(value, yaml.ScalarNode) else None
+
+
+def object_text(revision, path):
+    done = git("show", f"{revision}:{path}", check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+def write_merge(path, base, branch, target, report):
+    """Merge object text with the existing transform's merge-file, preserving deletions."""
+    if branch == base:
+        if target is None:
+            Path(path).unlink(missing_ok=True)
+        else:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(target)
+        stage_written(path)
+        return True
+    if branch is None or target is None:
+        if target == base or target == branch:
+            if branch is None:
+                Path(path).unlink(missing_ok=True)
+            else:
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_text(branch)
+            stage_written(path)
+            return True
+        # A modify/delete conflict must retain the branch's complete text.
+        if branch is not None:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(branch)
+        report.append(f"LEFT: {path} was added or deleted on one side; resolve it by hand\n"
+                      + original_diff(path, base, branch))
+        return False
+    conflicts, text = merge_file(branch, base or "", target, LABELS)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(text)
+    if conflicts:
+        report.append(f"LEFT: {path}: {conflicts} conflict(s), marked in the file; keep both sides"
+                      + (f", then `git -C {shlex.quote(str(Path.cwd()))} add {path}`" if STAGE_WRITES else ""))
+        return False
+    stage_written(path)
+    report.append(f"merged {path}" + (" and staged it" if STAGE_WRITES else " into the working copy"))
+    return True
 
 
 def git(*args, check=True):
@@ -216,7 +306,7 @@ def place_tag_runs(added, report):
                                                 "# the branch's ci_job_reads.py by ci-router-carry.\nTAG_RUNS = [\n") \
                 + indented + "]\n"
         path.write_text(text)
-        git("add", "--", str(path))
+        stage_written(path)
         report.append(f"wrote {len(bodies)} TAG_RUNS entr{'y' if len(bodies) == 1 else 'ies'} the branch added into {path}")
     return placed_all
 
@@ -252,7 +342,7 @@ def take_out_tag_runs(gone, report):
         if node is not None and isinstance(node.value, ast.List) and not node.value.elts:
             text = strip_assignments(text, ("TAG_RUNS",)).rstrip("\n") + "\n"
         path.write_text(text)
-        git("add", "--", str(path))
+        stage_written(path)
         report.append(f"took out of {path} the TAG_RUNS entry the branch changed or removed:\n{body}")
     return found_all
 
@@ -297,7 +387,484 @@ def report_comment_edits(base_runs, ours_runs, report):
     return found_none
 
 
-def main():
+def output_rows(text):
+    return members(text or "", ("jobs", "changes", "outputs"))
+
+
+def rewrite_names(text, replace):
+    """Reuse the router evaluator's tokens; quoted text is never a property read."""
+    edits = [(match.start("name"), match.end("name"), replace(match["name"]))
+             for match in TOKEN.finditer(text) if match.lastgroup == "name"]
+    for first, last, value in reversed(edits):
+        text = text[:first] + value + text[last:]
+    return text
+
+
+def expression(value):
+    match = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", value or "", re.S)
+    if not match:
+        raise ValueError("output is not one expression")
+    aggregates = {"scope": "scope", "filter": "filter_verdicts", "schedule": "schedule"}
+
+    seen = False
+
+    def replace(name):
+        nonlocal seen
+        if not name.startswith(("steps.", "needs.")):
+            return name
+        match = re.fullmatch(r"steps\.([\w-]+)\.outputs\.([\w-]+)", name)
+        if not match:
+            raise ValueError("unknown output reference shape")
+        step, key = match.groups()
+        if step not in aggregates:
+            raise ValueError(f"unknown output step {step}")
+        seen = True
+        return f"fromJSON(needs.changes.outputs.{aggregates[step]} || '{{}}').{key}"
+
+    result = rewrite_names(match[1].strip(), replace)
+    if not seen:
+        raise ValueError("unknown output reference shape")
+    return result
+
+
+def replace_consumers(text, output, formula):
+    """Only caller if/with scalars are consumers. Parentheses retain precedence."""
+    reference = f"needs.changes.outputs.{output}"
+    edits = []
+    for _, job in members(text, ("jobs",)).values():
+        if not isinstance(job, yaml.MappingNode):
+            continue
+        for key, value in job.value:
+            values = [value] if key.value == "if" else [
+                v for _, v in value.value
+            ] if key.value == "with" and isinstance(value, yaml.MappingNode) else []
+            for term in values:
+                if not isinstance(term, yaml.ScalarNode):
+                    continue
+                first, last = term.start_mark.index, term.end_mark.index
+                old = text[first:last]
+                if term.style in ("'", '"'):
+                    value = rewrite_names(term.value, lambda name: f"({formula})" if name == reference else name)
+                    if value == term.value:
+                        continue
+                    new = ("'" + value.replace("'", "''") + "'") if term.style == "'" else json.dumps(value)
+                else:
+                    new = rewrite_names(old, lambda name: f"({formula})" if name == reference else name)
+                if new != old:
+                    edits.append((first, last, new))
+    for first, last, new in sorted(edits, reverse=True):
+        text = text[:first] + new + text[last:]
+    return text, bool(edits), bool(re.search(r"\b" + re.escape(reference) + r"(?![\w-])", text))
+
+
+def carry_selection(inputs, report):
+    clean = True
+    ci = inputs.get(CI)
+    if not ci or ci[1] is None or ci[2] is None:
+        return clean
+    for path in (CI, HOST):
+        copies = inputs.get(path)
+        if not copies:
+            continue
+        rows = [output_rows(text) for text in copies]
+        removed = (set(rows[0]) | set(rows[1])) - set(rows[2]) - SHARED_OUTPUTS
+        for output in sorted(removed):
+            proposals = {}
+            try:
+                extra = []
+                for text in copies[:2]:
+                    wrapper = yaml_node(text or "", ("on", "workflow_call", "outputs", output))
+                    extra.append([(key.value, yaml.serialize(value)) for key, value in wrapper.value
+                                  if key.value != "value"] if isinstance(wrapper, yaml.MappingNode) else [])
+                if extra[0] != extra[1]:
+                    raise ValueError("workflow_call output metadata also needs explicit placement")
+                for side in (0, 1):
+                    row = rows[side].get(output)
+                    if row is None:
+                        continue
+                    formula = expression(scalar(row[1]))
+                    rewritten, found, residual = replace_consumers(ci[side] or "", output, formula)
+                    if residual or not found:
+                        raise ValueError("no complete if/with consumer migration")
+                    proposals[side] = rewritten
+                if 1 not in proposals:
+                    raise ValueError("branch removed the output; reconcile the target caller by hand")
+            except ValueError as error:
+                if copies[0] != copies[1] or ci[0] != ci[1]:
+                    report.append(f"LEFT: selection output {output}: {error}; port its complete formula into "
+                                  f"{CI}'s original if/with consumers, using guarded scope/filter_verdicts/schedule. "
+                                  "Keep both output copies until every consumer is ported.\n"
+                                  + original_diff(path, copies[0], copies[1]))
+                    clean = False
+                    # Leave both original branch output copies visible, including an unchanged
+                    # workflow_call forwarding copy that the target deleted.
+                    copies[0] = cut_members(copies[0] or "", ("jobs", "changes", "outputs"), {output})
+                    copies[0] = cut_members(copies[0], ("on", "workflow_call", "outputs"), {output})
+                continue
+            for side, rewritten in proposals.items():
+                ci[side] = rewritten
+                copies[side] = cut_members(copies[side], ("jobs", "changes", "outputs"), {output})
+                copies[side] = cut_members(copies[side], ("on", "workflow_call", "outputs"), {output})
+            report.append(f"carried selection output {output} into its original caller if/with terms")
+    return clean
+
+
+def carry_exemptions(inputs, report):
+    copies = inputs.get(CI)
+    if not copies or any(text is None for text in copies):
+        return True
+    if yaml_node(copies[2], ("env", "CI_OK_EXEMPT")) is not None:
+        return True
+    clean = True
+    for side in (0, 1):
+        value = yaml_node(copies[side], ("env", "CI_OK_EXEMPT"))
+        if value is None:
+            continue
+        try:
+            names = json.loads(scalar(value) or "")
+            if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+                raise ValueError("expected a JSON array of job keys")
+            text = copies[side]
+            for name in names:
+                row = members(text, ("jobs",)).get(name)
+                if row is None:
+                    raise ValueError(f"no job key {name}")
+                key, _ = row
+                lines = text.splitlines(keepends=True)
+                at = key.start_mark.line
+                if "# ci-ok: outside its accounting" not in lines[at]:
+                    if "#" in lines[at]:
+                        raise ValueError(f"job key {name} already has a different comment")
+                    lines[at] = lines[at].rstrip("\n") + "  # ci-ok: outside its accounting\n"
+                text = "".join(lines)
+            copies[side] = cut_members(text, ("env",), {"CI_OK_EXEMPT"})
+        except (ValueError, TypeError) as error:
+            report.append(f"LEFT: CI_OK_EXEMPT: {error}; put each member on its exact job key as "
+                          "`# ci-ok: outside its accounting`.\n" + original_diff(CI, copies[0], copies[1]))
+            clean = False
+    return clean
+
+
+def ordered_mapping(text, keys):
+    rows = members(text, keys)
+    if not rows:
+        return text
+    lines = text.splitlines(keepends=True)
+    starts = []
+    for name, (key, value) in rows.items():
+        first = key.start_mark.line
+        while first > 0 and lines[first - 1].startswith(" " * key.start_mark.column + "#"):
+            first -= 1
+        starts.append((name, first, line_end(value)))
+    chunks = {}
+    for i, (name, first, last) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else last
+        chunks[name] = "".join(lines[first:end]).rstrip("\n") + "\n"
+    first, last = starts[0][1], starts[-1][2]
+    return "".join(lines[:first]) + "\n".join(chunks[k] for k in sorted(chunks, key=lambda k: k.encode())) + "".join(lines[last:])
+
+
+def router_layout(text):
+    """Format native declarations, not a second permanent layout gate."""
+    edits = []
+    lines = text.splitlines(keepends=True)
+    for _, job in members(text, ("jobs",)).values():
+        if not isinstance(job, yaml.MappingNode):
+            continue
+        for key, value in job.value:
+            if key.value != "needs" or not isinstance(value, yaml.SequenceNode) or len(value.value) < 2:
+                continue
+            names = {}
+            key_line = lines[key.start_mark.line]
+            heading_comment = key_line[key_line.index("#"):].strip() if "#" in key_line else ""
+            for item in value.value:
+                if not isinstance(item, yaml.ScalarNode) or not re.fullmatch(r"[\w-]+", item.value):
+                    raise ValueError("unknown needs entry shape")
+                line = lines[item.start_mark.line]
+                comment = line[line.index("#"):].strip() if "#" in line and item.start_mark.line != key.start_mark.line else ""
+                names[item.value] = comment
+            if len(names) != len(value.value):
+                raise ValueError("duplicate needs entry")
+            indent = " " * (key.start_mark.column + 2)
+            body = " " * key.start_mark.column + "needs:" + ("  " + heading_comment if heading_comment else "") + "\n" + "\n\n".join(
+                indent + "- " + name + (" " + names[name] if names[name] else "")
+                for name in sorted(names, key=lambda k: k.encode())) + "\n"
+            edits.append((key.start_mark.line, line_end(value), body))
+    for first, last, body in sorted(edits, reverse=True):
+        lines[first:last] = [body]
+    text = ordered_mapping("".join(lines), ("jobs",))
+    return ordered_mapping(text, ("on", "workflow_dispatch", "inputs"))
+
+
+def note_sections(text):
+    """Locate headings without deciding their ownership."""
+    lines = (text or "").splitlines(keepends=True)
+    headings = []
+    for i, line in enumerate(lines):
+        match = re.match(r"^(#{1,6}) (.+?)\s*#*\s*$", line)
+        if match:
+            anchor = re.sub(r"[^\w -]", "", match[2].lower()).replace(" ", "-")
+            headings.append((i, len(match[1]), anchor))
+    return [(first, next((start for start, depth, _ in headings[i + 1:] if depth <= level), len(lines)), anchor)
+            for i, (first, level, anchor) in enumerate(headings)]
+
+
+def carry_prose(inputs, mapping, report):
+    clean = True
+    notes = [path for path in inputs if path.startswith(".github/ci-notes/") and path.endswith(".md")]
+    for path in notes:
+        base, branch, target = inputs[path]
+        if base == branch:
+            continue
+        if branch is None:
+            report.append(f"LEFT: prose {path}: source note deleted; apply every original deletion to its "
+                          "reviewed canonical passages, or retain shared text. Mapping unresolved without that review:\n"
+                          + original_diff(path, base, branch))
+            clean = False
+            continue
+        rows = [row for row in mapping if row["source"] == path]
+        sections = note_sections(base)
+        source_edits, branch_edits = [], []
+        matcher = difflib.SequenceMatcher(None, (base or "").splitlines(keepends=True), branch.splitlines(keepends=True),
+                                        autojunk=False)
+        changes = [op for op in matcher.get_opcodes() if op[0] != "equal"]
+        new_passages = {op for op in changes if any(
+            re.match(r"^#{1,6} ", line) for line in branch.splitlines(keepends=True)[op[3]:op[4]]
+        ) and op[1] == op[2]}
+        if new_passages:
+            report.append(f"LEFT: prose {path}: newly added passage; retain it for explicit classification "
+                          "and canonical destination guidance:\n" + original_diff(path, base, branch))
+            clean = False
+        handled = set(new_passages)
+        for first, last, anchor in sorted(sections, key=lambda section: section[1] - section[0]):
+            affected = [op for op in changes if op not in handled and
+                        (op[1] < last and op[2] > first or op[1] == op[2] and first < op[1] <= last)]
+            if not affected:
+                continue
+            selected = [row for row in rows if row["anchor"] == anchor
+                        and first <= row["base_range"][0] - 1 < last]
+            if not selected:
+                report.append(f"LEFT: prose {path}#{anchor}: mapping unresolved; classify the original hunks "
+                              "as single-job or common/multi-job and supply the reviewed move map.\n"
+                              + original_diff(path, base, branch))
+                clean = False
+                handled.update(affected)
+                continue
+            if any(row["base_range"][1] > last for row in selected):
+                report.append(f"LEFT: prose {path}#{anchor}: reviewed base range leaves its source section; "
+                              "correct the runtime mapping before placing the exact original hunks:\n"
+                              + original_diff(path, base, branch))
+                clean = False
+                handled.update(affected)
+                continue
+            destinations = {(row["target"], row["target_anchor"]) for row in selected}
+            duplicate = (sum(a == anchor for _, _, a in sections) != 1
+                         or sum(a == anchor for _, _, a in note_sections(branch)) != 1)
+            spans = sorted(row["base_range"] for row in selected)
+            overlap = any(right[0] <= left[1] for left, right in zip(spans, spans[1:]))
+            if duplicate or overlap or len(destinations) != 1:
+                report.append(f"LEFT: prose {path}#{anchor}: "
+                              + ("duplicate heading" if duplicate else "overlapping passage ranges" if overlap
+                                 else "section split between destinations")
+                              + "; do not pick one job. Port every original hunk to its reviewed destinations:\n"
+                              + original_diff(path, base, branch))
+                clean = False
+                handled.update(affected)
+                continue
+            if all(row["target"] == path and row["target_anchor"] == anchor for row in selected):
+                handled.update(affected)
+                continue
+            for row in selected:
+                start, end = row["base_range"][0] - 1, row["base_range"][1]
+                own = [op for op in affected if op[1] >= start and op[2] <= end]
+                if not own or len(own) != len(affected) or any(start < op[1] < end for op in new_passages):
+                    continue
+                before = sum((j2 - j1) - (i2 - i1) for _, i1, i2, j1, j2 in changes if i2 <= start and i1 < start)
+                delta = sum((j2 - j1) - (i2 - i1) for _, i1, i2, j1, j2 in own)
+                bfirst, blast = start + before, end + before + delta
+                old = "".join((base or "").splitlines(keepends=True)[start:end])
+                new = "".join(branch.splitlines(keepends=True)[bfirst:blast])
+                destination = row["target"]
+                copies = inputs[destination]
+                target_text = copies[2] or ""
+                matches = [(a, b) for a, b, name in note_sections(target_text) if name == row["target_anchor"]]
+                if len(matches) != 1:
+                    report.append(f"LEFT: prose {path}#{anchor}: target anchor is missing or repeated; "
+                                  f"port this exact passage to {destination}#{row['target_anchor']}:\n{new}")
+                    clean = False
+                    handled.update(own)
+                    continue
+                a, b = matches[0]
+                theirs = "".join(target_text.splitlines(keepends=True)[a:b])
+                pos = sum(len(line) for line in target_text.splitlines(keepends=True)[:a])
+                if not old.startswith("#"):
+                    if theirs.count(old) != 1:
+                        report.append(f"LEFT: prose {path}#{anchor}: target passage is ambiguous; "
+                                      f"port the original text to {destination}#{row['target_anchor']}:\n{new}")
+                        clean = False
+                        handled.update(own)
+                        continue
+                    pos = target_text.index(old, pos)
+                    theirs = old
+                conflicts, merged = merge_file(new, old, theirs, LABELS)
+                if conflicts:
+                    report.append(f"LEFT: prose {path}#{anchor}: overlapping edits; keep the original passage "
+                                  f"and reconcile it in {destination}#{row['target_anchor']}:\n{new}\n{merged}")
+                    clean = False
+                else:
+                    copies[2] = target_text[:pos] + merged + target_text[pos + len(theirs):]
+                    # Make the canonical target a write even when neither source tip had it.
+                    inputs.forced.add(destination)
+                    source_edits.append((start, end))
+                    branch_edits.append((bfirst, blast))
+                    report.append(f"carried prose {path}#{anchor} ({row['passage']}) to "
+                                  f"{destination}#{row['target_anchor']}")
+                handled.update(own)
+        if any(op not in handled for op in changes):
+            report.append(f"LEFT: prose {path}: new or unclassified passage; retain it and classify its "
+                          "canonical job note or common/multi-job source explicitly:\n" + original_diff(path, base, branch))
+            clean = False
+        for side, edits in ((0, source_edits), (1, branch_edits)):
+            lines = (inputs[path][side] or "").splitlines(keepends=True)
+            for start, end in sorted(edits, reverse=True):
+                del lines[start:end]
+            inputs[path][side] = "".join(lines)
+    return clean
+
+
+def metadata_reports(inputs, report):
+    """Report authored declaration hunks, never rewrite arbitrary AST/data schemas."""
+    families = {
+        ".github/scripts/check-image-trigger-paths.sh": (
+            "image declarations", r"^(?:PINNED_IMAGE_GATES|COMPUTED_BUILD_INPUTS|BUILD_PLUMBING_STEPS|NOT_A_BUILD_STEPS)\b",
+            ".github/ci-gates/browser-image.py or worker-image.py, selected by the original workflow/job/step; "
+            "mapping unresolved for another workflow/job owner"),
+        ".github/scripts/ci_workflow_rules.py": (
+            "release membership/flags", r"^RELEASE_(?:JOBS|FLAGS)\b",
+            "admission/order comments on the original ci.yaml job keys; flags in .github/ci-gates/dispatch-two-builds.py"),
+        ".github/scripts/ci-scope.sh": (
+            "release membership/flags", r"^\s*put\s+(?:dispatch_two_builds|dispatch_two_builds_go)\b",
+            ".github/ci-gates/dispatch-two-builds.py RELEASE_COMPARISON_FLAGS"),
+        ".github/scripts/ci_filter_coverage.py": (
+            "references binding", r"^(?:BROWSER_WORKFLOW|LANE_SCRIPT|REFERENCES_FILTER)\b",
+            ".github/ci-gates/dispatch-references.py REFERENCES_LANES"),
+        ".github/actions/setup-bun/action.yml": (
+            "Bun cache request policy", r"^\s*no-cache:.*(?:github\.job|CI_SETUP_BUN_NO_CACHE)",
+            "CI_SETUP_BUN_NO_CACHE=true in each actual proof job's job-scope env; keep the shared action's non-main rule"),
+        ".github/scripts/go_cpu_record.py": (
+            "CPU report bindings",
+            r"^(?:COUNTED_JOBS|GO_JOBS|ALONE_JOB|RACE_IMPOSSIBLE_JOB|SKIP_COUNTER_JOB|NATSLIVE_JOB|SKIP_COUNTER_STEP|"
+            r"PG_STAT_INVOCATION|PG_STAT_PACKAGE|RACE_LEG_SIX|TEST_JOB|DIRECT_HARNESS_STEPS|SKIP_HARNESS|FORCED_HARNESS)\b",
+            "CPU_REPORT in the existing envoy-go.py, envoy-go-checks.py, envoy-go-race.py or test.py owner gate; "
+            "mapping unresolved for a new owner"),
+    }
+    clean = True
+    for path, (family, pattern, destination) in families.items():
+        if path not in inputs:
+            continue
+        base, branch, _ = inputs[path]
+        if base == branch:
+            continue
+        declarations = []
+        for text in (base or "", branch or ""):
+            lines = text.splitlines(keepends=True)
+            found = []
+            if path.endswith("/ci-scope.sh"):
+                # Select authored flag writes around the unchanged mode signal, not the
+                # surrounding release-mode guard, diagnostics or other shared mechanics.
+                for at, line in enumerate(lines):
+                    if re.match(r"^\s*put\s+two_builds_alone\b", line):
+                        first = next((i for i in range(at - 1, -1, -1) if re.match(r"^if\b", lines[i])), at)
+                        last = next((i for i in range(at + 1, len(lines)) if re.match(r"^fi\b", lines[i])), at)
+                        found.extend(item for item in lines[first:last] if re.match(
+                            r"^\s*put\s+(?!two_builds_alone\b)[\w-]+\s+", item))
+                declarations.append(found)
+                continue
+            if path.endswith("/setup-bun/action.yml"):
+                # The old family exception is moved metadata; the non-main rule is shared.
+                found = re.findall(r"startsWith\(\s*github\.job\s*,\s*'(?:[^']|'')*'\s*\)", text)
+                declarations.append(found)
+                continue
+            for i, line in enumerate(lines):
+                if re.search(pattern, line):
+                    end = i + 1
+                    if path.endswith(".py") or path.endswith("trigger-paths.sh"):
+                        while end < len(lines) and (lines[end][:1].isspace() or lines[end].startswith(("]", "}", ")"))):
+                            end += 1
+                    found.append("".join(lines[i:end]))
+            declarations.append(found)
+        if declarations[0] != declarations[1]:
+            report.append(f"LEFT: {family} in {path}; report-only: port every original entry/hunk to {destination}. "
+                          "Remove only its obsolete shared copy, rerun the D14 preservation proofs, then finish "
+                          "the merge. The original branch hunk is retained:\n" + original_diff(path, base, branch))
+            clean = False
+    return clean
+
+
+def carry_pointers(inputs, mapping, report):
+    clean = True
+    locations = {}
+    for row in mapping:
+        locations.setdefault((row["source"], row["anchor"]), set()).add((row["target"], row["target_anchor"]))
+    for (source, anchor), destinations in locations.items():
+        unique_heading = all(sum(name == anchor for _, _, name in note_sections(text)) == 1
+                             for text in inputs[source][:2] if text is not None)
+        if len(destinations) != 1 or not unique_heading:
+            continue
+        target, target_anchor = next(iter(destinations))
+        if (source, anchor) == (target, target_anchor):
+            continue
+        for path, copies in inputs.items():
+            for side in (0, 1):
+                if copies[side] is None:
+                    continue
+                text = copies[side].replace(f"{source}#{anchor}", f"{target}#{target_anchor}")
+                text = re.sub(r"(?<![\w/.-])" + re.escape(f"{Path(source).name}#{anchor}") + r"(?![\w-])",
+                              lambda _: f"{Path(target).name}#{target_anchor}", text)
+                if path == source:
+                    text = text.replace(f"](#{anchor})", f"]({Path(target).name}#{target_anchor})")
+                copies[side] = text
+    return clean
+
+
+def carry_producers(inputs, report):
+    copies = inputs.get(PRODUCERS)
+    if not copies or copies[0] == copies[1] or copies[1] is None:
+        return True
+    documents = {}
+    for path in inputs:
+        if path.startswith(".github/workflows/") and Path(path).is_file():
+            documents[path] = yaml.load(Path(path).read_text(), Loader=yaml.BaseLoader)
+    program = 'include "ci-job-graph"; wait_producers'
+    done = subprocess.run(["jq", "-c", "-L", str(Path(__file__).resolve().parent), program],
+                          input=json.dumps({"workflow": documents.get(CI) or {}, "documents": documents}),
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError("the shared ci-job-graph.jq wait_producers reader failed; use the target's "
+                         "complete carry scripts and resolve its native metadata before removing this copy:\n"
+                         + done.stderr.strip())
+    derived = json.loads(done.stdout)
+    clean, matched = True, set()
+    for name, (key, value) in members(copies[1], ()).items():
+        expected = [scalar(item) for item in value.value] if isinstance(value, yaml.SequenceNode) else None
+        if expected and len(set(expected)) == len(expected) and set(expected) == set(derived.get(name, ())):
+            matched.add(name)
+            report.append(f"removed duplicate producer-file entry {name}; native wait steps exactly agree")
+        else:
+            original = "".join(copies[1].splitlines(keepends=True)[key.start_mark.line:line_end(value)])
+            report.append(f"LEFT: {PRODUCERS}: unmatched entry; preserve it and port the original producers to "
+                          f"{CI} job {name}'s native wait step WAIT_IN_PLACE_PRODUCERS (or its called workflow). "
+                          f"Derived native metadata: {sorted(derived.get(name, ()))}\n{original}")
+            clean = False
+    for side in (0, 1):
+        if copies[side]:
+            copies[side] = cut_members(copies[side], (), matched)
+            if not copies[side].strip() or copies[side].strip() == "{}":
+                copies[side] = None
+    return clean
+
+
+def legacy_main():
     found = git("rev-parse", "--show-toplevel", check=False)
     if found.returncode:
         raise SystemExit("ci-router-carry: run it inside the repository's checkout, during the merge of main")
@@ -333,6 +900,158 @@ def main():
     if not report:
         report.append("nothing to carry: the merge left neither file unmerged")
     print("\n".join(report))
+    return 0 if clean else 1
+
+
+class Inputs(dict):
+    def __init__(self):
+        super().__init__()
+        self.forced = set()
+
+
+def load_map(path):
+    rows = json.loads(Path(path).read_text()) if path else []
+    if not isinstance(rows, list):
+        raise ValueError("move map must be a JSON array")
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {
+            "source", "passage", "anchor", "base_range", "target", "target_anchor"
+        }:
+            raise ValueError("move-map rows need source, passage, anchor, base_range, target, target_anchor")
+        for key in ("source", "target"):
+            value = Path(row[key])
+            if value.is_absolute() or ".." in value.parts or value.as_posix() != row[key] \
+                    or not row[key].startswith(".github/ci-notes/") or value.suffix != ".md":
+                raise ValueError(f"move-map {key} must be a clean repository-relative CI note")
+        span = row["base_range"]
+        if not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span) \
+                or not 1 <= span[0] <= span[1]:
+            raise ValueError("move-map base_range must be [first, last], inclusive and 1-based")
+        if any(not isinstance(row[key], str) or not row[key] for key in ("passage", "anchor", "target_anchor")):
+            raise ValueError("move-map passage and anchors must be nonempty strings")
+    return rows
+
+
+def main():
+    global STAGE_WRITES
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--merge-base")
+    parser.add_argument("--branch-head")
+    parser.add_argument("--target")
+    parser.add_argument("--move-map", help="reviewed runtime JSON passage map for this merge base")
+    args = parser.parse_args()
+    explicit = any((args.merge_base, args.branch_head, args.target))
+    if explicit and not all((args.merge_base, args.branch_head, args.target)):
+        parser.error("--merge-base, --branch-head and --target must be supplied together")
+    # Resolve the runtime map before changing directory.
+    try:
+        mapping = load_map(args.move_map)
+    except (ValueError, OSError, TypeError) as error:
+        parser.error(str(error))
+    found = git("rev-parse", "--show-toplevel", check=False)
+    if found.returncode:
+        parser.error("run inside the repository's checkout or colocated jj workspace")
+    os.chdir(found.stdout.strip())
+    if rebasing():
+        raise SystemExit("ci-router-carry: a rebase is in progress; merge main instead: `git merge origin/main`")
+    STAGE_WRITES = not explicit
+    if explicit:
+        revisions = [git("rev-parse", "--verify", f"{rev}^{{commit}}").stdout.strip()
+                     for rev in (args.merge_base, args.branch_head, args.target)]
+    else:
+        target = git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False)
+        if target.returncode or not git("ls-files", "--unmerged").stdout:
+            return legacy_main()
+        branch = git("rev-parse", "HEAD").stdout.strip()
+        target = target.stdout.strip()
+        bases = git("merge-base", "--all", branch, target).stdout.splitlines()
+        if len(bases) != 1:
+            parser.error("merge has multiple bases; supply the author's chosen three revisions explicitly")
+        revisions = [bases[0], branch, target]
+    changed = set(git("diff", "--no-renames", "--name-only", "-z", revisions[0], revisions[1],
+                      "--", ".github").stdout.rstrip("\0").split("\0"))
+    # The author's chosen merge already contains unrelated source/binary edits.
+    # Replay CI text only, before the author resolves the reported conflicts.
+    changed = {path for path in changed if Path(path).suffix in {".py", ".md", ".sh", ".yaml", ".yml", ".jq"}
+               or path in {CI, READS, HOST, PRODUCERS}}
+    paths = changed | {CI, HOST, READS, PRODUCERS}
+    for row in mapping:
+        paths.update((row["source"], row["target"]))
+    inputs = Inputs()
+
+    def read_path(path):
+        if path not in inputs:
+            inputs[path] = [object_text(revision, path) for revision in revisions]
+            if not explicit and unmerged(path):
+                inputs[path] = [stage(path, n) for n in (1, 2, 3)]
+
+    for path in sorted(paths):
+        read_path(path)
+    # Native wait metadata can live in any called workflow, including a shared file.
+    for text in inputs[CI][1:]:
+        for _, job in members(text or "", ("jobs",)).values():
+            if isinstance(job, yaml.MappingNode):
+                for key, value in job.value:
+                    if key.value == "uses" and (scalar(value) or "").startswith("./.github/workflows/"):
+                        read_path(value.value.removeprefix("./"))
+    original_reads = list(inputs[READS]) if explicit or unmerged(READS) else [None, None, None]
+    report, clean = [], True
+    try:
+        clean &= metadata_reports(inputs, report)
+        clean &= carry_selection(inputs, report)
+        clean &= carry_exemptions(inputs, report)
+        clean &= carry_pointers(inputs, mapping, report)
+        clean &= carry_prose(inputs, mapping, report)
+        for path, strip in ((CI, strip_env), (READS, strip_tables)):
+            if inputs[path][2] is not None and inputs[path][1] is not None:
+                for side in (0, 1):
+                    if inputs[path][side] is not None:
+                        inputs[path][side] = strip(inputs[path][side])
+    except (ValueError, yaml.YAMLError, SyntaxError) as error:
+        report.append(f"LEFT: unsupported source shape: {error}; original branch changes remain in the objects. "
+                      "Resolve the printed original hunks by hand:\n"
+                      + "".join(original_diff(path, values[0], values[1]) for path, values in inputs.items()
+                                if values[0] != values[1]))
+        clean = False
+    # Merge workflow steps before comparing the producer-file duplicate with native metadata.
+    ordered = sorted(changed | inputs.forced | {path for path in (CI, READS, HOST)
+                                               if inputs[path][0] != inputs[path][1]},
+                     key=lambda path: (path == PRODUCERS, path))
+    for path in ordered:
+        if path == PRODUCERS:
+            try:
+                clean &= carry_producers(inputs, report)
+            except (ValueError, yaml.YAMLError) as error:
+                report.append(f"LEFT: {PRODUCERS}: {error}; reconcile each original entry with its native wait step:\n"
+                              + original_diff(path, inputs[path][0], inputs[path][1]))
+                clean = False
+        base, branch, target = inputs[path]
+        if path in inputs.forced:
+            # The passage merge already incorporated the target; retain any unrelated branch edit too.
+            if branch == base:
+                branch = target
+        file_clean = write_merge(path, base, branch, target, report)
+        clean &= file_clean
+        if path == CI and file_clean and Path(path).is_file():
+            try:
+                Path(path).write_text(router_layout(Path(path).read_text()))
+                stage_written(path)
+            except (ValueError, yaml.YAMLError) as error:
+                report.append(f"LEFT: {CI} layout: {error}; retain the file and order its native blocks by hand")
+                clean = False
+    base, ours, target = original_reads
+    if ours is not None and ours != base and (target is None or not entries(target, "TAG_RUNS")):
+        base_runs, ours_runs = entries(base, "TAG_RUNS"), entries(ours, "TAG_RUNS")
+        base_keys, ours_keys = {key for key, _ in base_runs}, {key for key, _ in ours_runs}
+        clean &= place_tag_runs([(key, body) for key, body in ours_runs if key not in base_keys], report)
+        clean &= take_out_tag_runs([(key, body) for key, body in base_runs if key not in ours_keys], report)
+        clean &= report_comment_edits(base_runs, ours_runs, report)
+        known_shared = {key for key, _ in entries(base, "SHARED_FILE")}
+        for key, body in entries(ours, "SHARED_FILE"):
+            if key not in known_shared:
+                report.append(f"dropped the branch's SHARED_FILE entry {body.strip()}: "
+                              "the caller's uses already names the file; check that it is correct")
+    print("\n".join(report) if report else "nothing to carry: no branch changes need migration")
     return 0 if clean else 1
 
 

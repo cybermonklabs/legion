@@ -6,10 +6,13 @@ GATE = harness("ci_router_carry_test", "Test that two jobs added to the router m
                f"{SCRIPTS}/ci-router-carry.test.sh", [
     (f"{SCRIPTS}/ci-router-carry", "the script under test"),
     (f"{SCRIPTS}/ci_table_merge.py", "the carry strips the old tables and merges each file through it"),
+    (f"{SCRIPTS}/ci_router_outputs.py", "the carry reuses its expression tokens without rewriting quoted literals"),
+    (f"{SCRIPTS}/ci-job-graph.jq", "the carry derives native wait producers through this shared reader"),
     (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each merged job's class through it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it, and check-ci-filters.sh refuses what it leaves unclassified"),
     (f"{SCRIPTS}/ci_ok_classes.py", "check-ci-filters.sh's rule 7 reads the classes through it"),
     (CI, "the harness adds two jobs to a copy of it and merges them"),
+    (".github/workflows/ci-job-ci-filters.yaml", "historical fixtures reconstruct both old changes-output copies here"),
     (f"{SCRIPTS}/ci_job_reads.py", "the harness carries a copy of it from the old layout, and the check loads it"),
     (f"{SCRIPTS}/ci_filter_sources.py", "the loader of the gate files and their TAG_RUNS the check runs"),
     (f"{SCRIPTS}/ci_filter_coverage.py", "the engine of the check the harness runs over the merged tree"),
