@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+
+import type { Worker as PlaywrightWorker } from "@playwright/test";
 
 import { createComment, createIssue, createProject, patchIssue, rotateLiveSockets } from "./api";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -247,13 +250,84 @@ export async function settledTransit(phase: TransitPhase): Promise<void> {
   if (failure !== undefined) throw failure;
 }
 
-/** Read only the browser's own lock state: the active claim and the tabs queued behind it. */
-export function admissionClaims(page: Page): Promise<number> {
-  return page.evaluate(async (name) => {
-    const locks = await navigator.locks.query();
-    return [...(locks.held ?? []), ...(locks.pending ?? [])].filter((lock) => lock.name === name)
-      .length;
-  }, admissionLock);
+const admissionObservers = new WeakMap<Page, Promise<PlaywrightWorker>>();
+
+/** One native observer per document; only its setup, not each query, evaluates in the page. */
+function createAdmissionObserver(page: Page): Promise<PlaywrightWorker> {
+  const marker = `#dispatch-admission-probe-${randomUUID()}`;
+  const observer: Promise<PlaywrightWorker> = (async () => {
+    const [worker] = await Promise.all([
+      page.waitForEvent("worker", (candidate) => candidate.url().endsWith(marker)),
+      page.evaluate((marker) => {
+        // This is driver-owned lifecycle state, never a replacement for native lock state.
+        const key = "dispatchAdmissionProbe";
+        const previous = Reflect.get(window, key) as { dispose(): void } | undefined;
+        previous?.dispose();
+        const url = URL.createObjectURL(
+          new Blob(['self.postMessage("ready");'], { type: "text/javascript" })
+        );
+        try {
+          const worker = new Worker(`${url}${marker}`, { name: "dispatch-admission-probe" });
+          let disposed = false;
+          const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            worker.terminate();
+            URL.revokeObjectURL(url);
+            Reflect.deleteProperty(window, key);
+            window.removeEventListener("pagehide", dispose);
+          };
+          // The ready message proves loading finished before the Blob URL is revoked.
+          worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true });
+          worker.addEventListener("error", dispose, { once: true });
+          window.addEventListener("pagehide", dispose, { once: true });
+          Reflect.set(window, key, { dispose });
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          throw error;
+        }
+      }, marker),
+    ]);
+    const forget = () => {
+      if (admissionObservers.get(page) === observer) admissionObservers.delete(page);
+      page.off("close", forget);
+    };
+    worker.once("close", forget);
+    page.once("close", forget);
+    return worker;
+  })();
+  return observer;
+}
+
+/** Read only the browser's own lock state: the active claim and the claims queued behind it.
+ *  Each query runs through a worker so it takes no DOM snapshot.
+ *  The query does not wait for the page's main thread. */
+export async function admissionClaims(page: Page): Promise<number> {
+  let observer = admissionObservers.get(page);
+  let canRetry = observer !== undefined;
+  for (;;) {
+    if (observer === undefined) {
+      observer = createAdmissionObserver(page);
+      // Cache the in-flight setup too, so concurrent samples cannot create extra workers.
+      admissionObservers.set(page, observer);
+    }
+    try {
+      const worker = await observer;
+      // Direct Worker.evaluate is essential: JSHandle.evaluate would enable DOM snapshots again.
+      return await worker.evaluate(async (name) => {
+        const locks = await navigator.locks.query();
+        return [...(locks.held ?? []), ...(locks.pending ?? [])].filter(
+          (lock) => lock.name === name
+        ).length;
+      }, admissionLock);
+    } catch (error) {
+      if (admissionObservers.get(page) === observer) admissionObservers.delete(page);
+      if (!canRetry) throw error;
+      // Navigation can end a cached worker before its close event reaches the driver.
+      canRetry = false;
+      observer = admissionObservers.get(page);
+    }
+  }
 }
 
 /** Hold the shared admission lock, not transport. The page's real events still create the
