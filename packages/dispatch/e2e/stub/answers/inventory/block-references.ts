@@ -634,7 +634,7 @@ function callout(ids: CommentIds, blockId: "ship_it" | "hold_line") {
     documentId: ids.planId,
     slug: "plan-md",
     blockId,
-    fragment: blockId.replace("_", "%5F"),
+    fragment: blockId.replaceAll("_", "%5F"),
     at: COMMENT_PLAN_VERSION,
   });
 }
@@ -868,7 +868,7 @@ function calloutReferences(
     minted: ["/node/made_at", "/edges/0/created_at"],
     path: "/api/v1/references",
     query: (ids) => ({
-      to: `dispatch://${ids.issueKey}/artifact/plan-md#b-${blockId.replace("_", "%5F")}`,
+      to: `dispatch://${ids.issueKey}/artifact/plan-md#b-${blockId.replaceAll("_", "%5F")}`,
     }),
   });
 }
