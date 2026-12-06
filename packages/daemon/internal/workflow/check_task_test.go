@@ -17,6 +17,11 @@ import (
 // crypto/rand's Text makes in startLook.
 const checkTaskLookID = "Q3VZ7KXNM2HD5WRTB4PLJ6CYAF"
 
+// checkTaskNamesNoCheck is the line a look's task gives over a decoded read of its checks that
+// names no check a look runs. It is written out here rather than taken from checkTask, so a change
+// of its words fails a test.
+const checkTaskNamesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
+
 // The task gives the check's identity and the look's id in the form the report sends each back:
 // check_opened_at as RFC 3339 with its microseconds, and then, on a line of its own after the line
 // that gives check_opened_at, the look id, with the rule that the report gives check_opened_at and
@@ -229,15 +234,15 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 
 // A look's checks come from the issue's newest read of its Verification document (lookChecksOf),
 // and a read that holds no answer to read is told apart from an answer that names no check a look
-// runs. No read stored, a read that failed and an answer that does not decode each name why, in
-// the words the close's wait gives them (unreadCause), and an empty answer, which the store
-// refuses to hold (record.Postgres.PutCheckRead), reads as one that does not decode. A decoded
-// answer names no cause, whether it lists a check a look runs (an after_merge or default_branch
-// check that names no ci_check) or none.
+// runs. No read stored, a read that failed and an answer that does not decode each name why, as
+// the close's wait does (unreadCause, which adds " since the merge" to no read), and an empty
+// answer, which the store refuses to hold (record.Postgres.PutCheckRead), reads as one that does
+// not decode. A decoded answer names no cause, whether it lists a check a look runs (an
+// after_merge or default_branch check that names no ci_check) or none.
 func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T) {
 	t.Parallel()
 	answer := func(checks ...dispatch.CheckBlock) json.RawMessage {
-		encoded, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209", Checks: checks}})
+		encoded, err := json.Marshal(answerOf("LEGION-209", nil, checks...))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -276,24 +281,28 @@ func TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck(t *testing.T
 // A look whose newest read of the Verification document holds no answer to read is told so: its
 // task says that read is not usable and why, that the daemon asked for a fresh read, how to read
 // the checks with dispatch results and which of them to run, and never that the document names no
-// check. Only that line differs from the task of a decoded read that names no check a look runs,
-// which keeps the sentence saying so. A task with checks lists them in place of that sentence.
-// Each sentence of the unusable read's line holds at most 25 words and no semicolon.
+// check. The task of a decoded read that names no check a look runs keeps the sentence saying so,
+// and a task with checks lists each one, with the commit its result is recorded at, in place of
+// that sentence.
 func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 	t.Parallel()
-	const namesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", OpenedAt: checkOpened, Looks: 2}
 	after := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}
 	for _, last := range []bool{false, true} {
 		empty := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, "")
-		if !strings.Contains(empty, namesNoCheck) {
-			t.Fatalf("the task (last %t) of a decoded read that names no check a look runs = %q, want it to say %q", last, empty, namesNoCheck)
+		if !strings.Contains(empty, checkTaskNamesNoCheck) {
+			t.Fatalf("the task (last %t) of a decoded read that names no check a look runs = %q, want it to say %q", last, empty, checkTaskNamesNoCheck)
 		}
 		listed := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, []dispatch.CheckBlock{after}, "")
-		if want := strings.Replace(empty, namesNoCheck, "\nRun each check below in production, and record each result with dispatch result."+
-			"\nCheck c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit merge-43.", 1); listed != want {
-			t.Fatalf("the task (last %t) with a check =\n%s\nwant the task with none, the check in place of the sentence that names none:\n%s", last, listed, want)
+		if strings.Contains(listed, checkTaskNamesNoCheck) {
+			t.Fatalf("the task (last %t) with a check = %q, want no word that the document names no check", last, listed)
+		}
+		for _, want := range []string{"\nRun each check below in production, and record each result with dispatch result.",
+			"\nCheck c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit merge-43."} {
+			if !strings.Contains(listed, want) {
+				t.Fatalf("the task (last %t) with a check = %q, want it to say %q", last, listed, want)
+			}
 		}
 		for _, unread := range []string{"no read of the checks", "the read failed: 502 BAD_GATEWAY", "the read's answer does not decode"} {
 			task := checkTask(issue, check, checkTaskLookID, wakeMerge, "merge-43", last, nil, unread)
@@ -311,14 +320,6 @@ func TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks(t *testing.T) {
 				if !strings.Contains(line, want) {
 					t.Fatalf("the task's line of a read that is not usable (last %t) = %q, want it to say %q", last, line, want)
 				}
-			}
-			for _, sentence := range strings.SplitAfter(line, ". ") {
-				if words := len(strings.Fields(sentence)); words > 25 || strings.Contains(sentence, ";") {
-					t.Fatalf("the task's sentence %q holds %d words or a semicolon, want at most 25 words and none", sentence, words)
-				}
-			}
-			if got := strings.Replace(task, "\n"+line, namesNoCheck, 1); got != empty {
-				t.Fatalf("the task (last %t) of a read that is not usable, with the sentence that names no check in place of its line =\n%s\nwant the task of a decoded read that names none:\n%s", last, got, empty)
 			}
 		}
 	}

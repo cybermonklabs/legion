@@ -46,6 +46,25 @@ func putProductionCheck(t *testing.T, pool *pgxpool.Pool, check record.Productio
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(t.Context(), tx, check) })
 }
 
+// putLookBootCheckRead writes issue's newest read of its checks as the record holds it, at the
+// issue's generation, read and recorded at lookBootWoken: a read that failed with failure, or,
+// where failure is "", a read whose answer lists checks.
+func putLookBootCheckRead(t *testing.T, pool *pgxpool.Pool, issue record.Issue, failure string, checks []dispatch.CheckBlock) {
+	t.Helper()
+	read := record.CheckRead{Issue: issue.Key, Generation: issue.Generation, ReadAt: lookBootWoken, Failure: failure, RecordedAt: lookBootWoken}
+	if failure == "" {
+		answer, err := json.Marshal(answerOf(issue.Key, nil, checks...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read.Answer = answer
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutCheckRead(t.Context(), tx, read)
+		return err
+	})
+}
+
 // lookBootOpened is when the check of each row of the boot's look tests opened, and
 // lookBootWoken when its look 2 started, under an older daemon: the boot comes half an hour into
 // that look.
@@ -302,21 +321,10 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 				queueLookBootStart(t, rig, child, seeded, *tc.queued)
 			}
 			if tc.read != nil || tc.failure != "" {
-				read := record.CheckRead{Issue: child.Key, Generation: child.Generation, ReadAt: lookBootWoken, Failure: tc.failure, RecordedAt: lookBootWoken}
-				if tc.failure == "" {
-					answer, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, Checks: tc.read}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					read.Answer = answer
-				}
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					_, err := record.NewStore().PutCheckRead(t.Context(), tx, read)
-					return err
-				})
+				putLookBootCheckRead(t, rig.pool, child, tc.failure, tc.read)
 			}
-			// unread is why the issue's newest stored read of its checks is not usable, in the
-			// words of the close's wait, "" for a read whose answer decodes.
+			// unread is why the issue's newest stored read of its checks is not usable, as the
+			// look's task names it, "" for a read whose answer decodes.
 			unread := ""
 			switch {
 			case tc.failure != "":
@@ -382,7 +390,6 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last, tc.listed, unread); start.Task != want {
 				t.Fatalf("the boot's task =\n%s\nwant checkTask's text of now:\n%s", start.Task, want)
 			}
-			const namesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
 			switch {
 			case unread != "":
 				for _, line := range []string{unread, "`dispatch results --issue " + child.Key + "`"} {
@@ -390,11 +397,11 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 						t.Fatalf("the boot's task over a read that is not usable =\n%s\nwant it to say %q", start.Task, line)
 					}
 				}
-				if strings.Contains(start.Task, namesNoCheck) {
+				if strings.Contains(start.Task, checkTaskNamesNoCheck) {
 					t.Fatalf("the boot's task over a read that is not usable =\n%s\nwant no word that the document names no check", start.Task)
 				}
-			case len(tc.listed) == 0 && !strings.Contains(start.Task, namesNoCheck):
-				t.Fatalf("the boot's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", start.Task, namesNoCheck)
+			case len(tc.listed) == 0 && !strings.Contains(start.Task, checkTaskNamesNoCheck):
+				t.Fatalf("the boot's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", start.Task, checkTaskNamesNoCheck)
 			}
 			for _, line := range append([]string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)}, tc.says...) {
 				if !strings.Contains(start.Task, line) {

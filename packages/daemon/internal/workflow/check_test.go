@@ -1546,7 +1546,6 @@ func TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine(t *testing.T) {
 // runs the look asks for no read, and its task says the read names none.
 func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) {
 	t.Parallel()
-	const namesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
 	for _, tc := range []struct {
 		name string
 		// failure is why the newest stored read failed, and read is the checks a read that
@@ -1574,18 +1573,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 			seedIssue(t, rig.pool, child)
 			putProductionCheck(t, rig.pool, seeded)
 			if tc.read != nil || tc.failure != "" {
-				read := record.CheckRead{Issue: child.Key, Generation: child.Generation, ReadAt: lookBootWoken, Failure: tc.failure, RecordedAt: lookBootWoken}
-				if tc.failure == "" {
-					answer, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, Checks: tc.read}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					read.Answer = answer
-				}
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					_, err := record.NewStore().PutCheckRead(t.Context(), tx, read)
-					return err
-				})
+				putLookBootCheckRead(t, rig.pool, child, tc.failure, tc.read)
 			}
 
 			rig.apply("wake", intake.CheckWakeDue{Issue: child.Key, Look: 2, OpenedAt: seeded.OpenedAt, WakeAt: wake, Reason: "the deploy has not carried the merge"})
@@ -1600,8 +1588,8 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 				if len(reads) != 0 {
 					t.Fatalf("%s's reads of its checks after the look started = %+v, want none: its newest read decodes", child.Key, reads)
 				}
-				if !strings.Contains(task, namesNoCheck) {
-					t.Fatalf("the look's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", task, namesNoCheck)
+				if !strings.Contains(task, checkTaskNamesNoCheck) {
+					t.Fatalf("the look's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", task, checkTaskNamesNoCheck)
 				}
 				return
 			}
@@ -1614,7 +1602,7 @@ func TestALookOverAnUnusableReadAsksForAFreshReadAndNamesItsCause(t *testing.T) 
 					t.Fatalf("the look's task over a read that is not usable =\n%s\nwant it to say %q", task, want)
 				}
 			}
-			if strings.Contains(task, namesNoCheck) {
+			if strings.Contains(task, checkTaskNamesNoCheck) {
 				t.Fatalf("the look's task over a read that is not usable =\n%s\nwant no word that the document names no check", task)
 			}
 		})

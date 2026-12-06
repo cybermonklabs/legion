@@ -259,9 +259,10 @@ func waitReason(defect record.Defect) record.WaitReason {
 		Since: defect.ReportedAt}
 }
 
-// The causes of a newest read of an issue's checks that holds no answer to read, in the words
-// the close's wait (unreadCause) and a look's task (lookChecksOf) both give them: no read stored,
-// a read that failed (readFailedCause, with why), and an answer that does not decode.
+// The causes of a newest read of an issue's checks that holds no answer to read, as a look's task
+// (lookChecksOf) and the close's wait (unreadCause) both give them: no read stored, a read that
+// failed (readFailedCause, with why), and an answer that does not decode. The close's wait
+// appends " since the merge" to noReadCause.
 const (
 	noReadCause        = "no read of the checks"
 	undecodedReadCause = "the read's answer does not decode"

@@ -209,11 +209,11 @@ func (e *Engine) earlierRunsOpenCheck(ctx context.Context, tx pgx.Tx, issue reco
 // the row this look starts from is spent, and only a pending report names the next one — and
 // holds the look's own look id (giveLookID). The check's role (record.ProductionCheck.Role, the
 // role the check opened with, never the setting as it stands now) is started on the check task
-// (lookStart), the one text that gives the role that id, with each check the look runs from the
-// issue's newest read, or why that read is not usable, a fresh read asked for (lookChecks), and a
-// check_look row due at the look bound, naming the check and the look, ends the look should nobody
-// report it. The log line names the look by its number alone: no line carries the id or the task
-// (R3 of dispatch://INFRA-3518).
+// (lookStart), the one text that gives the role that id. That task lists each check the look runs
+// from the issue's newest read of its checks, or says why that read is not usable, and then a
+// fresh read is asked for (lookChecks). A check_look row due at the look bound, naming the check
+// and the look, ends the look should nobody report it. The log line names the look by its number
+// alone: no line carries the id or the task (R3 of dispatch://INFRA-3518).
 func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck, cause, detail string, last bool) error {
 	now := e.now()
 	checks, unread, err := e.lookChecks(ctx, tx, issue)
@@ -243,8 +243,7 @@ func (e *Engine) startLook(ctx context.Context, tx pgx.Tx, issue record.Issue, c
 // why that read is not usable, "" where its answer decodes (lookChecksOf). A read that is not
 // usable asks for a fresh one in tx (askCloseRead, which keeps one waiting row for the issue), so
 // the checks are read again for the look after this one, and for the close of an issue that
-// waits in verifying. Both writers of a look's task read it: startLook, and the boot's new task of
-// an open look (RepairOpenChecks).
+// waits in verifying.
 func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]dispatch.CheckBlock, string, error) {
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -262,10 +261,9 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // lookChecksOf is each check a look runs (D5), from read, the issue's newest read of its checks:
 // each check block of its answer whose `when` is after_merge or default_branch and that names no
 // ci_check. unread is "" for an answer that decodes, whether it lists such a check or none, and
-// otherwise why read holds no answer to read, in the words of the close's wait (unreadCause): no
-// read stored, a read that failed, or an answer that does not decode. The store holds no read
-// with neither an answer nor a failure (record.Postgres.PutCheckRead), so an empty answer is no
-// case of its own: it does not decode.
+// otherwise its cause (noReadCause, readFailedCause or undecodedReadCause). The store holds no read
+// with neither an answer nor a failure (record.Postgres.PutCheckRead), so an empty answer does not
+// decode.
 func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread string) {
 	switch {
 	case read == nil:
@@ -328,7 +326,9 @@ const checkTaskLead = "Production check of "
 // verdicts: a pass once each of those checks passes, a fail for a requirement observed as not met,
 // which starts the next change of the issue and goes to no controller (fact 11), and a pending for
 // a requirement still unobserved (fact 10), which on the last look closes the check as not run. It
-// says nothing of a closed issue. Each sentence holds at most 25 words and no semicolon.
+// says nothing of a closed issue. Each sentence the task writes itself holds at most 25 words and
+// no semicolon: the bound does not hold for what it quotes verbatim, the issue's title, a wake's
+// detail or a failed read's diagnostic.
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
 // so (viewSentence), as every phase task of the issue does. This text is the one place the look
 // id reaches the role (R3 of dispatch://INFRA-3518): the id is a secret, so no log line carries
