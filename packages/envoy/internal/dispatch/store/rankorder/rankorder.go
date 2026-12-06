@@ -290,7 +290,7 @@ const belowParentStatement = `
 		select coalesce((select rank from anchor), ''), coalesce((
 			select n.rank from issues n join anchor a on n.rank > a.rank
 			where n.project_key = $2
-			order by n.rank
+			order by n.rank, n.created_at, n.key
 			limit 1
 		), '')
 	`

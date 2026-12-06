@@ -186,7 +186,7 @@ var treeIssuesQuery = `
 		` + issueComponentsJoin + `
 		` + refs.IssuePriorityJoin + `
 		where i.project_key = $1
-		order by ` + issueStatusCase + `, i.rank asc, i.created_at asc
+		order by ` + issueStatusCase + `, i.rank asc, i.created_at asc, i.key asc
 	`
 
 // loadTreeIssues reads every issue of the project — icebox and closed included — with its
