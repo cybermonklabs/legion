@@ -6,8 +6,8 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 
 The implementer merges the base into the issue branch only for a conflict GitHub reports, code only the base has that the change or a check needs, a retarget, or a base rule requiring a current head.
 The daemon's merge-forward message (*The daemon's ask*, below) or the architect's ask about another tree's reported conflict names such a need.
-Outside `implementing`, before `merging`, the architect can also request a required retarget or repository-rule merge through the implementer's role topic.
-That request needs its Dispatch record, changes no workspace ownership and restarts no phase.
+In `reviewing` or `accepting` alone, the architect's merge request on the implementer's role topic links its record of the base commit and one of two facts: a base rule requiring a current head while GitHub reads the head `BEHIND`, or a retarget lacking the stacked-on issue's merge commit.
+For it, merge once, push, and name that fact and base commit in step 4's comment; wait for no acknowledgment, and restart no phase.
 In `merging` the merger owns the merge, so the implementer merges then only for an outstanding daemon request or the merger's ask.
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 A head behind its base needs no merge without such a need.
@@ -21,12 +21,10 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
 
 3. Push the merge as any code push and build the branch: a clean merge can change a function's signature under the branch's own callers.
-   Run affected checks again with their negative controls as *Reading a merge of the base*, below, says.
+   Run affected checks again as *Reading a merge of the base*, below, says, each with its negative control where you record its result.
    Record each unaffected pass at the merge head as carried, naming its earlier head and why it still holds (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
-   The merger records none itself.
-   It asks the finished worker of the step that decides each check through its role topic to judge its earlier passes.
-   Use the task's deciding step under its evidence rule.
+   The merger records none itself (*Reading a merge of the base*, below).
 
 4. Post one PR comment with the Legion footer: `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 
@@ -41,23 +39,19 @@ Every role reads a merge of the base the same way:
   `git diff --stat <merge>^1 <merge>` lists the files the base brought in.
   Compare the pull request's own change before (`git diff <base tip>...<old head>`) and after the merge (`git diff <base tip> <merge>`).
 
-- Run a check again with its negative control where the merge changes what it drives or an input it reads.
+- Run a check again where the merge changes what it drives or an input it reads; the role that records its result runs its negative control too.
   This includes the resolution and code the base brought in that the check's path calls or reads through an untouched file.
   File overlap alone proves neither that a check is affected nor that it is not.
   A check the merge was made for has no pass to carry.
 
-- A merge of the base restarts no phase.
-  The finished worker of the step that decides each check judges its earlier pass when asked through its role topic.
-  Use the task's deciding step under its evidence rule, as `skill://legion-worker/references/results.md` says.
-  The merger or the architect makes that ask.
-  Record an unaffected pass at the new head as carried, naming its earlier head and why the merge cannot affect it.
-  Write no handoff and make no completion for that judgment.
-  A missing carried record restarts no phase.
+- A merge of the base restarts no phase, and a missing carried record restarts none.
+  The merger or the architect asks the finished worker of the step that decides each check to judge its earlier pass, as `skill://legion-worker/references/results.md#what-a-result-is` says.
 
 - A clean merge needs no new approval.
   A merge that resolved a conflict needs an agent that made neither the merge nor an implementation commit of the change.
-  That agent reads the resolution, compares the change before and after as above, and approves the new head by its SHA.
-  That approval is no new review round.
+  That agent reads the resolution, compares the change before and after as above, and approves the new head by its SHA: no new review round.
+  Its approval is a GitHub `APPROVE` review with `commit_id` that SHA and a Legion footer whose `head` is it, as the reviewer submits one.
+  A tester or an architect-named reader approves so too, with no handoff or completion; one whose identity cannot approve asks the architect for another.
   Where neither the behaviour nor an input of an existing check changed, that read is the whole review.
   Otherwise, the affected checks run again first, and the reader reviews the changed part before approving.
   Code that no reviewer has read still gets its first review.

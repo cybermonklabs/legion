@@ -50,10 +50,10 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Return to `testing` only for missing integration proof (**Owner acceptance**).
+Return to `testing` only for missing integration proof (**A head whose base moved**, case 1).
 Use `implementing` without a preceding tester step.
 Name the children and checks in the reason.
-Record an unaffected pass at the new head without a new round.
+Ask the finished deciding worker to record an unaffected pass at the new head: no new round.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
@@ -106,10 +106,8 @@ and a check the base's newer code breaks is the merger's to fix in that merge to
 When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
-A merge of the base restarts no phase.
-In `accepting`, read its head and sign off once the finished workers judge their passes there.
-A clean merge needs no new approval.
-After a conflict resolution, sign off once an agent that made neither the merge nor an implementation commit reads the resolution and approves the new head by SHA.
+A merge of the base restarts no phase, and a clean merge needs no new approval.
+In `accepting`, sign off at its head once the finished workers judge their passes there and, after a conflict resolution, an agent that made neither the merge nor an implementation commit approves that head by SHA.
 A reviewer step after yours reviews the new head when it runs.
 
 ## A review thread GitHub will not resolve

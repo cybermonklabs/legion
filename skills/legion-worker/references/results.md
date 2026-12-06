@@ -35,11 +35,8 @@ A gap that a result lists, and that its author could close with the data and too
   After a push, record each `before_merge` check with no `ci_check` again at the new head.
   Run it again with its negative control only when the change since its pass can affect what it drives or an input it reads.
   Otherwise record its earlier pass at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'`.
-  After a merge of the base in a later phase, ask the finished worker of the step that decides each check through its role topic.
-  Use the task's deciding step under its evidence rule.
-  The testing step decides non-CI `before_merge` checks.
-  Where no testing step attests the task, an attesting review step decides those checks.
-  That worker judges its earlier passes at the new head when the merger or the architect asks.
+  After a merge of the base in a later phase, the merger or the architect asks the finished worker of the step that decides each check, on its role topic, to judge its earlier passes at the new head.
+  That step is the task's deciding step under its evidence rule: the testing step decides `before_merge` checks with no `ci_check`, and where no testing step attests the task, an attesting review step decides them.
   Its phase does not restart, and it writes no handoff and makes no completion for that judgment.
   A missing carried record is no reason to restart a phase.
   A merge that resolved a conflict also needs the independent approval in `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`.
@@ -59,8 +56,6 @@ A gap that a result lists, and that its author could close with the data and too
 - On a new head, the tester reruns each check whose behaviour or inputs the change since its earlier pass can affect.
   For a merge of the base, use `skill://legion-worker/references/conflicts-and-rewrites.md#reading-a-merge-of-the-base`.
   Record each unaffected check with no `ci_check` at the new head as carried, naming the earlier pass and why it still holds.
-  After the tester's phase finished, the merger or the architect asks for that judgment through its role topic.
-  It writes no handoff and makes no completion, and its phase does not restart.
 
 ## Never waiting on CI
 

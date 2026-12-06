@@ -27,7 +27,7 @@ index cd464274f..ecfd1923b 100644
 +		text += openMergedFindingsClause
  	}
  	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
- 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
+ 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase."+
 diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
 --- a/packages/daemon/internal/workflow/retro.go
 +++ b/packages/daemon/internal/workflow/retro.go

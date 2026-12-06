@@ -46,6 +46,9 @@ The acceptance-return control also removes the merge procedure's replacement act
 The latter drop keeps the mergeability read and leaves the sentence "A conflict waits for the merger."
 The case-2 drop keeps the wording-only no-restart exception and the retro's defect-reporting route.
 The merger's defect-reporting patch hunks follow that paragraph's wording-only finding rule.
+The merger's steps 3 and 4 stand as context in those two patches' merger hunks, and they follow the merger's current text.
+The start task's merged-head sentence of `workflow/effects.go` stands as the last context line of the `startReport` hunk in `forward-forward-only.patch`, `forward-main-texts.patch` and `forward-merged-task.patch`, and it follows the current sentence.
+Neither context change alters what a patch takes out.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline.
 Drops from code also take out string concatenation or format arguments where the deleted text used them.

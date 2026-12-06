@@ -1641,7 +1641,9 @@ const (
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
-// this head is the one it merges once the checks the repository requires pass, with no new review.
+// this head restarts no phase and merges only as step 4 of the merger's *A head that conflicts
+// with its base* says: with no new approval after a clean merge, and with an independent approval
+// of that head after a merge that resolved a conflict.
 // The merger's task is built at the one move into merging, retro's completion, or the pass of the
 // task's last step on the line of the retro beside the merge, at that line's release of a parent
 // held before its merge and its retro (StartHeldRetro), and at the retry of a held merging
@@ -1710,7 +1712,9 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 		text += openMergedFindingsClause
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
+		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase."+
+			" Merge head %s only as step 4 of *A head that conflicts with its base* in your role says."+
+			" A clean merge needs no new approval, and a merge that resolved a conflict needs an independent approval of that head.",
 			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
 	}
 	return text
