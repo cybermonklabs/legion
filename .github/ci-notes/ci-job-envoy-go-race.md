@@ -56,7 +56,7 @@ auth service, whose leg was idle as well.
 The packages left in envoy-go-race shared one runner until their sum, about 4,000 s
 of package time over four slots, set that job's 20 minutes; they now run in six legs, a runner
 each, the listener's tests split over two of them ([why](ci.md#why-envoys-go-tests-run-in-legs)) and
-the Dispatch store's over two more ([why](#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
+the Dispatch store's over two more ([why](ci-job-envoy-go-race.md#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
 as its own job's, and leaves the others' numbers standing when one is red.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
