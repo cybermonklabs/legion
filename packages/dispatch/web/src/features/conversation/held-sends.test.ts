@@ -737,7 +737,7 @@ test("a kept save of an edit is kept as a write the build before lists in its Pe
     const page = heldOf(tab);
     page.held.send(editKey, editSend);
     await settle();
-    const record = tab.kept("send-edit") as { detail: unknown };
+    const record = tab.kept("send-edit") as { readonly detail: unknown } & Record<string, unknown>;
     const pressed = page.writes.rows().map((row) => row.presentation);
     const reloaded = heldOf(tab);
     reloaded.writes.resume("alice");
@@ -945,8 +945,10 @@ test("a save the build before wrote again after Dispatch refused its Retry for w
       "dispatch.write:send-edit",
       JSON.stringify(rewrittenByTheBuildBefore(rewritten, PRECONDITION_REQUIRED, longAgo))
     );
-    // This build's own save, which a reload interrupted while its PUT was out, as long ago.
-    await keptSaveIn(tabs.own);
+    // This build's own save, which a reload interrupted while its PUT was out, as long ago:
+    // `keptSaveIn` clears the page, and its kept entry with it, so the record goes back first.
+    const ownSave = await keptSaveIn(tabs.own);
+    tabs.own.storage.setItem("dispatch.write:send-edit", JSON.stringify(ownSave));
     pressedLongAgo(tabs.own, "send-edit");
     const pressed = send.mock.calls.length;
 

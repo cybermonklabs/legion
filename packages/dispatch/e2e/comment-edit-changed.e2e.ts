@@ -97,12 +97,13 @@ test("newer body: a save over a comment another session changed since the editor
 
   // The stored body is the other session's: the save did not land over it.
   expect((await getComment(comment.id)).comment.body).toBe(OTHER);
-  // The save went to the body's route alone, held to the ETag of the body the editor read, and
-  // Dispatch refused it because the comment has left that revision.
+  // The save went to the body's route alone, held to the ETag of the body the editor read (the
+  // comment's revision, then a SHA-256 of the whole answer), and Dispatch refused it because the
+  // comment has left that body.
   const read = await opening;
   const etag = read.headers().etag;
   expect({ etag, status: read.status() }).toEqual({
-    etag: expect.stringMatching(/^"\d+"$/),
+    etag: expect.stringMatching(/^"\d+-[0-9a-f]{64}"$/),
     status: 200,
   });
   expect({
