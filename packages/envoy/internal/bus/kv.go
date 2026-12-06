@@ -85,16 +85,17 @@ type KeyValue struct {
 // (ownBucketReadTimeout).
 const RequestTimeout = 10 * time.Second
 
-// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, for one send of
-// a bucket read on the client's connection whose caller holds no deadline of its own, in place of
-// RequestTimeout: a handle's open (wrapKeyValue), ReadStreamState, a read from the stream's leader
-// (leaderMessage), the listing of a bucket's keys and entries (StoredKeys, HeldEntries) and the
-// stream read behind a too-large write (tooLarge). A d of zero or less
-// keeps RequestTimeout. It is for a test build of a program that connects through this package,
-// whose process no clock or option of a test reaches: cmd/listener's main sets it only from its
-// test-build variable (storeRequestWaitBuild), which is empty in every deployed build. A test's own
-// client holds that bound on its clock instead (WithClock), and one that must keep the real clock,
-// as a client whose server the row stops and starts must, sets the time left to its give-up here.
+// WithBucketReadTimeout sets the bound the bus arms itself, on the client's clock, in place of
+// RequestTimeout, for a bucket read on the client's connection whose caller holds no deadline of
+// its own. The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
+// the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). It is
+// the whole read's for the listing of a bucket's keys and entries (StoredKeys, HeldEntries), whose
+// sends share it. A d of zero or less keeps RequestTimeout. It is for a test build of a program
+// that connects through this package, whose process no clock or option of a test reaches:
+// cmd/listener's main sets it only from its test-build variable (storeRequestWaitBuild), which is
+// empty in every deployed build. A test's own client holds that bound on its clock instead
+// (WithClock), and one that must keep the real clock, as a client whose server the row stops and
+// starts must, sets the time left to its give-up here.
 // No deployment sets it, and production keeps RequestTimeout's 10 s.
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })

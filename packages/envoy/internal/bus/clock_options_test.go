@@ -916,8 +916,9 @@ func (s *stuckStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, 
 }
 
 // answeredStateStreams is a jetstream context on conn that answers Stream at once with an empty
-// cached state so ReadStreamState returns and releases its own deadline, leaving HeldEntries' own
-// RequestTimeout as the one deadline on the subsequent StoredKeys request over conn.
+// cached state so ReadStreamState returns and releases its own deadline, leaving the bound
+// HeldEntries arms itself (RequestTimeout, or WithBucketReadTimeout's) as the one deadline on the
+// StoredKeys request that follows over conn.
 type answeredStateStreams struct {
 	jetstream.JetStream
 	conn *nats.Conn

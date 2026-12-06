@@ -251,11 +251,11 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // 100,000 subjects of 32 characters, measured against nats-server v2.15.1.
 //
 // ctx bounds the whole list, every page included. A ctx carrying no deadline is bounded by
-// RequestTimeout, or WithBucketReadTimeout's bound where the owning client set one, as every other
-// read of a bucket's stream through this handle is. The request is
-// sent to the default JetStream API prefix (`$JS.API.`), as the handle's own jetstream context,
-// which wrapKeyValue builds with jetstream.New, sends every other request; nats.go's own paged
-// StreamInfo is not used because it asks each page at the count of subjects taken so far, so it
+// RequestTimeout, or WithBucketReadTimeout's bound where the owning client set one, as
+// ReadStreamState and GetFromLeader are. The request is sent to the default JetStream API prefix
+// (`$JS.API.`), as the handle's own jetstream context, which wrapKeyValue builds with
+// jetstream.New, sends every other request; nats.go's own paged StreamInfo is not used because it
+// asks each page at the count of subjects taken so far, so it
 // skips a subject a removal shifts, and it loops on a page that answers fewer subjects than remain
 // (nats.go@v1.55.0 jetstream/stream.go:458-503).
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
