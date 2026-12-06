@@ -307,16 +307,31 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 	}
 }
 
+// RankTrySQL is the registered equal-path statement: the issue-rank row's tried take.
+func RankTrySQL() string {
+	for _, statement := range advisorystore.IssueRank.Statements {
+		if statement.Mode == advisorystore.Tried {
+			return statement.SQL
+		}
+	}
+	return ""
+}
+
 // RequireRankTryKeyOrder inspects PostgreSQL's plan of the registered equal-path statement.
 // The volatile try call must consume numeric keys after sorting and deduplication.
 func RequireRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.RowQuerier, projects []string) {
 	t.Helper()
-	var sql string
-	for _, statement := range advisorystore.IssueRank.Statements {
-		if statement.Mode == advisorystore.Tried {
-			sql = statement.SQL
-		}
+	if !CheckRankTryKeyOrder(t, ctx, q, RankTrySQL(), projects) {
+		t.FailNow()
 	}
+}
+
+// CheckRankTryKeyOrder is RequireRankTryKeyOrder's check of sql, a statement of the registered
+// one's shape, over projects. It answers whether the plan's volatile try call consumes numeric
+// keys after sorting and deduplication, and reports a plan whose call does not through Errorf,
+// which is what a control reads (explaintest.RequireControlFails).
+func CheckRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.RowQuerier, sql string, projects []string) bool {
+	t.Helper()
 	var raw json.RawMessage
 	if err := q.QueryRow(ctx, "explain (verbose, format json) "+sql, projects).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -351,9 +366,11 @@ func RequireRankTryKeyOrder(t testing.TB, ctx context.Context, q advisorystore.R
 		}
 	}
 	if !valid {
-		t.Fatalf("try-lock call must consume sorted distinct bigint keys: %s", raw)
+		t.Errorf("try-lock call must consume sorted distinct bigint keys: %s", raw)
+		return false
 	}
 	t.Logf("PostgreSQL equal-path try-lock plan: %s", raw)
+	return true
 }
 
 func statementArg(args []any, index int) string {

@@ -65,8 +65,8 @@ const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 // projects run (twobuild_ranks_across_projects_test.go).
 const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 
-// rankFirstRelease is the last release before #6825 that takes a project's rank lock before the
-// issues' owner locks: legion-envoy-v35.129.0. The tag can move, so the pin is the commit.
+// rankFirstRelease is legion-envoy-v35.129.0, a release that takes its project's rank lock before
+// the issues' owner locks. The tag can move, so the pin is the commit.
 // RANK_FIRST_COMMIT in ci-job-dispatch-two-builds.yaml holds the same commit.
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 

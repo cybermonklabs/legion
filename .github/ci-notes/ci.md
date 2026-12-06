@@ -4245,7 +4245,7 @@ the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the chec
 The Go refusal rows use the protocol-0 build: the job pins the first-rollout build by its commit
 (FIRST_ROLLOUT_COMMIT), the resolve step fails when its tag, legion-envoy-v30.20.2, names another
 commit, and the job builds it the same way. The rank rows across projects use the rank-first
-build, legion-envoy-v35.129.0, the last release that takes its project's rank lock before the
+build, legion-envoy-v35.129.0, a release that takes its project's rank lock before the
 issues' owner locks, pinned (RANK_FIRST_COMMIT), checked and built the same way.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those

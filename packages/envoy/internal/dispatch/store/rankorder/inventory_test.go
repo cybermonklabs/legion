@@ -5,9 +5,11 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -273,22 +275,75 @@ func boardRankOrders(text string, visit func(offset int, clause string, valid bo
 	}
 }
 
-func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
-	positions, files, packages, qualified := rankInventorySources(t)
-	seen := map[string]bool{}
-	check := func(text string, locate func(int) (string, int)) {
+// boardOrderTerm is one term of an order list held apart from its `order by`: a column, or a
+// fragment the scan could not resolve (`?`), with an optional collation and direction.
+var boardOrderTerm = regexp.MustCompile(`(?i)^\s*(?:\?|(?:\w+\s*\.\s*)?\w+(?:\s+collate\s+"c")?)(?:\s+(asc|desc))?\s*$`)
+
+// boardOrderList reports whether text is an order list that names rank, the text a statement
+// splices after its own `order by` (orderedIssueListingQuery's "order by " + order): it holds no
+// `order by`, each of its terms is an order term, and either it is declared under a name that says
+// order or one of its terms has a direction, which a list of selected columns does not.
+func boardOrderList(text string, named bool) bool {
+	if boardOrderStart.MatchString(text) {
+		return false
+	}
+	rank, order := false, named
+	for _, term := range strings.Split(text, ",") {
+		match := boardOrderTerm.FindStringSubmatch(term)
+		if match == nil {
+			return false
+		}
+		column := boardOrderColumn.FindStringSubmatch(term)
+		rank = rank || len(column) > 0 && strings.EqualFold(column[1], "rank")
+		order = order || match[1] != ""
+	}
+	return rank && order
+}
+
+type boardOrder struct {
+	clause string
+	valid  bool
+}
+
+// boardOrders lists each board rank order of files once, by the file and line of its rank term.
+// An order list (boardOrderList) is checked as the clause it becomes after `order by `, and the
+// members of each const or var declared as one are listed by its file and name.
+func boardOrders(t *testing.T, positions *token.FileSet, files []rankSourceFile, packages map[rankSourcePackage]map[string]*stringConstant, qualified map[string]*stringConstant) (map[string]boardOrder, map[string][]string) {
+	t.Helper()
+	const orderBy = "order by "
+	orders, declarations := map[string]boardOrder{}, map[string][]string{}
+	check := func(text, declaration string, locate func(int) (string, int)) {
 		boardRankOrders(text, func(offset int, clause string, valid bool) {
 			path, line := locate(offset)
 			member := path + ":" + strconv.Itoa(line)
-			if seen[member] {
-				return
+			if declaration != "" {
+				declarations[declaration] = append(declarations[declaration], member)
 			}
-			seen[member] = true
-			t.Logf("board order %s: %s", member, clause)
-			if !valid {
-				t.Errorf("%s: board rank must be followed by created_at and key in the same direction: %s", member, clause)
+			if _, seen := orders[member]; !seen {
+				orders[member] = boardOrder{clause, valid}
 			}
 		})
+	}
+	joined := func(parts []rankSQLPart) (string, func(int) (string, int)) {
+		var text strings.Builder
+		for _, part := range parts {
+			text.WriteString(part.text)
+		}
+		return text.String(), func(offset int) (string, int) {
+			for _, part := range parts {
+				if offset < len(part.text) {
+					position := positions.Position(part.pos)
+					path, _ := filepath.Rel("../../../..", position.Filename)
+					return filepath.ToSlash(path), position.Line + strings.Count(part.text[:offset], "\n")
+				}
+				offset -= len(part.text)
+			}
+			t.Fatal("rank term has no source position")
+			return "", 0
+		}
+	}
+	checkList := func(text, declaration string, locate func(int) (string, int)) {
+		check(orderBy+text, declaration, func(offset int) (string, int) { return locate(offset - len(orderBy)) })
 	}
 	for _, src := range files {
 		constants := packages[rankSourcePackage{src.dir, src.file.Name.Name}]
@@ -302,7 +357,7 @@ func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
 							if field, ok := lhs.(*ast.SelectorExpr); ok {
 								value := reflect.ValueOf(boardSource).FieldByName(field.Sel.Name)
 								if value.IsValid() && value.Kind() == reflect.String {
-									check(value.String(), func(int) (string, int) { return src.path, positions.Position(lhs.Pos()).Line })
+									check(value.String(), "", func(int) (string, int) { return src.path, positions.Position(lhs.Pos()).Line })
 								}
 							}
 						}
@@ -311,32 +366,123 @@ func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
 				})
 				return false
 			}
+			if spec, ok := node.(*ast.ValueSpec); ok {
+				for i, name := range spec.Names {
+					if i >= len(spec.Values) {
+						break
+					}
+					text, locate := joined(rankSQLParts(spec.Values[i], constants, qualified, map[*stringConstant]bool{}))
+					if boardOrderList(text, strings.Contains(strings.ToLower(name.Name), "order")) {
+						checkList(text, src.path+" "+name.Name, locate)
+					}
+				}
+				return true
+			}
 			expr, ok := node.(ast.Expr)
 			if !ok {
 				return true
 			}
-			parts := rankSQLParts(expr, constants, qualified, map[*stringConstant]bool{})
-			var text strings.Builder
-			for _, part := range parts {
-				text.WriteString(part.text)
+			text, locate := joined(rankSQLParts(expr, constants, qualified, map[*stringConstant]bool{}))
+			check(text, "", locate)
+			if boardOrderList(text, false) {
+				checkList(text, "", locate)
 			}
-			check(text.String(), func(offset int) (string, int) {
-				for _, part := range parts {
-					if offset < len(part.text) {
-						position := positions.Position(part.pos)
-						path, _ := filepath.Rel("../../../..", position.Filename)
-						return filepath.ToSlash(path), position.Line + strings.Count(part.text[:offset], "\n")
-					}
-					offset -= len(part.text)
-				}
-				t.Fatal("rank term has no source position")
-				return "", 0
-			})
 			return true
 		})
 	}
-	if len(seen) == 0 {
+	return orders, declarations
+}
+
+func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
+	positions, files, packages, qualified := rankInventorySources(t)
+	orders, declarations := boardOrders(t, positions, files, packages, qualified)
+	if len(orders) == 0 {
 		t.Fatal("no board orders found")
+	}
+	for _, member := range slices.Sorted(maps.Keys(orders)) {
+		order := orders[member]
+		t.Logf("board order %s: %s", member, order.clause)
+		if !order.valid {
+			t.Errorf("%s: board rank must be followed by created_at and key in the same direction: %s", member, order.clause)
+		}
+	}
+	// The listing's orders are declared apart from the `order by` that orderedIssueListingQuery
+	// puts before them, so the scan must find each of them as a declaration.
+	const listing = "internal/dispatch/api/issue_queries.go"
+	for _, name := range []string{"issueListOrder", "issueRankOrder", "issueRankOrderDesc"} {
+		if len(declarations[listing+" "+name]) == 0 {
+			t.Errorf("%s %s: not found as a board order declaration", listing, name)
+		}
+	}
+
+	// Negative controls: a copy of the listing's file, with a tie cut from one declaration,
+	// fails the scan at that declaration; the copy as written passes it.
+	for _, control := range []struct {
+		declaration, cut string
+		valid            bool
+	}{
+		{"issueRankOrder", "", true},
+		{"issueRankOrder", ", i.key asc", false},
+		{"issueRankOrderDesc", ", i.created_at desc", false},
+		{"issueListOrder", ", i.key asc", false},
+	} {
+		name := control.declaration + " as written"
+		if control.cut != "" {
+			name = control.declaration + " without " + control.cut
+		}
+		t.Run(name, func(t *testing.T) {
+			positions := token.NewFileSet()
+			file, err := parser.ParseFile(positions, "../../../../"+listing, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cutFromDeclaration(t, file, control.declaration, control.cut)
+			src := rankSourceFile{listing, "internal/dispatch/api", file}
+			constants := map[string]*stringConstant{}
+			collectStringConstants(constants, file)
+			packages := map[rankSourcePackage]map[string]*stringConstant{{src.dir, file.Name.Name}: constants}
+			orders, declarations := boardOrders(t, positions, []rankSourceFile{src}, packages, map[string]*stringConstant{})
+			members := declarations[listing+" "+control.declaration]
+			if len(members) == 0 {
+				t.Fatalf("%s: not found as a board order declaration", control.declaration)
+			}
+			for _, member := range members {
+				if order := orders[member]; order.valid != control.valid {
+					t.Errorf("%s at %s: valid = %t, want %t: %s", control.declaration, member, order.valid, control.valid, order.clause)
+				}
+			}
+		})
+	}
+}
+
+// cutFromDeclaration removes the first cut from each string literal of declaration's value in
+// file, and fails the test when cut is not empty and no literal holds it.
+func cutFromDeclaration(t *testing.T, file *ast.File, declaration, cut string) {
+	t.Helper()
+	found := cut == ""
+	ast.Inspect(file, func(node ast.Node) bool {
+		spec, ok := node.(*ast.ValueSpec)
+		if !ok {
+			return true
+		}
+		for i, name := range spec.Names {
+			if name.Name != declaration || i >= len(spec.Values) {
+				continue
+			}
+			ast.Inspect(spec.Values[i], func(node ast.Node) bool {
+				if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					text, err := strconv.Unquote(literal.Value)
+					if err == nil && cut != "" && strings.Contains(text, cut) {
+						literal.Value, found = strconv.Quote(strings.Replace(text, cut, "", 1)), true
+					}
+				}
+				return true
+			})
+		}
+		return false
+	})
+	if !found {
+		t.Fatalf("%s holds no %q to cut", declaration, cut)
 	}
 }
 

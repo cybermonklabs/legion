@@ -109,14 +109,17 @@ func rankOrderRows() []rankOrderRow {
 			}})
 		}
 		rows = append(rows, rankOrderRow{"issue_patch_" + version + "_equal", "PATCH " + alias + "{key}", patchWriters, testServerOptions{}, func(t *testing.T, h http.Handler, database *store.Store) rankRequest {
-			createTestProject(t, h, rankTestProject, "OTHER")
+			createTestProject(t, h, rankTestProject, "OTHER", "CC")
 			a := seedPriorityIssue(t, h, rankTestProject, "Before run", "", "", nil)
 			b := seedPriorityIssue(t, h, "OTHER", "Run first", "", "", nil)
+			// c is in the run and no neighbour: its owner lock comes from the run alone.
+			c := seedPriorityIssue(t, h, "CC", "Run after the neighbour", "", "", nil)
 			moved := seedPriorityIssue(t, h, rankTestProject, "Moved", "", "", nil)
-			seedExec(t, database, "equal neighbours", `update issues set rank = 'M', created_at = '2026-01-01'::timestamptz + number * interval '1 second' where key = any($1)`, []string{a, b})
+			seedExec(t, database, "equal neighbours", `update issues set rank = 'M', created_at = '2026-01-01'::timestamptz + number * interval '1 second' where key = any($1)`, []string{a, b, c})
 			seedExec(t, database, "order the equal neighbours", `update issues set created_at = '2026-01-01T00:00:02Z' where key = $1`, b)
+			seedExec(t, database, "order the run after the neighbour", `update issues set created_at = '2026-01-01T00:00:03Z' where key = $1`, c)
 			return rankRequest{path: alias + moved, body: map[string]any{"rank": map[string]string{"after": a, "before": b}},
-				project: rankTestProject, rankProjects: []string{rankTestProject, "OTHER"}, owners: []string{a, b, moved}}
+				project: rankTestProject, rankProjects: []string{rankTestProject, "CC", "OTHER"}, owners: []string{a, b, c, moved}}
 		}})
 	}
 	patch := func(name string, options testServerOptions, ready func(*testing.T, http.Handler, *store.Store) (string, rankRequest)) rankOrderRow {

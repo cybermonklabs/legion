@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1360,7 +1361,18 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 		t.Fatalf("find a real hash collision: %v", err)
 	}
 	p, q := pair[0], pair[1]
-	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, []string{p, q, p + "A", p})
+	tried := []string{p, q, p + "A", p}
+	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, tried)
+	// The control: the same statement trying its keys in project-name order fails the plan
+	// check, whether or not its nonblocking tries could deadlock.
+	byKey := storetest.RankTrySQL()
+	byName := strings.Replace(byKey, "order by k", "order by p", 1)
+	if byName == byKey {
+		t.Fatalf("the equal-path try statement has no `order by k` to put in project-name order: %s", byKey)
+	}
+	explaintest.RequireControlFails(t, "the equal-path try statement ordered by project name", "the control",
+		"tries in numeric key order from tries in project-name order", nil,
+		func(tb testing.TB) { storetest.CheckRankTryKeyOrder(tb, t.Context(), r.db.Pool, byName, tried) })
 	middle := p + "A"
 	if !projectKeyPattern.MatchString(p) || !projectKeyPattern.MatchString(q) || !projectKeyPattern.MatchString(middle) || !(p < middle && middle < q) {
 		t.Fatalf("collision names cannot form P < R < T: %v, %s", pair, middle)

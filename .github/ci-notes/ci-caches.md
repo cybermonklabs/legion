@@ -725,7 +725,7 @@ dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on
 ## The rank-first Dispatch build
 
 The third earlier Dispatch build ci.yaml's dispatch-two-builds job runs beside this tree, for its
-Go rows across projects alone: the rank-first build, legion-envoy-v35.129.0, the last release that
+Go rows across projects alone: the rank-first build, legion-envoy-v35.129.0, a release that
 takes its project's rank lock before the issues' owner locks, which that job pins by its commit
 (RANK_FIRST_COMMIT) as it pins the first-rollout build, and whose tag its resolve step holds to that
 commit. It is cached as the two above are: the job restores it under the key and path the

@@ -87,8 +87,8 @@ jobs:
       # in packages/envoy/cmd/dispatch/twobuild_harness_test.go.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
       # The rank-first build for the Go rows across projects, the release tagged
-      # legion-envoy-v35.129.0: the last release that takes its project's rank lock before the
-      # issues' owner locks. The commit is the pin, as above. See rankFirstRelease in
+      # legion-envoy-v35.129.0: a release that takes its project's rank lock before the issues'
+      # owner locks. The commit is the pin, as above. See rankFirstRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go.
       RANK_FIRST_COMMIT: 4cf2bd80d2bb68ead8850588867fa1cc707a0461
     steps:
@@ -397,9 +397,9 @@ jobs:
   # It runs the whole suite unchanged. Each row that depends on the two builds' numbers decides
   # from what the live fleet registers, not from which commit the previous build is, so a
   # same-build pairing is a case the suite already states. The protocol-0 refusal rows read
-  # DISPATCH_FIRST_ROLLOUT_BUILD and the rank rows across projects DISPATCH_RANK_FIRST_BUILD,
-  # which this job leaves unset: each row needs its pinned release, not this tree, as the earlier
-  # build, so they skip here and run only in the job above.
+  # DISPATCH_FIRST_ROLLOUT_BUILD, since each needs that pinned release, not this tree, as the
+  # earlier build, and the rank rows across projects read DISPATCH_RANK_FIRST_BUILD. This job
+  # leaves both unset, so those rows skip here and run only in the job above.
   # A row that fails only in this job holds a version assumption it never stated: that is a finding
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
