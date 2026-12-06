@@ -60,9 +60,8 @@
 # installs it) under a login that may write the package.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.sh
-# CI runs it in ci.yaml's ci-images job, before the package mode of
-# .github/scripts/check-ci-images.sh reads the package in that same job. That job is the one
-# copy path. Its tests are in ci.yaml's test job.
+# CI runs it in ci.yaml's changes job, the one copy path, before the package mode of
+# .github/scripts/check-ci-images.sh reads the package in a shard job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -187,7 +186,7 @@ while IFS=$'\t' read -r registry tag digest source kind claimed_go; do
   crane copy "$source" "$registry:$tag"
   have=$(crane digest "$registry:$tag")
   if [ "$have" != "$digest" ]; then
-    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run the ci-images job." >&2
+    echo "::error file=.github/ci-images.yaml::$registry:$tag landed at $have, and the row says $digest. This copy read $source, so the bytes it copied are the row's: another writer moved this tag after the copy. Read the package for what else writes this tag, then re-run ci.yaml's changes job." >&2
     exit 1
   fi
   echo "copied $registry:$tag $digest"

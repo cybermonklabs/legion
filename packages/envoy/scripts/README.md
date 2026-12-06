@@ -58,8 +58,7 @@ it is used as given, and one already in use fails the run with `address already
 in use`. The session opens no port: it registers with none, which a listener
 now refuses above 0, and takes its messages from its own NATS consumer. The
 NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+listener and the two fake clients.
 
 ## e2e-refill.sh
 
@@ -151,8 +150,7 @@ subject captures, so no seeded record carries its variant in a topic. `refillrig
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
 
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+A full run takes about ten minutes.
 
 ## dev-airlock.sh
 
@@ -743,7 +741,7 @@ and runs `database-skips.sh --report` over the table packages that have a log; w
 and left no log. Each report reads each shard job's newest attempt alone, counts a test the cache
 served from its kept `test.log`, counts nothing where its configuration's group did not pass, and
 passes where a pull request held its suite back; a planned group with no results fails it.
-`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
+`database-skips.test.sh` holds it to eight controls as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
 UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
@@ -831,15 +829,15 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
+CI runs that test, then the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on
 `./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
 `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
 version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
+every forced-order test skipped. CI also runs it with `-C packages/daemon`, with no
 `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
 `go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts the 10 minutes of each step in its time budget.
+ported. Each job that runs it counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
@@ -947,8 +945,8 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 ## airlock-lean-axioms.sh
 
 Holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the
-one copy of that check: `ci.yaml`'s `airlock-lean` job runs it, and so does `k15` of
-`airlock-check.sh`, so what the model must rest on is written once, in this script.
+one copy of that check: `//packages/envoy/internal/cipher/proxyrules:airlock_model` runs it, and
+so does `k15` of `airlock-check.sh`, so what the model must rest on is written once, in this script.
 How many theorems there are is written nowhere: this script and `k15` both count the
 `#print axioms` lines of `Axioms.lean`, so a theorem added there is one both hold the
 model to.
@@ -1752,9 +1750,8 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
-of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
-shards.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test`, where harness.sh runs each
+group that `--groups` prints, over two shards.
 
 ## Measuring search on a copy of the corpus
 

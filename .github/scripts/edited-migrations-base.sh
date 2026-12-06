@@ -68,7 +68,7 @@
 # commit between them is a shallow one, so both of the registry check's modes can walk the range.
 # An empty or non-commit CI_BASE_SHA is malformed and exits 2. A dispatch of main without a
 # migration-base never writes a shard plan: the changes job stops on the event mode's exit 2.
-# ci.yaml's test job runs edited-migrations-base.test.sh.
+# Its tests are in edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

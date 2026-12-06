@@ -13,7 +13,6 @@
 # script into it, so the script under test is the file CI runs.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -62,7 +62,7 @@ TREES=(
 
 # The directories whose Go packages some step type-checks whole, each a Bazel package: lint's
 # boundary step, which runs golangci-lint over ./cmd/dispatch/... and ./internal/dispatch/... of
-# packages/envoy (//.github/ci/jobs:lint_boundary_steps).
+# packages/envoy (//.github/scripts:dispatch_envoy_boundary).
 GO_TREES=(
   packages/envoy/cmd/dispatch
   packages/envoy/internal/dispatch

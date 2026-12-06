@@ -9,9 +9,9 @@
 # digest. A row carrying `built:` is an image this repository builds itself, from the
 # Dockerfile that key names, and .github/workflows/browser-image.yaml builds and pushes it. A
 # row carries exactly one of the two keys, because each of them says where the row's bytes came
-# from. ci.yaml's ci-images job runs the copy script and then the package mode of this check,
-# in that order. That job is the one copy path, and it runs on every event ci.yaml runs on. This
-# check holds the two sides to each other.
+# from. ci.yaml's changes job runs the copy script, and is the one copy path. The package mode of
+# this check runs after that copy, as //.github/scripts:check_ci_images_package in a shard job,
+# which needs the changes job. This check holds the two sides to each other.
 #
 # THE TWO MODES. This check takes one mode argument, and runs that half alone. A call that names
 # no mode, or that names more than one, fails naming both.
@@ -20,14 +20,9 @@
 #            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
-#   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
-#            runs them, after the copy of that same job. The changes job selects that job when
-#            the tool reaches one of its targets, whose data hold every file that decides what
-#            the copy and these reads do: .github/ci-images.yaml, the two scripts,
-#            .github/scripts/ci_images.py (the reference grammar both read a row with),
-#            .github/docker/browser.Dockerfile (rule 10 hashes it) and
-#            .github/actions/install-crane. The package can also change under a run that touches
-#            none of them, and a re-run reads it again.
+#   package  the two refusals that read the package, over the network.
+#            //.github/scripts:check_ci_images_package runs them in a shard job, after the copy
+#            of ci.yaml's changes job.
 #
 # Both modes read .github/ci-images.yaml, because the package mode asks ghcr.io about each row's
 # digest, and both read the Dockerfile a `built` row names: the tree mode to see that this tree
@@ -59,10 +54,9 @@
 #      version `.bun-version` locks, with or without the `-slim` suffix, or no `library/golang`
 #      row at the version the go line of go.work names. A row for another
 #      version is admitted, so raising Bun or Go is two commits: the new version's row first,
-#      which ci.yaml's ci-images job copies, then the pin and every FROM. One commit holding
-#      both would let a consumer job pull the new digest while that same run's copy is still
-#      landing it. Rule 7 below is what keeps a Go FROM on the row the go line names. This rule
-#      and rule 7 read a row's repository with Docker Hub's implicit `library/` written out, so
+#      which ci.yaml's changes job copies, then the pin and every FROM. Rule 7 below is what
+#      keeps a Go FROM on the row the go line names. This rule and rule 7 read a row's repository
+#      with Docker Hub's implicit `library/` written out, so
 #      `docker.io/golang:1.27.1-alpine` and `docker.io/library/golang:1.27.1-alpine` are one
 #      repository to both of them.
 #   4. a reference in CI's reach that names a registry other than ghcr.io/cybermonklabs/legion/ci,
@@ -100,7 +94,7 @@
 #   9. a row whose digest the package does not hold: the manifest is read with an anonymous
 #      `HEAD` against ghcr.io. A `built` row is in the package like any other, because the
 #      build pushes it there. The message of an `upstream` row names .github/ci-images.yaml and
-#      says that ci.yaml's ci-images job copies a row before this mode reads the package, so
+#      says that ci.yaml's changes job copies a row before this mode reads the package, so
 #      the usual remedy is to merge the row and let that job run. The message of a `built` row
 #      names its Dockerfile and .github/workflows/browser-image.yaml instead: that build runs
 #      in the push that adds the Dockerfile, and the row carrying the digest it pushed lands in
@@ -179,13 +173,14 @@
 # the package holds, one `crane config --platform linux/amd64
 # ghcr.io/cybermonklabs/legion/ci@<digest>`, which answers the image config a label is written
 # in. That is the read .github/scripts/mirror-ci-images.sh already makes for a row's Go
-# version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
-# job, before this mode runs there; one reader of an image config, so the two cannot disagree
-# about which bytes of an index they read. The platform is named because the build pushes
-# linux/amd64 alone, and a read that answered for whatever entry an index happened to carry
-# would hold a row to the label of an image this repository never built. A read that fails for
-# any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
-# refusal naming what failed, never a pass.
+# version, with the crane of the same .github/ci-tools.yaml row: .github/actions/install-crane
+# puts it on PATH for the copy, and the package target holds it as a tool (bazel/tools/defs.bzl),
+# which puts it first on PATH before this mode runs; one reader of an image config, so the two
+# cannot disagree about which bytes of an index they read. The platform is named because the
+# build pushes linux/amd64 alone, and a read that answered for whatever entry an index happened
+# to carry would hold a row to the label of an image this repository never built. A read that
+# fails for any reason — no crane on PATH, a refusal from the registry, an image carrying no
+# label — is a refusal naming what failed, never a pass.
 # CI_IMAGES_MANIFEST_HEAD is the seam both reads hang on: when it is set, this check runs
 # `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per row instead of reaching ghcr.io or running
 # crane, and reads what the command prints on stdout — the HTTP status code of the HEAD (200 =
@@ -200,8 +195,8 @@
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
-# CI runs the tree mode in ci.yaml's lint job, and the package mode in ci.yaml's ci-images job,
-# after that job's copy. Its tests run in ci.yaml's test job.
+# CI runs the tree mode in ci.yaml's lint job, and the package mode as
+# //.github/scripts:check_ci_images_package, after the copy of ci.yaml's changes job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -287,7 +282,7 @@ REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
-MIRROR_JOB = "ci.yaml's ci-images job"
+MIRROR_JOB = "ci.yaml's changes job"
 # The workflow that publishes a row of the second kind. The two kinds themselves, and which one
 # a row is, are .github/scripts/ci_images.py's UPSTREAM, BUILT and row_kind, which every reader
 # of a row shares: a row carrying `upstream:` is a copy MIRROR_SCRIPT makes, and a row carrying
@@ -307,10 +302,11 @@ BUILT_DOCKERFILE = ".github/docker/browser.Dockerfile"
 SOURCE_LABEL = "legion.browser-image.source-sha256"
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # and the platform is named because this repository's build pushes linux/amd64 alone.
-# MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
-# puts crane on PATH in MIRROR_JOB, which runs the copy and then this mode.
+# MIRROR_SCRIPT reads a row's Go version with this same call, in MIRROR_JOB. PACKAGE_TARGET, the
+# target that runs this mode, holds crane as a tool (bazel/tools/defs.bzl), which puts it first on
+# PATH before this mode runs.
 CRANE_CONFIG = ("crane", "config", "--platform", "linux/amd64")
-CRANE_ACTION = ".github/actions/install-crane"
+PACKAGE_TARGET = "//.github/scripts:check_ci_images_package"
 BUN_PIN = Path(".bun-version")
 # The Go every module builds with, which the worker image's build passes as GO_VERSION.
 GO_PIN = Path("go.work")
@@ -639,8 +635,8 @@ class PackageRead(NamedTuple):
 def source_label(digest: str) -> tuple[str, str]:
     """The SOURCE_LABEL the image at one digest carries, and, where it gives none, the clause
     that says why. An image's labels are written in its config, and `crane config` is what
-    answers one: the read MIRROR_SCRIPT already makes for a row's Go version, under the crane
-    CRANE_ACTION puts on PATH in the job that runs both. The platform is named because an
+    answers one: the read MIRROR_SCRIPT already makes for a row's Go version, with the crane
+    of the same .github/ci-tools.yaml row. The platform is named because an
     index names one manifest per platform and this repository's build pushes linux/amd64
     alone, so reading whatever entry an index happens to carry would hold a row to the label
     of an image no build of this repository pushed."""
@@ -653,7 +649,7 @@ def source_label(digest: str) -> tuple[str, str]:
     except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
         return "", (
             f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
-            f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
+            f"{PACKAGE_TARGET}'s crane tool is what puts crane on PATH before this mode runs"
         )
     if done.returncode != 0:
         return "", (
@@ -886,7 +882,7 @@ for row in readable:
 
 # Rule 3: a version this repository pins elsewhere that no row carries. One row carrying the pin
 # is enough, and a row for another version is admitted, because a bump lands its row in the
-# commit before the pin: ci.yaml's ci-images job copies the row, and the commit that moves the
+# commit before the pin: ci.yaml's changes job copies the row, and the commit that moves the
 # pin and the FROMs then pulls a digest the package already holds. Nothing loosens by admitting
 # the extra row. Rule 6 refuses a FROM whose digest no row holds, rule 7 refuses a FROM on a
 # library/golang row of any Go but the pinned one, and .github/scripts/check-bun-version.sh

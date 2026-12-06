@@ -18,7 +18,6 @@
 # shallow: each finds the same base and leaves the clone whole.
 #
 # Run from anywhere: .github/scripts/edited-migrations-base.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

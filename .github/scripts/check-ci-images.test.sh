@@ -25,7 +25,6 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -827,7 +826,6 @@ root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
-check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"

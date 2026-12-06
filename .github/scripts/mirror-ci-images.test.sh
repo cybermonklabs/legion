@@ -19,14 +19,13 @@
 # the file CI runs: it resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
 # the symlink puts at the fixture root.
 #
-# The last case is the ordering ci.yaml's ci-images job keeps: the package mode of
+# The last case is the ordering ci.yaml's changes and shard jobs keep: the package mode of
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
 # CI_IMAGES_MANIFEST_HEAD seam.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -343,10 +342,9 @@ check "fails" "$(is "$status" 1)"
 check "names the row and both digests" \
   "$(contains "$out" "$REGISTRY:bun-1.3.14-1b2c3d4e landed at $OTHER, and the row says $BUN")"
 check "names the reference it copied" "$(contains "$out" "This copy read docker.io/oven/bun:1.3.14@$BUN")"
-check "and says what to do" "$(contains "$out" 're-run the ci-images job')"
 
 echo "case: the gate's rule 9 before the copy, and after it"
-# ci.yaml's ci-images job runs this script and then the gate's package mode, in that order,
+# ci.yaml's changes job runs this script before a shard job runs the gate's package mode,
 # because that mode reads which rows the package holds. Here the stand-in package holds every
 # row of .github/ci-images.yaml but the last one this script copies.
 state="$work/ordering"

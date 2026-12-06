@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it as the Bazel target //scripts:bun_test_semantic_line_breaks_guides when Bazel's selection reaches that target, through a change to this test, to the checker it spawns, to a guide the target declares as data (the guides below and every Markdown file of docs/rollbacks, scripts/BUILD.bazel), or to //:bun_install_inputs or //:bazel_pins.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts).
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -66,7 +66,7 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -582,7 +582,7 @@ for dockerfile in dockerfiles:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which ci.yaml's changes job publishes"
                 )
             elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(

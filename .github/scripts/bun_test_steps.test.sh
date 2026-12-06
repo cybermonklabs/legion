@@ -7,7 +7,6 @@
 # rule under test is the module CI runs.
 #
 # Run from anywhere: .github/scripts/bun_test_steps.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

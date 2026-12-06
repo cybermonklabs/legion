@@ -21,7 +21,6 @@
 # over this repository's own tree: the lint configuration's //.github/scripts:biome_tree_check does.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

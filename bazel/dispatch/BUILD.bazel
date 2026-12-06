@@ -4,7 +4,7 @@ load(":repositories_test.bzl", "source_mismatch_test")
 # sha256 is not that of the file served in place of GitHub's archive (testdata/archive.txt, through
 # the rule's archive attribute; MODULE.bazel's @dispatch_release_source_mismatch): the repository's
 # one target fails the analysis of a build that holds it, naming the pin, the commit, the pinned
-# sha256 and the sha256 of what was served. Runs in ci.yaml's test job (//bazel/dispatch:all).
+# sha256 and the sha256 of what was served.
 source_mismatch_test(
     name = "source_digest_mismatch_test",
     expected = [

@@ -10,15 +10,14 @@
 # workflow and an action — and a red case changes one thing in it.
 #
 # NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
-# reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
-# the ci-images job and is the only judge of a copy's state.
+# reads the package, because .github/scripts/mirror-ci-tools.sh reads the package in ci.yaml's
+# changes job and is the only judge of a copy's state.
 #
 # No case runs the gate over this repository's own tree: the lint configuration's
 # //.github/scripts:check_ci_tools does, so a case here would only reach that same verdict a second
 # time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -755,7 +754,7 @@ check "and says what such a row does" \
 echo "case: rule 1 — a second_member left at a version the row does not name"
 # The raise this rule exists for: the row's version and both of its URLs move, the member of
 # the wheel does not, and the install fetches the new wheel and looks inside it for the old
-# path. Only ci.yaml's tool-fallback job runs that install.
+# path. //.github/ci/jobs:tool_fallback_test runs that install.
 root=$(fixture shape-second-member-version)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
 

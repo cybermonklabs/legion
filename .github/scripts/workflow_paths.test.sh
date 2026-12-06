@@ -14,7 +14,6 @@
 # PyYAML, which the events cases parse their workflow with.
 #
 # Run from anywhere: .github/scripts/workflow_paths.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -207,8 +207,8 @@
 #            packages/claude-envoy/legion under the repository's root (`git
 #            rev-parse --show-toplevel`) are replaced by the tar's content, so
 #            a file the tar lacks is deleted; a failed extraction is an
-#            ::error::. ci.yaml's claude-envoy job runs it to pack the build
-#            into the pull request's tarball, in its own disposable checkout.
+#            ::error::. release.yaml's claude_envoy_build job runs it before
+#            its pack step, in its own disposable checkout.
 #            Neither directory is tracked, and nothing a person runs locally
 #            writes them.
 # handed:    check what a build job handed a publish job before the publish job
@@ -335,10 +335,7 @@
 #            fix merges. The fragments and their refusals are fold-notes', and
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
-#            and refuses naming it where it is not on PATH. ci.yaml's
-#            tooling-checks job runs it over .github/changelog-packages, with
-#            the changie it installs as the test job does for the
-#            release-push.test.sh cases that need it.
+#            and refuses naming it where it is not on PATH.
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to

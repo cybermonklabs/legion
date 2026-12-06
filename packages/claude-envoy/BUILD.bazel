@@ -151,7 +151,6 @@ bun_script_test(
     ],
     data = _BUILD_DATA + [
         "//:bun_workspace_fields",
-        "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",

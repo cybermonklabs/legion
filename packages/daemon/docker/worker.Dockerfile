@@ -1,8 +1,8 @@
 # Legion worker image: every Legion agent process under `runtime: kubernetes` runs from this image.
 # Build context: the repo root. Built by .github/workflows/worker-image.yaml on the GitHub-hosted runner
 # (called from release.yaml beside its publish job, build only, then attested by a second call after
-# publish; from ci.yaml's worker-image job on every head of a pull request that touches a file it
-# builds from; or dispatched post-merge). Never build it on a workstation — no `docker build`,
+# publish; or dispatched post-merge). CI checks the build as //packages/daemon:worker_image.
+# Never build it on a workstation — no `docker build`,
 # `docker buildx`, or `docker compose build`; the CI runner is not a workstation.
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
@@ -1561,7 +1561,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 # launches it once, headless, through Playwright's own host validation
 # (packages/daemon/docker/webkit-launch.mjs), so a pull request that moves packages/dispatch to a
 # Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build:
-# ci.yaml's worker-image job runs on bun.lock and packages/dispatch/package.json, and gates ci-ok.
+# //packages/daemon:worker_image holds bun.lock and packages/dispatch/package.json, and gates ci-ok.
 # It runs as the runtime user, as a role does. It is a stage of its own because Playwright 1.64.1
 # checks that download against no hash, so nothing it writes may reach the image: in the runtime
 # stage that user owns /home/legion, and a file the download wrote outside the scratch directory

@@ -20,7 +20,7 @@
 #
 # Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
 # .github/scripts/edited-migrations-base.sh and .github/scripts/postgres-service-settings.sh
-# fetch through it. Its tests are in fetch-depth-if-shallow.test.sh, which ci.yaml's test job runs.
+# fetch through it. Its tests are in fetch-depth-if-shallow.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

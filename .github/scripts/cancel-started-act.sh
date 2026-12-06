@@ -14,7 +14,7 @@
 # goes through .github/scripts/gh-read.sh. Both workflows check out with `sparse-checkout:
 # .github`, so this script and the ones it runs are in the checkout when the step runs. The runner
 # sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
-# Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
+# Its tests are in cancel-started-act.test.sh.
 #
 # Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
 #   .github/scripts/cancel-started-act.sh

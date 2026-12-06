@@ -19,7 +19,6 @@
 # starts when the case does. The last case reads the real one, on a GitHub runner only.
 #
 # Run from anywhere: .github/scripts/gh-read.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

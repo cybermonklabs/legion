@@ -9,7 +9,7 @@
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
 # `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
 # It has no mode that reads the package.
-# .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
+# .github/scripts/mirror-ci-tools.sh already reads the package in ci.yaml's changes job,
 # and it is the only judge of a copy's state.
 # A second reader with a rule of its own is how one row could be allowed and refused inside one
 # job: a cold row — one whose asset did not answer and whose blob is absent — is green to the
@@ -215,7 +215,6 @@
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
 # CI runs it in ci.yaml's lint job, beside the tree mode of .github/scripts/check-ci-images.sh.
-# Its tests run in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
