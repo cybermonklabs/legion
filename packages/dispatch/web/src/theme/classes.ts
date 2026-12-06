@@ -1284,9 +1284,9 @@ export const chartBar = {
  *  card, and the band behind the place whose tip shows. By the same measure, slate-600 (#45556c)
  *  reads 6.92:1 on the light band, slate-100 (#f1f5f9), and 7.58:1 on the light card's white;
  *  slate-400 (#90a1b9) reads 5.56:1 on the dark band, slate-800 (#1d293d), and 6.78:1 on the dark
- *  card's slate-900. The "command bar chart labels on their band" check below holds the band at
- *  4.5:1, and "muted text (surface-muted shade) on surface" above holds the card. The plain muted
- *  ink's slate-500 reads 4.35:1 on the light band, under 4.5:1.
+ *  card's slate-900. The "command bar chart labels on their band" check below, which reads the
+ *  colours `label` and `band` name (`fillColor`), holds the band at 4.5:1, and "muted text
+ *  (surface-muted shade) on surface" above holds the card.
  *
  *  The ring is the primary ink rather than the focus colour the series wears, so the focused point
  *  stands apart from its own fill as well as from the points that wear no ring: slate-900
@@ -1303,7 +1303,27 @@ export const answerChart = {
   band: "fill-surface-muted",
   ring: "stroke-ink-primary",
 } as const;
-registerText("command bar chart labels on their band", TEXT_MUTED_ON_SURFACE_MUTED, SURFACE_MUTED);
+
+/** Whether `token` names a `THEME_COLORS` entry. */
+function isThemeToken(token: string): token is keyof typeof THEME_COLORS {
+  return Object.hasOwn(THEME_COLORS, token);
+}
+
+/** The colour pair `className`, an SVG fill class, paints: `fill-` and a `THEME_COLORS` token.
+ *  A class that is no fill of a token throws as the module loads. */
+function fillColor(className: string): ColorPair {
+  const token = className.slice("fill-".length);
+  if (!className.startsWith("fill-") || !isThemeToken(token)) {
+    throw new Error(`${className} is no fill class of a THEME_COLORS token`);
+  }
+  return THEME_COLORS[token];
+}
+
+registerText(
+  "command bar chart labels on their band",
+  fillColor(answerChart.label),
+  fillColor(answerChart.band)
+);
 
 // ---------------------------------------------------------------------------------------------
 // Sizing-agnostic composites the components import directly
