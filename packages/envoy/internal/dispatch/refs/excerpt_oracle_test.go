@@ -2128,28 +2128,32 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 }
 
 // A restart of this build during main's own race, in two orders, against a twin database written
-// by main's statements alone. main's reconciliation reads a mention's cut A at version 1, an upload
-// too large to cut; this build uploads version 2, also too large to cut, which changes the cut to B
-// and owes the row (ClearExcerpts), leaving the document's freshness below 2. A process of this
-// build starts - in the first order after that upload, in the second before it, while version 1 is
-// the latest - and its MarkStaleExcerpts lists the document and owes no row, the mention being owed
+// by main's statements alone. A process of main, the previous build, writes two uploads too large
+// to cut during the roll: version 1, whose cut of a mention main's reconciliation reads as A, and
+// version 2, which changes the cut to B. Main's write of each sets every mention row null and
+// writes no owed row (reference_excerpt_owed), a table main does not know, so the document is owed
+// by its mention rows alone and holds no freshness row. A process of this build starts - in the
+// first order after the upload of version 2, in the second before it, while version 1 is the
+// latest - and its MarkStaleExcerpts lists the document and owes no row, the mention being owed
 // already, as main's marking on the twin owes none. main then records A at version 1, its race,
 // and this build's block-index pass at version 2 writes B stamped 2, as main's pass does on the
 // twin, whose guard writes every row stamped below its version. The pass writes that row by rule 3
 // alone, which the freshness keeps on while it is below 2: a marking that moved a document's
-// freshness to its latest version while the document held an owed row would, in the first order,
-// leave the pass writing only the rows still owed, and the row serving A until the next version
-// write, where the twin serves B. After each step, what StoredExcerpts, the owed mentions and the
-// drift answer equals what the twin answers, and every stamped row meets I (requireInvariant);
-// right after main's record both serve A, the exception to I; after the pass each mention row
-// holds B stamped 2 on both databases.
+// freshness to its latest version while a mention row of the document was owed would, in the first
+// order, leave the pass writing only the rows still owed, and the row serving A until the next
+// version write, where the twin serves B. After each step, what StoredExcerpts, the owed mentions
+// and the drift answer equals what the twin answers, and every stamped row meets I
+// (requireInvariant); right after main's record both serve A, the exception to I; after the pass
+// each mention row holds B stamped 2 on both databases.
 //
-// In both orders the marking falls between main's read and main's record, which a roll reaches
-// only where a pass outlived the session holding its lease, as when its lease connection broke
-// while the pass went on: both builds run each reconciliation pass - its read, its record, and in
-// a process's first pass the marking - under one lease (docs.ReferenceExcerptLease), which a pass
-// holds on a connection of its own until it returns. The test's statements take no lease, so it
-// drives the history such a pass makes.
+// The uploads are main's because an upload too large to cut that this build writes owes its
+// document whole at its version (OweExcerpts), and the marking leaves such a document as it is,
+// whatever its mention rows hold. In both orders the marking falls between main's read and main's
+// record, which a roll reaches only where a pass outlived the session holding its lease, as when
+// its lease connection broke while the pass went on: both builds run each reconciliation pass - its
+// read, its record, and in a process's first pass the marking - under one lease
+// (docs.ReferenceExcerptLease), which a pass holds on a connection of its own until it returns.
+// The test's statements take no lease, so it drives the history such a pass makes.
 func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) {
 	t.Parallel()
 	mention := issueTarget("CORE-1")
@@ -2162,8 +2166,8 @@ func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) 
 		name             string
 		startBeforeLarge bool
 	}{
-		{"this build starts between the upload of version 2 and main's record", false},
-		{"this build starts between main's read and the upload of version 2", true},
+		{"this build starts between main's upload of version 2 and main's record", false},
+		{"this build starts between main's read and main's upload of version 2", true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -2177,9 +2181,9 @@ func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) 
 				o.requireAlike(name)
 				o.requireInvariant(name, database)
 			}
-			o.version(ours, document, 1, first, false)
+			o.version(mainsOnFirst, document, 1, first, false)
 			o.version(twin, document, 1, first, false)
-			step("version 1, an upload too large to cut")
+			step("version 1, main's upload too large to cut")
 			read, twinRead := o.read(mainsOnFirst, document), o.read(twin, document)
 			start := func() {
 				t.Helper()
@@ -2190,9 +2194,9 @@ func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) 
 			}
 			upload := func() {
 				t.Helper()
-				o.version(ours, document, 2, second, false)
+				o.version(mainsOnFirst, document, 2, second, false)
 				o.version(twin, document, 2, second, false)
-				step("version 2, an upload too large to cut that changes the mention's cut")
+				step("version 2, main's upload too large to cut that changes the mention's cut")
 			}
 			if run.startBeforeLarge {
 				start()
