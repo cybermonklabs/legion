@@ -645,16 +645,17 @@ test("a pinned face that does not load fails a reading, and the layout sheet rea
   await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
 });
 
-/** How long the settle row holds the shown document's own Inbox read before it answers it. */
+/** How long the settle row holds the shown document's own count read before it answers it. */
 const SHOWN_READ_HOLD_MS = 1500;
 
 // The settle wait counts the Inbox number's reads of the document the page shows, and of no
 // document the page replaced: a replaced document's reads stay in `page.requests()` answered by
 // nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-// 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-// here leaves two such reads: one sent before its successor's navigation request, and one sent
-// after it and before the successor commits. The shown document's own read is held, and the wait
-// settles only once that read has its answer.
+// 10 of 80 repeats of the issue-spec-outline row under address changes). The read here is the
+// number's count of the asks waiting on the reader (`GET /api/v1/me/asks/waiting-count`). The
+// replaced document here leaves two such reads: one sent before its successor's navigation
+// request, and one sent after it and before the successor commits. The shown document's own read
+// is held, and the wait settles only once that read has its answer.
 //
 // The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
 // - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
@@ -674,12 +675,12 @@ const SHOWN_READ_HOLD_MS = 1500;
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
 // given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
 // SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
+test("the settle wait waits on the shown document's Inbox count reads and on no replaced one's @pr", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+    `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
   // The first load is answered; the reload's document request is held, so the replaced document
   // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
@@ -690,7 +691,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
     else successor.resolve(route);
   });
   const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
     reads.push(route);
   });
 
@@ -702,7 +703,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
-    setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+    setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
   });
   const held = await successor.promise;
   await expect.poll(() => reads.length).toBe(2);
@@ -710,7 +711,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   await expect.poll(() => reads.length).toBe(3);
   const [before, after, shown] = reads;
   if (before === undefined || after === undefined || shown === undefined) {
-    throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+    throw new Error(`the page sent ${reads.length} count reads, where the row reads three`);
   }
   // The control's premise: both reads of the replaced document are still listed, answered by
   // nothing and failed by nothing, and the second was sent after the successor's own request.
@@ -726,7 +727,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
     // Held long enough that a wait which ignored the read would settle well before it is answered.
     await page.waitForTimeout(SHOWN_READ_HOLD_MS);
     answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
+    await shown.fulfill({ json: { count: 0 } });
   })();
   await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
   const settledAt = Date.now();
