@@ -5583,7 +5583,15 @@ test("the Inbox's Type list draws no count for the thread kinds or the questions
    *  none where the page draws no Filter control, as the Inbox draws none while its one read is
    *  out or has failed. */
   const typeOptions = async (): Promise<string[]> => {
-    if ((await control(rowControls(main), CONTROL.panelTrigger).count()) === 0) return [];
+    if (
+      (await settledState("the Inbox", [
+        ["filter", control(rowControls(main), CONTROL.panelTrigger)],
+        ["loading", main.getByLabel("Loading your inbox")],
+        ["refused", main.getByText("Could not load your inbox.")],
+      ])) !== "filter"
+    ) {
+      return [];
+    }
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");

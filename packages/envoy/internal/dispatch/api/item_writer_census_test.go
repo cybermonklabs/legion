@@ -64,11 +64,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-one entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
-// share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third, the backfill's two passes over
-// tables no item owns share a fourth and the broker's hold store's five writers share a fifth -
-// and each says why. Everything else on the list holds the item's owner, which is what makes the
+// Entries that take no owner lock each say why. Reasons are shared within these categories:
+// cmd/dispatch-seed's loaders, the boot rename pass's statement builders, the migration runners'
+// version-table writers, the backfill's passes over tables no item owns and the broker's
+// hold-store writers.
+// Everything else on the list holds the item's owner, which is what makes the
 // advisory lock at refs.LockItemOwner enough: those that take it in a transaction they open are
 // rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go), and those
 // that write inside a transaction their caller opened rest on the lock that caller took, which no
@@ -333,8 +333,8 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the twenty-one entries here that take
-// no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
+// does not drive (itemRowLockNoRow names each with why), and the entries here that take no owner
+// lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
 //

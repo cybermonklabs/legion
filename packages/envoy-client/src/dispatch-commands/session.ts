@@ -1,9 +1,4 @@
-import type {
-  MyRepliesResponse,
-  MyReplyRow,
-  OpenAskRow,
-  WhoamiResponse,
-} from "@legion/contracts";
+import type { MyRepliesResponse, MyReplyRow, OpenAskRow, WhoamiResponse } from "@legion/contracts";
 import {
   awaitsDecision,
   inboxThreadRow,

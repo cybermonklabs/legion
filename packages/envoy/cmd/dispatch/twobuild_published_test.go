@@ -65,7 +65,7 @@ func TestTheOlderBuildsLatePublishOfAnIssueMessageReachesTheStore(t *testing.T) 
 	current.createProject(t, project, "An older build's late publish")
 	issue, _ := current.createIssueIn(t, project, "Routed to a session", "The spec.\n")
 	current.call(t, http.MethodPatch, "/api/v1/issues/"+issue, fmt.Sprintf(`{"route":%q}`, "session:"+lateRouteSession), http.StatusOK)
-	waitForEveryEventPublished(t, builds.database, 30*time.Second)
+	waitForEveryEventPublished(t, builds.database)
 	runCurrentCommand(t, builds, []int{0}, "backfill-graph-store")
 
 	// Neither build can publish now, and the previous build's process leaves.

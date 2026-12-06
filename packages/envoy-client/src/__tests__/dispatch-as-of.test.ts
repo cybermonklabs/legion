@@ -86,7 +86,9 @@ async function readBothWays(
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: expected.answersAtCut ? [...expected.answersAtCut] : sameRow(routesCalled(present, "answers")),
+    answersAtTheCut: expected.answersAtCut
+      ? [...expected.answersAtCut]
+      : sameRow(routesCalled(present, "answers")),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
