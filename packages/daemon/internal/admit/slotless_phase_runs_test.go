@@ -88,11 +88,10 @@ func leaseStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	})
 }
 
-// Accepting, retro and merging (record.InSlotlessPhase, in every order a task's steps run in) run
-// on no row of the cap's at all. The cap counts the issues whose change is still to
-// write, and the sign-off, the retro and the merge write no more of it (record.KeepsSlot), so the
-// start of each of those phases waits for no row (workflow.StartOrOwe reads
-// record.SlotRule.PhaseKeepsSlot) and is claimable the moment it is written.
+// This test seeds no review bindings. Its issues in accepting, retro and merging hold no row
+// of the cap's (record.SlotRule.InSlotlessPhase). Each start in those phases waits for no row
+// (workflow.StartOrOwe reads record.SlotRule.KeepsSlotAt) and is claimable the moment it is
+// written.
 //
 // The cap is full throughout, which is what tells the two kinds of start apart: in the same
 // reading, the start of an issue at work that holds no row stays unclaimable, and so does the
@@ -308,7 +307,8 @@ func TestAReturnFromAcceptingToReviewingWaitsForASlot(t *testing.T) {
 }
 
 // The repair of a worker that has lost its task reaches an issue standing in accepting, retro or
-// merging (record.InSlotlessPhase), which holds no row to be found by (admit's resumeSlottedWorkers).
+// merging with no live binding (record.SlotRule.InSlotlessPhase), even though the issue holds
+// no row for the repair to find (admit's resumeSlottedWorkers).
 // The retro's implementer and the merger are started again, exactly as a row holder's worker is,
 // and nothing else would ever start them: the start their transition wrote has been finished
 // without acting, so the entry their phases row names is one their claim was never given
