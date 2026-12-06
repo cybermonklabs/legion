@@ -45,12 +45,15 @@ type windowQueue struct {
 //
 // An entry GitHub answers with no pull request names no pull request to take out of the queue:
 // every other row Dispatch holds as queued then has its queue place unread, and every queue move
-// not answered stays so, until a read that names every entry's pull request. A headless entry
-// whose pull request was not read leaves every group open.
+// not answered stays so, until a read that names every entry's pull request.
 //
-// A headless QUEUED or UNMERGEABLE entry names no merge group and does not prevent pruning when
-// its pull request was read. Every other headless state, including an unknown state, leaves
-// every group open. A present head is always recorded and protected.
+// An entry with no head commit leaves every group open, except a QUEUED or UNMERGEABLE entry whose
+// pull request the read names. GitHub builds no merge group for a QUEUED entry, nor for an
+// UNMERGEABLE entry it answers with no head commit. A null head in AWAITING_CHECKS, MERGEABLE or
+// LOCKED contradicts the state, and a state the window does not know says nothing, so either may
+// hide a group. The read trusts an entry's state only when it read the entry's pull request.
+// TailRemovals reads the state alone, so it takes UNMERGEABLE as built; this read also has the
+// head, and it excludes from the prune every group an entry heads, whatever the entry's state.
 //
 // A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
 // as queued or waiting for a read unread, keeps each row's last answer, and holds the

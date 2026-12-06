@@ -862,10 +862,8 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	}
 }
 
-// Seven queue reads cover headless QUEUED and UNMERGEABLE entries whose pull requests were read,
-// headless AWAITING_CHECKS and unknown states, unread QUEUED and UNMERGEABLE entries, and a null
-// entry. Only the first two cases allow stale to be destroyed. Every row keeps group-7, the
-// built entry's live group older than an hour, and young, recorded within the hour, open.
+// Every row keeps group-7, the built entry's live group older than an hour, and young, recorded
+// within the hour, open.
 //
 // Five negative controls must fail: blocking pruning for every headless entry fails both
 // positive rows. Exempting only QUEUED fails the UNMERGEABLE positive row. Exempting every state
