@@ -1,4 +1,5 @@
-/** States for proof-only inventory entries (plan D6 build poll and D7 (1) named-read proofs). */
+/** States for proof-only inventory entries: the dashboard build poll and the table of writes'
+ *  named-read proofs. */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { entryChunkFromIndexHtml } from "../builders/shell";
 import { defineState } from "../types";
 
 /** Reads the built SPA's entry chunk from the `index.html` the job placed in `web/dist`, which is
- *  the build `run-server.sh` hands the server as `DISPATCH_WEB_DIST` (plan D6). */
+ *  the build `run-server.sh` hands the server as `DISPATCH_WEB_DIST`. */
 function readPlacedEntryChunk(): string {
   const dispatchRoot = fileURLToPath(new URL("../../../..", import.meta.url));
   const html = readFileSync(resolve(dispatchRoot, "web/dist/index.html"), "utf8");
@@ -23,7 +24,7 @@ export const buildPollState = defineState({
 });
 
 /** A parent, a child under it and an unrelated issue that a comment on the child cites: the state
- *  in which the comment line's relation and citation bindings each name a read (D7 (1)). */
+ *  in which the comment line's relation and citation bindings each name a read. */
 export const proofCommentCitingState = defineState({
   id: "proof-comment-citing",
   fixed: {
@@ -62,7 +63,7 @@ export const proofCommentCitingState = defineState({
 const threadSessionId: string = sessionIds.planner;
 
 /** A live agent session whose reply the reader has not read, for the `read_replies` binding of the
- *  agent state line (D7 (1)). */
+ *  agent state line. */
 export const proofAgentStateState = defineState({
   id: "proof-agent-state",
   fixed: {
@@ -94,7 +95,7 @@ export const proofAgentStateState = defineState({
 });
 
 /** A comment thread the reader wrote in and the session has answered, so its read mark moves:
- *  the proof-only thread read mark, whose answer is a 204 with no body (D7 (1)). */
+ *  the proof-only thread read mark, whose answer is a 204 with no body. */
 export const proofThreadReadState = defineState({
   id: "proof-thread-read",
   fixed: {

@@ -8,12 +8,12 @@
  *
  *  A note is needed when a row's assertions are not the ones its pre-move copy made. The usual
  *  cause is a forward merge: `main` changes a row this layer has already moved, and the change
- *  cannot be copied across as it stands because the stubbed row runs against a recording and a
- *  scene the file shares. Nothing can decide that for you - the generation has no copy of the
- *  row before the move - so the note is a person's sentence, as a spec file's `@stack` declaration
- *  is. What the generation does hold you to is the other direction: a note here for a row the
- *  listing does not name fails it, so a renamed or deleted row cannot leave a sentence behind
- *  that reads as current.
+ *  cannot be copied across as it stands because the stubbed row runs against builder entries and
+ *  a state that other rows may share. Nothing can decide that for you - the generation has no copy
+ *  of the row before the move - so the note is a person's sentence, as a spec file's `@stack`
+ *  declaration is. What the generation does hold you to is the other direction: a note here for a
+ *  row the listing does not name fails it, so a renamed or deleted row cannot leave a sentence
+ *  behind that reads as current.
  *
  *  The key is the row's spec file and its title, as the listing gives them, joined by ` › `.
  *

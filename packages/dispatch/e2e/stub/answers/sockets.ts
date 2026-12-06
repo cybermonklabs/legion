@@ -1,4 +1,4 @@
-/** Pure socket frame answerers for `/ws/live` and `/ws/doc/{artifact}` (plan D10).
+/** Pure socket frame answerers for `/ws/live` and `/ws/doc/{artifact}`.
  *
  *  Imports neither Playwright nor any harness module: the stub fixture passes the entries a row is
  *  served and each frame the page sends, and sends back the frames returned here. */

@@ -10,7 +10,7 @@ export interface NavScene {
 
 /** `ARC` sorts first in the project list the create dialog falls back to, so only the route's own
  *  project can make that dialog's selector read `CORE`. `CORE-2` is made under `CORE-1`, so a
- *  write on `CORE-2` changes `CORE-1`'s children (plan D5, D7). */
+ *  write on `CORE-2` changes `CORE-1`'s children. */
 export const navState = defineState({
   id: "nav",
   fixed: {

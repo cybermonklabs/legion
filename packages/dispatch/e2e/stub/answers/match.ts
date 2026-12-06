@@ -1,7 +1,7 @@
-/** The fixture's matcher (plan D6, "The fixture's matching"): which entry served to one stubbed
- *  row answers one API request, or that none does, or that the row leaves it unanswered on
- *  purpose; and `createRowServer`, the fixture's whole decision for a request, which puts the
- *  matcher and the read-back guard (`readback.ts`) together.
+/** The fixture's matcher: which entry served to one stubbed row answers one API request, or that
+ *  none does, or that the row leaves it unanswered on purpose; and `createRowServer`, the fixture's
+ *  whole decision for a request, which puts the matcher and the read-back guard (`readback.ts`)
+ *  together.
  *
  *  Pure: it reads no file, opens no socket and imports neither Playwright nor any harness module,
  *  so the fixture in `e2e/stub/stub-test.ts` does only Playwright's part (fulfil, abort, hold,
@@ -121,7 +121,7 @@ export interface AnsweredMatch {
   readonly entry: HttpInventoryEntry;
   readonly answer: StubHttpAnswer;
   /** The relations the entry's state declares for its fixed ids, which a line of the table of
-   *  writes may bind a read through (D7). */
+   *  writes may bind a read through. */
   readonly relations: StateRelations;
 }
 
@@ -215,11 +215,11 @@ export function servedItemEntries(item: FixtureServeItem): {
   return { kind: "one", entries: [item] };
 }
 
-/** The matcher of one row (plan D6): the first entry served for a request's method, route
- *  template and path parameters answers it, and its query too where the entry names one; the
- *  entries of a list answer one request in order and the last repeats; a held entry answers once
- *  the row releases it. Built once per row; it never throws while matching, and what it refuses
- *  it records for the row's teardown. */
+/** The matcher of one row: the first entry served for a request's method, route template and path
+ *  parameters answers it, and its query too where the entry names one; the entries of a list
+ *  answer one request in order and the last repeats; a held entry answers once the row releases
+ *  it. Built once per row; it never throws while matching, and what it refuses it records for the
+ *  row's teardown. */
 export function createRowMatcher(input: RowMatcherInput): RowMatcher {
   const rows = input.rows ?? rowsByKey;
   const inventory = input.inventory ?? inventoryById;
@@ -430,11 +430,11 @@ export interface RowServer {
   failures(): readonly string[];
 }
 
-/** The fixture's decision for each API request of one row (plan D6, D8): the matcher picks the
- *  answer; a request no entry answers, one the row may not be served, and one the row leaves
- *  unanswered are aborted (the last failing nothing); the guard then judges a request an entry
- *  answers, and a read-back or a write the table does not name is aborted; a write is recorded
- *  for the guard when it is answered, so an aborted or unanswered write records nothing. */
+/** The fixture's decision for each API request of one row: the matcher picks the answer; a request
+ *  no entry answers, one the row may not be served, and one the row leaves unanswered are aborted
+ *  (the last failing nothing); the guard then judges a request an entry answers, and a read-back
+ *  or a write the table does not name is aborted; a write is recorded for the guard when it is
+ *  answered, so an aborted or unanswered write records nothing. */
 export function createRowServer(matcher: RowMatcher, guard: ReadbackGuard): RowServer {
   const heldRequests = new Map<number, StubRequest>();
   return {

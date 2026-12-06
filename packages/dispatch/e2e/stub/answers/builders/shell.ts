@@ -15,7 +15,7 @@ export const dashboardBuilds = defineBuilder(
 );
 
 /** Extracts the built SPA's entry chunk pathname (`/assets/...`) from a built `web/dist/index.html`,
- *  matching `stub-test.ts#readLoadedEntryChunk`'s `script[src^="/assets/"]` lookup (plan D6). */
+ *  matching `stub-test.ts#readLoadedEntryChunk`'s `script[src^="/assets/"]` lookup. */
 export function entryChunkFromIndexHtml(html: string): string {
   const scriptPattern = /<script\b[^>]*\bsrc=(["'])(\/assets\/[^"']+)\1/i;
   const match = scriptPattern.exec(html);

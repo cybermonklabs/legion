@@ -1,4 +1,4 @@
-/** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5). */
+/** Aggregator of every state declared under `e2e/stub/answers/states/`. */
 import { agentNameLongState, agentNameState } from "./states/agent-name";
 import {
   blockReferencesCommentState,

@@ -3,7 +3,7 @@
  *  spec a hover over the plain Inbox reads, the reading pane's approval document, and the bulk
  *  snooze's refusals.
  *
- *  The refusals are the server's own (plan section 6): the first marked ask's snooze on a session
+ *  The refusals are the server's own: the first marked ask's snooze on a session
  *  `POST /auth/logout` signed out is `401 NO_IDENTITY` "unauthorized", and a snooze of an ask the
  *  server does not hold is `404 NOT_FOUND` "no ask <id>". Both requests carry the body the page's
  *  "Tomorrow" sends (`web/src/features/inbox/snooze.ts`), a moment ahead of the state, so neither is

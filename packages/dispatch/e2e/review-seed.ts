@@ -67,15 +67,17 @@ function firstMachine(): string {
  *  it - and the visual layer, which seeds once for the whole run, held each of those two states
  *  in the baselines of the rows on either side.
  *
- *  A full visual run writes three marks while its rows draw, read from its stack's request log:
- *  the broadcast page's read of the replies its recipients wrote (`BroadcastPage.tsx`,
- *  `useMarkShownRepliesRead`), and the Spec tab's read of the issue's spec at its newest version,
- *  in the desktop row and again in the phone row (`useSpecMarks`). These are those writes, the same
- *  requests the pages send; after them each page's own write changes nothing. It answers the marks
- *  it wrote, which the visual rows' guard lets a page write again only exactly as they stand
- *  (`isSeededReadMark`, e2e/visual-guard.ts): a page of the shot set that comes to write another
- *  mark as it draws needs that mark written here, and until it is, the guard stops the write and
- *  fails the row that made it, by name. */
+ *  The pages of the shot set can write two kinds of read mark as they draw: the broadcast page's
+ *  read of the replies its recipients wrote (`BroadcastPage.tsx`, `useMarkShownRepliesRead`),
+ *  which it sends while the server counts one of a recipient's replies unread, and the Spec tab's
+ *  read of the issue's spec at the version it shows, its newest (`useSpecMarks`), which it sends
+ *  only while the stored read version is another one. These are those writes, the same requests
+ *  the pages send: after them the Spec tab sends no mark, in the desktop row or the phone row, and
+ *  a repeat of the broadcast page's mark changes nothing. It answers the marks it wrote, which the
+ *  visual rows' guard lets a page write again only exactly as they stand (`isSeededReadMark`,
+ *  e2e/visual-guard.ts): a page of the shot set that comes to write another mark as it draws needs
+ *  that mark written here, and until it is, the guard stops the write and fails the row that made
+ *  it, by name. */
 async function markWhatTheShotPagesRead(
   broadcastId: string,
   issue: string,

@@ -6,9 +6,8 @@
  *  on its spec, after which the stopped and the untitled session leave the session list. Its
  *  writes go one after another, in the order the recordings they replaced show them, so every
  *  list the rows read comes back in that order (the seed sends them together). The reader already
- *  holds the spec's read mark at the version the Spec tab shows (plan section 6, the architect's
- *  read-mark decision): the List and Board row opens that spec twice, and its page then sends no
- *  mark and reads nothing back.
+ *  holds the spec's read mark at the version the Spec tab shows: the List and Board row opens that
+ *  spec twice, and its page then sends no mark and reads nothing back.
  *
  *  `agent-name-long` is one session whose title has no space in it, on an issue of two turns. */
 import { defineState } from "../types";
@@ -138,7 +137,7 @@ export const agentNameState = defineState({
     await agents.setSessionLive(UNTITLED_ID, false);
     const [block] = await api.getArtifactBlocks(runIssue.primary_artifact_id);
     if (block === undefined) throw new Error(`the spec of ${runIssue.key} answered no block`);
-    // The mark the Spec tab would send, made first so the page sends none (plan section 6).
+    // The mark the Spec tab would send, made first so the page sends none.
     await api.putDocumentRead(
       runIssue.primary_artifact_id,
       await api.latestVersion(runIssue.primary_artifact_id)

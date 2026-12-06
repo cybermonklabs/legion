@@ -1,6 +1,6 @@
 /** Document frame builder (`e2e/stub/answers/builders/doc.ts`) and `/ws/doc/{artifact}` socket
  *  answerer (`e2e/stub/answers/sockets.ts`) held against captured Hocuspocus / Yjs frames from the
- *  real server (plan D10, section 5 "Doc frames"). */
+ *  real server. */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
@@ -139,7 +139,7 @@ function expectStructuralIds(nodes: readonly DocumentJSON[]): void {
   }
 }
 
-describe("doc frame builder and /ws/doc socket answerer (plan D10)", () => {
+describe("doc frame builder and /ws/doc socket answerer", () => {
   test("the empty default keeps its identified paragraph but lists no blocks, as Go renders it", async () => {
     const built = await buildDocState(docFrames());
     expect((built.pmJson as DocumentJSON).content?.[0]?.type).toBe("paragraph");

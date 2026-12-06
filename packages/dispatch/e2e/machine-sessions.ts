@@ -6,7 +6,7 @@
  *  that make them with the same functions. Each row measures a drawing against the cells here,
  *  which name the panes of the layout strings here, so the string a session reports and the
  *  proportions a row asserts of it cannot drift apart. This module loads no Playwright, which the
- *  value test loads those states without (plan D1); what drives a page is in `machines.ts`.
+ *  value test loads those states without; what drives a page is in `machines.ts`.
  */
 import type { TmuxPlace } from "../web/src/api/types";
 import type { FakeSession } from "./agents";

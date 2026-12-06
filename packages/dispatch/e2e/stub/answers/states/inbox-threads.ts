@@ -9,10 +9,10 @@
  *  - `inbox-threads-deleted-root`: one thread the reader wrote in, rooted on a note its author,
  *    whose login is longer than a phone is wide, then deleted.
  *
- *  The Inbox threads' rows are a state the architect named among those made by the harness's seed
- *  helpers (dispatch://INFRA-7754/comment/decd676d-4384-407e-a63c-83df3333e96e), so each state
- *  writes its threads through `inbox-threads.ts`, as the file's seeds did. Every write follows the
- *  one before it, so the newest-first lists the rows read come in one order, run after run. */
+ *  The Inbox threads' rows are data the API refuses, so they come from the harness's seed helpers:
+ *  each state writes its threads through `inbox-threads.ts`, as the file's seeds did. Every write
+ *  follows the one before it, so the newest-first lists the rows read come in one order, run after
+ *  run. */
 import type { InboxRow } from "../../../../web/src/api/types";
 import { defineState, type StateHarness } from "../types";
 

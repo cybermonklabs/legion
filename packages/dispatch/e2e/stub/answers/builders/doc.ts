@@ -1,4 +1,4 @@
-/** Typed `/ws/doc/{artifact}` builder and Hocuspocus / Yjs document synthesis (plan D10).
+/** Typed `/ws/doc/{artifact}` builder and Hocuspocus / Yjs document synthesis.
  *
  *  Takes a document's markdown and the ordered block ids of its `GET /api/v1/artifacts/{id}/blocks`
  *  entry, parses the markdown with `@legion/proof-editor/headless` using the shipped `blocks.json`,
@@ -416,7 +416,7 @@ export function answerHocuspocusFrame(
   }
 }
 
-/** Typed `/ws/doc/{artifact}` builder (plan D4, D10).
+/** Typed `/ws/doc/{artifact}` builder.
  *  The empty default retains Proof's identified paragraph, which Go renders with no listed blocks
  *  (`pmdoc/render.go:177-182`). */
 export const docFrames = defineDocBuilder(

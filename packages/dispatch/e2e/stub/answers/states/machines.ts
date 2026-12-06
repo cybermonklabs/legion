@@ -12,7 +12,7 @@
  *  Every session is made by `e2e/machine-sessions.ts`, from the layouts, places and ids the
  *  real-stack rows seed, and the stubbed rows measure each drawing against that module's cells,
  *  so a state draws the layouts the rows assert. That module loads no Playwright, which this one
- *  may not (plan D1). The session ids are the seed's own, so the ids the value test makes are
+ *  may not. The session ids are the seed's own, so the ids the value test makes are
  *  the fixed ones. */
 import type { TmuxPlace } from "../../../../web/src/api/types";
 import {

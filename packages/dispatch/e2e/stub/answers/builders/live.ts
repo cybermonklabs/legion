@@ -1,4 +1,4 @@
-/** Typed `/ws/live` builders and frame helpers (plan D10).
+/** Typed `/ws/live` builders and frame helpers.
  *
  *  Every frame type comes from `@legion/contracts` (`dispatch-api-live.ts`, which its root
  *  re-exports) and `@legion/contracts/agent-stream`. Opening defaults come from `packages/contracts/fixtures/live/`,

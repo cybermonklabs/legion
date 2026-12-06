@@ -1,4 +1,4 @@
-/** Table of writes for the read-back guard and value test (plan D7).
+/** Table of writes for the read-back guard and value test.
  *
  *  Each write route a stubbed row can send maps either to `{ changes: "nothing" }` or to the GET
  *  route templates it changes, each with the bindings that produce the affected path parameters.
@@ -6,7 +6,7 @@
  *  the write modifies that read. */
 import type { ContractGetRoute, OpenApiWriteRouteKey } from "./contract";
 
-/** The five ways a table line binds a read route's path parameter (plan D7). */
+/** The five ways a table line binds a read route's path parameter. */
 export type ReadParamBinding =
   /** A parameter of the write's own path template, e.g. `{ kind: "writePath", param: "id" }`. */
   | { readonly kind: "writePath"; readonly param: string }

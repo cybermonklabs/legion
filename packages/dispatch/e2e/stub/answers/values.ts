@@ -1,14 +1,14 @@
-/** The value test for stubbed browser answers (`bun run e2e:stub:values`; plan D5, D6, D7, D10).
+/** The value test for stubbed browser answers (`bun run e2e:stub:values`).
  *
  *  Starts one harness stack (`startStacks(1)`), then for each state in `states.ts`: resets the
  *  database, clears any armed fault points, builds the state on the real server, checks declared
  *  `ancestors` relations against `GET /api/v1/issues/{key}`'s `parent` chain, and compares every
  *  entry of `inventory.ts` (HTTP JSON/bytes/204, `/ws/live` subscriptions, and `/ws/doc` syncs)
- *  against the server's live answer. Then runs D7 (1)'s table-of-writes named-read proofs and
- *  D7 (2)'s row check over every row with a 2xx write.
+ *  against the server's live answer. Then runs the table of writes' named-read proofs and the row
+ *  check over every row with a 2xx write.
  *
  *  Writes raw 204 answers under `$DISPATCH_E2E_STUB_CAPTURES` when that environment variable is
- *  set (plan section 5).
+ *  set.
  *
  *  Not a `*.e2e.ts` file and not under `e2e/__tests__/`: runs only in its CI job (`stub-values`). */
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -174,7 +174,8 @@ async function principalHeaders(
     return { ...base, ...auth };
   }
   // `loggedOutUser`: mint a session cookie for `login`, sign it out via POST /auth/logout, and
-  // send the now-revoked cookie (plan section 6 bulk-snooze 401).
+  // send the now-revoked cookie, which the server answers 401 (the signed-out bulk snooze of
+  // `inventory/keyboard-inbox.ts`).
   const signInUrl = new URL(api.devSignInPath(principal.login), api.baseUrl);
   const signInRes = await fetch(signInUrl, { redirect: "manual" });
   const cookiePair = api.sessionCookieFrom(signInRes);
@@ -228,7 +229,7 @@ async function sendHttp(
 }
 
 /** Reads every issue in the state and walks each issue's `parent` chain via
- *  `GET /api/v1/issues/{key}` for D5's relation check. */
+ *  `GET /api/v1/issues/{key}` for the relation check. */
 async function collectServerParents(
   api: StateHarness["api"],
   declaredKeys: readonly string[]
@@ -410,7 +411,7 @@ async function syncDocEntry(
   }
 }
 
-/** Captures a raw 204 server answer when `$DISPATCH_E2E_STUB_CAPTURES` is set (plan section 5). */
+/** Captures a raw 204 server answer when `$DISPATCH_E2E_STUB_CAPTURES` is set. */
 function maybeCapture204(entryId: string, method: string, url: string, raw: RawHttpResult): void {
   const captureDir = process.env.DISPATCH_E2E_STUB_CAPTURES;
   if (!captureDir || raw.server.status !== 204) return;
@@ -488,7 +489,8 @@ async function checkInventoryEntry(
   return false;
 }
 
-/** Runs Phase 2: D7 (1)'s named-read proofs for every 2xx write entry in the inventory. */
+/** Runs Phase 2: the table of writes' named-read proofs for every 2xx write entry in the
+ *  inventory. */
 async function runWritesTableProofs(harness: StateHarness): Promise<boolean> {
   let ok = true;
   // The table names route templates, not inventory entries. Use the request-local fields
@@ -516,9 +518,10 @@ async function runWritesTableProofs(harness: StateHarness): Promise<boolean> {
   return ok;
 }
 
-/** D7 (1) for one write entry: in a fresh reset and the entry's own state, before any other
- *  request is sent there, each read the table names for the write is read twice, the write is
- *  sent, and each read is read again. A named read whose counted fields did not change fails. */
+/** The named-read proof for one write entry: in a fresh reset and the entry's own state, before
+ *  any other request is sent there, each read the table names for the write is read twice, the
+ *  write is sent, and each read is read again. A named read whose counted fields did not change
+ *  fails. */
 async function proveWrite(
   harness: StateHarness,
   entry: HttpInventoryEntry,
@@ -570,7 +573,7 @@ async function proveWrite(
   }
 
   // For answer-bound comment reads (`GET /api/v1/comments/{id}`), capture existing comment ids
-  // on the issue before the write (plan D7 (1)).
+  // on the issue before the write.
   const preExistingCommentIds = new Set<string>();
   const hasCommentAnswerRead = answerBound.some((read) => read.route === "/api/v1/comments/{id}");
   if (hasCommentAnswerRead && line.params.key !== undefined) {
@@ -621,7 +624,7 @@ async function proveWrite(
     }
   }
 
-  // Post-write proof for answer-bound reads (D7 (1)).
+  // Post-write proof for answer-bound reads.
   if (answerBound.length > 0) {
     const resolved = resolveAnswerBoundReads(
       answerBound,
@@ -673,7 +676,7 @@ async function proveWrite(
   return ok;
 }
 
-/** Runs Phase 3: D7 (2)'s row check over every row in `rows.ts` that carries a 2xx write. */
+/** Runs Phase 3: the row check over every row in `rows.ts` that carries a 2xx write. */
 async function runRowChecks(harness: StateHarness): Promise<boolean> {
   let ok = true;
   for (const check of rowChecks(rows, inventoryById, statesById)) {
@@ -683,9 +686,9 @@ async function runRowChecks(harness: StateHarness): Promise<boolean> {
   return ok;
 }
 
-/** D7 (2) for one 2xx write of one row: in a fresh reset and the row's own state, every GET entry
- *  of the row is read twice, the write is sent as its entry states it, and every GET entry is read
- *  again; a GET whose counted fields changed and which the guard does not match fails. */
+/** The row check for one 2xx write of one row: in a fresh reset and the row's own state, every GET
+ *  entry of the row is read twice, the write is sent as its entry states it, and every GET entry is
+ *  read again; a GET whose counted fields changed and which the guard does not match fails. */
 async function checkRow(harness: StateHarness, check: RowCheck): Promise<boolean> {
   let ok = true;
   const { api } = harness;
@@ -755,7 +758,7 @@ async function checkRow(harness: StateHarness, check: RowCheck): Promise<boolean
   return ok;
 }
 
-/** Phase 1 for one state (plan D5): resets, makes the state, checks its declared relations
+/** Phase 1 for one state: resets, makes the state, checks its declared relations
  *  against the server's `parent` chains, then compares each of its inventory entries. Reads and
  *  refused writes run first, since they change nothing; each 2xx write after the first gets a
  *  fresh reset and state of its own, and entries that sign the reader out run last. */
@@ -802,7 +805,7 @@ async function checkState(
 /** Kept outside `main` so fatal errors and signals report the inventory entries attempted. */
 const ranIds: string[] = [];
 
-/** Prints the run's summary, whose last line is `ran <k> of <n> inventory entries` (plan D5), and
+/** Prints the run's summary, whose last line is `ran <k> of <n> inventory entries`, and
  *  answers whether the run compared exactly the inventory's ids. */
 function printSummary(): boolean {
   const summary = summariseRun(
@@ -863,7 +866,7 @@ async function main(): Promise<boolean> {
       failed = true;
     }
 
-    // Phase 1: Per-state relation check and inventory value checks (plan D5).
+    // Phase 1: Per-state relation check and inventory value checks.
     for (const state of states) {
       const stateEntries = entriesByState.get(state.id) ?? [];
       if (stateEntries.length === 0) continue;
@@ -873,12 +876,12 @@ async function main(): Promise<boolean> {
       if (!passed) failed = true;
     }
 
-    // Phase 2: Table of writes named-read proofs (plan D7 (1)).
+    // Phase 2: Table of writes named-read proofs.
     if (!(await runWritesTableProofs(harness))) {
       failed = true;
     }
 
-    // Phase 3: Row check over every row carrying a 2xx write (plan D7 (2)).
+    // Phase 3: Row check over every row carrying a 2xx write.
     if (!(await runRowChecks(harness))) {
       failed = true;
     }

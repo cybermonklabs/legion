@@ -1,4 +1,4 @@
-/** Shared inventory, state, row and fixture types for `e2e/stub/answers/` (plan D4, D5, D6).
+/** Shared inventory, state, row and fixture types for `e2e/stub/answers/`.
  *
  *  Every harness import here is `import type` only, so this module (and `answers/index.ts`) pulls
  *  in neither Playwright nor any harness code at runtime. */
@@ -34,7 +34,7 @@ export interface StateHarness {
 /** Named ids of one state (issue keys, artifact UUIDs, block ids, logins, ...). */
 export type IdMap = Readonly<Record<string, string>>;
 
-/** Relations a state's seed creates that `writes.ts` lines bind through (D5, D7). */
+/** Relations a state's seed creates that `writes.ts` lines bind through. */
 export interface StateRelations {
   /** For each child issue key in the state, its ancestor issue keys from direct parent up to
    *  root, whose `children[].active_at` rolls up its subtree. */
@@ -74,10 +74,10 @@ export function defineState<Ids extends IdMap, Scene>(def: {
   };
 }
 
-/** Comparison kinds for JSON bodies and socket frames (D4). */
+/** Comparison kinds for JSON bodies and socket frames. */
 export type JsonCompareKind = "value" | "length" | "present" | "type";
 
-/** One comparison carried on an inventory entry (D4). */
+/** One comparison carried on an inventory entry. */
 export type AnswerComparison =
   | { readonly kind: JsonCompareKind; readonly pointer: string }
   | { readonly kind: "bytes" }
@@ -242,10 +242,10 @@ export type RowEntryItem =
   | { readonly sequence: readonly [string, ...string[]] }
   | { readonly hold: string };
 
-/** A `<METHOD> <route>` pair a row deliberately leaves unanswered (D6). */
+/** A `<METHOD> <route>` pair a row deliberately leaves unanswered. */
 export type UnansweredRoute = `${HttpMethod} ${AnswerRoute}`;
 
-/** Data description of one stubbed row's answers in `rows/<family>.ts` (D4). */
+/** Data description of one stubbed row's answers in `rows/<family>.ts`. */
 export interface RowSpec {
   /** Spec file basename under `e2e/`, e.g. `"smoke.stub.e2e.ts"`. */
   readonly file: string;
@@ -266,7 +266,7 @@ export type FixtureServeItem =
   | { readonly sequence: readonly [InventoryEntry, ...InventoryEntry[]] }
   | { readonly hold: HttpInventoryEntry };
 
-/** What the stub fixture takes for what a row is served (D4, D6). */
+/** What the stub fixture takes for what a row is served. */
 export interface FixtureRowAnswers {
   readonly entries: readonly FixtureServeItem[];
   readonly unanswered?: readonly UnansweredRoute[];

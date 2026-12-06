@@ -1,6 +1,6 @@
-/** The value comparison (e2e/stub/answers/compare.ts), row by row of plan section 5's table "The
- *  value comparison": a builder's answer for an entry against the real server's answer to its
- *  request, the summary of a run, and the before-and-after field count of plan D7.
+/** The value comparison (e2e/stub/answers/compare.ts), row by row: a builder's answer for an entry
+ *  against the real server's answer to its request, the summary of a run, and the
+ *  before-and-after field count of a read around a write.
  *
  *  The server's side of each row is an answer the real server gave, copied byte for byte into
  *  e2e/__tests__/fixtures/server-answers/: from a committed recording of the base, or, for the 204
@@ -29,7 +29,7 @@ import type { AnswerComparison } from "../stub/answers/types";
 
 /** Where a file's answers came from: a committed recording of the base, which the record command
  *  captured from the real harness, or a run of CI's stub-values job at a head commit, whose value
- *  test wrote each 204 it was answered raw and uploaded it (plan section 5, "No body, 204"). */
+ *  test wrote each 204 it was answered raw and uploaded it. */
 type CaptureSource =
   | { readonly recording: string; readonly command: string }
   | { readonly run: string; readonly head: string; readonly command: string };
@@ -215,7 +215,7 @@ describe("the captured server answers", () => {
   });
 });
 
-describe("the value comparison (plan section 5)", () => {
+describe("the value comparison", () => {
   test("C1: equal status and compared fields give no difference", () => {
     expect(compareAnswer(issue(), issueFields, serverAnswer("issue"))).toEqual([]);
     expect(
@@ -604,8 +604,8 @@ describe("the value comparison (plan section 5)", () => {
   });
 });
 
-describe("the value test's lines and plan D7's field count", () => {
-  test("a PASS line and a FAIL line read as plan D5 prints them", () => {
+describe("the value test's lines and the before-and-after field count", () => {
+  test("a PASS line and a FAIL line read as the value test prints them", () => {
     expect(passLine("nav-issue", "http", issue())).toBe(
       "PASS nav-issue http GET /api/v1/issues/{key} 200"
     );

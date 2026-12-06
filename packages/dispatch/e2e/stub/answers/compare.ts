@@ -1,6 +1,6 @@
-/** The value comparison (plan D4, D5, D7): a builder's answer for one inventory entry against the
- *  real server's answer to the entry's request; the summary of a value test run; and the
- *  before-and-after field diff that D7's named reads and row check count.
+/** The value comparison: a builder's answer for one inventory entry against the real server's
+ *  answer to the entry's request; the summary of a value test run; and the before-and-after field
+ *  diff that the table of writes' named reads and the row check count.
  *
  *  Pure: the value test (`values.ts`) hands it what the server answered, and the unit test hands
  *  it answers captured from the real server. */
@@ -166,7 +166,7 @@ function lengthOf(value: Found): string {
   return Array.isArray(value) ? `length ${value.length}` : jsonType(value);
 }
 
-/** Compares a builder's answer with the server's answer to the same request (plan D4): the status
+/** Compares a builder's answer with the server's answer to the same request: the status
  *  first, and where it agrees, each comparison the entry names and each minted field by its JSON
  *  type. A `value` comparison does not read the minted fields under it. Each difference names the
  *  route and the field, with both values; none means the two agree on all the entry compares. */
@@ -241,7 +241,7 @@ export function compareAnswer(
 }
 
 /** Compares two parsed JSON values under `fields` (`compare` and `minted`), used by `live`
- *  (frames array) and `doc` (decoded ProseMirror JSON) entries in `values.ts` (plan D4, D10). */
+ *  (frames array) and `doc` (decoded ProseMirror JSON) entries in `values.ts`. */
 export function compareJsonValue(
   route: string,
   expectedBody: unknown,
@@ -335,12 +335,12 @@ function compareJsonInto(
   }
 }
 
-/** The value test's line for an entry that agrees (plan D5). */
+/** The value test's line for an entry that agrees. */
 export function passLine(id: string, kind: string, answer: StubHttpAnswer): string {
   return `PASS ${id} ${kind} ${answer.method} ${answer.route} ${answer.status}`;
 }
 
-/** The value test's line for one difference (plan D5). */
+/** The value test's line for one difference. */
 export function failLine(id: string, kind: string, difference: ValueDifference): string {
   return `FAIL ${id} ${kind} ${difference.route} ${difference.pointer}: expected ${difference.expected} got ${difference.got}`;
 }
@@ -353,9 +353,10 @@ export interface RunSummary {
   readonly lines: readonly string[];
 }
 
-/** The end of a value test run (plan D5, comparator row C8): the ids it ran against the ids of the
- *  inventory, each one it missed and each one the inventory does not hold, then `ran <k> of <n>
- *  inventory entries`; an inventory of 0 entries proves nothing, so it prints UNKNOWN and fails. */
+/** The end of a value test run (row C8 of `e2e/__tests__/stub-values-compare.test.ts`): the ids it
+ *  ran against the ids of the inventory, each one it missed and each one the inventory does not
+ *  hold, then `ran <k> of <n> inventory entries`; an inventory of 0 entries proves nothing, so it
+ *  prints UNKNOWN and fails. */
 export function summariseRun(ran: Iterable<string>, inventoryIds: Iterable<string>): RunSummary {
   const inventory = new Set(inventoryIds);
   const run = new Set(ran);
@@ -373,14 +374,15 @@ export function summariseRun(ran: Iterable<string>, inventoryIds: Iterable<strin
   return { ok: inventory.size > 0 && missed.length === 0 && extra.length === 0, lines };
 }
 
-/** One read of a GET on the real server, as D7 counts its fields: its status and its parsed JSON
- *  body (`undefined` for no body). */
+/** One read of a GET on the real server, as the before-and-after field count reads it: its status
+ *  and its parsed JSON body (`undefined` for no body). */
 export interface ObservedRead {
   readonly status: number;
   readonly body: unknown;
 }
 
-/** The server's answer as D7's field diff reads it. A body that is not JSON is read as its text. */
+/** The server's answer as the before-and-after field diff reads it. A body that is not JSON is read
+ *  as its text. */
 export function observedRead(server: ServerAnswer): ObservedRead {
   const parsed = parseBody(server.body);
   return {
@@ -419,7 +421,8 @@ export interface FieldChanges {
   readonly volatile: readonly string[];
 }
 
-/** D7's count of a read before and after a write: fields under `varies` are not counted.
+/** The count of a read's changed fields before and after a write: fields under `varies` are not
+ *  counted.
  *  A field that differs between the two reads before the write is volatile and not counted
  *  (an `as_of` time). Every other field counts, a minted one included.
  *  A field one read has and another lacks differs. */

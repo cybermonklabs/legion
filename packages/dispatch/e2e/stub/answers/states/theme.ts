@@ -1,10 +1,9 @@
 /** State of `e2e/theme.stub.e2e.ts`: one issue with a spec, an ask and a comment anchored on the
  *  spec, and an unanchored comment whose body holds a link.
  *
- *  The reader already holds both read marks the row's pages would send (plan section 6, the
- *  architect's read-mark decision): the spec's read version at the version the Spec tab shows,
- *  and the issue's `last_read_seq` at its head. So the page sends neither mark, and its second
- *  visit to the spec reads nothing a write of its own changed. */
+ *  The reader already holds both read marks the row's pages would send: the spec's read version at
+ *  the version the Spec tab shows, and the issue's `last_read_seq` at its head. So the page sends
+ *  neither mark, and its second visit to the spec reads nothing a write of its own changed. */
 import { defineState } from "../types";
 
 export interface ThemeScene {
@@ -66,7 +65,7 @@ export const themeState = defineState({
     const specId = detail.primary_artifact_id;
     const [block] = await api.getArtifactBlocks(specId);
     if (block === undefined) throw new Error(`the spec of ${issue.key} answered no block`);
-    // The marks the page would send, made first so the page sends neither (plan section 6).
+    // The marks the page would send, made first so the page sends neither.
     await api.putDocumentRead(specId, await api.latestVersion(specId));
     const [head] = await api.getIssueEvents(issue.key, { limit: 1, order: "desc" });
     if (head === undefined) throw new Error(`${issue.key} answered no event at its head`);

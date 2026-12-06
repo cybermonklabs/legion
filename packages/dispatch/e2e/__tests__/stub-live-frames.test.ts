@@ -1,6 +1,5 @@
 /** Live frame builders (`e2e/stub/answers/builders/live.ts`) and `/ws/live` socket answerer
- *  (`e2e/stub/answers/sockets.ts`) held against captured frames from the real server (plan D10,
- *  section 5 "Live frames"). */
+ *  (`e2e/stub/answers/sockets.ts`) held against captured frames from the real server. */
 import { describe, expect, test } from "bun:test";
 import type {
   DeliveryLiveSnapshot,
@@ -59,7 +58,7 @@ function withoutPointers(value: unknown, pointers: readonly string[]): unknown {
   return clone;
 }
 
-describe("live frame builders and /ws/live socket answerer (plan D10)", () => {
+describe("live frame builders and /ws/live socket answerer", () => {
   test("each captured live-frame fixture carries its provenance header", () => {
     for (const [name, fixture] of [
       ["agent.frames.json", agentFixture],

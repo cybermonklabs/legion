@@ -3,7 +3,7 @@
  *  the seed answers. Both reading-column spec files read what they assert from here, and both
  *  seeds write from it: `seedInbox` for the rows of `inbox-reading-pane.e2e.ts`, and the state
  *  of the stubbed rows (`e2e/stub/answers/states/inbox-reading-pane.ts`) for the value test. This
- *  module loads no Playwright, which the value test loads that state without (plan D1).
+ *  module loads no Playwright, which the value test loads that state without.
  *
  *  Every document here is made up: this repository is public, so nothing names a real person,
  *  host or project.

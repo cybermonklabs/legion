@@ -1,7 +1,7 @@
 /** Prints the stubbed layer's inventory of answers without starting a server (`e2e:stub:inventory`).
  *
  *  One line per entry: `<id> <kind> <METHOD route | view | doc path> <status> <builder>`,
- *  followed by `no route keeps a recording` (plan D4, D9). */
+ *  followed by `no route keeps a recording`. */
 import { inventory } from "./inventory";
 import { type RegisteredState, statesById } from "./states";
 import type { InventoryEntry } from "./types";

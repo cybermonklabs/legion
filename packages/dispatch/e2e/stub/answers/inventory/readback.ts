@@ -1,4 +1,4 @@
-/** Inventory entries for `c-readback`'s four rows (`rows/readback.ts`, plan D4 and Verification). */
+/** Inventory entries for the four read-back rows (`rows/readback.ts`). */
 import { snoozeAsk } from "../builders/asks";
 import {
   createIssueComment,

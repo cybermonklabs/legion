@@ -1,7 +1,7 @@
-/** The row check (e2e/stub/answers/rowcheck.ts), row by row of plan section 5's table "The row
- *  check": which checks a set of row lists asks for, the judgement of one check from the reads
- *  before and after its write (handed in, as the value test reads them on the real server), and
- *  the relation check of a state's declared ancestors against the server's parent chain.
+/** The row check (e2e/stub/answers/rowcheck.ts), row by row: which checks a set of row lists asks
+ *  for, the judgement of one check from the reads before and after its write (handed in, as the
+ *  value test reads them on the real server), and the relation check of a state's declared
+ *  ancestors against the server's parent chain.
  *
  *  RC9 names the rows a-d of rows/readback.ts, which come with the value test; it runs over four
  *  lists of the same shape that this file defines. */
@@ -168,7 +168,7 @@ function row(title: string, list: RowSpec["entries"]): RowSpec {
   return { file: FILE, title, state: state.id, entries: list };
 }
 
-/** The four rows of c-readback, in the shape rows/readback.ts gives them (Verification v5). */
+/** The four read-back rows, in the shape rows/readback.ts gives them. */
 const readbackRows = [
   row("(a) a comment, then its issue's comments @pr", ["rc-comment", "rc-comments"]),
   row("(b) a snooze, then the Inbox @pr", ["rc-snooze", "rc-inbox"]),
@@ -210,7 +210,7 @@ function postComment(key: string, body: string) {
 
 const created = { status: 201, body: { id: "c0ffee00-1111-4222-8333-444455556666" } };
 
-describe("the row check (plan section 5)", () => {
+describe("the row check", () => {
   const rowA = readbackRows[0]?.title ?? "";
   const comments = `${ORIGIN}/api/v1/issues/CORE-1/comments`;
   const commentsChange = changedRead(comments, [], [{ id: created.body.id, body: "Looks right." }]);

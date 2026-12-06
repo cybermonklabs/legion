@@ -7,15 +7,15 @@
  *  path is answered with `index.html`, which is the SPA fallback every route of the dashboard
  *  relies on. It sends no `ETag`, and the comment at the answer below says why.
  *
- *  Why a file server and not a recording of the document and its assets: `web/vite.config.ts`
- *  keeps the entry chunk's hash distinct for every build, so a recording that answered `/assets`
- *  would serve for ever the build it was recorded from, and a pull request's own front-end change
- *  would never be loaded. The layer would then prove nothing about the code under test. The
- *  recordings answer `/api/v1/**`, `/api/github/**` and `/auth/whoami` and nothing else
- *  (e2e/stub/stub-test.ts).
+ *  Why a file server and not a captured copy of the document and its assets: `web/vite.config.ts`
+ *  keeps the entry chunk's hash distinct for every build, so a copy that answered `/assets` would
+ *  serve for ever the build it was taken from, and a pull request's own front-end change would
+ *  never be loaded. The layer would then prove nothing about the code under test. The row's
+ *  fixture answers `/api/v1/**`, `/api/github/**` and `/auth/whoami` from the row's builder
+ *  entries (e2e/stub/stub-test.ts).
  *
- *  It serves no API route at all: a stub row's API answers come from its recording, and a request
- *  the recording has none of is aborted by the fixture rather than answered here. */
+ *  It serves no API route at all: a stub row's API answers are the builder entries its row lists,
+ *  and a request none of them answers is aborted by the fixture rather than answered here. */
 import { existsSync, statSync } from "node:fs";
 import { basename, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

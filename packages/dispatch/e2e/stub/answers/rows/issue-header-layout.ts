@@ -5,7 +5,7 @@
  *
  *  The pages send no write: the state makes the issue's read mark at its head, so the
  *  Conversation's dwell sends none, and the review corpus marks the spec read at its one version,
- *  so the Spec tab sends none (plan section 6). */
+ *  so the Spec tab sends none. */
 import { layoutStressPullEntryIds } from "../inventory/layout-stress-github";
 import type { RowSpec } from "../types";
 

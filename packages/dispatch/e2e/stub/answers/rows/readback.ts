@@ -1,7 +1,7 @@
-/** Row lists for `c-readback` (`e2e/zz-readback.stub.e2e.ts`, added only in the check's scratch
- *  tree; plan D4, D7 (2), section 7).
+/** Row lists for the four rows of `e2e/zz-readback.stub.e2e.ts`, a spec file the repository does
+ *  not hold: a check of the read-back guard adds it only in a scratch tree of its own.
  *
- *  Rows (a), (b), and (c) carry a 2xx write, so the value test's row check (D7 (2)) runs each of
+ *  Rows (a), (b), and (c) carry a 2xx write, so the value test's row check runs each of
  *  them against the real server. Row (d)'s comment write is refused 400 and asks for no row check. */
 import type { RowSpec } from "../types";
 

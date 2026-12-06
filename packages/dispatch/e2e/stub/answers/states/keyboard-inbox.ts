@@ -10,7 +10,7 @@
  *  - `keyboard-inbox-empty`: nothing at all;
  *  - `keyboard-inbox-unknown-asks`: the two asks the bulk snooze rows mark first, by the ids the
  *    browser holds of them, which this state makes nothing for, so the server holds no ask under
- *    either and refuses their snooze 404 (plan section 6).
+ *    either and refuses their snooze 404.
  *
  *  The 401 of the first marked ask is no state of its own: it is the `keyboard-inbox` state's ask,
  *  snoozed by alice's session after `POST /auth/logout` signed it out (`loggedOutUser`, which the

@@ -1,6 +1,6 @@
-/** The read-back guard's core (plan D8): within one stubbed row, a write the fixture answered with
- *  a 2xx status records the reads the table of writes (`writes.ts`) names for it, each bound by its
- *  line (D7); a later GET of one of them, matched by route template and path parameters and never
+/** The read-back guard's core: within one stubbed row, a write the fixture answered with a 2xx
+ *  status records the reads the table of writes (`writes.ts`) names for it, each bound by its
+ *  line; a later GET of one of them, matched by route template and path parameters and never
  *  by query, is refused, because the stubbed layer would answer it with the state before the write
  *  and the row would pass while proving nothing.
  *
@@ -163,12 +163,12 @@ export function boundReads(
   return reads;
 }
 
-/** The message D8 fails a row with for a read-back. */
+/** The message the read-back guard fails a row with for a read-back. */
 export function readBackFailure(read: RecordedRead, getUrl: string): string {
   return `A stubbed row may not read back its own write: ${read.write} changes ${read.template}, and this row read ${getUrl} after it.`;
 }
 
-/** The message D8 fails a row with for a write the table does not name. */
+/** The message the read-back guard fails a row with for a write the table does not name. */
 export function unnamedWriteFailure(method: string, url: string): string {
   return `${method.toUpperCase()} ${url} is a write that e2e/stub/answers/writes.ts does not name.`;
 }

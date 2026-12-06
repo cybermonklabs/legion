@@ -1,4 +1,4 @@
-/** Pure helpers for `e2e/stub/answers/values.ts` (plan D5, D6, D7, section 5).
+/** Pure helpers for `e2e/stub/answers/values.ts`.
  *
  *  Imports neither Playwright nor any harness code at runtime so unit tests in `e2e/__tests__/`
  *  and `states/` can import from it without starting a stack. */
@@ -63,7 +63,7 @@ export interface PlannedTableReads {
     readonly path: string;
     readonly query?: Readonly<Record<string, string>>;
   }[];
-  /** Reads bound to a JSON pointer in the write's 2xx answer (proven via D7's answer-bound rule). */
+  /** Reads bound to a JSON pointer in the write's 2xx answer (the table's `answerPointer` binding). */
   readonly answerBound: readonly ChangedRead[];
 }
 
@@ -186,12 +186,12 @@ export function partitionStateEntries(
   return { reads, refusedWrites, okWrites, loggedOut };
 }
 
-/** Filename for a raw 204 answer capture under `$DISPATCH_E2E_STUB_CAPTURES` (plan section 5). */
+/** Filename for a raw 204 answer capture under `$DISPATCH_E2E_STUB_CAPTURES`. */
 export function captureFilename(entryId: string): string {
   return `${entryId}.answer.json`;
 }
 
-/** Formats one raw 204 server answer for `$DISPATCH_E2E_STUB_CAPTURES` (plan section 5). */
+/** Formats one raw 204 server answer for `$DISPATCH_E2E_STUB_CAPTURES`. */
 export function format204Capture(
   entryId: string,
   request: { readonly method: string; readonly url: string },

@@ -1,4 +1,4 @@
-/** Typed answer builders and the branded `StubAnswer` union (plan D3).
+/** Typed answer builders and the branded `StubAnswer` union.
  *
  *  `stubAnswerBrand` is private to this module, so a plain object literal written by hand in a
  *  spec file or helper is neither compile-time assignable to `StubAnswer` nor accepted by
@@ -195,9 +195,9 @@ export function defineBuilder<
   return jsonFn as AnswerBuilder<R, M, S>;
 }
 
-/** Defines a typed text-bearing HTTP JSON builder whose type enforces Go's display-tree rule
- *  (plan D10): every non-empty text field must carry a `NonEmptyDisplayTree` beside it, and every
- *  empty text field must omit its tree, on both defaults and overrides. */
+/** Defines a typed text-bearing HTTP JSON builder whose type enforces Go's display-tree rule:
+ *  every non-empty text field must carry a `NonEmptyDisplayTree` beside it, and every empty text
+ *  field must omit its tree, on both defaults and overrides. */
 export function defineTextBuilder<
   const R extends AnswerRoute,
   const M extends AnswerMethodsOf<R>,

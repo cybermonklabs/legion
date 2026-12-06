@@ -1,4 +1,4 @@
-/** Answer body types for Dispatch's stubbed browser layer (plan D2).
+/** Answer body types for Dispatch's stubbed browser layer.
  *
  *  Routes in `packages/contracts/schemas/dispatch-openapi.json` take their JSON body type from the
  *  generated `paths` interface of `@legion/contracts` (its `dispatch-api` module): the declared numeric status

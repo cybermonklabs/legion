@@ -3,8 +3,7 @@
  *  Playwright. The seed writes them, the layout rows' ready locators name some of them
  *  (`e2e/layout-routes.ts`), and the stubbed layout families' entries
  *  (`e2e/stub/answers/inventory/layout-stress.ts`) answer what the server stores of them, so the
- *  value test, which loads those entries without Playwright (plan D1), reads the words the seed
- *  wrote. */
+ *  value test, which loads those entries without Playwright, reads the words the seed wrote. */
 import type { FakeSession } from "./agents";
 import { workspaceSessions } from "./workspace-texts";
 

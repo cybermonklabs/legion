@@ -2,7 +2,7 @@
  *  requirements, the work it adds and the priorities over it, in a module that loads no
  *  Playwright. The seed writes them, and the stubbed layout families' entries
  *  (`e2e/stub/answers/inventory/`) answer what the server stores of them, so the value test,
- *  which loads those entries without Playwright (plan D1), reads the words the seed wrote. */
+ *  which loads those entries without Playwright, reads the words the seed wrote. */
 import type { IssueStatus } from "@legion/contracts/dispatch-tools";
 
 /** The decision a `decision` block of the issue records, which the Decisions tab lists under the

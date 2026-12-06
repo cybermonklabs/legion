@@ -25,7 +25,7 @@ import {
 } from "../stub/answers/values-helpers";
 import { WRITES_TABLE } from "../stub/answers/writes";
 
-describe("values-helpers (plan D5, D6, D7)", () => {
+describe("values-helpers", () => {
   test("entryChunkFromIndexHtml reads the built entry chunk script src", () => {
     const html = `<!doctype html><html><head><script type="module" crossorigin src="/assets/index-AbC12345.js"></script></head><body></body></html>`;
     expect(entryChunkFromIndexHtml(html)).toBe("/assets/index-AbC12345.js");

@@ -2,7 +2,7 @@
  *
  *  The four rows of the three sessions are of the agent-name state, in which the reader already
  *  holds the running issue's spec mark, so the List and Board row's two visits to that spec send
- *  no write and read nothing back (plan section 6). The two rows that open a Conversation, the
+ *  no write and read nothing back. The two rows that open a Conversation, the
  *  phone one and the long name's, claim nothing of the issue read mark its dwell may send, so they
  *  leave it unanswered, as the recordings they replaced aborted it. The shell's reads are the
  *  smoke family's; the long name's row takes the empty lists of `AGT-1` and the project's

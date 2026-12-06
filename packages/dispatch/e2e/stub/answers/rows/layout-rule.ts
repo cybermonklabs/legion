@@ -1,7 +1,7 @@
 /** The layout sweep's row lists, composed by route group. Issue tabs reuse the header family's
  *  reads, and the document tabs also serve the Yjs document whose contents the layout measures.
  *  The stress state already holds the issue's head and the spec's shown version as read, so the
- *  Conversation and Spec send no mark on any of the sweep's later loads (plan section 6). */
+ *  Conversation and Spec send no mark on any of the sweep's later loads. */
 import type { RowSpec } from "../types";
 import { LAYOUT_STRESS_ISSUE_PAGE, LAYOUT_STRESS_ISSUE_TABS } from "./issue-header-layout";
 

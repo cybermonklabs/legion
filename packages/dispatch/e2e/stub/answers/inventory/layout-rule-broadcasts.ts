@@ -1,6 +1,6 @@
 /** The layout sweep's broadcast list and opened broadcast, built from the workspace's one
  *  broadcast in its send order. The opened page's state has no unread Planner reply, so the
- *  page sends no read mark on any fresh load (plan section 6). */
+ *  page sends no read mark on any fresh load. */
 import { sessionIds } from "../../../session-ids";
 import { BROADCAST } from "../../../workspace-texts";
 import { broadcast, broadcasts, meAgentsState } from "../builders/agents";

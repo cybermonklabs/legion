@@ -1,4 +1,4 @@
-/** `defineGetEntry`: an `http` inventory entry for a `GET` the signed-in reader sends (plan D4).
+/** `defineGetEntry`: an `http` inventory entry for a `GET` the signed-in reader sends.
  *
  *  Every family's entries of reads share one request shape (a path, an optional query, the
  *  reader, and the headers the page sends beside its own on that route), so this states only those

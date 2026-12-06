@@ -1,4 +1,4 @@
-// Compile-time checks for `e2e/stub/answers/` (plan section 5, rows T1-T8).
+// Compile-time checks for `e2e/stub/answers/`, in the rows T1-T8 below.
 //
 // Compiled by `bun run typecheck` (`e2e/tsconfig.json`, which `tsconfig.json` references) and ignored by Bun's
 // test runner (no `.test.ts` or `.spec.ts` suffix). Each row holds one `// @ts-expect-error`

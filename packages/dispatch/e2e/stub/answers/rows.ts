@@ -1,4 +1,4 @@
-/** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4). */
+/** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/`. */
 import { agentNameRows } from "./rows/agent-name";
 import { blockReferencesRows } from "./rows/block-references";
 import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";

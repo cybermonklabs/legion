@@ -1,5 +1,5 @@
-/** Public interface of `e2e/stub/answers/` for the stubbed browser fixture and later e2e
- *  migrations, including INFRA-7755's moved rows (plan D1).
+/** Public interface of `e2e/stub/answers/` for the stubbed browser fixture and for later e2e
+ *  migrations.
  *
  *  This module belongs to the e2e TypeScript program. Web unit tests cannot import it across
  *  the e2e/web program boundary. */

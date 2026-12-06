@@ -4,7 +4,7 @@
  *  - `keyboard-palette`: the projects `CORE` and `OPS`, and one issue of `CORE` per row that opens
  *    one, each keeping the title it was written with. The reader already holds the read mark of
  *    Panel toggles' spec at the version its Spec tab shows, so the Shift+S row's page, which loads
- *    that spec twice, sends none and reads back nothing it wrote (plan section 6).
+ *    that spec twice, sends none and reads back nothing it wrote.
  *  - `keyboard-palette-search-fault`: a server whose search results read fails, which the
  *    server's fault point `search-results` makes it do (`PUT /api/v1/_test/faults/search-results`,
  *    which the value test clears between states).

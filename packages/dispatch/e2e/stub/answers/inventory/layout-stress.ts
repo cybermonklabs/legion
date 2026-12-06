@@ -107,7 +107,7 @@ export function places(body: unknown, pattern: string): string[] {
 
 /** A value comparison at every display tree of `body`: each `*_tree` beside its text, each
  *  `*_trees` list beside its texts (an answer's `selected_trees`), and each tree of an event's
- *  `trees` map (plan D10). */
+ *  `trees` map. */
 export function trees(body: unknown): AnswerComparison[] {
   const found: AnswerComparison[] = [];
   const step = (key: string): string => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;

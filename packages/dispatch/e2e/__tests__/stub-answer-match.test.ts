@@ -1,6 +1,6 @@
-/** The fixture's matcher (e2e/stub/answers/match.ts), row by row of plan section 5's table "The
- *  fixture's matcher": which entry served to a stubbed row answers one API request, or that none
- *  does, or that the row leaves it unanswered on purpose.
+/** The fixture's matcher (e2e/stub/answers/match.ts), row by row: which entry served to a stubbed
+ *  row answers one API request, or that none does, or that the row leaves it unanswered on
+ *  purpose.
  *
  *  Each row builds its own row list, inventory and state, and hands them to the matcher, so no
  *  row depends on which families the registries hold. */
@@ -200,7 +200,7 @@ function answerBody(outcome: MatchOutcome): unknown {
 const firstUrl = `${ORIGIN}/api/v1/me/documents/${state.fixed.first}/read`;
 const secondUrl = `${ORIGIN}/api/v1/me/documents/${state.fixed.second}/read`;
 
-describe("the fixture's matcher (plan section 5)", () => {
+describe("the fixture's matcher", () => {
   test("M1: a builder with one override answers its route with that field from the override and every other from the defaults", () => {
     const matcher = matcherFor(["replies"]);
     expect(

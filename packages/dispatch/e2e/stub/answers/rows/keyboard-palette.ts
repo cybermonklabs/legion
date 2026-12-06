@@ -3,7 +3,7 @@
  *  Every row that opens an issue's Spec tab leaves the spec's read mark, which that tab sends once
  *  it has read the version it shows, unanswered, as the base aborted it: none claims anything of
  *  that mark, and none but one opens the same spec twice. That one, the Shift+S row, which reloads
- *  Panel toggles, is served the state in which the reader already holds the mark (plan section 6),
+ *  Panel toggles, is served the state in which the reader already holds the mark,
  *  so its page sends none. The two rows that end on an issue's Conversation leave its read mark,
  *  which a dwell may send after the row has read its address, unanswered too. The failed search's
  *  row is served the server's own 500 of a state whose results read fails beside the issue of

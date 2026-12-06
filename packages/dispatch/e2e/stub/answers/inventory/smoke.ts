@@ -2,7 +2,7 @@
  *
  *  Every request here is sent as `alice` and names no id of a state, so the shell's reads of every
  *  page (whoami, the credential requests, the pinned issues, the agents' state, the reply counts
- *  and the priorities) serve rows of any state (plan D4, inventory test row 8). */
+ *  and the priorities) serve rows of any state (inventory test row 8). */
 import { agents, meAgentsState } from "../builders/agents";
 import { credentialRequests } from "../builders/credentials";
 import { inbox, meReplies } from "../builders/inbox";

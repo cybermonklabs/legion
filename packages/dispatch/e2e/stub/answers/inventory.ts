@@ -1,4 +1,4 @@
-/** Aggregator of every inventory entry declared under `e2e/stub/answers/inventory/` (plan D4).
+/** Aggregator of every inventory entry declared under `e2e/stub/answers/inventory/`.
  *
  *  Ids are unique across the whole inventory. */
 import { agentNameInventory } from "./inventory/agent-name";

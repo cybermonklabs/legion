@@ -1,8 +1,8 @@
 /** The workspace's sessions and the words `seedWorkspace` writes (`e2e/workspace.ts`), in a
  *  module that loads no Playwright: the seed writes them, and the stubbed layout families'
  *  entries (`e2e/stub/answers/inventory/layout-stress.ts`) answer what the server stores of them,
- *  so the value test, which loads those entries without Playwright (plan D1), reads the same
- *  words the seed wrote. */
+ *  so the value test, which loads those entries without Playwright, reads the same words the seed
+ *  wrote. */
 import type { FakeSession } from "./agents";
 import { sessionIds } from "./session-ids";
 

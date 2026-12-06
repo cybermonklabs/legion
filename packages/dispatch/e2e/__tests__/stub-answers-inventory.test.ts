@@ -1,7 +1,7 @@
-/** Class-level invariants over `e2e/stub/answers/` and every `e2e/*.stub.e2e.ts` file (plan
- *  section 5, rows 1-9).
+/** Class-level invariants over `e2e/stub/answers/` and every `e2e/*.stub.e2e.ts` file, in the
+ *  rows 1-9 below.
  *
- *  A check whose class counts zero members fails plainly with `UNKNOWN` (Verification rule). */
+ *  A check whose class counts zero members fails plainly with `UNKNOWN`. */
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -476,7 +476,7 @@ function requestNeedsStateId(entry: InventoryEntry, state: RegisteredState): boo
   return accessed;
 }
 
-// --- Tree validation helpers (plan section 5, row 6) ---
+// --- Tree validation helpers (row 6) ---
 
 interface TreePair {
   schema: string;
@@ -518,7 +518,7 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
       },
     });
     if (one) {
-      // Beside an empty text, no tree may be carried (D10, row 6).
+      // Beside an empty text, no tree may be carried (row 6).
       demands.push({
         if: {
           properties: { [field]: { const: "" } },
@@ -615,10 +615,9 @@ function schemaPointer(root: string, route: string, method: string, code: string
   return `${root}#/paths/${step(route)}/${method}/responses/${code}/content/${step("application/json")}/schema`;
 }
 
-/** Each display tree of `body` that `entry` does not compare by value (plan D4, D10): a `*_tree`
- *  field, a `*_trees` list or a tree of an event's `trees` map with no `value` comparison at it
- *  or above it, or one that a minted pointer reaches, since a value comparison skips a minted
- *  field. */
+/** Each display tree of `body` that `entry` does not compare by value: a `*_tree` field, a
+ *  `*_trees` list or a tree of an event's `trees` map with no `value` comparison at it or above it,
+ *  or one that a minted pointer reaches, since a value comparison skips a minted field. */
 function uncomparedTrees(entry: InventoryEntry, body: unknown): string[] {
   const values = entry.compare.flatMap((cmp) => (cmp.kind === "value" ? [cmp.pointer] : []));
   const holds = (outer: string, inner: string): boolean =>

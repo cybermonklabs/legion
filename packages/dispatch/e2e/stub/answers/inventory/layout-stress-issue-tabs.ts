@@ -393,7 +393,7 @@ export const layoutStressIssueSummary = defineGetEntry(layoutStressState, {
 });
 
 /** The reader's read mark on the spec, at its one version: the review corpus writes it before any
- *  row (`markWhatTheShotPagesRead`), so the Spec tab sends none (plan section 6). */
+ *  row (`markWhatTheShotPagesRead`), so the Spec tab sends none. */
 export const layoutStressIssueSpecRead = defineGetEntry(layoutStressState, {
   id: "layout-stress-issue-spec-read",
   answer: (ids) =>

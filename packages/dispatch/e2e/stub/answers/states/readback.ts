@@ -1,4 +1,4 @@
-/** State of `c-readback`'s four rows (`rows/readback.ts`): one project, one issue, one open ask. */
+/** State of the four read-back rows (`rows/readback.ts`): one project, one issue, one open ask. */
 import { defineState } from "../types";
 
 export interface ReadbackScene {

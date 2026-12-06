@@ -3,11 +3,10 @@
  *
  *  It writes what the seed writes, in the seed's order, every title, text and field from
  *  `inbox-view-texts.ts`, its threads through `inbox-threads.ts` as the seed does (the Inbox
- *  threads' rows are a state the architect named among those made by the harness's seed helpers,
- *  dispatch://INFRA-7754/comment/decd676d-4384-407e-a63c-83df3333e96e). Every write follows the one
- *  before it, so no two rows tie on the times the lists order by. Then it reads back when each row
- *  was last written in, which is what **Sort by newest** orders by and what the scene hands the
- *  rows, as `inbox-view.ts#lastActivity` reads it. */
+ *  threads' rows are data the API refuses, so they come from the harness's seed helpers). Every
+ *  write follows the one before it, so no two rows tie on the times the lists order by. Then it
+ *  reads back when each row was last written in, which is what **Sort by newest** orders by and
+ *  what the scene hands the rows, as `inbox-view.ts#lastActivity` reads it. */
 import {
   EVERY_FIELD_AGENT,
   EVERY_FIELD_APPROVAL,

@@ -1,4 +1,5 @@
-/** Proof-only inventory entries served to no row (plan D6 build poll and D7 (1) writes table). */
+/** Proof-only inventory entries served to no row: the dashboard build poll and the table of
+ *  writes' named-read proofs. */
 import { putMeAgentState } from "../builders/agents";
 import { putMeDocumentRead } from "../builders/artifacts";
 import { createIssueComment } from "../builders/comments";

@@ -1,7 +1,6 @@
-/** The read-back guard (e2e/stub/answers/readback.ts), row by row of plan section 5's table "The
- *  read-back guard": within one stubbed row, after a write answered with a 2xx status, a GET of a
- *  read that write changes by the table of writes is refused, matched by route template and path
- *  parameters and never by query.
+/** The read-back guard (e2e/stub/answers/readback.ts), row by row: within one stubbed row, after a
+ *  write answered with a 2xx status, a GET of a read that write changes by the table of writes is
+ *  refused, matched by route template and path parameters and never by query.
  *
  *  The rows run against the table in e2e/stub/answers/writes.ts. G10 and G14 need a line whose
  *  write changes nothing, and G27 a read bound through the body's id list, which that table does
@@ -94,7 +93,7 @@ function write(
   guard.answered(request, served, relations);
 }
 
-describe("the read-back guard (plan section 5)", () => {
+describe("the read-back guard", () => {
   test("G1: a GET of R with no write before it passes", () => {
     const guard = createReadbackGuard();
     expect(get(guard, readDocumentMark)).toEqual({ kind: "pass" });

@@ -1,5 +1,4 @@
-/** The row check's core (plan D7 (2)) and the relation check (plan D5), which the value test runs
- *  on the real server.
+/** The row check's core and the relation check, which the value test runs on the real server.
  *
  *  The row check: for each row whose list holds a write entry answered with a 2xx status, in the
  *  row's state on a fresh setup, the value test reads each GET entry of the row twice, sends the
@@ -111,7 +110,7 @@ export interface RowCheckResult {
   readonly reads: readonly RowCheckReadResult[];
 }
 
-/** The message D7 (2) fails the run with. */
+/** The message the row check fails the run with. */
 export function rowCheckFailure(
   file: string,
   title: string,
@@ -151,7 +150,7 @@ export interface RelationCheckInput {
   readonly parents: ReadonlyMap<string, string | null>;
 }
 
-/** The relation check of D5: for each issue of the state, the chain of `parent`s from it up to its
+/** The relation check: for each issue of the state, the chain of `parent`s from it up to its
  *  root, against the `ancestors` the state declares for it (none declared is an empty list). Each
  *  difference names the state, the issue and both lists; a declared issue the server's answers do
  *  not hold, a parent whose answer was not read, and a chain that loops each fail too. */

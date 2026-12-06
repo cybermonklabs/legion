@@ -1,4 +1,4 @@
-/** The server's fault points (plan D11): `PUT /api/v1/_test/faults/{point}` sets one and `DELETE`
+/** The server's fault points: `PUT /api/v1/_test/faults/{point}` sets one and `DELETE`
  *  clears it, each answered 204 (`packages/envoy/internal/dispatch/api/fault_hook.go`), on a
  *  server run with `DISPATCH_TEST_HOOKS=1`. A state that needs the server's own 5xx sets its point;
  *  the value test clears every point before it makes the next state, since a point outlives a
