@@ -857,6 +857,12 @@ It makes no call even if reloads fail and that read is older than six minutes. A
 since without `agent-secrets secret`, as in the 1Password app, is served from the next successful
 reload ([Operate](/legion/broker/operate/#what-to-run)).
 
+The 1Password request budget is a hard ceiling shared by all broker replicas. Metadata holds
+earlier to reserve requests for value reads. At the ceiling, an uncached value read returns a
+budget error before calling 1Password. A value the cache can still serve makes no request and
+keeps its existing freshness rule: the budget never extends the six-minute lifetime of a kept
+value. Calls resume once the moving request window has room.
+
 The reread route tells a caller what the broker now serves only when an enrolled session signs
 the call. A call with no proof is answered `202` with `"accepted":true` and one fixed `reason` at
 once, the same for every name, and the reread runs after that answer, so neither its answer nor

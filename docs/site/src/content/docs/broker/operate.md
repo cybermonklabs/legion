@@ -291,33 +291,47 @@ changed or archived in that time is released as it was until the next reload, wh
 refreshes its grants. A session's request for a name the broker does not serve rereads the
 replica's last list with no call, whatever that list's age. A secret made since is served from
 the next successful reload, not its first request. Failed reloads keep the last good policy
-and report `agent secret policy load failed; previous policy kept`. Failed vault lists are retried at most once
-a minute per replica; value reads past six minutes fail during that backoff rather than
-serve an older kept value. The reread `agent-secrets secret` asks for after a write asks the
+and report `agent secret policy load failed; previous policy kept`. A failed List refresh is
+retried at most once per five-minute reload interval on each replica. Value reads past six
+minutes fail during that backoff rather than serve an older kept value. A Postgres count failure
+does not start that service backoff. The reread `agent-secrets secret` asks for after a write asks the
 vault, subject to the reread budget below.
 Revoking a leaked secret on this store, by archiving or deleting its item, works like this.
 
-- Its value stops flowing within six minutes, held budget or not: a value read is never held, so once the replica's kept copy is older than that, the read asks the vault, which no longer holds the item, and fails.
+- Its value stops flowing within six minutes, held budget or not. Once the replica's kept copy expires, the read asks the vault and sees the archive if its budget has room, or returns the budget error at the ceiling. It never extends the old value's life.
 - Its grants end at the first reload while the budget is not held, as on any store.
-- While the budget is held, its grants last longer: a held reload answers the replica's last list, so the secret keeps being listed and its grants kept, and a session that asks for it gets a read failure rather than the value. The hold lasts until enough of the window's requests age out to bring the count under four fifths of the budget, and value reads keep spending while it lasts: once a replica's kept copy is older than six minutes, a read lists the vault, up to 240 lists a day for each replica. So a budget whose four fifths is under what the replicas' reads spend, about 600 or less with two replicas, can hold for good. Under such a hold a grant still ends: a value read past the six minutes lists the vault afresh, and the replica's held reloads then answer that listing, which no longer holds the archived item. To end every grant at once, use the restart below.
+- While a List hold persists, reloads answer the replica's last list, so grants can last longer. After six minutes, value reads either ask the vault again or fail at the whole-budget ceiling. A successful read refreshes the listing too; held reloads then use that listing, without the archived item. The hold ends when the moving count has room under the List allowance below. Value reads spend from the reserve during a hold, so an undersized allowance can remain held if they spend requests as quickly as old requests age out. To end every grant at once, use the restart below.
 
 To end the grants at once under a hold, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS` above the count and restart the broker: a restarted replica holds no earlier list, so it reads the vault afresh.
 Weigh the new number against the account's own daily limit, which 1Password enforces whatever the broker counts.
 Deleting the 1Password service account does not end either sooner: a read inside the six minutes answers the replica's kept copy without a call, a held list answers its last result without a call, and a broker started afterwards cannot read the vault at all.
 The one step that stops every read at once is to stop every broker replica: the kept copies live in each replica's memory, and go with it.
-Lists and rereads hold at four fifths of the shared budget. Rereads also have their own
-deployment-wide cap of a tenth of that budget, counted in the same moving window and
-included in the shared total. This applies to signed and unsigned `/reread` calls and their
-peer rereads: once their cap is spent, they answer the last result without a call.
-A normal post-write reread still reads the write while that cap has room. Under a reread
-hold, a write waits for the next reload to be served; the CLI reports that its reread did
-not see the write.
-A replica with no earlier result spends from the last fifth, and past the whole budget
-its start fails as on any store failure. Value reads are never held. At a budget of 900,
-the reread cap is 90 and the shared hold point is 720. Two replicas list 576 times a day
-at five-minute intervals, leaving 54 requests below the hold for changed-item reads and
-other reads even if rereads spend their full cap. Size the budget for those calls too,
-and for the extra partly overlapping hour.
+List and Describe have separate allowances in the same conservative window of up to 25 hourly
+rows. List ignores Describe spending and holds before other spending would pass four fifths of
+`BROKER_ONEPASSWORD_DAILY_REQUESTS`, keeping a fifth for value reads in normal operation.
+Describe has a cap of one tenth, included in the shared total but not taken from List's
+allowance. A saturated reread cap therefore cannot reduce reload headroom, but can use half
+the normal value-read reserve. Describe also holds before total spending would exceed nine
+tenths of the budget.
+This applies to signed and unsigned `/reread` calls and their peer rereads. A held reread answers
+its last result. A normal post-write reread still reads the write while its cap has room;
+under a hold, the CLI can report that its write is not served until the next reload.
+A replica with no earlier result may spend up to the whole budget to load, then returns the
+budget error on further calls. Value reads may spend the reserve, but no request may take the
+deployment's shared count past the configured ceiling. At the ceiling, an uncached value read
+returns a budget error before calling 1Password. A read the existing cache can serve still
+answers without a request, under the same six-minute freshness rule; the ceiling never
+extends that rule. Reads can call 1Password again once the moving window has room.
+
+At the default budget of 900, the normal reserve is 180, the Describe cap is 90 and the List
+allowance for non-Describe spending is 720. With the cap full, metadata can spend 810, leaving
+90 for value reads. Two replicas can spend 600 Lists in a 25-row window, leaving 120 for
+changed-item Gets and other non-Describe reads. After warm-up, each changed item normally costs
+one Get per replica: at most 60 such changes per 25-hour window if nothing else spends that
+allowance. Starts, restarts and other value reads need room too. The 50-hour test with an item
+change every hour peaked at 650 without rereads and 740 with continuous fresh-name rereads on
+both replicas; neither held a reload. Size the budget for the deployment's actual change rate
+and calls, within the account's own quota.
 [Health and logs](#health-and-logs) names the lines a hold writes.
 
 `BROKER_SERVICE_ACCOUNT_SECRETS` binds each `google-service-account` and `anthropic-federation`
@@ -2530,9 +2544,8 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker stop budget drain=<drain> shutdown=60s total=<their sum>` | The first line of the run, before the database or the secret store is reached for: the whole budget a stop spends, `BROKER_DRAIN_SECONDS` and the 60 seconds in-flight requests get after it. `total` is what a deployment's `terminationGracePeriodSeconds` has to cover, and with the defaults the line reads `drain=5s shutdown=60s total=65s` ([Running more than one pod](#running-more-than-one-pod)). |
 | `database sign-in method=<method>` | At startup, before the broker reaches for AWS or its database: `rds-iam` when each connection signs in with an RDS IAM token the broker mints, `password` when it signs in as `BROKER_DATABASE_URL` and libpq's defaults say (a password in the URL, `PGPASSWORD`, a passfile, or none for a server that trusts it). |
 | `secret store store=<store> credentials=<source>` | At startup, once the store is built: the store's registry name with the credentials its package signs in with — `aws-secrets-manager` under the AWS SDK's credential chain (`aws-sdk`), `gcp-secret-manager` under Application Default Credentials (`application-default`), `onepassword` under the token `BROKER_ONEPASSWORD_TOKEN_FILE` holds (`service account token file`), or `memory` over its file (`memory secrets file`). |
-| `onepassword requests held call=<call> spent=<n> budget=<n> reserve=<n>` | At WARN, once, when a pod's list or reread of the 1Password vault first holds: the moving 24 hours have spent `spent` of the deployment's `BROKER_ONEPASSWORD_DAILY_REQUESTS`, and the call would pass the budget less its reserve, a fifth of it. The pod answers its last result in its place until the window has room ([What to run](#what-to-run)). |
-| `onepassword requests resumed call=<call> spent=<n> budget=<n>` | At INFO, when a pod whose list or reread held calls 1Password again. |
-| `onepassword budget passed by value reads spent=<n> budget=<n>` | At WARN, at most once an hour on each pod, when a value read, which is never held, takes the count past the whole budget: 1Password may refuse the account's next requests at its own limit. |
+| `onepassword requests held call=<call> spent=<n> budget=<n> reserve=<n> describes=<n> describe_cap=<n>` | At WARN, once for each kind of hold on each pod. `spent` counts the conservative window of up to 25 hourly rows. `call=list` holds when non-Describe spending would exceed the budget minus the normal `reserve`. `call=describe` holds when its own `describe_cap`, or the budget minus the reserve plus that cap, would be exceeded. `describes` reports that subset's spending; saturating the cap can use half the normal reserve. A cold load can log `call=first` against the List allowance. A Describe-cap hold never suppresses a List hold line ([What to run](#what-to-run)). |
+| `onepassword requests resumed call=<call> spent=<n> budget=<n>` | At INFO, once when that pod's List or Describe hold ends and that kind of call spends again. Each kind has its own held/resumed record. |
 | `approval sign-in on issuer=<issuer> client_id=<client id> domain=<domain>` | At startup: the approval page signs people in through that client, holding each person to that Workspace domain ([Approval sign-in](#approval-sign-in)). The client's secret is never logged. |
 | `approval sign-in off detail=…` | At startup, in place of the line above: `BROKER_SIGNIN=off`, so the broker serves no approval page and denies at once a request a person would approve ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). No sign-in client check runs. |
 | `broker: the sign-in client check state=<state> issuer=<issuer> error=…` | At WARN, from the check each pod takes at startup and every hour after, when it finds a state other than `ready` that the pod did not log last: the provider refused the check's request (`state=client_rejected`; a wrong client id or secret is the usual cause, and `error` names the status and the OAuth error), or the check got no verdict (`state=issuer_unreachable`: an outage, a `5xx`, `408`, `429`, an answer cut off before its body arrived whole, or no answer, or an answer that is no refusal, a `2xx` or `3xx`). A check that finds the state the pod logged last, or finds the client ready with no such line before it, logs nothing, so a provider that stays away for a day is one line. Every check writes its answer to `GET /signin/status`. |

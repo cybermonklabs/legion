@@ -23,7 +23,6 @@ import (
 const (
 	heldLine    = "onepassword requests held"
 	resumedLine = "onepassword requests resumed"
-	passedLine  = "onepassword budget passed by value reads"
 )
 
 // budgetRig is a vault every replica of a deployment reads, one Postgres count they share, and
@@ -138,7 +137,7 @@ const noonAt = 12*60*60 + 10
 // takes noonTitle at noonAt, and each of enrollments sessions asks every 10 seconds, all day,
 // for absentTitle, pendingTitle and noonTitle, enrollment e on replica e%2 once that replica has
 // made its first load, as a broker serves no session before it: each ask is the miss path's
-// reread, a Describe with WithinReadLag (policy.Current.RefreshUnserved), and its step counts
+// reread, a Describe with FromLastList (policy.Current.RefreshUnserved), and its step counts
 // the requests it made. check sees each call.
 func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollments int, check func(dayStep)) {
 	t.Helper()
@@ -183,7 +182,7 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollm
 			}
 			for _, title := range []string{absentTitle, pendingTitle, noonTitle} {
 				before := r.fake.Requests()
-				ls, err := replicas[e%2].Describe(ctx, title, secretstore.ReadOptions{WithinReadLag: true})
+				ls, err := replicas[e%2].Describe(ctx, title, secretstore.ReadOptions{FromLastList: true})
 				check(dayStep{what: "ask " + title, listings: []secretstore.Listing{ls}, err: err, spent: r.fake.Requests() - before})
 			}
 		}
@@ -257,9 +256,9 @@ func TestOneDayStaysInTheBudget(t *testing.T) {
 }
 
 // TestALowBudgetHoldsListsAndDescribesOnly: at a budget of 300 the same day holds: the hold is
-// logged once; List and Describe answer their last results all the same, never empty; every value
-// read gets the item's current credential; the count never passes 300. Once the window has
-// room again, a List calls 1Password and the end of the hold is logged.
+// logged once per kind on each replica; List and Describe answer their last results all the same,
+// never empty; every value read gets the item's current credential; the count never passes 300.
+// Once the window has room again, a List calls 1Password and logs the end of its hold.
 func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	replicas := [2]*onepassword.Store{r.replica(), r.replica()}
@@ -280,8 +279,10 @@ func TestALowBudgetHoldsListsAndDescribesOnly(t *testing.T) {
 			t.Fatalf("after %s the count is %d, past the budget of 300", step.what, count)
 		}
 	})
-	if held := strings.Count(r.log.Lines(heldLine), "\n"); held != 2 {
-		t.Errorf("the hold was logged %d times, want once on each replica:\n%s", held, r.log.String())
+	for _, call := range []string{"list", "describe"} {
+		if held := strings.Count(r.log.Lines(heldLine), "call="+call+" "); held != 2 {
+			t.Errorf("%s hold was logged %d times, want once on each replica:\n%s", call, held, r.log.String())
+		}
 	}
 	if !strings.Contains(r.log.Lines(heldLine), "reserve=60") {
 		t.Errorf("the hold's line names no reserve of 60: %s", r.log.Lines(heldLine))
@@ -348,14 +349,10 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	}
 }
 
-// TestAnArchiveUnderAHeldBudgetIsStillServed pins what revocation costs on this store, which
-// store.go's ReadLag and operate.md's revocation text both say. Outside a hold, an archived item
-// stops being served at the first reload. Under a hold, the held reload answers the replica's last
-// list, so the archive keeps being listed; but its old value stops after ReadLag, since a value
-// read is never held, and that read lists the vault afresh, so the refreshed listing, with the
-// archive gone, can show before the hold ends. Only once the window has aged out does a reload
-// call 1Password again. An operator revoking a leaked secret reads that text, so the behaviour it
-// describes is tested rather than assumed.
+// TestAnArchiveUnderAHeldBudgetIsStillServed pins the split between an old
+// listing and an expired value. Reloads keep the last listing during a metadata
+// hold. A cached value expires at ReadLag even when the full budget is spent:
+// the read then returns ErrBudgetSpent rather than extend the old value's life.
 func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	store := r.replica()
@@ -428,19 +425,15 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	if !served {
 		t.Fatalf("under a held budget the reload dropped the archived %s; the store must answer its last list, which the revocation text says", id)
 	}
-	// Past the read lag, though, a value read is never held: it asks the vault, which no longer
-	// holds the item, so the value stops flowing even while the listing persists. That is the
-	// split the revocation text must state, and the reason the hold delays the grant rather than
-	// the secret.
-	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
-		t.Fatalf("past the read lag under a held budget the Read = %q, %v; want ErrNotFound, since a value read is never held", got, err)
+	// At the whole-budget ceiling, an expired value is refused without asking the
+	// vault. The listing can persist, but the old value must stop flowing.
+	if got, err := store.Read(ctx, source, secretstore.ReadOptions{}); got != "" || !errors.Is(err, onepassword.ErrBudgetSpent) {
+		t.Fatalf("past the read lag at the ceiling the Read = %q, %v; want ErrBudgetSpent and no value", got, err)
 	}
 
-	// The hold lifts only once the window's requests age out: the count was set in this hour, so
-	// it stays counted for the current hour and the 24 after it (Budget's window), and lifts at
-	// the 25th. The value read above already refreshed what the store lists, so a List that leaves
-	// the archive out proves nothing about the hold: the hold has lifted only when the List makes
-	// a call of 1Password again and the replica logs that it resumed.
+	// The hold lifts only once the window's requests age out. The count was set
+	// in this hour, so it stays counted for the current hour and the 24 after it.
+	// A real List call and its resumed line prove that the hold lifted.
 	r.clock.Advance(25 * time.Hour)
 	before := r.fake.Calls()[onepasswordtest.CallList]
 	resumed, err := store.List(ctx, testPrefix, secretstore.ReadOptions{})
@@ -493,40 +486,33 @@ func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	}
 }
 
-// TestValueReadsPastTheReserveAreCountedAndLogged: with the whole budget spent,
-// value reads still call 1Password and answer, each made past ReadLag after the last List so it
-// lists the vault again, the count passes the budget by their requests alone, and the pass is
-// logged once an hour.
-func TestValueReadsPastTheReserveAreCountedAndLogged(t *testing.T) {
+// Value reads can spend the reserve, but never pass the deployment's ceiling.
+func TestValueReadsAtTheCeilingAreRefusedAndNotCounted(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()
 	replica := r.replica()
-	listings, err := replica.List(ctx, testPrefix, secretstore.ReadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	listings := list(t, replica, secretstore.ReadOptions{})
 	r.setCount(t, 300)
 	calls := r.fake.Requests()
 	for i := range 3 {
 		r.clock.Advance(onepassword.ReadLag)
-		if value, err := replica.Read(ctx, listings[i].Source, secretstore.ReadOptions{}); err != nil || value == "" {
-			t.Fatalf("a value read past the budget = %q, %v; want its value", value, err)
+		if value, err := replica.Read(ctx, listings[r.titles[i]].Source, secretstore.ReadOptions{}); value != "" || !errors.Is(err, onepassword.ErrBudgetSpent) {
+			t.Fatalf("a value read at the ceiling = %q, %v; want ErrBudgetSpent", value, err)
 		}
 	}
-	if got, made := r.count(t), r.fake.Requests()-calls; made == 0 || got != 300+made {
-		t.Errorf("the count is %d after value reads that made %d requests, want 300 and those", got, made)
+	if r.count(t) != 300 || r.fake.Requests() != calls {
+		t.Fatalf("refused reads spent requests: count=%d calls=%d, want 300 and %d", r.count(t), r.fake.Requests(), calls)
 	}
-	if passed := strings.Count(r.log.Lines(passedLine), "\n"); passed != 1 {
-		t.Errorf("%q was logged %d times within an hour, want once:\n%s", passedLine, passed, r.log.String())
+	r.clock.Advance(25 * time.Hour)
+	if value, err := replica.Read(ctx, listings[r.titles[0]].Source, secretstore.ReadOptions{}); err != nil || value == "" {
+		t.Fatalf("a read after the window has room = %q, %v", value, err)
 	}
-	if _, err := replica.List(ctx, testPrefix, secretstore.ReadOptions{}); err != nil {
-		t.Fatalf("a held List: %v", err)
-	}
-	r.clock.Advance(time.Hour)
-	if _, err := replica.Read(ctx, listings[0].Source, secretstore.ReadOptions{}); err != nil {
+	var moving int
+	oldest := r.clock.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
+	if err := r.pool.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint from onepassword_requests where hour >= $1`, oldest).Scan(&moving); err != nil {
 		t.Fatal(err)
 	}
-	if passed := strings.Count(r.log.Lines(passedLine), "\n"); passed != 2 {
-		t.Errorf("%q was logged %d times over two hours, want twice:\n%s", passedLine, passed, r.log.String())
+	if moving != 1 || r.fake.Requests() != calls+1 {
+		t.Fatalf("resumed read: moving count=%d calls=%d, want 1 and %d", moving, r.fake.Requests(), calls+1)
 	}
 }

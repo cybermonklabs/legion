@@ -26,8 +26,9 @@ const tokenFileVariable = "BROKER_ONEPASSWORD_TOKEN_FILE"
 // deployment, every replica together, may make in a moving 24 hours; required with that store
 // and refused with any other, with no default, since the account's type and the other service
 // accounts that share its daily limit decide it (an Individual or Families account gives all its
-// service accounts 1,000 together). Lists and rereads hold at four fifths of it, answering their
-// last result; value reads spend the last fifth and are never held.
+// service accounts 1,000 together). Metadata holds below the ceiling, answering its last
+// result (Budget). Value reads may spend the reserve, but at the whole ceiling an
+// uncached read returns ErrBudgetSpent before calling 1Password.
 //
 // What the window counts, exactly: the requests of the current hour and of the 24 hours before
 // it, by the hour, so the oldest hour counted is partly older than a day. The count can therefore
