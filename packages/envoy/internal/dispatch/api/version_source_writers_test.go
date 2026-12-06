@@ -35,7 +35,7 @@ func newSourceWriter(t *testing.T, withDocument, withComment bool) sourceWriterF
 	t.Helper()
 	var f sourceWriterFixture
 	handler, database, deps := newTestServer(t, testServerOptions{
-		settle: xidFixtureSettlesNothing, documentSocket: true,
+		settle: pastTheRun, documentSocket: true,
 		persistence: func(database *store.Store) docs.VersionedStore {
 			f.broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 			return f.broken

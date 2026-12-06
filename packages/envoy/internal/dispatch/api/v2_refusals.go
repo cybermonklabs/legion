@@ -101,6 +101,8 @@ var (
 	targetMissingRefusal         = apicode.Refusal{Condition: apicode.TargetMissing, Code: apicode.TargetNotFound}
 	quoteAmbiguousRefusal        = apicode.Refusal{Condition: apicode.QuoteAmbiguous, Code: apicode.TargetAmbiguous}
 	anchorDocumentMissingRefusal = apicode.Refusal{Condition: apicode.AnchorDocumentMissing, Code: apicode.NotFound}
+	retiredDocumentWriteRefusal  = apicode.Refusal{Condition: apicode.DocumentIsRetired, Code: apicode.DocumentRetired}
+	retiredDecisionsRefusal      = apicode.Refusal{Condition: apicode.IssueDecisionsDocumentIsRetired, Code: apicode.DecisionsAreNodes}
 	editLostRefusal              = apicode.Refusal{Condition: apicode.EditLost, Code: apicode.EditLostToConcurrentChange}
 )
 
@@ -152,11 +154,11 @@ var (
 // quotedCommentRefusals are the refusals of a quoted comment's write (writeQuotedComment), after
 // more, the route's own: those of the comment writeComment writes - its body and its members, a
 // reply member it does not take, its mentions, the document the anchor names, a delivery route
-// that moved under it, marks past the document's size bound and what the document service answers
-// (documentRefusals) - and those of its versioned anchor: one malformed, its version missing, and
-// its version or its place not holding the quote. It answers no refusal of a reply, since it
-// takes none, and none of the comments routes' anchor (anchorRefusals), whose quote it does not
-// resolve.
+// that moved under it, marks past the document's size bound, a retired document that takes no new
+// text, and what the document service answers (documentRefusals) - and those of its versioned
+// anchor: one malformed, its version missing, and its version or its place not holding the quote.
+// It answers no refusal of a reply, since it takes none, and none of the comments routes' anchor
+// (anchorRefusals), whose quote it does not resolve.
 func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(append([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
@@ -164,6 +166,7 @@ func quotedCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
 		versionMissingRefusal, quotePlaceMissingRefusal, quotePlaceNotUniqueRefusal, versionLacksQuoteRefusal,
+		retiredDocumentWriteRefusal,
 	}, more...)...)
 }
 

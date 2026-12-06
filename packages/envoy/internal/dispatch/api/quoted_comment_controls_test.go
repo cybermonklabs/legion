@@ -39,7 +39,7 @@ func TestTheAnchorOfMainStillMarksTheCurrentOrdinal(t *testing.T) {
 func swapQuotedControlTwins(t *testing.T) (handler http.Handler, documents *docs.Service, key, id, first, second, quote, token string) {
 	t.Helper()
 	handler, _ = newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: xidFixtureSettlesNothing})
+		documents = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
 		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 		return documents
 	})
