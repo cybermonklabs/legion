@@ -890,7 +890,7 @@ if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
 fi
 trap "" TERM
 sleep 5 &
-printf '%s' "$!" > "$FOREGROUND_DESCENDANT"
+printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
 printf started > "$FOREGROUND_STARTED"
 wait
 `,
@@ -935,9 +935,11 @@ wait
       expect(existsSync(pane.sent)).toBe(false)
     } finally {
       child.kill("SIGKILL")
-      if (existsSync(descendant)) {
+      // A shell killed mid-write leaves no PID, and Number("") is 0: kill(0) signals this runner's whole group.
+      const pid = existsSync(descendant) ? readFileSync(descendant, "utf8") : ""
+      if (/^[1-9]\d*$/.test(pid) && Number(pid) > 1) {
         try {
-          process.kill(Number(readFileSync(descendant, "utf8")), "SIGKILL")
+          process.kill(Number(pid), "SIGKILL")
         } catch {
           // The descendant already ended.
         }
