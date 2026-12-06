@@ -24,6 +24,18 @@ listener in.
 180 s per attempt, as ci-budgets.md's Retries note derives. No cache is restored in this job (the
 comment on its setup-go step says why), so every run makes this download.
 
+## The download retry helper's test
+
+`.github/scripts/ci-retry.test.sh` measures the floor the rule sets rather than reading it off the
+source. Five attempts run against a host that sends nothing, and the fifth starts at least 120 s
+after the first. Five more run against a command that writes an error body and fails. Those runs
+show that none of those bytes reach a caller capturing the value, that the last attempt's body is
+printed on standard error, and that a body larger than the report prints is cut. The two cases
+carry those three readings between them rather than paying a third set of sleeps.
+
+The step took 383 s in job 146042705830 of run 47636569654. The helper's waits between five
+attempts sum to 10 + 20 + 40 + 80 = 150 s, so those two cases sleep 300 s of it.
+
 ## The script harnesses and the pool
 
 The test job's script harnesses, from its step "Test release scripts" on, are each a bash script of
