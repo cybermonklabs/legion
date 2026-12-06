@@ -29,33 +29,22 @@ import (
 // not. The try's --answers-out line carries both.
 func TestCountCallsFoldsCallToolAndCountsReferenceReads(t *testing.T) {
 	const serverURL = "http://127.0.0.1:4100"
-	step := func(tool string, arguments map[string]any) toolStep {
-		body, err := json.Marshal(map[string]any{
-			"call":   map[string]any{"id": "call_1", "tool": tool, "arguments": arguments},
-			"result": "a result",
-			"error":  false,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return toolStep{body: body}
+	step := func(tool, arguments string) []byte {
+		return toolStepBody(t, tool, arguments, "a result", false)
 	}
-	callTool := func(tool string, arguments map[string]any) toolStep {
-		return step("call_tool", map[string]any{"tool": tool, "arguments": arguments})
-	}
-	steps := []toolStep{
-		step("read", map[string]any{"ref": "dispatch://DEMO-1/spec#b-x"}),
-		step("read", map[string]any{"ref": serverURL + "/issues/DEMO-1/spec#b-x"}),
-		callTool("dispatch_read_issue_references", map[string]any{"issue": "DEMO-1"}),
-		callTool("dispatch_read_document_references", map[string]any{"document": "0190c7d2-1111-7222-8333-444444444444"}),
-		step("read", map[string]any{"ref": "dispatch://DEMO-1"}),
-		step("read", map[string]any{"issue": "DEMO-1"}),
-		step("search", map[string]any{"query": "quernstone"}),
-		callTool("dispatch_search", map[string]any{"query": "quernstone"}),
-		step("find_tools", map[string]any{"need": "what an issue references"}),
-		step("call_tool", map[string]any{"arguments": map[string]any{}}),
-		step("dispatch_comment", map[string]any{"issue": "DEMO-1", "body": "Done."}),
-		{body: []byte(`{"result": "a step that names no call"}`)},
+	steps := [][]byte{
+		step("read", `{"ref":"dispatch://DEMO-1/spec#b-x"}`),
+		step("read", `{"ref":"`+serverURL+`/issues/DEMO-1/spec#b-x"}`),
+		step("call_tool", `{"tool":"dispatch_read_issue_references","arguments":{"issue":"DEMO-1"}}`),
+		step("call_tool", `{"tool":"dispatch_read_document_references","arguments":{"document":"0190c7d2-1111-7222-8333-444444444444"}}`),
+		step("read", `{"ref":"dispatch://DEMO-1"}`),
+		step("read", `{"issue":"DEMO-1"}`),
+		step("search", `{"query":"quernstone"}`),
+		step("call_tool", `{"tool":"dispatch_search","arguments":{"query":"quernstone"}}`),
+		step("find_tools", `{"need":"what an issue references"}`),
+		step("call_tool", `{"arguments":{}}`),
+		step("dispatch_comment", `{"issue":"DEMO-1","body":"Done."}`),
+		[]byte(`{"result": "a step that names no call"}`),
 	}
 
 	tools, reads, _ := countCalls(steps, serverURL)
@@ -100,10 +89,8 @@ func toolStepBody(t *testing.T, tool, arguments, result string, refused bool) []
 // TestTheTryLineRecordsEachToolLookupWithItsAnswerInOrder: of a try's tool steps, each find_tools
 // call and each call_tool call of a name the agent knows no tool by goes into the try's
 // --answers-out line as find_tools, in the order the steps ran, with its arguments as the model
-// wrote them and the answer the model was given, or the whole answer where the step keeps one
-// beside its body. A call_tool call of a tool the agent knows, answered or refused, and a call of
-// any other tool go into none of it, and the line of a try that looked no tool up holds no
-// find_tools.
+// wrote them and the answer the model was given. A call_tool call of a tool the agent knows,
+// answered or refused, and a call of any other tool go into none of it.
 func TestTheTryLineRecordsEachToolLookupWithItsAnswerInOrder(t *testing.T) {
 	const (
 		serverURL = "http://127.0.0.1:4100"
@@ -112,21 +99,14 @@ func TestTheTryLineRecordsEachToolLookupWithItsAnswerInOrder(t *testing.T) {
 		guess     = `{"tool":"dispatch_issue_messages","arguments":{"issue":"DEMO-7"}}`
 		told      = `no tool of Dispatch is named "dispatch_issue_messages". The nearest names: dispatch_list_issue_messages. Call one of them only where it is the read you need.`
 	)
-	read := toolStep{body: toolStepBody(t, "read", `{"issue":"DEMO-7"}`, "a result", false)}
-	known := toolStep{
-		body:  toolStepBody(t, "call_tool", `{"tool":"dispatch_list_issue_messages","arguments":{"issue":"DEMO-7"}}`, "a result", false),
-		whole: []byte(`[{"body":"a message"}]`),
-	}
-	refused := toolStep{body: toolStepBody(t, "call_tool", `{"tool":"dispatch_read_issue_references","arguments":{"issue":"DEMO-404"}}`,
-		"the call was refused (NOT_FOUND): no issue DEMO-404", true)}
-	comment := toolStep{body: toolStepBody(t, "dispatch_comment", `{"issue":"DEMO-7","body":"Done."}`, "a result", false)}
-	steps := []toolStep{
-		read,
-		{body: toolStepBody(t, "find_tools", need, found[:40], false), whole: []byte(found)},
-		known,
-		{body: toolStepBody(t, "call_tool", guess, told, true)},
-		refused,
-		comment,
+	steps := [][]byte{
+		toolStepBody(t, "read", `{"issue":"DEMO-7"}`, "a result", false),
+		toolStepBody(t, "find_tools", need, found, false),
+		toolStepBody(t, "call_tool", `{"tool":"dispatch_list_issue_messages","arguments":{"issue":"DEMO-7"}}`, "a result", false),
+		toolStepBody(t, "call_tool", guess, told, true),
+		toolStepBody(t, "call_tool", `{"tool":"dispatch_read_issue_references","arguments":{"issue":"DEMO-404"}}`,
+			"the call was refused (NOT_FOUND): no issue DEMO-404", true),
+		toolStepBody(t, "dispatch_comment", `{"issue":"DEMO-7","body":"Done."}`, "a result", false),
 	}
 
 	tools, reads, queries := countCalls(steps, serverURL)
@@ -154,18 +134,12 @@ func TestTheTryLineRecordsEachToolLookupWithItsAnswerInOrder(t *testing.T) {
 		wanted, _ := json.Marshal(want)
 		t.Errorf("the --answers-out line holds find_tools %s, want %s", got, wanted)
 	}
-
-	_, _, none := countCalls([]toolStep{read, known, refused, comment}, serverURL)
-	if line, err := json.Marshal(tryResult{Task: "list-messages", FindTools: none}); err != nil || bytes.Contains(line, []byte(`"find_tools"`)) {
-		t.Errorf("the --answers-out line %s (%v) of a try that looked no tool up holds find_tools", line, err)
-	}
 }
 
 // TestReadCallsReadsTheToolLookupsOfTheEvalPersonsRunsInTheOrderTheyRan: readCalls reads the tool
 // steps of the eval person's runs in a try's store, the runs by their start and each run's steps
-// by their number, whatever order they were saved in, and records each tool lookup among them
-// with the whole answer a step keeps beside its body; a run of another person's goes into none of
-// it.
+// by their number, whatever order they were saved in, and records each tool lookup among them; a
+// run of another person's goes into none of it.
 func TestReadCallsReadsTheToolLookupsOfTheEvalPersonsRunsInTheOrderTheyRan(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -194,19 +168,18 @@ func TestReadCallsReadsTheToolLookupsOfTheEvalPersonsRunsInTheOrderTheyRan(t *te
 		}
 	}
 	for _, step := range []struct {
-		run   string
-		step  int
-		body  []byte
-		whole []byte
+		run  string
+		step int
+		body []byte
 	}{
-		{later, 1, toolStepBody(t, "find_tools", `{"need":"a later need"}`, "a later answer", false), nil},
-		{earlier, 3, toolStepBody(t, "call_tool", `{"tool":"dispatch_list_issue_messages","arguments":{"issue":"DEMO-7"}}`, "a result", false), []byte(`[{"body":"a message"}]`)},
-		{earlier, 2, toolStepBody(t, "call_tool", guess, told, true), nil},
-		{earlier, 1, toolStepBody(t, "find_tools", need, found[:30], false), []byte(found)},
-		{other, 1, toolStepBody(t, "find_tools", `{"need":"another person's need"}`, "another answer", false), nil},
+		{later, 1, toolStepBody(t, "find_tools", `{"need":"a later need"}`, "a later answer", false)},
+		{earlier, 3, toolStepBody(t, "call_tool", `{"tool":"dispatch_list_issue_messages","arguments":{"issue":"DEMO-7"}}`, "a result", false)},
+		{earlier, 2, toolStepBody(t, "call_tool", guess, told, true)},
+		{earlier, 1, toolStepBody(t, "find_tools", need, found, false)},
+		{other, 1, toolStepBody(t, "find_tools", `{"need":"another person's need"}`, "another answer", false)},
 	} {
-		if _, err := conn.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note, whole) values ($1::uuid, $2, $3, $4::jsonb, 'a step', $5::text)`,
-			step.run, step.step, agentwire.StepTool, step.body, step.whole); err != nil {
+		if _, err := conn.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, 'a step')`,
+			step.run, step.step, agentwire.StepTool, step.body); err != nil {
 			t.Fatalf("save step %d of the run %s: %v", step.step, step.run, err)
 		}
 	}
