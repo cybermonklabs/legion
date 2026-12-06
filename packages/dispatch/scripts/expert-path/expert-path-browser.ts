@@ -2,6 +2,7 @@ import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
 import {
   DISPLAY_MISSING_REASON,
   displayDurationMs,
+  PRESS_LIMIT_MS,
   RENDER_SOURCE,
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
@@ -34,7 +35,19 @@ function firstScreenStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined
 export function collectFirstScreens(input: Inputs, marks: readonly Mark[], collect: Collect): void {
   for (const mark of marks) {
     const step = firstScreenStep(mark, input.issues);
-    if (step === undefined || mark.elapsed === undefined || mark.render === undefined) continue;
+    if (step === undefined) continue;
+    // A first screen that reached the bound is one run of its step, ranked above every draw.
+    if (mark.overBound) {
+      collect(step, PRIMARY, mark.build, `RUM ${mark.name}`, {
+        at: mark.at,
+        login: mark.login,
+        ms: PRESS_LIMIT_MS,
+        overBound: true,
+        evidence: [input.sources.rum(mark)],
+      });
+      continue;
+    }
+    if (mark.elapsed === undefined || mark.render === undefined) continue;
     collect(
       step,
       mark.render === RENDER_SOURCE.frameBound ? DRAW_BOUND_PART : PRIMARY,

@@ -1,3 +1,4 @@
+import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -178,9 +179,21 @@ export interface Sample {
   at: number;
   login: string;
   ms: number;
+  // A run that reached the bound with no draw measured. It ranks above every measured sample.
+  overBound?: true;
   // A zero mask still marks a request sample, just without either measurement.
   requestTiming?: number;
   evidence: Evidence | Evidence[];
+}
+
+/** The bound as the record names it. */
+export const BOUND = `${PRESS_LIMIT_MS / 1000} s`;
+/** The figure at a rank held by a run over the bound: above every measured number. */
+export const OVER_BOUND = "over the bound";
+export type Figure = number | typeof OVER_BOUND;
+
+export function figureRank(figure: Figure): number {
+  return figure === OVER_BOUND ? Number.POSITIVE_INFINITY : figure;
 }
 
 export type Collect = (
@@ -201,9 +214,12 @@ export interface ReportRow {
   build: string;
   window: Window;
   count: number;
-  median?: number | undefined;
-  p90?: number | undefined;
-  max?: number | undefined;
+  median?: Figure | undefined;
+  p90?: Figure | undefined;
+  max?: Figure | undefined;
+  // The runs over the bound among `count`, on a row that can hold them: in a RUM read, the Whole
+  // step row of a first-screen or named-press step and the Browser request row of a named press.
+  overBound?: number;
   source: string;
   cause?: string | undefined;
   requestCoverage?: { database: number; pool: number };
@@ -218,6 +234,7 @@ export interface PressCounts {
   marks: number;
   observed: number;
   bounded: number;
+  overBound: number;
   excluded: number;
 }
 

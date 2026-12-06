@@ -14,6 +14,7 @@ import {
 } from "./expert-path-inputs";
 import {
   ASK_ANSWER_PARTS,
+  BOUND,
   BUILD_UNKNOWN,
   type ByCohort,
   byCohort,
@@ -34,7 +35,22 @@ import {
   type PressStep,
   REQUEST_PARTS,
   REQUEST_TIMING,
+  type Sample,
 } from "./expert-path-schema";
+
+const PRESS_REQUEST_SOURCE = `RUM: request start through response body, or press to the ${BOUND} bound for a request that had not answered by then`;
+
+// Only a press's whole step holds runs over the bound, never its draw estimate.
+function pressSource(name: Mark["name"], step: PressStep, whole: boolean): string {
+  if (step === "inbox-open") {
+    return whole
+      ? `RUM ${name}: press to visible result or to the ${BOUND} bound, with an exact request log line when a claimed request answered before the bound`
+      : `RUM ${name}: press to visible result, with an exact request log line when claimed`;
+  }
+  return whole
+    ? `RUM ${name}: press to visible result or to the ${BOUND} bound, joined to its exact request log line unless its request had not answered by the bound`
+    : `RUM ${name}: press to visible result, joined to its exact request log line`;
+}
 
 function requestTiming({ db, dbWait }: RequestRow): number {
   return (
@@ -134,7 +150,7 @@ export function collectNamedPresses(
     steps: Object.fromEntries(
       PRESS_STEPS.map((step) => [
         step,
-        { marks: 0, observed: 0, bounded: 0, excluded: 0 } satisfies PressCounts,
+        { marks: 0, observed: 0, bounded: 0, overBound: 0, excluded: 0 } satisfies PressCounts,
       ])
     ) as PressCoverage["steps"],
     unassigned: 0,
@@ -149,10 +165,11 @@ export function collectNamedPresses(
       continue;
     }
     const { requestId, requestRoute, requestMs, elapsed, render, renderBound, pressToMark } = mark;
+    const overBound = mark.overBound === true;
     const row = requestId === undefined ? undefined : byRequest.get(requestId);
     const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
     const issueMatches = mark.name !== TIMING_MARK.issueComment || row?.issue === mark.issue;
-    const validDraw =
+    const measuredDraw =
       elapsed !== undefined &&
       elapsed > 0 &&
       pressToMark !== undefined &&
@@ -161,6 +178,9 @@ export function collectNamedPresses(
       (render === RENDER_SOURCE.element ||
         (render === RENDER_SOURCE.frameBound &&
           (renderBound === undefined || renderBound <= elapsed)));
+    // A run over the bound measured no draw: the bound stands in for it.
+    const draw = overBound ? PRESS_LIMIT_MS : measuredDraw ? elapsed : undefined;
+    const validDraw = draw !== undefined && pressToMark !== undefined;
     const joined =
       validDraw &&
       row !== undefined &&
@@ -177,14 +197,20 @@ export function collectNamedPresses(
       requestMs > 0 &&
       requestMs <= pressToMark &&
       row.elapsed <= requestMs &&
-      handlerFitsPress(mark.at, pressToMark, elapsed, row);
-    const accepted = joined || (step === "inbox-open" && mark.requestlessInbox === true);
+      handlerFitsPress(mark.at, pressToMark, draw, row);
+    // A run over the bound whose request had not answered has no log line to join.
+    const accepted =
+      joined ||
+      (step === "inbox-open" && mark.requestlessInbox === true) ||
+      (overBound && mark.requestPending === true);
     const bucket =
       !validDraw || !accepted
         ? "excluded"
-        : render === RENDER_SOURCE.element
-          ? "observed"
-          : "bounded";
+        : overBound
+          ? "overBound"
+          : render === RENDER_SOURCE.element
+            ? "observed"
+            : "bounded";
     for (const cohort of COHORTS) {
       if (cohort === "configured" && mark.login !== input.login) continue;
       const counts = coverage[cohort].steps[step];
@@ -194,20 +220,16 @@ export function collectNamedPresses(
     if (!validDraw || !accepted) continue;
     const evidence = [input.sources.rum(mark)];
     if (joined) evidence.push(input.sources.request(row));
-    const sample = {
-      at: mark.at,
-      login: mark.login,
-      ms: elapsed,
-      evidence,
-    };
+    const sample: Sample = { at: mark.at, login: mark.login, ms: draw, evidence };
+    // A run over the bound ranks above every measured one in the rows it reaches.
+    const run: Sample = overBound ? { ...sample, overBound: true } : sample;
+    const whole = overBound || render === RENDER_SOURCE.element;
     collect(
       step,
-      render === RENDER_SOURCE.element ? PRIMARY : DRAW_BOUND_PART,
+      whole ? PRIMARY : DRAW_BOUND_PART,
       build,
-      step === "inbox-open"
-        ? `RUM ${mark.name}: press to visible result, with an exact request log line when claimed`
-        : `RUM ${mark.name}: press to visible result, joined to its exact request log line`,
-      sample
+      pressSource(mark.name, step, whole),
+      run
     );
     if (joined) {
       collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
@@ -215,10 +237,13 @@ export function collectNamedPresses(
         ms: row.elapsed,
         requestTiming: requestTiming(row),
       });
-      collect(step, PRESS_REQUEST_PART, build, "RUM: request start through response body", {
+      collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, {
         ...sample,
         ms: requestMs,
       });
+    } else if (overBound && mark.requestPending === true) {
+      // The request had not answered at the bound, so the record names it as taking the bound.
+      collect(step, PRESS_REQUEST_PART, build, PRESS_REQUEST_SOURCE, run);
     }
     for (const [label, field] of PRESS_TIMING_PARTS) {
       const timing = mark[field];

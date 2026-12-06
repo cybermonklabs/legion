@@ -1,5 +1,6 @@
 import { stamp, TimingError, timestamp } from "./expert-path-inputs";
 import {
+  BOUND,
   BUILD_UNKNOWN,
   COHORTS,
   type Cohort,
@@ -8,7 +9,10 @@ import {
   DELIVERY_SPLIT_PARTS,
   DISPLAY_PARTS,
   DRAW_BOUND_PART,
+  type Figure,
+  figureRank,
   MINIMUM,
+  OVER_BOUND,
   PRESS_REQUEST_PART,
   PRESS_SERVER_PARTS,
   PRESS_STEPS,
@@ -25,6 +29,12 @@ import {
   type Summary,
   TURN_PART,
 } from "./expert-path-schema";
+
+// The cell of a figure at a rank a run over the bound holds, and the phrase that counts such runs.
+const OVER_BOUND_CELL = `over ${BOUND}`;
+const BOUND_RUNS = `Runs over the ${BOUND} bound:`;
+const BOUND_RUNS_PATTERN = new RegExp(` · ${BOUND_RUNS} (\\d+)\\.$`);
+const PENDING_PRESS_NOTE = `A mark over the bound whose request had not answered by then needs no request log line, and its browser request reads as press to the ${BOUND} bound.`;
 
 export function md(value: string): string {
   return value
@@ -77,6 +87,7 @@ function formatRowSource(row: ReportRow): string {
       .map(({ id, url }) => (url === undefined ? id : `[${md(id)}](<${url}>)`))
       .join(", ")}`;
   }
+  if (row.overBound !== undefined) source += ` · ${BOUND_RUNS} ${row.overBound}.`;
   return source;
 }
 
@@ -126,14 +137,14 @@ function formatCoverage(coverage: Coverage): string[] {
     for (const cohort of COHORTS) {
       const { steps, unassigned } = namedPresses[cohort];
       for (const step of PRESS_STEPS) {
-        const { marks, observed, bounded, excluded } = steps[step];
+        const { marks, observed, bounded, overBound, excluded } = steps[step];
         const joined = step === "inbox-open" ? "" : " joined";
         const evidence =
           step === "inbox-open"
             ? "Marks with no request claim contribute browser timing only. Missing, mismatched or duplicate claimed request evidence gives no named timing."
             : "Missing, mismatched or duplicate evidence gives no named timing.";
         notes.push(
-          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed}${joined} with an observed draw, ${bounded}${joined} with a draw estimate, ${excluded} excluded. ${evidence}`
+          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed}${joined} with an observed draw, ${bounded}${joined} with a draw estimate, ${overBound} over the ${BOUND} bound, ${excluded} excluded. ${evidence} ${PENDING_PRESS_NOTE}`
         );
       }
       notes.push(
@@ -227,6 +238,9 @@ export function validateRows(rows: readonly ReportRow[]): void {
       !row.build.trim()
     )
       throw new TimingError(`${name}: invalid count, window or source.`);
+    const overBound = row.overBound ?? 0;
+    if (!Number.isSafeInteger(overBound) || overBound < 0 || overBound > row.count)
+      throw new TimingError(`${name}: invalid count of runs over the ${BOUND} bound.`);
     const any = row.median !== undefined || row.p90 !== undefined || row.max !== undefined;
     if (any && row.count < MINIMUM)
       throw new TimingError(
@@ -234,20 +248,26 @@ export function validateRows(rows: readonly ReportRow[]): void {
       );
     if (!any && row.count >= MINIMUM)
       throw new TimingError(`${name}: figures are missing for ${row.count} events.`);
+    // A figure over the bound ranks above every number.
     if (
       any &&
       (row.median === undefined ||
         row.p90 === undefined ||
         row.max === undefined ||
-        !Number.isFinite(row.median) ||
-        !Number.isFinite(row.p90) ||
-        !Number.isFinite(row.max) ||
-        row.median < 0 ||
-        row.p90 < row.median ||
-        row.max < row.p90)
+        [row.median, row.p90, row.max].some(
+          (figure) => figure !== OVER_BOUND && !Number.isFinite(figure)
+        ) ||
+        figureRank(row.median) < 0 ||
+        figureRank(row.p90) < figureRank(row.median) ||
+        figureRank(row.max) < figureRank(row.p90))
     )
       throw new TimingError(`${name}: invalid timing figures.`);
-    if (row.p90 !== undefined && row.p90 > target) {
+    // A run over the bound ranks above every measured one, so it holds the maximum.
+    if (any && overBound > 0 !== (row.max === OVER_BOUND))
+      throw new TimingError(
+        `${name}: the maximum disagrees with ${overBound} runs over the ${BOUND} bound.`
+      );
+    if (row.p90 !== undefined && figureRank(row.p90) > target) {
       const cause = /^(\S.*?) \[Reviewed evidence\]\((?:<([^<>\s]+)>|([^<>\s]+))\)$/.exec(
         row.cause ?? ""
       );
@@ -325,7 +345,7 @@ export function renderReport(
     "",
     ...context,
     "",
-    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.",
+    `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
     "",
     HEADER,
     `|${" --- |".repeat(11)}`,
@@ -339,9 +359,9 @@ export function renderReport(
         row.build,
         `${stamp(row.window.from)} to ${stamp(row.window.to)}`,
         row.count,
-        row.median ?? DASH,
-        row.p90 ?? DASH,
-        row.max ?? DASH,
+        ...[row.median, row.p90, row.max].map((figure) =>
+          figure === OVER_BOUND ? OVER_BOUND_CELL : (figure ?? DASH)
+        ),
         formatRowSource(row),
         row.cause ?? DASH,
       ].join(" | ")} |`
@@ -401,12 +421,16 @@ export function checkRecord(markdown: string): void {
         `${step === undefined ? "Timing table" : STEPS[step].title}: invalid row.`
       );
     }
-    const figure = (cell: string | undefined) =>
+    const figure = (cell: string | undefined): Figure | undefined =>
       cell === DASH
         ? undefined
-        : /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/.test(cell ?? "")
-          ? Number(cell)
-          : NaN;
+        : cell === OVER_BOUND_CELL
+          ? OVER_BOUND
+          : /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/.test(cell ?? "")
+            ? Number(cell)
+            : NaN;
+    // A row without the phrase counts no run over the bound.
+    const runs = BOUND_RUNS_PATTERN.exec(source)?.[1];
     rows.push({
       step,
       part,
@@ -417,6 +441,7 @@ export function checkRecord(markdown: string): void {
       median: figure(median),
       p90: figure(p90),
       max: figure(max),
+      overBound: runs === undefined ? undefined : Number(runs),
       source,
       cause: cause === DASH ? undefined : cause,
     });

@@ -636,7 +636,12 @@ export interface Mark {
   requestRoute: string | undefined;
   requestMs: number | undefined;
   requestlessInbox?: true;
+  // The press's request had not answered at the bound: the mark names its route and no timing ID.
+  requestPending?: true;
   pressToMark: number | undefined;
+  // A first screen or named press that reached `PRESS_LIMIT_MS` from its start with no draw
+  // measured: the mark carries the bound and no draw field.
+  overBound?: true;
   render: RenderSource | undefined;
   renderBound: number | undefined;
   elapsed: number | undefined;
@@ -664,9 +669,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const name = RUM_MARKS.find((mark) => mark === named);
   // The response can arrive in a different SDK view from the one where the press happened.
   const sdkView = record(event?.view)?.name;
-  const pressView = NAMED_PRESS_NAMES.some((press) => press === name)
-    ? context?.press_view
-    : undefined;
+  const namedPress = NAMED_PRESS_NAMES.some((press) => press === name);
+  const pressView = namedPress ? context?.press_view : undefined;
   const view =
     name === TIMING_MARK.send ? context?.send_view : pressView === undefined ? sdkView : pressView;
   if (
@@ -693,22 +697,40 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
       "A matching Dispatch RUM action lacks its ID, UTC time or signed-in login."
     );
   }
-  const render = context.render_source;
+  // A first screen or named press that reached the bound carries `over_bound_ms` and no draw field.
+  // One that names the bound beside a draw field, or names another bound, gives no timing.
+  const boundClaim =
+    (namedPress || name === TIMING_MARK.firstScreen) && Object.hasOwn(context, "over_bound_ms");
+  const overBound =
+    boundClaim &&
+    context.over_bound_ms === PRESS_LIMIT_MS &&
+    !Object.hasOwn(context, "duration_ms") &&
+    !Object.hasOwn(context, "render_source") &&
+    !Object.hasOwn(context, "render_bound_ms");
+  const render = boundClaim ? undefined : context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
+  const pendingClaim = Object.hasOwn(context, "request_pending");
   const inboxPress = name === TIMING_MARK.inboxOpen && isInboxRumView(view);
   // A rejected claim is not a requestless press, even if none of its fields can be projected.
   const requestlessInbox =
     inboxPress &&
     !Object.hasOwn(context, "request_id") &&
     !Object.hasOwn(context, "request_route") &&
-    !Object.hasOwn(context, "request_ms");
+    !Object.hasOwn(context, "request_ms") &&
+    !pendingClaim;
   const namedRequest =
     name === TIMING_MARK.inboxOpen
       ? inboxPress && isInboxPressRoute(requestRoute)
       : isWritePressName(name) &&
         view === WRITE_PRESS_VIEWS[name] &&
         requestRoute === TIMED_WRITE_ROUTES[name];
+  // A pending claim that also names an answered request's fields claims neither.
+  const requestPending =
+    namedRequest &&
+    context.request_pending === true &&
+    !Object.hasOwn(context, "request_id") &&
+    !Object.hasOwn(context, "request_ms");
   return {
     id,
     at,
@@ -718,15 +740,18 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     build: scope.build,
     action: text(action?.id, uuidPattern),
     issue: text(context.issue_key, issuePattern),
-    requestId: namedRequest ? text(context.request_id, timingIdPattern) : undefined,
+    requestId:
+      namedRequest && !pendingClaim ? text(context.request_id, timingIdPattern) : undefined,
     requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
-    requestMs: namedRequest ? number(context.request_ms) : undefined,
+    requestMs: namedRequest && !pendingClaim ? number(context.request_ms) : undefined,
     ...(requestlessInbox ? { requestlessInbox: true as const } : {}),
+    ...(requestPending ? { requestPending: true as const } : {}),
     pressToMark: namedRequest || requestlessInbox ? number(context.press_to_mark_ms) : undefined,
+    ...(overBound ? { overBound: true as const } : {}),
     render:
       render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
     renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,
-    elapsed: number(context.duration_ms),
+    elapsed: boundClaim ? undefined : number(context.duration_ms),
     inputDelay: number(context.input_delay_ms),
     processing: number(context.processing_ms),
     presentation: number(context.presentation_ms),

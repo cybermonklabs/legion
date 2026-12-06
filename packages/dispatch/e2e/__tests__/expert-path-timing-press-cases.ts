@@ -170,6 +170,7 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
       marks: 19 + excluded,
       observed: 19,
       bounded: 0,
+      overBound: 0,
       excluded,
     });
   }
@@ -307,6 +308,7 @@ test("valid requestless Inbox opens contribute only browser draw and Event Timin
     marks: 21 + rejected.length,
     observed: 20,
     bounded: 1,
+    overBound: 0,
     excluded: rejected.length,
   });
 });
@@ -327,6 +329,7 @@ test("a named press draw estimate stays separate while its exact request still c
     marks: 20,
     observed: 19,
     bounded: 1,
+    overBound: 0,
     excluded: 0,
   });
   expect(renderReport(summary, [], [])).toContain(

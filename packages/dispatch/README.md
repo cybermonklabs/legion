@@ -422,6 +422,39 @@ Named press marks without a valid press-to-emission span do not contribute timin
 Event Timing rows describe the browser interaction when those parts are available.
 These intervals can overlap. Do not add them.
 
+A first screen or named press that reaches the 15 s bound (`PRESS_LIMIT_MS`),
+counted from the step's own start, with the page still shown, sends one mark
+with the step's own action name and `over_bound_ms: 15000`.
+That mark carries no `duration_ms`, `render_source` or `render_bound_ms`.
+A named press's bound mark keeps `press_to_mark_ms`, `press_view`, `issue_key`
+and the Event Timing fields of a measured one.
+Its request fields are those of a measured press when the request answered before the bound,
+`request_route` with `request_pending: true` when it had not,
+and none for an Inbox open that made no read.
+A mark that names the bound beside a draw field, or names another bound, gives no timing.
+
+The report counts each run over the bound as one event of its step, in the step's whole-step row.
+It counts toward the minimum of 20 events and toward the day widening,
+and it ranks above every measured run.
+A median, p90 or maximum that falls on such a run reads `over 15 s`,
+so no figure reads lower than what people waited.
+A median reads so when either of its two middle runs is one.
+A p90 over the bound is above every target, so it needs a reviewed cause,
+with that run's RUM action as the ranked sample.
+A press over the bound whose request answered joins its request log line by the rules above,
+with the 15 s standing in for the draw.
+It then adds its server and browser request samples, and a failed join excludes it.
+A press whose request had not answered adds a browser request sample over the bound,
+which names the request as taking the 15 s, and no server sample.
+A requestless Inbox open over the bound adds no request sample.
+A press over the bound still adds its Event Timing samples, which time the press itself.
+In a RUM read, each whole-step row of a first screen or named press,
+and each named press's **Browser request** row, ends its source with the number of runs over the bound.
+A named press's whole-step source says its runs end at the visible result or at the 15 s bound,
+and its **Browser request** source says a request still out at the bound reads as press to the bound.
+A **Draw estimate** row holds no run over the bound, so its source names the visible result alone.
+The named press coverage note counts runs over the bound beside the observed, estimated and excluded marks.
+
 The distinct `dispatch.send` action times the press to the Send request, not the saved turn
 becoming visible. It keeps the live route of the press even when the browser has moved.
 The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
@@ -525,6 +558,10 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
 ```
 
 `--check-record` validates timing report format 4 for both historical and post-roll reports.
+It reads an `over 15 s` figure and the count of runs over the bound, and a row without that count
+counts none, so a record written before the bound marks still validates.
+It refuses a row that counts runs over the bound while its maximum is a number,
+and a figure over the bound on a row that counts none.
 With a local file or stdin, it checks the table without reading any timing source or
 requiring a token. The `dispatch doc-read` example authenticates only to fetch the record.
 

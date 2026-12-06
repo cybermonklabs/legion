@@ -18,9 +18,13 @@ import {
   COHORTS,
   type Cohort,
   type Collect,
+  figureRank,
   type HasPart,
   type Inputs,
   MINIMUM,
+  OVER_BOUND,
+  PRESS_REQUEST_PART,
+  PRESS_STEPS,
   PRIMARY,
   REQUEST_TIMING,
   type ReportRow,
@@ -60,6 +64,13 @@ function missingStep(step: Step, withRum: boolean): string {
     : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
 }
 
+// In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
+// named press, and a named press's browser request.
+function holdsBoundRuns(step: Step, part: string): boolean {
+  const press = PRESS_STEPS.some((id) => id === step);
+  return part === PRIMARY ? press || step.endsWith("-first") : part === PRESS_REQUEST_PART && press;
+}
+
 function summaryRow(
   series: Series,
   cohort: Cohort,
@@ -79,9 +90,10 @@ function summaryRow(
       }
     }
   }
+  // A run over the bound ranks above every measured one, whatever its `ms`.
   const sorted = (end === to ? samples : samples.filter((sample) => sample.at < end)).sort(
     (a, b) => {
-      const order = a.ms - b.ms || a.at - b.at;
+      const order = (a.overBound ? 1 : 0) - (b.overBound ? 1 : 0) || a.ms - b.ms || a.at - b.at;
       if (order) return order;
       const aRef = Array.isArray(a.evidence) ? a.evidence[0] : a.evidence;
       const bRef = Array.isArray(b.evidence) ? b.evidence[0] : b.evidence;
@@ -98,6 +110,9 @@ function summaryRow(
     count,
     source: series.source,
   };
+  if (input.build !== undefined && holdsBoundRuns(series.step, series.part)) {
+    row.overBound = sorted.filter((sample) => sample.overBound).length;
+  }
   if (sorted[0]?.requestTiming !== undefined) {
     let database = 0;
     let pool = 0;
@@ -116,7 +131,12 @@ function summaryRow(
     throw new TimingError("Cannot rank timing samples.");
   }
   return {
-    row: { ...row, median: lo.ms + (hi.ms - lo.ms) / 2, p90: ranked.ms, max: max.ms },
+    row: {
+      ...row,
+      median: lo.overBound || hi.overBound ? OVER_BOUND : lo.ms + (hi.ms - lo.ms) / 2,
+      p90: ranked.overBound ? OVER_BOUND : ranked.ms,
+      max: max.overBound ? OVER_BOUND : max.ms,
+    },
     p90Sample: ranked,
   };
 }
@@ -138,7 +158,7 @@ function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRo
           url: url?.(),
         }));
         row.rankedSample = ranked;
-        if (row.p90 === undefined || row.p90 <= STEPS[step].target) continue;
+        if (row.p90 === undefined || figureRank(row.p90) <= STEPS[step].target) continue;
         const cause = reviewed.get(rowKey(row));
         const sample = ranked.map((ref) => ref.id).join(",");
         const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
