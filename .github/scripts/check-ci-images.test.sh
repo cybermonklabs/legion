@@ -12,12 +12,15 @@
 # gone.
 #
 # NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
-# when that variable is set, it runs the command it names once per row and reads what the
-# command prints — the HTTP status code of the manifest HEAD, and after it the
+# when that variable is set, it runs the command it names once per try of each row's read and
+# reads what the command prints — the HTTP status code of the manifest HEAD, and after it the
 # legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
-# answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
-# digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# answers for one, or else a line naming the transport error that try ended in. Most cases set
+# it to `head.sh` below, which answers 200 for every digest but the ones MISSING names, 404 for
+# those, and the label LABELS pairs with a digest; the mode case and the transport cases set it
+# to `spy.sh`, which logs each digest it is asked about and answers each try of a digest from a
+# list where SPY_ANSWERS gives one. So the two checks that read ghcr.io are driven by a case,
+# and nothing is pulled.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -80,14 +83,24 @@ echo "$status$label"
 SH
 chmod +x "$head_script"
 
-# The spy the mode case drives the check with: it answers 200 for every digest and writes each
-# one it was asked about to $SPY_LOG. The check reads ghcr.io through this seam alone, so a run
-# that leaves the log empty made no network read.
+# The spy the mode case and the transport cases drive the check with. It writes each digest it
+# was asked about to $SPY_LOG, which is how a case counts the reads the check made: the check
+# reads ghcr.io through this seam alone, so a run that leaves the log empty made no network
+# read. It answers 200, unless $SPY_ANSWERS holds a file named for the digest: then the digest's
+# Nth try gets that file's Nth line, and every try after its last line gets the last line. A
+# line is what the seam reads: an HTTP status code, or the name of a transport error.
 spy_script="$work/spy.sh"
 cat > "$spy_script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "${SPY_LOG:?}"
-echo 200
+answers="${SPY_ANSWERS:-}/$1"
+if [ -z "${SPY_ANSWERS:-}" ] || [ ! -f "$answers" ]; then
+  echo 200
+  exit 0
+fi
+try=$(grep -cxF -- "$1" "$SPY_LOG")
+line=$(sed -n "${try}p" "$answers")
+echo "${line:-$(sed -n '$p' "$answers")}"
 SH
 chmod +x "$spy_script"
 
@@ -282,6 +295,25 @@ run_check() {
     "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
+}
+
+# run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
+# the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
+# the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
+# asked the stand-in about the digest.
+run_flaky() {
+  local root=$1 digest=$2
+  shift 2
+  rm -rf "$work/answers"
+  mkdir "$work/answers"
+  printf '%s\n' "$@" > "$work/answers/$digest"
+  : > "$work/spy.log"
+  set +e
+  out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_ANSWERS="$work/answers" \
+    SPY_LOG="$work/spy.log" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+  tries=$(grep -cxF -- "$digest" "$work/spy.log" || true)
 }
 
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
@@ -806,6 +838,33 @@ check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copi
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
+
+echo "case: rule 9 — a read that ends in a transport error is tried again"
+# A timeout, a refused or reset connection, an HTTP 429 or a 5xx says ghcr.io did not answer
+# that try, not what the package holds. The check tries such a read again, up to three tries,
+# and a row whose every try ended that way is refused as a row it could not read, never as one
+# the package lacks. A 404 is the package's answer, and is refused at the first try.
+root=$(fixture transport)
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out' 200
+check "a timeout and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+check "with the row in the package" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
+
+run_flaky "$root" "$GOLANG" 503 200
+check "an HTTP 503 and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out'
+check "a timeout at every try is refused" "$(is "$status" 1)"
+check "after three tries and no more" "$(is "$tries" 3)"
+check "naming the transport error and the tries" \
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (TimeoutError: The read operation timed out)")"
+check "and never as a row the package lacks" "$(is "$(contains "$out" 'is not in the package')" false)"
+
+run_flaky "$root" "$GOLANG" 404
+check "a 404 is refused" "$(is "$status" 1)"
+check "at the first try" "$(is "$tries" 1)"
+check "as a row the package lacks" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
