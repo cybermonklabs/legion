@@ -1395,8 +1395,6 @@ func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksWithItsOwnCredentialHe
 			second := f.commit(t, "base\nfirst\nsecond\n")
 			marker := filepath.Join(t.TempDir(), "upload-pack-ran")
 			if tc.extraParent {
-				// The head is made again with one more parent header after committer, and the
-				// branch moves to it.
 				headers, message, _ := strings.Cut(f.setup.Raw(f.origin, f.git, "cat-file", "commit", second), "\n\n")
 				objects := t.TempDir()
 				writeFiles(t, objects, map[string]string{"commit": headers + "\nparent --upload-pack=touch " + marker + ";git-upload-pack\n\n" + message})
@@ -1898,8 +1896,8 @@ func TestAReviewClonesAbbreviationIsGitsLengthForTheSharedClonesCount(t *testing
 // A review clone reads a commit's parents as git reads them (recordedParents): the `parent` lines
 // that directly follow its `tree` line, and no later `parent` header, such as one after
 // `committer` whose text is an option that runs a command, nor a line of the message that reads
-// like one. A parent git reads that is no full commit id, and a commit whose first header is no
-// tree, are each refused, naming the commit and what it records.
+// like one. Parents are 40 hex digits of SHA-1 in either case, returned lower-case. Every other
+// value and a commit whose first header is no tree are refused, naming the commit and what it records.
 func TestAReviewCloneReadsACommitsParentsAsGitReadsThem(t *testing.T) {
 	t.Parallel()
 	commit, tree := strings.Repeat("c", 40), strings.Repeat("e", 40)
@@ -1912,11 +1910,18 @@ func TestAReviewCloneReadsACommitsParentsAsGitReadsThem(t *testing.T) {
 	}{
 		{"a commit with no parent", "tree " + tree + "\n" + people + "\nroot\n", nil, ""},
 		{"a merge", "tree " + tree + "\nparent " + first + "\nparent " + second + "\n" + people + "\nmerge\n", []string{first, second}, ""},
-		{"a parent of SHA-256's length", "tree " + tree + "\nparent " + sha256 + "\n" + people + "\none\n", []string{sha256}, ""},
+		{"a parent of SHA-256's length", "tree " + tree + "\nparent " + sha256 + "\n" + people + "\none\n", nil, `records the parent "` + sha256 + `", which is no full SHA-1 commit id`},
 		{"one more parent header after committer", "tree " + tree + "\nparent " + first + "\n" + people + "parent --upload-pack=touch marker;git-upload-pack\n\nevil\n", []string{first}, ""},
 		{"a message line that reads as a parent", "tree " + tree + "\nparent " + first + "\n" + people + "\nparent " + second + "\n", []string{first}, ""},
-		{"a parent git reads that is no full commit id", "tree " + tree + "\nparent " + first + "\nparent --upload-pack=touch marker\n" + people + "\nevil\n", nil, `records the parent "--upload-pack=touch marker", which is no full commit id`},
-		{"a parent of upper-case hex", "tree " + tree + "\nparent " + strings.ToUpper(first) + "\n" + people + "\none\n", nil, "which is no full commit id"},
+		{"a parent git reads that is no full commit id", "tree " + tree + "\nparent " + first + "\nparent --upload-pack=touch marker\n" + people + "\nevil\n", nil, `records the parent "--upload-pack=touch marker", which is no full SHA-1 commit id`},
+		{"a parent of upper-case hex", "tree " + tree + "\nparent " + strings.ToUpper(first) + "\n" + people + "\none\n", []string{first}, ""},
+		{"a parent of mixed-case hex", "tree " + tree + "\nparent " + first[:20] + strings.ToUpper(first[20:]) + "\n" + people + "\none\n", []string{first}, ""},
+		{"a parent of 39 hex digits", "tree " + tree + "\nparent " + first[:39] + "\n" + people + "\none\n", nil, `records the parent "` + first[:39] + `", which is no full SHA-1 commit id`},
+		{"a parent of 41 hex digits", "tree " + tree + "\nparent " + first + "a\n" + people + "\none\n", nil, `records the parent "` + first + `a", which is no full SHA-1 commit id`},
+		{"a parent of 40 digits with a non-hex digit", "tree " + tree + "\nparent " + first[:39] + "g\n" + people + "\none\n", nil, `records the parent "` + first[:39] + `g", which is no full SHA-1 commit id`},
+		{"an empty parent", "tree " + tree + "\nparent \n" + people + "\none\n", nil, `records the parent "", which is no full SHA-1 commit id`},
+		{"a parent with leading whitespace", "tree " + tree + "\nparent  " + first + "\n" + people + "\none\n", nil, `records the parent " ` + first + `", which is no full SHA-1 commit id`},
+		{"a parent with trailing whitespace", "tree " + tree + "\nparent " + first + " \n" + people + "\none\n", nil, `records the parent "` + first + ` ", which is no full SHA-1 commit id`},
 		{"a commit whose first header is no tree", "parent " + first + "\ntree " + tree + "\n" + people + "\none\n", nil, "not its tree"},
 	} {
 		parents, err := recordedParents(commit, tc.object)

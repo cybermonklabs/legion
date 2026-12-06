@@ -1466,12 +1466,16 @@ A git read by id of a commit the clone does not hold (`git show <id>`, `git diff
 trees after `git show <tip~250>`, git 2.53.0), and on a repository of millions of commits such
 a read can need more memory than the pod has free, and the pod's memory guard may stop it. So
 the reviewer reads a commit the clone does not hold, and older history, from GitHub (`gh api
-repos/<owner>/<repo>/commits/<commit>`, `gh api repos/<owner>/<repo>/compare/<base>...<head>`,
-or GraphQL `blame`), as its role prompt (`packages/daemon/internal/prompts/roles/reviewer.md`)
-tells it, and tests for a commit without fetching it (`GIT_NO_LAZY_FETCH=1 git cat-file -e
-<commit>^{commit}`). git's own `git fetch --deepen=<n>` is no way to more of it: it marks each
-commit n below an old shallow root as a root whether or not the clone holds that commit's
-parents through another path, so it can cut history the clone holds. The
+repos/<owner>/<repo>/commits/<commit>` for one commit,
+`gh api repos/<owner>/<repo>/compare/<base>...<head>` for what `<head>` changed since its merge
+base with `<base>` (`git diff <base>...<head>`), or GraphQL `blame`), as its role prompt
+(`packages/daemon/internal/prompts/roles/reviewer.md`) tells it, and tests for a commit without
+fetching it (`GIT_NO_LAZY_FETCH=1 git cat-file -e <commit>^{commit}`). A later round reads the
+whole change when `GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor <commit> <head>` does not
+exit 0, including when the clone does not hold the last reviewed commit or a rewrite left it
+out of the head's ancestry. That test fetches nothing. git's own `git fetch --deepen=<n>` is no
+way to more of it: it marks each commit n below an old shallow root as a root whether or not the
+clone holds that commit's parents through another path, so it can cut history the clone holds. The
 clone's one fetch refspec makes a bare `git fetch origin` in it fetch only the shared clone's
 record of the default branch, never the shared clone's HEAD, a local branch of the issue's
 workspace, with that commit's whole history. The clone's remote `github`, the issue's repository

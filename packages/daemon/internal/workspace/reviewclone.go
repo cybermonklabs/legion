@@ -401,9 +401,8 @@ func sharedCloneURL(clone string) string { return "file://" + clone }
 // is the shared clone's file:// URL with reviewUploadPack and the default branch's refspec, and
 // whose core.abbrev is the shared clone's length (restoreSharedOrigin), then, under the shared
 // clone's store lock, its history bounded (boundReviewHistory, with at most commitBound commits),
-// which reads the head; GitHub's remote with the default branch's one refspec
-// (restoreGitHubRemote), origin's HEAD and the commits whose trees jj's reads of the review need
-// (reviewTreeCommits);
+// which reads the head; GitHub's remote (restoreGitHubRemote), origin's HEAD and the commits whose
+// trees jj's reads of the review need (reviewTreeCommits);
 // then, in a checkout place, those trees (fetchReviewTrees), the head's checkout, which fetches
 // the head's blobs, and jj colocated with it. With replace, the clone already at Dir is removed
 // (RemoveReviewClone) only then, once the new one stands on the head, so a new clone that cannot
@@ -521,9 +520,8 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 // upload-pack and its refspec, and core.abbrev to the shared clone's length (restoreSharedOrigin),
 // and, under the shared clone's store lock, its history bounded again (boundReviewHistory, with at
 // most commitBound commits), which fetches origin's branches and the head again from the shared
-// clone; GitHub's remote set again to its URL, the default branch's one refspec and gh's default
-// (restoreGitHubRemote); then the commits whose trees jj's reads of the review need
-// (reviewTreeCommits), and, in a
+// clone; GitHub's remote set again (restoreGitHubRemote); then the commits whose trees jj's reads
+// of the review need (reviewTreeCommits), and, in a
 // checkout place, those trees
 // (fetchReviewTrees) and the head's blobs the clone lacks, each fetched in one transfer, jj's index
 // built again (`jj debug reindex`), the working copy updated where jj finds it stale (`jj workspace
@@ -625,7 +623,6 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 	if log == nil {
 		log = func(string) {}
 	}
-	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
 	pairs := [][2]string{
 		{"remote.origin.url", sharedCloneURL(clone)},
 		{"remote.origin.uploadpack", reviewUploadPack},
@@ -635,12 +632,7 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 		branch := "refs/remotes/origin/" + defaultBranch
 		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
 	}
-	for _, pair := range pairs {
-		if _, err := RunChecked(ctx, run, []string{"git", gitDir, "config", "--replace-all", pair[0], pair[1]}, reviewProvisionEnv, dir); err != nil {
-			return err
-		}
-	}
-	return nil
+	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
 }
 
 // reviewAbbrev is the length to which git abbreviates an object id by itself (core.abbrev unset)
@@ -771,12 +763,12 @@ func packIndexObjects(index string) (uint32, error) {
 // removed, since that git may have written any of them since, and a clone of an earlier release
 // holds `git remote add`'s refspec.
 func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository ghrepo.Repository, defaultBranch string) error {
-	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
 	remote := "remote." + ReviewGitHubRemote
 	pairs := [][2]string{{remote + ".url", GitHubURL(repository)}}
 	if defaultBranch != "" {
 		pairs = append(pairs, [2]string{remote + ".fetch", "+refs/heads/" + defaultBranch + ":refs/remotes/" + ReviewGitHubRemote + "/" + defaultBranch})
 	} else {
+		gitDir := "--git-dir=" + filepath.Join(dir, ".git")
 		// git config exits 5 where the key it is to unset is not there.
 		argv := []string{"git", gitDir, "config", "--unset-all", remote + ".fetch"}
 		result, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
@@ -788,12 +780,7 @@ func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository
 		}
 	}
 	pairs = append(pairs, [2]string{remote + ".gh-resolved", "base"})
-	for _, pair := range pairs {
-		if _, err := RunChecked(ctx, run, []string{"git", gitDir, "config", "--replace-all", pair[0], pair[1]}, reviewProvisionEnv, dir); err != nil {
-			return err
-		}
-	}
-	return nil
+	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
 }
 
 // reviewTreeCommitLimit is how many of the commits from the merge base to the head, nearest the
@@ -1713,9 +1700,9 @@ func commitParents(ctx context.Context, run Runner, dir string, commits []string
 // hash-object -t commit -w` stores and `git fsck --strict` passes, and `git log --format=%P`
 // shows the parents before it alone. Whoever can push to a pull request's head can write such a
 // header, and its text, read as a parent the clone lacks, would reach a fetch's command line
-// (walkGitHubFrontier). A parent git reads that is no full commit id is refused, naming the commit
-// and the value, as git refuses a commit whose parents are bad, and so is a commit whose first
-// header is no tree.
+// (walkGitHubFrontier). git reads a parent as 40 hex digits of SHA-1 in either case, and this returns
+// its lower-case id. Every other value is refused, naming the commit and the value, as git refuses
+// a commit whose parents are bad, and so is a commit whose first header is no tree.
 func recordedParents(commit, object string) ([]string, error) {
 	headers, _, _ := strings.Cut(object, "\n\n")
 	lines := strings.Split(headers, "\n")
@@ -1728,10 +1715,10 @@ func recordedParents(commit, object string) ([]string, error) {
 		if !ok {
 			break
 		}
-		if !fullCommitID(parent) {
-			return nil, fmt.Errorf("the commit %s records the parent %q, which is no full commit id", commit, parent)
+		if len(parent) != 40 || strings.Trim(parent, "0123456789abcdefABCDEF") != "" {
+			return nil, fmt.Errorf("the commit %s records the parent %q, which is no full SHA-1 commit id", commit, parent)
 		}
-		parents = append(parents, parent)
+		parents = append(parents, strings.ToLower(parent))
 	}
 	return parents, nil
 }
