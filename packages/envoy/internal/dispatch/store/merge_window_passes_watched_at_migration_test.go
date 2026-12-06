@@ -12,10 +12,8 @@ const mergeWindowWatchedAtVersion = 20261205120502
 
 // TestMigrationAddsMergeWindowWatchedAt runs the shipped files: a pass row stored before the
 // migration takes the migration's time as its watched_at; the release before's statements, which
-// name none of it, still insert, update and read a row, and an insert of theirs gets the insert's
-// time from the default; the evaluator's pending upsert, which names watched_at in its insert
-// alone, keeps the first time stored over a later pass's upsert, and no later write of either
-// release moves it.
+// name none of it, still insert, update and read a row, an insert of theirs gets the insert's
+// time from the default, and their writes leave a stored row's watched_at as it was.
 func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,25 +61,7 @@ func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select completed, pending from merge_window_passes where repo = 'acme/old'`).Scan(&completed, &pending); err != nil || completed != "done" || pending != "next" {
 		t.Fatalf("the release before's read: completed %q pending %q (%v), want done and next", completed, pending, err)
 	}
-
-	// The evaluator's pending upsert (mergewindow, evaluator.go's repository) at two passes of two
-	// inputs: the first time stored wins.
-	first := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	for _, pass := range []struct {
-		pending string
-		at      time.Time
-	}{{"first input", first}, {"second input", first.Add(10 * time.Minute)}} {
-		if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-			on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-			failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, "acme/watched", pass.pending, pass.at); err != nil {
-			t.Fatalf("the evaluator's pending upsert at %v: %v", pass.at, err)
-		}
-	}
-	if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, pending) values ('acme/watched', 'input')
-		on conflict (repo) do update set pending = excluded.pending`); err != nil {
-		t.Fatalf("a pass's write over the watched row: %v", err)
-	}
-	if at, kept := watchedAt("acme/watched"), watchedAt("acme/old"); !at.Equal(first) || !kept.Equal(old) {
-		t.Errorf("watched_at after later writes: acme/watched %v, acme/old %v; want %v and %v, the first times stored", at, kept, first, old)
+	if kept := watchedAt("acme/old"); !kept.Equal(old) {
+		t.Errorf("acme/old's watched_at after the release before's writes is %v, want %v, the migration's time", kept, old)
 	}
 }

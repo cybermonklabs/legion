@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -816,6 +817,71 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	})
 	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
 		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: the Dispatch issue of #1")
+	})
+}
+
+// No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
+// before that moment answers it as its next pass, the first moment past GitHubReadBound after the
+// start of the last complete read or, before any complete read, after watched_at, whether the pass
+// judged the repository or skipped its unchanged input; and the pass at that moment posts the
+// give-way. A complete read before it wakes the evaluator itself (dispatch_merge_window).
+// Negative control: answering PassInterval alone, the pass at minute 14 answers minute 19, four
+// minutes after the window should have given way, and both rows fail.
+func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	// requireNext fails the test unless step answered its next pass no later than bound.
+	requireNext := func(t *testing.T, step string, next, bound time.Time) {
+		t.Helper()
+		if next.After(bound) {
+			t.Fatalf("%s answers its next pass at %s, after %s, the first moment past GitHubReadBound",
+				step, next.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
+		}
+	}
+	t.Run("after the last complete read", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		x.h.Approve(2, x.q)
+		read := time.Now().UTC().Truncate(time.Second)
+		if _, err := x.h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, read); err != nil {
+			t.Fatalf("set the start of the last complete read: %v", err)
+		}
+		x.h.Clock = clocktest.New(read.Add(14 * time.Minute))
+		x.h.Evaluator.Clock = x.h.Clock
+		bound := read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		next := x.h.Pass()
+		x.w.require(t, "the pass 14 minutes after the read began", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+		requireNext(t, "the pass 14 minutes after the read began", next, bound)
+		x.h.Clock.Advance(30 * time.Second)
+		next = x.h.Pass()
+		x.w.require(t, "the pass of the unchanged input 30 seconds later")
+		requireNext(t, "the pass of the unchanged input 30 seconds later", next, bound)
+		x.h.Clock.Set(next)
+		x.h.Pass()
+		since := gaveWayPrefix + "GitHub not read since " + read.Format(time.RFC3339)
+		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
+	})
+	t.Run("before any complete read", func(t *testing.T) {
+		t.Parallel()
+		x := newPair(t)
+		x.h.Approve(2, x.q)
+		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
+			t.Fatal(err)
+		}
+		watched := time.Now().UTC().Truncate(time.Second)
+		x.h.Clock = clocktest.New(watched)
+		x.h.Evaluator.Clock = x.h.Clock
+		bound := watched.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		x.h.Pass()
+		x.w.require(t, "the first pass of a repository never read", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.h.Clock.Advance(14 * time.Minute)
+		next := x.h.Pass()
+		x.w.require(t, "the pass of the unchanged input 14 minutes later")
+		requireNext(t, "the pass of the unchanged input 14 minutes later", next, bound)
+		x.h.Clock.Set(next)
+		x.h.Pass()
+		since := gaveWayPrefix + "GitHub not read since " + watched.Format(time.RFC3339)
+		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
 	})
 }
 

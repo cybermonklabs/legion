@@ -218,12 +218,12 @@ func (w *window) orderWindow(snap int) *window {
 	return w.order.peers[snap-1]
 }
 
-// member is one rank receive passes: the own rank of the pull request at place of snapshot snap,
-// or, at place -1, the rank of a peer at snap whose pull requests were not read.
-type member struct{ snap, place int }
+// orderMember is one rank receive passes: the own rank of the pull request at place of snapshot
+// snap, or, at place -1, the rank of a peer at snap whose pull requests were not read.
+type orderMember struct{ snap, place int }
 
 // memberRank is m's delivery rank.
-func (w *window) memberRank(m member) DeliveryRank {
+func (w *window) memberRank(m orderMember) DeliveryRank {
 	if m.place < 0 {
 		return DeliveryRank{Unread: peerUnread}
 	}
@@ -231,13 +231,13 @@ func (w *window) memberRank(m member) DeliveryRank {
 }
 
 // sortedMembers is the members of l by snapshot and then place.
-func sortedMembers(l lent) []member {
-	return slices.SortedFunc(maps.Keys(l), func(a, b member) int { return cmp.Or(cmp.Compare(a.snap, b.snap), cmp.Compare(a.place, b.place)) })
+func sortedMembers(l lent) []orderMember {
+	return slices.SortedFunc(maps.Keys(l), func(a, b orderMember) int { return cmp.Or(cmp.Compare(a.snap, b.snap), cmp.Compare(a.place, b.place)) })
 }
 
 // lent is a set of members, each with the facts, sorted, of the path that lent it with the fewest
 // (nil for one whose path reads no fact that was not read).
-type lent map[member][]string
+type lent map[orderMember][]string
 
 // add adds each member of from to l, its facts with each of extra, keeping for each member the
 // path with fewer facts, and answers whether l changed.
@@ -341,7 +341,7 @@ func (w *window) effective(snap, place int, recv map[string]lent) lent {
 		if s.rank.Known && s.rank.IssueKey != "" {
 			l.add(recv[s.rank.IssueKey])
 		}
-		l[member{snap, s.place}] = nil
+		l[orderMember{snap, s.place}] = nil
 	}
 	return l
 }

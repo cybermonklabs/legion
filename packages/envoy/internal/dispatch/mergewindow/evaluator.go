@@ -26,10 +26,9 @@ import (
 )
 
 const (
-	// PassInterval is the longest the evaluator goes without a pass. The 15-minute rule
-	// (GitHubReadBound) turns a repository unread with no event to wake it, so where that comes
-	// sooner a repository's pass answers the moment it gives way as its due instead (giveWayAt),
-	// and the window gives way at the bound rather than up to PassInterval after it.
+	// PassInterval is the longest the evaluator goes without a pass. A repository turns unread at
+	// GitHubReadBound with no event to wake the evaluator, so a pass is also due at the moment it
+	// gives way (giveWayAt): the window gives way at the bound, not up to PassInterval after it.
 	PassInterval = 5 * time.Minute
 	// The merge window's check-write attempts share these rolling installation bounds.
 	PostsPerMinute = 60
@@ -48,17 +47,17 @@ const (
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
 	// to tell it apart.
-	verdictRules = 3
+	verdictRules = 4
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
-// Evaluator is the merge window's evaluator: each pass loads each repository's snapshot once
+// Evaluator is the merge window's evaluator: each pass loads each repository's snapshot
 // (Load, delivery.LoadWindowSnapshot in the server), which that repository's judgement reads, and
 // so does the judgement of each repository it lends rank to along a merge order (Snapshot.Peers);
 // asks the conflict worker the questions the verdicts need; and posts the merge-window check run to
-// each head whose verdict changed.
+// each head whose verdict changed. Replanning a repository in its retry backoff reads it again.
 type Evaluator struct {
 	Pool   *store.Pool
 	Load   func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
@@ -130,7 +129,8 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 }
 
 // Pass judges and posts every repository once, and answers when the next pass is due: PassInterval
-// from now, or sooner, when the bound of PostsPerMinute left a verdict to post.
+// from now, or sooner, at the moment a repository gives way, at a repository's retry time, or when
+// the bound of PostsPerMinute left a verdict to post.
 func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	next := e.clock().Now().Add(2 * time.Second)
 	// The journal uses the exact session holding this gate. Losing the advisory-lock
@@ -140,12 +140,29 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// pass loads every repository's snapshot once (load), judges every repository and then posts its
-// verdicts, with every call to GitHub counted under the window's caller (GitHubCaller). The
-// repositories of one installation share its post bounds (reservePost), so each installation's
-// posts wait until every repository is judged and go in one order (post), and a bound, limit or
-// error of one installation never stops another's posts. Installations post in the order of their
-// first repository in Repos.
+// The pass first loads each repository's snapshot once (load) for its own judgement and the
+// judgements it lends rank to along the merge order. Replanning a held repository reads it again.
+//
+// pass judges every repository once and posts its verdicts, with every call to GitHub counted
+// under the window's caller (GitHubCaller). The repositories of one installation share its post
+// bounds (reservePost), so the pass first mints each repository's check token, whose installation
+// groups it (installations), and then takes the installations one at a time, in the order of their
+// first repository in Repos: it judges that installation's repositories, posts their verdicts in
+// one order across them (post, installationOrder) and settles them (finish). An installation's
+// posts wait only for its own repositories, and a bound, limit or error of one installation never
+// stops another's posts. A repository whose check token cannot be minted is judged and settled on
+// its own, and posts nothing.
+//
+// While a retry backoff holds back a repository of an installation, whatever its cause, no success
+// of another repository of that installation is posted until the held one is planned again: a pass
+// that plans any repository of the installation also judges each one it skipped only because it
+// waits out its retry time, and plans them together, so the held repository's failures go first. A
+// held repository the pass cannot plan so keeps every success of the installation for a later pass
+// (post). With no other repository of the installation to plan, a held one waits for its retry
+// time.
+//
+// The next pass is due PassInterval from now, or sooner: at the moment a repository gives way
+// (giveWayAt), whether the pass judged it or skipped it, and when a repository is due again.
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	now := e.clock().Now()
@@ -156,27 +173,41 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	}
 	loads := e.load(ctx, lease, build, now)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
-	repos := make([]*repositoryPass, len(e.Repos))
-	var installations []string
-	byInstallation := map[string][]*repositoryPass{}
-	for k, repo := range e.Repos {
-		r := e.repository(ctx, lease, repo, build, e.clock().Now(), loads, &reads)
-		repos[k] = r
-		if !r.planned {
+	for _, group := range e.installations(ctx) {
+		var planned []*repositoryPass
+		var held []*member
+		var heldWake time.Time
+		for _, m := range group.members {
+			r, isHeld, wake := e.repository(lease, m, build, loads, &reads, false)
+			if isHeld {
+				held, heldWake = append(held, m), sooner(heldWake, wake)
+				continue
+			}
+			if r != nil {
+				planned = append(planned, r)
+			}
+			next = sooner(next, wake)
+		}
+		if len(planned) == 0 {
+			for _, m := range held {
+				m.logIfCalled()
+			}
+			next = sooner(next, heldWake)
 			continue
 		}
-		installation := e.GitHub.TokenScope(r.token)
-		if _, seen := byInstallation[installation]; !seen {
-			installations = append(installations, installation)
+		failuresOnly := false
+		for _, m := range held {
+			r, _, wake := e.repository(lease, m, build, loads, &reads, true)
+			next = sooner(next, wake)
+			if r == nil {
+				failuresOnly = true
+				continue
+			}
+			planned = append(planned, r)
 		}
-		byInstallation[installation] = append(byInstallation[installation], r)
-	}
-	for _, installation := range installations {
-		e.post(lease, installation, byInstallation[installation])
-	}
-	for _, r := range repos {
-		if due := e.finish(lease, r); !due.IsZero() && due.Before(next) {
-			next = due
+		e.post(lease, group.installation, planned, failuresOnly)
+		for _, r := range planned {
+			next = sooner(next, e.finish(lease, r))
 		}
 	}
 	return next
@@ -204,6 +235,14 @@ func (e *Evaluator) load(ctx context.Context, lease *pgxpool.Conn, build string,
 	return loads
 }
 
+// sooner is the earlier of a and b, where the zero time is no moment at all.
+func sooner(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
 // passCost is what one repository's pass did, for its log line.
 type passCost struct {
 	heads, questions, answered, failed, carries, carryFailed int
@@ -216,56 +255,133 @@ type passCost struct {
 	requests githubapp.RequestCounter
 }
 
-// repositoryPass is one repository's part of a pass: what repository judged and planned, what post
-// made of the plan, and what finish settles.
-type repositoryPass struct {
-	repo, owner, name, token string
-	log                      *slog.Logger
-	now                      time.Time
+// member is one repository of a pass from its check-token mint on: what the pass knows of it
+// before it judges it, and what its pass line reports.
+type member struct {
+	repo, owner, name string
+	// token is the repository's check token, or mintErr why the pass could not mint one.
+	token   string
+	mintErr error
+	log     *slog.Logger
 	// ctx is the pass's context with cost's request observer, which every GitHub call of the
-	// repository runs on, its posts included.
+	// repository runs on: the two token mints, the check-run writes, and, through
+	// observePublications' own read context, the App identity read and the check-run reads.
 	ctx  context.Context
 	cost passCost
-	// unread is the snapshot's Unread, for the pass line.
+	// unread is the snapshot's Unread once the pass loaded it, for the pass line.
 	unread string
-	// journaled is whether the pass wrote the pending input (fingerprint, failures) that finish
-	// settles, and logged whether finish writes the pass line.
-	journaled, logged bool
-	fingerprint       string
-	failures          int
-	// judged is whether every carry and question was answered, and planned whether plan holds
-	// the posts that bring heads, the judged heads, to their verdicts.
-	judged, planned bool
-	heads           []string
-	plan            []plannedPost
+}
+
+// logPass writes m's pass line: what the pass did of the repository, and every GitHub request it
+// made for it.
+func (m *member) logPass() {
+	cost := &m.cost
+	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
+		"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
+		"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
+		"queue_stays_withheld", cost.withheld, "github_unread", m.unread, "requests", cost.requests.Counts())
+}
+
+// logIfCalled writes the pass line of a repository the pass did not judge only where its
+// check-token mint called GitHub, so every request of a pass is in a line and a repository the
+// pass skipped whole writes none.
+func (m *member) logIfCalled() {
+	if len(m.cost.requests.Counts()) > 0 {
+		m.logPass()
+	}
+}
+
+// installationGroup is the repositories of one App installation in a pass, in Repos order, which
+// share its post bounds; or one repository whose check token the pass could not mint, with no
+// installation.
+type installationGroup struct {
+	installation string
+	members      []*member
+}
+
+// installations mints the check token of every repository of Repos and groups the repositories by
+// the installation each token names (githubapp.Client.TokenScope), each group in the order of its
+// first repository in Repos. A repository whose token the pass could not mint is a group of its
+// own.
+func (e *Evaluator) installations(ctx context.Context) []installationGroup {
+	var groups []installationGroup
+	index := map[string]int{}
+	for _, repo := range e.Repos {
+		m := &member{repo: repo, log: e.log().With("repository", repo)}
+		// Before the repository's first request.
+		m.ctx = m.cost.requests.Observe(ctx, repo)
+		owner, name, ok := strings.Cut(repo, "/")
+		if !ok {
+			m.mintErr = errors.New("the repository is not owner/name")
+			groups = append(groups, installationGroup{members: []*member{m}})
+			continue
+		}
+		m.owner, m.name = owner, name
+		m.token, m.mintErr = e.repoToken(m.ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
+		if m.mintErr != nil {
+			groups = append(groups, installationGroup{members: []*member{m}})
+			continue
+		}
+		e.mu.Lock()
+		delete(e.permissionLogged, repo)
+		e.mu.Unlock()
+		installation := e.GitHub.TokenScope(m.token)
+		k, seen := index[installation]
+		if !seen {
+			k, index[installation] = len(groups), len(groups)
+			groups = append(groups, installationGroup{installation: installation})
+		}
+		groups[k].members = append(groups[k].members, m)
+	}
+	return groups
+}
+
+// repositoryPass is a repository the pass planned: the plan post makes, what post made of it, and
+// what finish settles.
+type repositoryPass struct {
+	*member
+	now time.Time
+	// fingerprint is the pending input the pass wrote, and failures its failed passes so far,
+	// which finish settles (finishPass).
+	fingerprint string
+	failures    int
+	// heads are the judged heads, which plan brings to their verdicts.
+	heads []string
+	plan  []plannedPost
 	// orders is what the post at each head says of the merge order (window.orderPosts), by head,
 	// which post records through Evaluator.Receipts: nil where Receipts is, and none for a head a
 	// queue stay keeps, whose patch keeps the verdict its run was posted with.
 	orders map[string]OrderPost
-	// left is how many posts of plan were not attempted, stopped whether the posting ended before
-	// the repository pruned, and all whether GitHub took every post made, each was recorded, and
-	// every publication was observed. due is when the repository is due again, or the zero time.
-	left    int
-	stopped bool
-	all     bool
-	due     time.Time
-	// giveWay is the moment the snapshot gives way (giveWayAt), or the zero time, which finish
-	// makes the repository due no later than.
-	giveWay time.Time
+	// complete is whether every carry and question was answered and every publication observed,
+	// until post finds a post of plan that failed or was not made. due is when the repository is
+	// due again, or the zero time.
+	complete bool
+	due      time.Time
 }
 
-// repository judges repo at now, over the snapshot the pass loaded of it (loads), and plans its
-// posts, which post makes once every repository of the pass is judged. The pending input is
-// written before the first call to GitHub. It reads the repository's peers (peers) from the same
-// loads before its completed input is read, so a peer's change is a new input, and prepares each
-// peer's approval carry (carryPeer) beside its own, before any readiness is read.
-func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo, build string, now time.Time, loads map[string]loaded, reads *publicationReadBudget) *repositoryPass {
-	r := &repositoryPass{repo: repo, now: now, log: e.log().With("repository", repo)}
-	log := r.log
-	load := loads[repo]
+// repository judges m's repository and plans its posts, which post makes with the plans of the
+// other repositories of its installation. It answers the repository's pass where it planned it,
+// and settles every other repository itself: it writes its pass line, and settles the pending input
+// it wrote (finishPass). The pending input is committed before the repository's first check-run
+// write.
+//
+// held is whether it skipped the repository only because it waits out its retry time (the same
+// pending input, now before retry_at); takeHeld judges such a repository as if that time had come.
+// A held repository writes no pass line here, since the caller may yet judge it. wake is the
+// earliest moment the repository needs a pass, short of finish's due: the moment it gives way
+// (giveWayAt), or sooner, its retry time or the due of the pass it settled.
+func (e *Evaluator) repository(lease *pgxpool.Conn, m *member, build string, loads map[string]loaded, reads *publicationReadBudget, takeHeld bool) (r *repositoryPass, held bool, wake time.Time) {
+	ctx, log, now := m.ctx, m.log, e.clock().Now()
+	load := loads[m.repo]
+	// Replanning a held repository keeps the installation's failure-before-success rule: read
+	// it again, rather than treating the snapshot that caused the skip as a new plan.
+	if takeHeld {
+		load.s, load.err = e.Load(ctx, m.repo, now)
+	}
 	if load.err != nil {
 		log.Error("dispatch: merge window: read the window", "error", load.err)
-		return r
+		m.logIfCalled()
+		return nil, false, time.Time{}
 	}
 	s := load.s
 	s.PullRequests = slices.Clone(s.PullRequests)
@@ -274,144 +390,108 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo, b
 	for _, p := range s.PullRequests {
 		heads = append(heads, p.Head)
 	}
-	state, err := e.readPass(ctx, lease, repo, heads, now)
+	state, err := e.readPass(ctx, lease, m.repo, heads, now)
 	if err != nil {
 		log.Error("dispatch: merge window: read the completed input", "error", err)
-		r.due = now.Add(time.Minute)
-		return r
+		m.logIfCalled()
+		return nil, false, now.Add(time.Minute)
 	}
-	// A repository with no row yet is watched from this pass: the upsert below stores now.
-	watched := now
-	if state.stored {
-		watched = state.watched
-	}
-	s = GiveWayUnreadSince(s, watched, now)
-	// finish makes the pass due no later than the moment s gives way, on every return from here, an
-	// unchanged input's included.
-	r.giveWay = giveWayAt(s, watched)
+	s = GiveWayUnreadSince(s, state.watched, now)
+	m.unread = s.Unread
+	wake = giveWayAt(s, state.watched)
 	fingerprint := fingerprintOf(build, s)
 	if fingerprint != "" && state.completed == fingerprint && !state.observe {
-		return r
+		m.logIfCalled()
+		return nil, false, wake
 	}
-	if state.pending == fingerprint && now.Before(state.retryAt) {
-		r.due = state.retryAt
-		return r
+	if !takeHeld && state.pending == fingerprint && now.Before(state.retryAt) {
+		return nil, true, sooner(wake, state.retryAt)
 	}
-	// Committed before the first possible write to GitHub, not after it. A failed pass
+	// Committed before the repository's first check-run write, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip. watched_at is set by
 	// the insert alone, so the first time stored stays.
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, repo, fingerprint, now); err != nil {
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
-		r.due = now.Add(time.Minute)
-		return r
+		m.logIfCalled()
+		return nil, false, sooner(wake, now.Add(time.Minute))
 	}
 	if state.pending != fingerprint {
 		state.failures = 0
 	}
-	r.journaled, r.fingerprint, r.failures = true, fingerprint, state.failures
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok {
-		log.Error("dispatch: merge window: the repository is not owner/name")
-		return r
+	// settle ends a pass of the repository that plans nothing: its pass line, with every count it
+	// reached and the requests it made, and its pending input left incomplete, due again at due or
+	// after the pass backoff.
+	settle := func(due time.Time) (*repositoryPass, bool, time.Time) {
+		m.logPass()
+		return nil, false, sooner(wake, e.finishPass(lease, m.repo, fingerprint, false, due, state.failures))
 	}
-	r.owner, r.name = owner, name
-	// Before the pass's first request. Every GitHub call of the repository runs on this context
-	// or one derived from it: the two token mints, the App identity read of the writer half
-	// (recordWriter), the check-run writes, and, through observePublications' own read context,
-	// the check-run reads.
-	ctx = r.cost.requests.Observe(ctx, repo)
-	r.ctx = ctx
-	// The pass line is written from here on, so a pass whose check-token mint fails still logs
-	// the requests the mint made. Its other counts are zero.
-	r.logged, r.unread = true, s.Unread
-	token, err := e.repoToken(ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
-	if err != nil {
-		if errors.Is(err, githubapp.ErrNoChecksWrite) {
+	if m.mintErr != nil {
+		if errors.Is(m.mintErr, githubapp.ErrNoChecksWrite) {
 			e.mu.Lock()
 			if e.permissionLogged == nil {
 				e.permissionLogged = map[string]bool{}
 			}
-			seen := e.permissionLogged[repo]
-			e.permissionLogged[repo] = true
+			seen := e.permissionLogged[m.repo]
+			e.permissionLogged[m.repo] = true
 			e.mu.Unlock()
 			if !seen {
 				log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
 			}
-			r.due = now.Add(time.Minute)
-			return r
+			return settle(now.Add(time.Minute))
 		}
-		log.Error("dispatch: merge window: mint the repository's check token", "error", err)
-		return r
+		log.Error("dispatch: merge window: mint the repository's check token", "error", m.mintErr)
+		return settle(time.Time{})
 	}
-	r.token = token
-	e.mu.Lock()
-	delete(e.permissionLogged, repo)
-	e.mu.Unlock()
-	e.recordWriter(ctx, lease, log, repo, build, now, reads)
+	e.recordWriter(ctx, lease, log, m.repo, build, now, reads)
 	workerCtx, cancel := e.clock().WithTimeout(ctx, askTimeout)
 	defer cancel()
 	// With no base read (s.BaseSHA, before the reconcile's first complete read) the worker, which
 	// refuses a request with no base, is asked nothing, so no token is minted for it.
-	fetch, err := e.fetchToken(workerCtx, repo, &s)
+	fetch, err := e.fetchToken(workerCtx, m.repo, &s)
 	if err != nil {
 		log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 	}
-	carried := e.carry(workerCtx, repo, fetch, &s, &r.cost)
+	carried := e.carry(workerCtx, m.repo, fetch, &s, &m.cost)
 	for i := range s.Peers {
-		carried = e.carryPeer(workerCtx, log, &s.Peers[i], &r.cost) && carried
+		carried = e.carryPeer(workerCtx, log, &s.Peers[i], &m.cost) && carried
 	}
 	w := newWindow(s)
-	answers, asked := e.ask(workerCtx, repo, fetch, w, &r.cost)
+	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	verdicts := w.evaluate(answers)
-	r.cost.heads = len(verdicts)
-	r.judged = carried && asked
-	rows, err := e.readVerdicts(ctx, lease, repo)
+	m.cost.heads = len(verdicts)
+	rows, err := e.readVerdicts(ctx, lease, m.repo)
 	if err != nil {
 		log.Error("dispatch: merge window: read the posted verdicts", "error", err)
-		return r
+		return settle(time.Time{})
 	}
-	r.heads = make([]string, len(verdicts))
+	r = &repositoryPass{member: m, now: now, fingerprint: fingerprint, failures: state.failures, heads: make([]string, len(verdicts))}
 	for k, v := range verdicts {
 		r.heads[k] = v.Head
 	}
-	unread, observed := e.observePublications(ctx, lease, repo, owner, name, token, r.heads, rows, now, reads)
+	unread, observed := e.observePublications(ctx, lease, m.repo, m.owner, m.name, m.token, r.heads, rows, now, reads)
 	stays := queueStays(s)
-	r.plan, r.cost.kept, r.cost.withheld = planPosts(verdicts, rows, unread, stays)
+	r.plan, m.cost.kept, m.cost.withheld = planPosts(verdicts, rows, unread, stays)
 	if e.Receipts != nil {
-		r.orders = w.orderPosts(repo, fingerprint, verdicts)
+		r.orders = w.orderPosts(m.repo, fingerprint, verdicts)
 		for head, numbers := range stays {
 			if len(numbers) > 0 {
 				delete(r.orders, head)
 			}
 		}
 	}
-	r.planned, r.left, r.all = true, len(r.plan), observed
-	return r
+	r.complete = carried && asked && observed
+	return r, false, wake
 }
 
 // finish writes r's pass line and settles its pending input (finishPass): complete when every
-// carry and question was answered, and every post was made and every publication observed. It
-// answers when r is due again, or the zero time, and no later than the moment r's snapshot gives
-// way (repositoryPass.giveWay), an unchanged input's included.
+// carry and question was answered, every publication observed and every post of its plan made. It
+// answers when r is due again, or the zero time.
 func (e *Evaluator) finish(lease *pgxpool.Conn, r *repositoryPass) time.Time {
-	if r.logged {
-		cost := &r.cost
-		r.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-			"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
-			"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
-			"queue_stays_withheld", cost.withheld, "github_unread", r.unread, "requests", cost.requests.Counts())
-	}
-	due := r.due
-	if r.journaled {
-		due = e.finishPass(lease, r.repo, r.fingerprint, r.judged && r.planned && !r.stopped && r.all, r.due, r.failures)
-	}
-	if !r.giveWay.IsZero() && (due.IsZero() || r.giveWay.Before(due)) {
-		due = r.giveWay
-	}
-	return due
+	r.logPass()
+	return e.finishPass(lease, r.repo, r.fingerprint, r.complete, r.due, r.failures)
 }
 
 // peerNotRead is the Unread of a peer whose snapshot Load could not read (Evaluator.peers).
@@ -721,8 +801,9 @@ type plannedPost struct {
 
 // planPosts is one repository's plan for post, which reads nothing and writes nothing: it compares
 // each head's verdict with the verdict posted there (posted), and answers the posts that bring
-// GitHub's run up to it, in the order post makes them, and how many heads a queue stay kept their
-// published run at and withheld one from.
+// GitHub's run up to it, in the order of verdicts, and how many heads a queue stay kept their
+// published run at and withheld one from. The order post makes them in is installationOrder's
+// alone.
 //
 // A head whose conclusion or title differs from its posted verdict, or whose posted run is not
 // confirmed, gets a new run, and one whose summary alone differs has its run's summary patched.
@@ -734,15 +815,6 @@ type plannedPost struct {
 // unread, so no new success can be made of it either. The run published there keeps its
 // conclusion and title, and only its summary is patched to say why; a head with no run published
 // keeps none.
-//
-// The order is a failure before a success, since a failure holds a merge, and a new run before a
-// patch, which changes only words; then a merge group's commit before every pull request's head,
-// since its entries are already in the queue, its verdict holds the queue, and its check has no
-// delivery rank of its own; then the higher delivery rank first (HeadVerdict.Rank, postOrder);
-// then the head, so every pass orders alike. The order holds across the repositories of one
-// installation, which share its bounds (PostsPerMinute, PostsPerHour), with the repository before
-// the head (installationOrder), so when more verdicts change than those bounds let out, a burst
-// delays lower-ranked work only, whichever repository it is of.
 func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (plan []plannedPost, kept, withheld int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
@@ -769,15 +841,14 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			plan = append(plan, plannedPost{verdict: v, summary: sum, row: row})
 		}
 	}
-	slices.SortFunc(plan, func(a, b plannedPost) int {
-		return cmp.Or(comparePosts(a, b), strings.Compare(a.verdict.Head, b.verdict.Head))
-	})
 	return plan, kept, withheld
 }
 
-// comparePosts is planPosts' order of two posts short of its tie-breaks: a failure before a
-// success and a new run before a patch, then a merge group's commit first, then the higher
-// delivery rank (postOrder).
+// comparePosts is installationOrder's order of two posts short of its tie-breaks. A failure goes
+// before a success, since a failure holds a merge, and a new run before a patch, which changes
+// only words; then a merge group's commit before every pull request's head, since its entries are
+// already in the queue, its verdict holds the queue, and its check has no delivery rank of its
+// own; then the higher delivery rank first (HeadVerdict.Rank, postOrder).
 func comparePosts(a, b plannedPost) int {
 	urgency := func(p plannedPost) int {
 		weight := 0
@@ -810,10 +881,13 @@ type repositoryPost struct {
 	post       plannedPost
 }
 
-// installationOrder is the order post makes the plans of repos in, the repositories of one
-// installation, which share its bounds: planPosts' order across every post of them, with the
-// repository's name before the head, so every pass orders alike. It reads each repository's name
-// and plan, nothing else, and writes nothing.
+// installationOrder is the one order of posts: the order post makes the plans of repos in, the
+// repositories of one installation, a single repository's included. It is comparePosts' order
+// across every post of them, then the repository's name, then the head, so every pass orders
+// alike, and so every failure goes before every success. The repositories share the
+// installation's bounds (PostsPerMinute, PostsPerHour), so when more verdicts change than those
+// bounds let out, a burst delays lower-ranked work only, whichever repository it is of. It reads
+// each repository's name and plan, nothing else, and writes nothing.
 func installationOrder(repos []*repositoryPass) []repositoryPost {
 	total := 0
 	for _, r := range repos {
@@ -840,40 +914,56 @@ func installationOrder(repos []*repositoryPass) []repositoryPost {
 // confirm its replacement, and that commit records what the post says of the merge order (the
 // repository's orders, by head; Evaluator.Receipts), but for a queue stay's patch. A patch GitHub
 // answers 404 or 410 for forgets the run, so the head then has none, and a queue stay makes no
-// new one in its place.
+// new one in its place. failuresOnly makes the failures alone, the whole start of the order, and
+// leaves each success for a later pass.
 //
 // A bound with no room, a failed reservation or intent journal, or a GitHub rate limit ends the
 // installation's posting: each repository with a post left waits for room in the bound, for the
 // limit's wait, or after a failure for the pass backoff (finishPass). A token GitHub refuses (401)
-// ends its own repository's posting alone. Every repository whose posting did not end early then
+// ends its own repository's posting alone. A post that fails or is not made leaves its repository
+// incomplete (repositoryPass.complete). Every repository whose posting did not end early then
 // prunes what its closed heads left.
-func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repositoryPass) {
-	// end stops the posting of every repository with a post left, which is due again at due; the
-	// posts a bound with no room left count as deferred.
-	end := func(due time.Time, deferred bool) {
-		for _, r := range repos {
-			if r.left > 0 && !r.stopped {
-				r.stopped, r.due = true, due
-				if deferred {
-					r.cost.deferred = r.left
-				}
+func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repositoryPass, failuresOnly bool) {
+	order := installationOrder(repos)
+	if failuresOnly {
+		successes := slices.IndexFunc(order, func(p repositoryPost) bool { return p.post.verdict.Conclusion != "failure" })
+		if successes >= 0 {
+			for _, p := range order[successes:] {
+				p.repository.complete = false
+			}
+			order = order[:successes]
+		}
+	}
+	stopped := map[*repositoryPass]bool{}
+	// end stops the posting of each repository with a post in rest that is still posting, which
+	// is due again at due; the posts a bound with no room left count as deferred.
+	end := func(rest []repositoryPost, due time.Time, deferred bool) {
+		ending := map[*repositoryPass]bool{}
+		for _, p := range rest {
+			r := p.repository
+			if !stopped[r] {
+				stopped[r], ending[r] = true, true
+				r.complete, r.due = false, due
+			}
+			if deferred && ending[r] {
+				r.cost.deferred++
 			}
 		}
 	}
-	for _, p := range installationOrder(repos) {
+	for k, p := range order {
 		r, c := p.repository, p.post
-		if r.stopped {
+		if stopped[r] {
 			continue
 		}
 		ctx, log := r.ctx, r.log
 		reservation, due, err := e.reservePost(ctx, installation, e.clock().Now())
 		if err != nil {
 			log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
-			end(time.Time{}, false)
+			end(order[k:], time.Time{}, false)
 			break
 		}
 		if reservation == 0 {
-			end(due, true)
+			end(order[k:], due, true)
 			break
 		}
 		if err := beginPublication(ctx, lease, reservation, r.repo, c.verdict.Head, c.create); err != nil {
@@ -881,10 +971,9 @@ func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repo
 			// exact unsent reservation may still be returned through the shared pool.
 			_, _ = e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id=$1`, reservation)
 			log.Error("dispatch: merge window: journal the check-write intent", "error", err)
-			end(time.Time{}, false)
+			end(order[k:], time.Time{}, false)
 			break
 		}
-		r.left--
 		id := c.row.id
 		if c.create {
 			id, err = e.GitHub.CreateCheckRun(ctx, r.token, r.owner, r.name, githubapp.CheckRunPost{
@@ -911,11 +1000,11 @@ func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repo
 		}
 		if err != nil {
 			r.cost.refused++
-			r.all = false
+			r.complete = false
 			log.Error("dispatch: merge window: post the check run", "head", c.verdict.Head, "create", c.create, "error", err)
 			if isLimited {
-				r.stopped, r.due = true, at.Add(limited.Wait)
-				end(at.Add(limited.Wait), false)
+				stopped[r], r.due = true, at.Add(limited.Wait)
+				end(order[k+1:], at.Add(limited.Wait), false)
 				break
 			}
 			if hasStatus {
@@ -927,7 +1016,7 @@ func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repo
 						delete(e.checkTokens, r.repo)
 					}
 					e.mu.Unlock()
-					r.stopped = true
+					stopped[r] = true
 					continue
 				}
 				if !c.create && (status.Status == 404 || status.Status == 410) {
@@ -948,7 +1037,7 @@ func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repo
 			// This may be a response from a session whose gate a successor now owns.
 			// Record only this attempt's receipt, never its old verdict or completion.
 			e.publicationReceipt(reservation, id)
-			r.all = false
+			r.complete = false
 			log.Error("dispatch: merge window: record the posted check run", "head", c.verdict.Head, "error", err)
 			continue
 		}
@@ -959,7 +1048,7 @@ func (e *Evaluator) post(lease *pgxpool.Conn, installation string, repos []*repo
 		}
 	}
 	for _, r := range repos {
-		if r.stopped {
+		if stopped[r] {
 			continue
 		}
 		if _, err := lease.Exec(r.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,

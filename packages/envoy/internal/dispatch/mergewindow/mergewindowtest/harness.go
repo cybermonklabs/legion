@@ -102,6 +102,20 @@ type GitHub struct {
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
 	publicationAppReads                            int
+	// installations is SetInstallation's: the App's installation on each owner's repositories.
+	installations map[string]int64
+}
+
+// SetInstallation makes id the App's installation on every repository of owner, as GitHub's
+// installation lookup of a repository answers it, where every owner's is installation 1 at the
+// start: the tokens of owner's repositories are then minted on, and scoped to, id.
+func (g *GitHub) SetInstallation(owner string, id int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.installations == nil {
+		g.installations = map[string]int64{}
+	}
+	g.installations[owner] = id
 }
 
 // FailQueueReads makes the next n reads of the merge queue answer a GraphQL error and no data, as
@@ -836,7 +850,12 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
-		g.encode(w, http.StatusOK, map[string]any{"id": 1, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
+		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
+		id := g.installations[owner]
+		if id == 0 {
+			id = 1
+		}
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
 		index := slices.Index(g.scopedRepos, repo)

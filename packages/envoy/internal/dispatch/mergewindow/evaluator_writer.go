@@ -69,10 +69,10 @@ func (e *Evaluator) recordWriter(ctx context.Context, lease *pgxpool.Conn, log *
 }
 
 // keepWriter sees repo's writer again at now, at the start of every pass, before the pass loads
-// repo (Evaluator.load): a pass that finds its input unchanged mints no check token and reads no
-// App, so it keeps the half a pass of this build wrote (recordWriter) and no other. A half of
-// another build, or none, waits for this build's next pass that judges, and reads as no writer
-// once it is older than CoverageFresh.
+// repo (Evaluator.load). A pass that finds its input unchanged reads no App, so it keeps the half
+// a pass of this build wrote (recordWriter) and no other. A half of another build, or none, waits
+// for this build's next pass that judges, and reads as no writer once it is older than
+// CoverageFresh.
 func (e *Evaluator) keepWriter(ctx context.Context, lease *pgxpool.Conn, repo, build string, now time.Time) {
 	if _, err := lease.Exec(ctx, `
 		update merge_window_rules_observations set writer_seen_at = $3

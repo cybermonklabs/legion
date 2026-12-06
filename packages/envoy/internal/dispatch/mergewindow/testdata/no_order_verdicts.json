@@ -1,6 +1,6 @@
 {
   "about": "Each head's merge-window verdict (conclusion, title and summary, the parts of the check run the window posts) that mergewindow.Evaluate gives for the 1,000 snapshots TestMergeOrderNoOrderLeavesVerdicts (packages/envoy/internal/dispatch/mergewindow/merge_order_corpus_test.go) generates from seed, one list per snapshot in the order Evaluate answers, judged with no merge order at the commit named in base. The test compares every verdict with this file. It was written at that commit, before the window read any merge order, by: MERGE_ORDER_CORPUS_BASE=<base> go -C packages/envoy test ./internal/dispatch/mergewindow -run '^TestMergeOrderNoOrderLeavesVerdicts$' -update. A verdict that differs is one a change judges differently where no merge order applies: fix the change, and never rewrite this file to match it.",
-  "base": "af72a9aa3b253279f07121ff620f8f3a2fbf7a70",
+  "base": "9a596b5f4bc4c4a3c6f2784a59df29e230c94bca",
   "seed": [20261205, 1],
   "verdicts": [
     [

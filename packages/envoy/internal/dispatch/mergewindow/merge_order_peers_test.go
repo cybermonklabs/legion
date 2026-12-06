@@ -24,8 +24,8 @@ const peerRepo = "o/peer"
 // passLog is what one evaluator's pass did, in order: each load of a repository's snapshot
 // ("load <repo>"), each read of o/peer GitHub answers before it mints a token scoped to it
 // ("scope o/peer", githubapp's repositoryScopedToken), each question about forward merges the
-// conflict worker took ("carry <repo>"), and each check run the pass creates ("post <repo>"),
-// which it makes once every repository is judged.
+// conflict worker took ("carry <repo>"), each conflict request ("ask <repo>"), and each check run
+// the pass creates ("post <repo>"), once every repository of its installation is judged.
 type passLog struct {
 	mu       sync.Mutex
 	entries  []string
@@ -81,6 +81,7 @@ func (l *passLog) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		l.add("ask " + request.Repo)
 		response := conflicts.Response{Answers: []conflicts.Answer{}}
 		for _, question := range request.Questions {
 			response.Answers = append(response.Answers, conflicts.Answer{Question: question, Verdict: conflicts.VerdictClean, Method: conflicts.MethodVersion})
@@ -94,15 +95,15 @@ func (l *passLog) serve(w http.ResponseWriter, r *http.Request) {
 // TestMergeOrderPassLoadsPeers: a pass loads each repository named to the window once, before any
 // repository's pass judges, and a repository's pass reads from those loads the snapshot of each
 // other repository that holds an open pull request of an issue on an order path into its own
-// issues, and prepares that peer's approval carry, with a fetch token of the peer's own, while it
-// judges: before the pass judges the next repository, o/peer, whose own pass begins with the mint
-// of its check token, and before any post. With no order path into its issues (an order out of
-// them alone, or none), or with one only from an issue that has no open pull request yet, it keeps
-// no peer and prepares no peer's carry, and no repository is loaded again.
-// Negative control: a pass that keeps no peer prepares no carry of o/peer before o/peer's own
-// check-token mint in the first row, one that keeps a peer for an order out of its issues prepares
-// one in the second, and a pass that loads a peer in each repository's pass loads o/peer twice in
-// the first and the last.
+// issues. It prepares that peer's approval carry, with a fetch token of the peer's own, before
+// asking its own conflict questions. Check tokens are minted first to group installations.
+// With no order path into its issues (an order out of them alone, or none), or with one only from
+// an issue that has no open pull request yet, it keeps no peer and prepares no peer's carry before
+// its own questions, and no repository is loaded again.
+// Negative control: a pass that keeps no peer prepares no carry of o/peer before o/r's conflict
+// questions in the first row, one that keeps a peer for an order out of its issues prepares one
+// in the second, and a pass that loads a peer in each repository's pass loads o/peer twice in the
+// first and the last.
 func TestMergeOrderPassLoadsPeers(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -152,8 +153,13 @@ func TestMergeOrderPassLoadsPeers(t *testing.T) {
 					return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "peer-base",
 						PullRequests: []mergewindow.PullRequest{pull(7, head7, approved7, "ACME-2")}}, nil
 				}
+				// A lower-ranked request makes o/r ask a conflict question, marking when its
+				// judgement reads the ranks that a peer's approval carry can change.
+				otherHead := strings.Repeat("4", 40)
+				other := pull(4, otherHead, otherHead, "")
+				other.Rank = mergewindow.DeliveryRank{Known: true}
 				return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base",
-					PullRequests: []mergewindow.PullRequest{pull(1, head1, head1, "ACME-1")}, MergeOrders: row.orders}, nil
+					PullRequests: []mergewindow.PullRequest{pull(1, head1, head1, "ACME-1"), other}, MergeOrders: row.orders}, nil
 			}
 			h.Pass()
 
@@ -168,19 +174,17 @@ func TestMergeOrderPassLoadsPeers(t *testing.T) {
 				t.Fatalf("the pass loaded %s %d times, want %d: %q", peerRepo, loads, row.peerLoads, entries)
 			}
 			if !row.lends {
-				// o/r's pass, which begins once each repository is loaded, makes no step of
-				// o/peer's: o/peer's own pass mints its check token, then its contents token, and
-				// asks its own carry, and the posts follow.
-				if want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "scope " + peerRepo, "carry " + peerRepo, "post " + mergewindowtest.Repo}; len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
+				// After the installation check-token mints, o/r asks its own questions
+				// before o/peer's judgement mints its contents token and asks its carry.
+				if want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "ask " + mergewindowtest.Repo, "scope " + peerRepo, "carry " + peerRepo, "post " + mergewindowtest.Repo}; len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
 					t.Fatalf("the pass did %q, want it to begin %q", entries, want)
 				}
 				return
 			}
-			// o/r's pass reads o/peer from the pass's loads, mints a token scoped to it and asks
-			// about its approval's carry with that token, all before o/peer's own pass mints its
-			// check token (its contents token is the one o/r's pass minted, and its carry is
-			// answered), and before the posts.
-			want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "carry " + peerRepo, "scope " + peerRepo, "post " + mergewindowtest.Repo}
+			// After the installation check-token mints, o/r reads o/peer from the pass's
+			// loads, mints a contents token scoped to it and asks its approval carry before
+			// asking its own conflict questions. o/peer's own judgement then reuses both.
+			want := []string{"load " + mergewindowtest.Repo, "load " + peerRepo, "scope " + peerRepo, "scope " + peerRepo, "carry " + peerRepo, "ask " + mergewindowtest.Repo, "post " + mergewindowtest.Repo}
 			if len(entries) < len(want) || !slices.Equal(entries[:len(want)], want) {
 				t.Fatalf("the pass did %q, want it to begin %q", entries, want)
 			}
