@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -253,6 +254,129 @@ func TestAReindexOfAVersionKeepsEveryTextItsHolderHeld(t *testing.T) {
 	}
 }
 
+// A pass that covers versions no pass indexed records each changed text at the earliest of them
+// from which it stood (textSince), so it records texts at more than one version, and each of
+// those versions has a stored form of its own. Version 1 is indexed; version 2 rewrites a leaf of
+// a list in a list, which each item and list around it holds, and version 3 rewrites the paragraph
+// after the list; no pass indexes either, and then one pass indexes version 3. It records the
+// leaf and the outer list at version 2 and the paragraph at version 3, in both tables, and stores
+// each at its version: the outer list as its own text and the leaf as a span of it, at version 2.
+// Every span reads as the old table, every old text has its span, and each version is stored in
+// its own form. A re-index of version 3 whose index row of the leaf holds another sum, as an
+// earlier build's re-index leaves it, records the leaf at version 2 again and leaves the rest of
+// version 2 out of its write, so version 2's form, the leaf held in the outer list, needs the rows
+// it reads of version 2 (readVersionRows); after it the tables hold the same.
+//
+// Negative control: a writer that stores every spans row at the pass's version fails the checks
+// of version 2 after the first pass.
+func TestEachVersionAPassRecordsTextsAtHasItsOwnStoredForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	document := blocktexttest.NewDocument(t, database, "unindexed-versions", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	const firstLeaf, rewrittenLeaf = "The inner list's first leaf.", "The inner list's first leaf, rewritten."
+	const rewrittenClosing = "A closing paragraph, rewritten."
+	document.Write(t, nestedVersion(firstLeaf, "A closing paragraph."))
+	document.WriteUnindexed(t, nestedVersion(rewrittenLeaf, "A closing paragraph."))
+	latest := document.WriteUnindexed(t, nestedVersion(rewrittenLeaf, rewrittenClosing))
+	leaf, outer := blocksHolding(t, latest, rewrittenLeaf)
+	closing, _ := blocksHolding(t, latest, rewrittenClosing)
+	if leaf.ID == outer.ID {
+		t.Fatalf("the render of version %d holds the leaf in no block of its own inside the list, so no text holds another's", latest.Number)
+	}
+	leafBody, outerBody := latest.Markdown[leaf.From:leaf.To], latest.Markdown[outer.From:outer.To]
+	closingBody := latest.Markdown[closing.From:closing.To]
+	at := strings.Index(outerBody, leafBody)
+	oldWant := map[historyKey]*string{
+		{document.ID, outer.ID, 2}:   &outerBody,
+		{document.ID, leaf.ID, 2}:    &leafBody,
+		{document.ID, closing.ID, 3}: &closingBody,
+	}
+	spansWant := map[historyKey]stored{
+		{document.ID, outer.ID, 2}:   {text: &outerBody},
+		{document.ID, leaf.ID, 2}:    {heldIn: outer.ID, start: utf8.RuneCountInString(outerBody[:at]), length: utf8.RuneCountInString(leafBody)},
+		{document.ID, closing.ID, 3}: {text: &closingBody},
+	}
+	// unchecked says a key is of version 1, which its own pass wrote, or of a block other than the
+	// leaf, the outer list and the paragraph: the checks leave it out.
+	unchecked := func(key historyKey) bool {
+		return key.version < 2 || key.block != leaf.ID && key.block != outer.ID && key.block != closing.ID
+	}
+	requireEachVersionsForm := func() {
+		t.Helper()
+		requireTheTablesAgree(t, database, true)
+		old := historyOf(t, database, `select artifact_id::text, block_id, version, text from document_block_texts where artifact_id = '`+document.ID+`'`)
+		maps.DeleteFunc(old, func(key historyKey, _ *string) bool { return unchecked(key) })
+		requireSameHistory(t, "document_block_texts", old, oldWant)
+		spans := storedRows(t, database, document.ID)
+		maps.DeleteFunc(spans, func(key historyKey, _ stored) bool { return unchecked(key) })
+		requireSameStored(t, spans, spansWant)
+		requireReadsAt(t, database, document.ID, leaf.ID, latest.Number, leafBody)
+	}
+
+	if !indexBlocks(t, database, document.ID, latest.Number, latest.At, latest.Markdown, latest.Blocks, false) {
+		t.Fatalf("the pass at version %d over versions 2 and 3 lost the revision fence", latest.Number)
+	}
+	requireEachVersionsForm()
+
+	before := xminOf(t, database, document.ID, leaf.ID, 2)
+	if _, err := database.Pool.Exec(ctx, `update document_blocks set text_sha256 = $3 where artifact_id = $1 and block_id = $2`,
+		document.ID, leaf.ID, refs.BlockTextSum(firstLeaf)); err != nil {
+		t.Fatalf("leave another sum in the leaf's index row: %v", err)
+	}
+	if !indexBlocks(t, database, document.ID, latest.Number, latest.At, latest.Markdown, latest.Blocks, true) {
+		t.Fatalf("the re-index of version %d lost the revision fence", latest.Number)
+	}
+	if after := xminOf(t, database, document.ID, leaf.ID, 2); after == before {
+		t.Fatalf("the re-index of version %d left the leaf's spans row at version 2 as it was, want it recorded there again", latest.Number)
+	}
+	requireEachVersionsForm()
+}
+
+// nestedVersion is a version of TestEachVersionAPassRecordsTextsAtHasItsOwnStoredForm's document:
+// a list in a list, whose inner list's first leaf is leaf, and closing, the paragraph after it.
+func nestedVersion(leaf, closing string) string {
+	return "# Versions no pass indexed\n\nA paragraph every version keeps.\n\n" +
+		"- The outer list's first item.\n  - " + leaf + "\n  - The inner list's second leaf.\n- The outer list's second item.\n\n" +
+		closing + "\n"
+}
+
+// blocksHolding is the innermost and the outermost block of version whose text holds needle.
+func blocksHolding(t *testing.T, version blocktexttest.Version, needle string) (model.ArtifactBlock, model.ArtifactBlock) {
+	t.Helper()
+	var innermost, outermost model.ArtifactBlock
+	found := false
+	for _, block := range version.Blocks {
+		if !strings.Contains(version.Markdown[block.From:block.To], needle) {
+			continue
+		}
+		if !found || block.To-block.From < innermost.To-innermost.From {
+			innermost = block
+		}
+		if !found || block.To-block.From > outermost.To-outermost.From {
+			outermost = block
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("no block of version %d holds %q", version.Number, needle)
+	}
+	return innermost, outermost
+}
+
+// xminOf is the xmin of block's row of document_block_spans at version of document, which any
+// write of the row moves.
+func xminOf(t *testing.T, database *store.Store, document, block string, version int) string {
+	t.Helper()
+	var xmin string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select xmin::text from document_block_spans where artifact_id = $1 and block_id = $2 and version = $3
+	`, document, block, version).Scan(&xmin); err != nil {
+		t.Fatalf("read the xmin of %s at version %d: %v", block, version, err)
+	}
+	return xmin
+}
+
 // spanBlock is one block of a hand-made version: its id and its offsets into the markdown.
 type spanBlock struct {
 	id       string
@@ -304,11 +428,23 @@ func writeVersionRow(t *testing.T, database *store.Store, document string, numbe
 	}
 }
 
-// indexHandVersion indexes the hand-made version number of document through refs.IndexBlocks in
-// a transaction of its own, as a pass of this build does, after owing the document a re-index of
-// its blocks where reindex says so, as the reconciliation owes one, and answers whether it won the
-// revision fence.
+// indexHandVersion indexes the hand-made version number of document (indexBlocks), each block a
+// paragraph, after owing the document a re-index of its blocks where reindex says so, and answers
+// whether it won the revision fence.
 func indexHandVersion(t *testing.T, database *store.Store, document string, number int, markdown string, reindex bool, spans ...spanBlock) bool {
+	t.Helper()
+	blocks := make([]model.ArtifactBlock, len(spans))
+	for index, span := range spans {
+		blocks[index] = model.ArtifactBlock{ID: span.id, Type: "paragraph", From: span.from, To: span.to}
+	}
+	return indexBlocks(t, database, document, number, time.Now(), markdown, blocks, reindex)
+}
+
+// indexBlocks indexes version number of document, written at at with markdown and rendered as
+// blocks, through refs.IndexBlocks in a transaction of its own, as a pass of this build does,
+// after owing the document a re-index of its blocks where reindex says so, as the reconciliation
+// owes one, and answers whether it won the revision fence.
+func indexBlocks(t *testing.T, database *store.Store, document string, number int, at time.Time, markdown string, blocks []model.ArtifactBlock, reindex bool) bool {
 	t.Helper()
 	ctx := context.Background()
 	if reindex {
@@ -316,16 +452,12 @@ func indexHandVersion(t *testing.T, database *store.Store, document string, numb
 			t.Fatalf("owe %s a re-index: %v", document, err)
 		}
 	}
-	blocks := make([]model.ArtifactBlock, len(spans))
-	for index, span := range spans {
-		blocks[index] = model.ArtifactBlock{ID: span.id, Type: "paragraph", From: span.from, To: span.to}
-	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the index of version %d of %s: %v", number, document, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, document, number, time.Now(), markdown, blocks, nil, nil, text.Origins{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, document, number, at, markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d of %s: %v", number, document, err)
 	}
@@ -352,6 +484,12 @@ func mainWrites(t *testing.T, database *store.Store, document string, number int
 // key, stored as its own text or as the span want gives it.
 func requireStored(t *testing.T, database *store.Store, document string, want map[historyKey]stored) {
 	t.Helper()
+	requireSameStored(t, storedRows(t, database, document), want)
+}
+
+// storedRows is every row of document_block_spans of document, by key, as each stores its text.
+func storedRows(t *testing.T, database *store.Store, document string) map[historyKey]stored {
+	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select block_id, version, text, coalesce(held_in, ''), coalesce(start, 0), coalesce(length, 0)
 		from document_block_spans where artifact_id = $1
@@ -373,6 +511,13 @@ func requireStored(t *testing.T, database *store.Store, document string, want ma
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the spans of %s: %v", document, err)
 	}
+	return got
+}
+
+// requireSameStored fails t unless got, rows of document_block_spans, holds exactly want: each
+// key, stored as its own text or as the span want gives it.
+func requireSameStored(t *testing.T, got, want map[historyKey]stored) {
+	t.Helper()
 	for _, key := range slices.SortedFunc(maps.Keys(want), compareHistoryKeys) {
 		row, found := got[key]
 		switch {

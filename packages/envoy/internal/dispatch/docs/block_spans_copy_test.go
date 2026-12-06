@@ -4468,7 +4468,7 @@ func indexHandVersion(ctx context.Context, tx pgx.Tx, document string, number in
 	for index, block := range blocks {
 		rendered[index] = model.ArtifactBlock{ID: block.id, Type: "paragraph", From: block.from, To: block.to}
 	}
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, document, number, time.Now(), markdown, rendered, nil, nil, text.Origins{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, document, number, time.Now(), markdown, rendered, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", number, document, err)
 	}

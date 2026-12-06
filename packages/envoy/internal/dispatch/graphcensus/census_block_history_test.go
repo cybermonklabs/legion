@@ -68,11 +68,11 @@ func dropWaits(ctx context.Context, database *store.Store, table string) (bool, 
 
 // A census holds the relation its block history is read from, and through a view the table under
 // it, in access share mode from before its snapshot is taken until it ends, so the migration that
-// drops document_block_texts waits for it: at the census's own hook, right after the select its
-// snapshot is taken at, its session holds that lock on each relation, and a transaction that asks
-// for the table as a drop does waits. Once the census ends the same transaction is given the
-// table at once. It holds for a database the block spans migration has reached, where the census
-// reads the view, and for one it has not, where it reads the table.
+// drops document_block_texts waits for it: at the census's own hook, right after the look-up of
+// the store whose first select takes its snapshot, its session holds that lock on each relation,
+// and a transaction that asks for the table as a drop does waits. Once the census ends the same
+// transaction is given the table at once. It holds for a database the block spans migration has
+// reached, where the census reads the view, and for one it has not, where it reads the table.
 //
 // Negative control: -census-lock-off takes the census without its lock, and both rows fail.
 //
@@ -93,7 +93,7 @@ func TestTheCensusLocksTheBlockHistoryBeforeItsSnapshot(t *testing.T) {
 			database := c.open(t)
 			var held []string
 			waited, ran := false, 0
-			_, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, censusHooks{
+			_, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, nil, censusHooks{
 				lockOff: *censusLockOff,
 				afterCensusSnapshot: func(ctx context.Context) error {
 					ran++
@@ -153,7 +153,7 @@ func TestACensusBeginsAgainWhereTheContractCommittedBeforeItsLock(t *testing.T) 
 		t.Fatalf("the sizing of the seeded history reads %+v, want a first text, a restored one and a deletion among its block terms", before)
 	}
 	lookups := 0
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, censusHooks{
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, nil, censusHooks{
 		lockOff: *censusLockOff,
 		afterHistoryLookup: func(ctx context.Context) error {
 			lookups++
@@ -195,7 +195,7 @@ func TestACensusThatFindsNoBlockHistoryTwiceEndsWithTheLocksError(t *testing.T) 
 	ctx := context.Background()
 	database := storetest.Open(t)
 	lookups := 0
-	_, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, censusHooks{
+	_, err := storeCensus(ctx, database.Pool.Config().ConnString(), true, nil, censusHooks{
 		afterHistoryLookup: func(ctx context.Context) error {
 			lookups++
 			drop := `drop view ` + blockHistoryView

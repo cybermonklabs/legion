@@ -1089,13 +1089,17 @@ func oracleOutermostContainerAt(ctx context.Context, database *store.Store, docu
 // The prefixed document: four paragraphs whose block ids are short ids as text.IsIDPrefix reads
 // them, two of them sharing the prefix cafe0001, and cafe0002 both a whole id and a prefix of
 // cafe0002-aa. Its second version edits A and deletes B, its third is one no block-aware build
-// indexed, and its fourth restores B and deletes D.
+// indexed, and its fourth restores B, deletes D and adds prefixedE, a block whose text no version
+// before it held: the pass over the third and fourth versions records that text at the fourth
+// (textSince), after a version no block-aware build indexed, so the block is first seen there and
+// no version says who made it.
 const (
 	prefixedSlug = "prefixed"
 	prefixedA    = "cafe0001-aa"
 	prefixedB    = "cafe0001-bb"
 	prefixedC    = "cafe0002"
 	prefixedD    = "cafe0002-aa"
+	prefixedE    = "epsilon"
 )
 
 // The respelled document: r1, whose first version another renderer spelled with an escaped stop,
@@ -1142,7 +1146,8 @@ func writeHandDocuments(t *testing.T, database *store.Store) {
 	b1, b4 := handParagraph{prefixedB, "Beta's first text."}, handParagraph{prefixedB, "Beta, restored."}
 	c := handParagraph{prefixedC, "Gamma, whose id starts delta's."}
 	d1, d3 := handParagraph{prefixedD, "Delta's first text."}, handParagraph{prefixedD, "Delta's text, which no block-aware build indexed."}
-	for number, version := range [][]handParagraph{{a1, b1, c, d1}, {a2, c, d1}, {a2, c, d3}, {a2, b4, c}} {
+	e4 := handParagraph{prefixedE, "Epsilon, which no version before the fourth held."}
+	for number, version := range [][]handParagraph{{a1, b1, c, d1}, {a2, c, d1}, {a2, c, d3}, {a2, b4, c, e4}} {
 		markdown, blocks := handParagraphs(version...)
 		writeHandVersion(t, database, prefixed, number+1, markdown, blocks, number+1 != 3)
 	}
@@ -1202,7 +1207,7 @@ func queueHandVersion(ctx context.Context, tx pgx.Tx, d *blocktexttest.Document,
 	for index, block := range blocks {
 		rendered[index] = model.ArtifactBlock{ID: block.id, Type: "paragraph", From: block.from, To: block.to}
 	}
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, d.ID, number, at, markdown, rendered, nil, nil, text.Origins{})
+	_, won, stated, err := refs.IndexBlocks(ctx, tx, d.ID, number, at, markdown, rendered, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", number, d.Slug, err)
 	}

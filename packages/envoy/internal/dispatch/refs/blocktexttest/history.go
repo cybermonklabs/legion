@@ -390,7 +390,7 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 		t.Fatalf("write version %d of %s: %v", version.Number, d.Slug, err)
 	}
 	if indexed {
-		_, won, _, err := refs.IndexBlocks(ctx, tx, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{})
+		_, won, _, err := refs.IndexBlocks(ctx, tx, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d of %s: %v", version.Number, d.Slug, err)
 		}

@@ -205,11 +205,12 @@ func (h *holder) runesBefore(at int) int {
 // blockTextsAsMainKey is the context key WriteBlockTextsAsMain stores its switch under.
 type blockTextsAsMainKey struct{}
 
-// WriteBlockTextsAsMain is ctx under which a block index plans its texts as main's build at
-// e4cb76f8 wrote them (PlanBlocks): each into document_block_texts by main's own statement, no row
-// of document_block_spans and no read of the version's other rows. Only a test sets it, to time the
-// writer against main's (docs' TestTheInRequestBlockIndexKeepsItsBudget): no code of Dispatch does,
-// so every index a deployment writes stores its texts by the rule.
+// WriteBlockTextsAsMain is ctx under which a block index plans its texts as main's build writes
+// them (PlanBlocks): each into document_block_texts by main's own statement, at the version it is
+// recorded at (textVersions), no row of document_block_spans and no read of a version's other rows.
+// Only a test sets it, to time the writer against main's (docs'
+// TestTheInRequestBlockIndexKeepsItsBudget): no code of Dispatch does, so every index a deployment
+// writes stores its texts by the rule.
 func WriteBlockTextsAsMain(ctx context.Context) context.Context {
 	return context.WithValue(ctx, blockTextsAsMainKey{}, true)
 }
@@ -220,10 +221,10 @@ func writesBlockTextsAsMain(ctx context.Context) bool {
 	return asMain
 }
 
-// versionRow is one row of the version a pass indexes that the document's history already holds
-// with a text (readVersionRows): its block id and its text as document_block_history reads it, and
-// how document_block_spans stores the key, where it does (stored): its own text (storedText), or a
-// span of the row heldIn.
+// versionRow is one row of a version a pass records texts at that the document's history already
+// holds with a text (readVersionRows): its block id and its text as document_block_history reads
+// it, and how document_block_spans stores the key, where it does (stored): its own text
+// (storedText), or a span of the row heldIn.
 type versionRow struct {
 	id, text      string
 	stored        bool
@@ -234,12 +235,14 @@ type versionRow struct {
 
 // readVersionRows reads the rows of version of document artifactID that hold a text, through
 // document_block_history, so from either table, each with how document_block_spans stores it. The
-// plan runs it only for a version some pass indexed before (PlanBlocks): a new version holds no
-// row before its write. The history's rows and the spans' rows of the version are each read from
-// the document's range of its table's key, (artifact_id, block_id, version), which Postgres reads
-// by skipping between the blocks' runs of versions where they are long, each range into arrays of
-// one row, and matched here: so the read probes neither table once for each row whatever plan the
-// database makes of a join, and a version of 2,000 rows comes back as one row of arrays.
+// plan runs it only for a version it records texts at that a pass indexed, or one after it
+// (PlanBlocks): no pass records a text at a version past the one it indexes, so a version past the
+// latest one indexed holds no row before the write. The history's rows and the spans' rows of the
+// version are each read from the document's range of its table's key, (artifact_id, block_id,
+// version), which Postgres reads by skipping between the blocks' runs of versions where they are
+// long, each range into arrays of one row, and matched here: so the read probes neither table once
+// for each row whatever plan the database makes of a join, and a version of 2,000 rows comes back
+// as one row of arrays.
 func readVersionRows(ctx context.Context, q Queryer, artifactID string, version int) ([]versionRow, error) {
 	var ids, storedIDs, heldIn []string
 	var texts, storedTexts []*string
@@ -276,17 +279,19 @@ func readVersionRows(ctx context.Context, q Queryer, artifactID string, version 
 }
 
 // spanRows is what a pass writes to document_block_spans (planSpans), one entry a row: its block
-// id, its own text (nil for a span or a deletion), and for a span its holder, start and length
-// (heldIn empty for any other row).
+// id and its version, its own text (nil for a span or a deletion), and for a span its holder,
+// start and length (heldIn empty for any other row).
 type spanRows struct {
 	ids, heldIn     []string
+	versions        []int32
 	texts           []*string
 	starts, lengths []int32
 }
 
-// add appends the row id stored as span says, with text its own where span holds it in nothing.
-func (r *spanRows) add(id string, text *string, span BlockSpan) {
-	r.ids, r.heldIn = append(r.ids, id), append(r.heldIn, span.HeldIn)
+// add appends the row id of version stored as span says, with text its own where span holds it
+// in nothing.
+func (r *spanRows) add(version int32, id string, text *string, span BlockSpan) {
+	r.ids, r.versions, r.heldIn = append(r.ids, id), append(r.versions, version), append(r.heldIn, span.HeldIn)
 	if span.HeldIn != "" {
 		text = nil
 	}
@@ -294,12 +299,41 @@ func (r *spanRows) add(id string, text *string, span BlockSpan) {
 	r.starts, r.lengths = append(r.starts, int32(span.Start)), append(r.lengths, int32(span.Length))
 }
 
-// planSpans decides the rows the pass writes to document_block_spans: the version's stored form
-// (HoldTexts) over every row of the version with a text, the write's (textIDs, texts) and those
-// the history holds outside it (versionRows), as the stored form must hold across all of them. It
-// writes:
+// recordedVersions is each version of textVersions once, in ascending order: the versions a pass
+// records texts at, which is its own alone on the request path, and more than one where it covers
+// versions no pass indexed (textSince).
+func recordedVersions(textVersions []int32) []int32 {
+	var versions []int32
+	for _, version := range textVersions {
+		if !slices.Contains(versions, version) {
+			versions = append(versions, version)
+		}
+	}
+	slices.Sort(versions)
+	return versions
+}
+
+// planSpans decides the rows the pass writes to document_block_spans: for each version it records
+// texts at (textVersions, recordedVersions), in ascending order, that version's stored form
+// (planVersionSpans), each row written at its version. A version's form holds its rows alone,
+// since a row is held only in a row of its own version.
+func (b *BlockIndexing) planSpans() {
+	b.spans = spanRows{}
+	if b.asMain || len(b.textIDs) == 0 {
+		return
+	}
+	for _, version := range recordedVersions(b.textVersions) {
+		b.planVersionSpans(version)
+	}
+}
+
+// planVersionSpans adds the rows the pass writes to document_block_spans at version: the
+// version's stored form (HoldTexts) over every row of the version with a text, the write's rows
+// recorded at version (textIDs, texts and textVersions) and those the history holds outside it
+// (versionRows at version), as the stored form must hold across all of them. It writes:
 //
-//   - each row of the write, as the form stores it, and a deleted block's row with no text;
+//   - each row of the write at version, as the form stores it, and a deleted block's row with no
+//     text;
 //   - each holder the form holds a row of the spans in that the spans lack, a row only the old
 //     table holds before the copy reaches the version, as its own text read through
 //     document_block_history (installed);
@@ -315,22 +349,22 @@ func (r *spanRows) add(id string, text *string, span BlockSpan) {
 // (Queue), so every held row finds its holder when the statement's foreign key checks run, and the
 // statement reads no holder's text before it changes: each row it writes carries its own storage,
 // decided here from the texts the plan read.
-func (b *BlockIndexing) planSpans() {
-	b.spans = spanRows{}
-	if b.asMain || len(b.textIDs) == 0 {
-		return
-	}
+func (b *BlockIndexing) planVersionSpans(version int32) {
+	versionRows := b.versionRows[version]
 	written := make(map[string]struct{}, len(b.textIDs))
-	ids := make([]string, 0, len(b.textIDs)+len(b.versionRows))
+	ids := make([]string, 0, len(b.textIDs)+len(versionRows))
 	texts := make([]*string, 0, cap(ids))
 	for index, id := range b.textIDs {
-		written[id] = struct{}{}
-		ids, texts = append(ids, id), append(texts, b.texts[index])
+		if b.textVersions[index] == version {
+			written[id] = struct{}{}
+			ids, texts = append(ids, id), append(texts, b.texts[index])
+		}
 	}
+	writes := len(ids)
 	// outside is, beside each row after the write's, its index in versionRows.
-	outside := make([]int, 0, len(b.versionRows))
-	for index := range b.versionRows {
-		row := &b.versionRows[index]
+	outside := make([]int, 0, len(versionRows))
+	for index := range versionRows {
+		row := &versionRows[index]
 		if _, in := written[row.id]; in {
 			continue
 		}
@@ -341,30 +375,30 @@ func (b *BlockIndexing) planSpans() {
 	// The holders a row of the spans is held in once the write is done: each row of the write's,
 	// and each row outside it that the spans hold.
 	holding := make(map[string]struct{})
-	for index := range b.textIDs {
-		if form[index].HeldIn != "" {
-			holding[form[index].HeldIn] = struct{}{}
-		}
-	}
-	for at, index := range outside {
-		if span := form[len(b.textIDs)+at]; b.versionRows[index].stored && span.HeldIn != "" {
+	for _, span := range form[:writes] {
+		if span.HeldIn != "" {
 			holding[span.HeldIn] = struct{}{}
 		}
 	}
-	for index, id := range b.textIDs {
-		b.spans.add(id, b.texts[index], form[index])
+	for at, index := range outside {
+		if span := form[writes+at]; versionRows[index].stored && span.HeldIn != "" {
+			holding[span.HeldIn] = struct{}{}
+		}
+	}
+	for at := range writes {
+		b.spans.add(version, ids[at], texts[at], form[at])
 	}
 	for at, index := range outside {
-		row := &b.versionRows[index]
-		span := form[len(b.textIDs)+at]
+		row := &versionRows[index]
+		span := form[writes+at]
 		if !row.stored {
 			if _, holds := holding[row.id]; holds {
-				b.spans.add(row.id, &row.text, span)
+				b.spans.add(version, row.id, &row.text, span)
 			}
 			continue
 		}
 		if !row.storedAs(span) {
-			b.spans.add(row.id, &row.text, span)
+			b.spans.add(version, row.id, &row.text, span)
 		}
 	}
 }

@@ -97,7 +97,7 @@ func writeMoving(t *testing.T, database *store.Store) {
 		`, moving.ID, number, rendered, at); err != nil {
 			t.Fatalf("write version %d of the moving document: %v", number, err)
 		}
-		if _, won, _, err := refs.IndexBlocks(ctx, tx, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}); err != nil || !won {
+		if _, won, _, err := refs.IndexBlocks(ctx, tx, moving.ID, number, at, rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{}); err != nil || !won {
 			t.Fatalf("index version %d of the moving document: won %t, %v", number, won, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -235,7 +235,7 @@ func censusSizing(t *testing.T, database *store.Store, report *StoreReport) size
 	t.Helper()
 	if report == nil {
 		var err error
-		if report, err = StoreCensus(context.Background(), database.Pool.Config().ConnString(), true); err != nil {
+		if report, err = StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil); err != nil {
 			t.Fatalf("take the store census with its sizing: %v", err)
 		}
 	}
@@ -518,7 +518,7 @@ func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 		subject := subjectWithALateText(t)
 		var dropped <-chan error
 		var during dropDuringTheCensus
-		report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, censusHooks{
+		report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{
 			lockOff: *censusLockOff,
 			afterCensusSnapshot: func(ctx context.Context) error {
 				copyToTheEnd(t, subject)
@@ -566,7 +566,7 @@ func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 		}
 		census := make(chan takenCensus, 1)
 		go func() {
-			report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, censusHooks{lockOff: *censusLockOff})
+			report, err := storeCensus(ctx, subject.Pool.Config().ConnString(), true, nil, censusHooks{lockOff: *censusLockOff})
 			census <- takenCensus{report, err}
 		}()
 		awaitTheCensusBehind(t, subject, drop, census)
