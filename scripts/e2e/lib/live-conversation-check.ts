@@ -6,7 +6,13 @@ import {
   type ExpectedClaudeAttachment,
   expectedClaudeAttachment,
 } from "./live-conversation-attachments";
-import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
+import type {
+  ConversationPage,
+  Row,
+  SendWatch,
+  StoredSend,
+  Wire,
+} from "./live-conversation-browser";
 import {
   blocks,
   digest,
@@ -152,6 +158,9 @@ const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
+// A Send made from this view keeps its local key and names its Dispatch message in
+// `data-dispatch-turn`.
+const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
 
 function currentFrames(wires: Wire[], mode: Wire["mode"]): Captured {
   // Keep final snapshots, including malformed ones: newer output cannot be excused by an
@@ -266,7 +275,7 @@ function assess(
   const result = fields(resultFrame?.result);
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
-    if (dispatch && shown.id === `dispatch:${dispatch.id}`) return [index];
+    if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) return [index];
     if (
       attachmentWords !== undefined &&
       (shown.testId === eventRow ||
@@ -392,7 +401,7 @@ function assess(
         parts.length === 1 &&
         parts[0]?.type === "text" &&
         first === dispatch.body &&
-        dom.id === `dispatch:${dispatch.id}` &&
+        dispatchKey(dom) === `dispatch:${dispatch.id}` &&
         domText.join(" ") === normalize(dispatch.body);
     } else {
       source =
@@ -434,7 +443,7 @@ function assess(
     source,
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
-    ...(dom && { domId: dom.id }),
+    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom) }),
     ...((check.foldLong || check.foldInitially) &&
       dom && {
         bodyLength: dom.event.body?.length ?? 0,
@@ -451,6 +460,7 @@ type Result = {
   wireKeys: string[];
   transport: boolean;
   domId?: string;
+  dispatchKey?: string;
   bodyLength?: number;
   openedFromFolded?: boolean;
   domDigest?: string;
@@ -481,6 +491,7 @@ export type Report = {
   nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
+  sendWatch?: SendWatch & { rowsAboveSend: number; rowsAboveSendWhileScrolled: number };
   privacy?: {
     guardedValues: number;
     beforeReloadFrames: number;
@@ -799,6 +810,29 @@ export async function checkPhase({
     }
     if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
     if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
+    const watch = check.dispatch?.watch;
+    const scrollBaseline = watch?.baseline;
+    const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
+    const whileScrolled = aboveSend.filter((insertion) => insertion.scrollTop !== null);
+    if (watch?.insertions.some((insertion) => !insertion.sameSend)) {
+      failures.push("a row drawn while the Send was pending redrew the Send row");
+    }
+    if (aboveSend.some((insertion) => !insertion.focusKept)) {
+      failures.push("a row drawn above the pending Send moved the focus");
+    }
+    if (
+      watch?.canScroll &&
+      scrollBaseline &&
+      whileScrolled.some(
+        (insertion) =>
+          insertion.anchorTop === null ||
+          Math.abs(insertion.anchorTop - scrollBaseline.anchorTop) > 1 ||
+          (insertion.scrollTop !== null &&
+            Math.abs(insertion.scrollTop - scrollBaseline.scrollTop) > 1)
+      )
+    ) {
+      failures.push("a row drawn above the pending Send moved the reader's place");
+    }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
       for (const [when, observed] of [
@@ -813,11 +847,16 @@ export async function checkPhase({
       if (
         before &&
         after &&
-        (before.domId !== after.domId ||
+        (before.dispatchKey !== after.dispatchKey ||
           before.domDigest !== after.domDigest ||
           JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
       ) {
         failures.push("reload changed a settled wire identity or rendered row");
+      }
+      // A live Send keeps its local key, so its place, not its key, shows it settled where the
+      // replay draws it.
+      if (check.kind === "Dispatch Send" && before && after && before.index !== after.index) {
+        failures.push("reload moved the Dispatch Send to another place");
       }
     }
     return {
@@ -836,6 +875,11 @@ export async function checkPhase({
       operation: check.operation,
       phase,
       queue: check.queue,
+      sendWatch: watch && {
+        ...watch,
+        rowsAboveSend: aboveSend.length,
+        rowsAboveSendWhileScrolled: whileScrolled.length,
+      },
       source: check.source,
       toolCallId: tool?.id,
       hook: row ? hook : undefined,

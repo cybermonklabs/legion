@@ -653,7 +653,11 @@ export async function scenarios(
   const send = async (marker: string) => {
     const stored = await view.send(`Reply ${marker}-ACK. Do not call tools.`);
     sends.set(marker, stored);
-    await seen("the answer to Dispatch Send", textFrom("assistant", `${marker}-ACK`));
+    try {
+      await seen("the answer to Dispatch Send", textFrom("assistant", `${marker}-ACK`));
+    } finally {
+      sends.set(marker, { ...stored, watch: await view.endSendWatch() });
+    }
     await idle(runtime);
   };
   const dispatchSend = (operation: string, marker: string): Check => {

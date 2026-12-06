@@ -4630,6 +4630,8 @@ Neither command switches branches or replaces the checkout's `web/dist`.
 
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
+The Send cases also watch live row insertions for a replaced Send element, lost composer or Send-row focus, and a moved reader's place after scrolling up.
+Each case reports how many rows arrived above its pending Send, how many arrived while scrolled up, and whether the view could scroll.
 The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
 The Oh My Pi cases cover all 45 indexed custom kinds, 28 additional kinds from pinned writers, and the historical `native-legacy-probe`.
 The fixture uses `pi.sendMessage` for kinds without a dedicated runtime case.

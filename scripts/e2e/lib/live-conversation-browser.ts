@@ -14,8 +14,31 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 
 export type Wire = { frame: Fields; mode: "frame" | "replay" };
-export type StoredSend = { id: string; body: string };
+type ReaderPlace = { anchorId: string; anchorTop: number; scrollTop: number };
+export type SendWatch = {
+  sendId: string | null;
+  canScroll: boolean;
+  baseline: ReaderPlace | null;
+  insertions: {
+    id: string;
+    aboveSend: boolean;
+    sameSend: boolean;
+    focusKept: boolean;
+    anchorTop: number | null;
+    scrollTop: number | null;
+  }[];
+};
+type SendWatchWindow = Window & {
+  __liveConversationSendWatch?: {
+    record: SendWatch;
+    observer: MutationObserver;
+    sendRow: Element | null;
+    anchorRow: Element | null;
+  };
+};
+export type StoredSend = { id: string; body: string; watch?: SendWatch };
 export type Row = {
+  dispatchTurn: string | null;
   event: { source: string | null; body: string | null; expanded: string | null };
   foldedBody?: string;
   id: string;
@@ -126,6 +149,76 @@ export class ConversationPage {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
     await composer.locator("textarea").fill(message);
+    await this.page.getByTestId("agent-thread").evaluate((viewport) => {
+      const host = window as SendWatchWindow;
+      host.__liveConversationSendWatch?.observer.disconnect();
+      // Earlier Sends keep their local keys after the session takes them.
+      const existing = new Set(
+        Array.from(viewport.querySelectorAll("[data-message-id]"), (row) =>
+          row.getAttribute("data-message-id")
+        )
+      );
+      const record: SendWatch = {
+        sendId: null,
+        canScroll: false,
+        baseline: null,
+        insertions: [],
+      };
+      const observer = new MutationObserver((mutations) => {
+        const added = new Set<Element>();
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            if (node.matches("[data-message-id]")) added.add(node);
+            for (const row of node.querySelectorAll("[data-message-id]")) added.add(row);
+          }
+        }
+        if (added.size === 0) return;
+        const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+        const sendRow = rows.find((row) => {
+          const id = row.getAttribute("data-message-id") ?? "";
+          return record.sendId === null
+            ? id.startsWith("send:") && !existing.has(id)
+            : id === record.sendId;
+        });
+        if (!sendRow) return;
+        if (state.sendRow === null) {
+          state.sendRow = sendRow;
+          record.sendId = sendRow.getAttribute("data-message-id");
+        }
+        const sameSend = state.sendRow.isConnected && state.sendRow === sendRow;
+        const focusKept = Boolean(
+          document
+            .querySelector('[data-testid="agent-composer"]')
+            ?.contains(document.activeElement) || sendRow.contains(document.activeElement)
+        );
+        const anchorTop = state.anchorRow?.isConnected
+          ? state.anchorRow.getBoundingClientRect().top
+          : null;
+        const scrollTop = record.baseline === null ? null : viewport.scrollTop;
+        for (const row of added) {
+          if (!viewport.contains(row)) continue;
+          record.insertions.push({
+            id: row.getAttribute("data-message-id") ?? "",
+            aboveSend: Boolean(
+              row.compareDocumentPosition(sendRow) & Node.DOCUMENT_POSITION_FOLLOWING
+            ),
+            sameSend,
+            focusKept,
+            anchorTop,
+            scrollTop,
+          });
+        }
+      });
+      const state: NonNullable<SendWatchWindow["__liveConversationSendWatch"]> = {
+        record,
+        observer,
+        sendRow: null,
+        anchorRow: null,
+      };
+      host.__liveConversationSendWatch = state;
+      observer.observe(viewport, { subtree: true, childList: true });
+    });
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     const [stored] = await Promise.all([
       this.page.waitForResponse(
@@ -142,7 +235,56 @@ export class ConversationPage {
     if (fields(author).kind !== "user" || typeof id !== "string" || !id || body !== message) {
       throw new Error("Dispatch did not store the fixture user's exact Send text");
     }
+    await this.page.getByTestId("agent-thread").evaluate(async (viewport) => {
+      const state = (window as SendWatchWindow).__liveConversationSendWatch;
+      if (!state) throw new Error("Dispatch Send watch was not started");
+      const rect = viewport.getBoundingClientRect();
+      // The viewport reserves old scroll range outside the transcript's content wrapper.
+      const end = (viewport.firstElementChild?.getBoundingClientRect().height ?? 0) - rect.height;
+      state.record.canScroll = end > 0;
+      if (!state.record.canScroll || !state.sendRow) return;
+      const rows = Array.from(viewport.querySelectorAll("[data-message-id]"));
+      const sendIndex = rows.indexOf(state.sendRow);
+      const top = rect.top;
+      let index = Math.max(0, sendIndex - 3);
+      // A short tail can clamp a near-Send target to the live end rather than scroll up.
+      while (
+        index > 0 &&
+        viewport.scrollTop + (rows[index]?.getBoundingClientRect().top ?? top) - top >= end - 1
+      ) {
+        index--;
+      }
+      const target = rows[index];
+      if (!target) return;
+      viewport.scrollTop += target.getBoundingClientRect().top - top;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => resolve());
+      await promise;
+      const viewportTop = viewport.getBoundingClientRect().top;
+      const anchor = Array.from(viewport.querySelectorAll("[data-message-id]")).find(
+        (row) => row.getBoundingClientRect().top >= viewportTop
+      );
+      if (!anchor) throw new Error("Dispatch Send reader anchor was not drawn");
+      state.anchorRow = anchor;
+      state.record.baseline = {
+        anchorId: anchor.getAttribute("data-message-id") ?? "",
+        anchorTop: anchor.getBoundingClientRect().top,
+        scrollTop: viewport.scrollTop,
+      };
+    });
     return { body, id };
+  }
+
+  async endSendWatch(): Promise<SendWatch> {
+    return this.page.getByTestId("agent-thread").evaluate((viewport) => {
+      const host = window as SendWatchWindow;
+      const state = host.__liveConversationSendWatch;
+      if (!state) throw new Error("Dispatch Send watch was not started");
+      state.observer.disconnect();
+      delete host.__liveConversationSendWatch;
+      viewport.scrollTop = viewport.scrollHeight;
+      return state.record;
+    });
   }
 
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
@@ -189,6 +331,7 @@ export class ConversationPage {
           const reasoning = '[data-testid="agent-reasoning"]';
           return [
             {
+              dispatchTurn: node.getAttribute("data-dispatch-turn"),
               event: {
                 source: exactText(node.querySelector('[data-testid="agent-event-source"]')),
                 body: exactText(node.querySelector('[data-testid="agent-event-body"]')),
