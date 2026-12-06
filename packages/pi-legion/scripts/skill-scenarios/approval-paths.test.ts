@@ -295,7 +295,7 @@ test("spec-writer marks writes reaching Dispatch's credential-dependent spec-wri
       [uploadRoute, { name: spec.name, content: "# Spec\n" }, "POST", 201],
       [editRoute, { ops: [] }, "POST", 200],
       [issueRoute, { status: "done" }, "PATCH", 200],
-      [issueRoute, { status: "open" }, "PATCH", 200],
+      [issueRoute, { status: "todo" }, "PATCH", 200],
       [issueRoute, { labels: [] }, "PATCH", 200],
       [issueRoute, { title: "Another title" }, "PATCH", 200],
     ] as const) {

@@ -615,7 +615,7 @@ test("the pointer check reads a typed block that follows a text line with no bla
 });
 
 /** The tests' parser, but for its read of a captured text, which the pointer check, a read of the
- *  document's blocks and its build for a write over it share (replay-writes.ts `#capturedParsed`),
+ *  document's blocks and its build for a write over it share (replay-memory.ts `capturedParsed`),
  *  and which fails as a call of the program fails. */
 class FailingCapturedReads extends DispatchParser {
   override blocks(

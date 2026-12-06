@@ -3,7 +3,8 @@
  * Dispatch that answers each read from the case's capture at the case's cut, the reads of the
  * run's own session as Dispatch answers a session that has asked nothing (`ownSessionRead`),
  * Dispatch's two round trips, and, for a case whose `world.writes` is `answered`, the run's writes
- * and its reads of what it wrote (replay-writes.ts). It sends nothing anywhere. A fault of its own
+ * (replay-writes.ts) and its reads of what it wrote (replay-memory.ts).
+ * It sends nothing anywhere. A fault of its own
  * while it answers a request, a call of the case's parser that fails among them, gets no answer:
  * it logs the fault and stops the run (`onFault`).
  */

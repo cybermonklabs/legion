@@ -39,6 +39,7 @@
  *   a suggestion's accept or reject and a status change, are none the stand-in answers, and an
  *   approval request makes no such check.
  */
+import { capturedEventObjects } from "./captured-lookups";
 import { rolePlayed } from "./dispatch-model";
 import { approvalDocuments } from "./issue-entries";
 import { parsedJson } from "./json-text";
@@ -53,26 +54,38 @@ export function namedPaths(met: ReadonlySet<ApprovalPath>): ApprovalPath[] {
   return APPROVAL_PATHS.filter((path) => met.has(path));
 }
 
-/** Open approval asks a captured issue read, asks list or ask read holds, under any query. */
+/** Captured open approval asks, including events pages. An explicit ask read takes precedence
+ *  over its historical event row; repeated pages name one ask, at their newest captured event. */
 export function capturedApprovalAsks(
   reads: readonly { readonly path: string; readonly status: number; readonly body?: string }[]
 ): Json[] {
-  return reads.flatMap((read) => {
-    if (read.status !== 200 || read.body === undefined) return [];
+  const byPath = new Map(reads.map((read) => [read.path, read]));
+  const asks = new Map(
+    capturedEventObjects(
+      byPath.keys(),
+      (path) => {
+        const read = byPath.get(path);
+        return read?.status === 200 && read.body !== undefined ? parsedJson(read.body) : undefined;
+      },
+      "ask"
+    ).map((ask) => [String(ask.id), ask])
+  );
+  for (const read of reads) {
+    if (read.status !== 200 || read.body === undefined) continue;
     const route = read.path.split("?")[0] ?? "";
-    if (!/^\/api\/v1\/(?:issues\/[^/]+(?:\/asks)?|asks\/[^/]+)$/.test(route)) return [];
+    if (!/^\/api\/v1\/(?:issues\/[^/]+(?:\/asks)?|asks\/[^/]+)$/.test(route)) continue;
     const body = parsedJson(read.body);
-    const asks = Array.isArray(body)
+    const listed = Array.isArray(body)
       ? body
       : isJson(body)
         ? (body.open_asks ?? body.threads ?? [body.ask])
         : [];
-    return Array.isArray(asks)
-      ? asks.filter(
-          (ask): ask is Json => isJson(ask) && ask.kind === "approval" && ask.state === "open"
-        )
-      : [];
-  });
+    if (!Array.isArray(listed)) continue;
+    for (const ask of listed) {
+      if (isJson(ask) && typeof ask.id === "string") asks.set(ask.id, ask);
+    }
+  }
+  return [...asks.values()].filter((ask) => ask.kind === "approval" && ask.state === "open");
 }
 
 /** Whether an open approval ask names any of `documents`, or a document's approval reads as

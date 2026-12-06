@@ -11,6 +11,7 @@ import { issueProject } from "@legion/contracts";
 import { capturedApprovalAsks, type MetPaths, underOpenRequest } from "./approval-paths";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
+import { capturedArtifact, capturedAskKnown, capturedCommentKnown } from "./captured-lookups";
 import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
 import {
   type AnchorPosition,
@@ -21,7 +22,6 @@ import {
   type ParserRefusal,
 } from "./dispatch-blocks";
 import {
-  artifactSlug,
   ISSUE_MEMBERS,
   modelInteger,
   modelString,
@@ -166,7 +166,7 @@ export class RunMemory {
     );
   }
 
-  state(key: string): IssueState {
+  #state(key: string): IssueState {
     let state = this.#issues.get(key);
     if (state === undefined) {
       state = {
@@ -181,6 +181,56 @@ export class RunMemory {
       this.#issues.set(key, state);
     }
     return state;
+  }
+
+  /** The run's asks of key, read without creating any issue state. */
+  asks(key: string): readonly Json[] {
+    return this.#issues.get(key)?.asks ?? [];
+  }
+
+  /** Storing steps of the issue routes; no reader creates an issue state. */
+  fileIssue(key: string, filed: Json): void {
+    this.#state(key).filed = filed;
+  }
+
+  patchIssue(key: string, fields: Json): void {
+    Object.assign(this.#state(key).patch, fields);
+  }
+
+  countWrite(key: string): void {
+    this.#state(key).writes++;
+  }
+
+  addComment(key: string, comment: Json): void {
+    this.#state(key).comments.push(comment);
+    this.countWrite(key);
+  }
+
+  addMessage(key: string, message: Json): void {
+    this.#state(key).messages.push(message);
+    this.countWrite(key);
+  }
+
+  storeAsk(key: string, ask: Json): void {
+    const asks = this.#state(key).asks;
+    const index = asks.findIndex((held) => held.id === ask.id);
+    if (index === -1) asks.push(ask);
+    else asks[index] = ask;
+  }
+
+  /** Marks a document awaiting a stored approval ask, unless it stands approved. */
+  awaitApproval(doc: HeldDocument, actor: Json, ask: Json, documents: readonly Json[]): void {
+    if (doc.approval?.state === "approved") return;
+    const { documents: _documents, ...rest } = doc.approval ?? {};
+    doc.approval = {
+      ...rest,
+      state: "awaiting",
+      requested_by: actor,
+      ask_id: ask.id,
+      waiting_on: "human",
+      ...(documents.length > 1 ? { documents } : {}),
+    };
+    this.store(doc);
   }
 
   /** The issue as the capture and the run's writes leave it (IssueDetails), or undefined where
@@ -279,9 +329,9 @@ export class RunMemory {
         decision_blocks_added: 0,
         issue_status: issue.status,
         legion_managed_status: this.legionManaged(key),
-        session_writes_since_human: this.state(key).writes,
-        your_open_asks: this.state(key)
-          .asks.filter((ask) => ask.state === "open")
+        session_writes_since_human: this.#issues.get(key)?.writes ?? 0,
+        your_open_asks: this.asks(key)
+          .filter((ask) => ask.state === "open")
           .map((ask) => ({ id: ask.id, question: ask.question })),
       },
     };
@@ -306,41 +356,12 @@ export class RunMemory {
     };
   }
 
-  /** The captured artifact `match` takes, of issue `key` where given, and the issue it is of: as an
-   *  issue's read or its documents' list lists it, each of which lists every document of its
-   *  issue, else as a read of the document alone holds it, by its id or by its issue and its slug
-   *  (`GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}`: dispatch-http.ts
-   *  getArtifact, getIssueArtifact), where it is a document of an issue. */
+  /** The captured artifact match takes, with its issue (captured-lookups.ts). */
   capturedArtifact(
     match: (artifact: Json) => boolean,
     key?: string
   ): { artifact: Json; issueKey: string } | undefined {
-    for (const [path, read] of this.#byPath) {
-      const owner = /^\/api\/v1\/issues\/([^/?]+)(?:\/artifacts)?$/.exec(path)?.[1];
-      if (owner === undefined || (key !== undefined && owner !== key) || read.status !== 200)
-        continue;
-      const body = this.#captured(path);
-      const listed = Array.isArray(body)
-        ? body
-        : isJson(body) && Array.isArray(body.artifacts)
-          ? body.artifacts
-          : [];
-      const artifact = listed.find((entry): entry is Json => isJson(entry) && match(entry));
-      if (artifact !== undefined) return { artifact, issueKey: owner };
-    }
-    for (const path of this.#byPath.keys()) {
-      if (!/^\/api\/v1\/(?:artifacts\/[^/?]+|issues\/[^/?]+\/artifacts\/[^/?]+)$/.test(path))
-        continue;
-      const artifact = this.#captured(path);
-      if (
-        isJson(artifact) &&
-        typeof artifact.issue_key === "string" &&
-        (key === undefined || artifact.issue_key === key) &&
-        match(artifact)
-      )
-        return { artifact, issueKey: artifact.issue_key };
-    }
-    return undefined;
+    return capturedArtifact(this.#byPath.keys(), (path) => this.#captured(path), match, key);
   }
 
   /** The document `id` as the run holds it, else as the capture holds it, built afresh at each
@@ -431,14 +452,14 @@ export class RunMemory {
    *
    * No undo backs it: every refusal a write makes (a refusal Dispatch makes, NotAnswered,
    * NotCaptured) comes before its first change of the run's memory, whether this store, an issue
-   * state (`state`), a version (`writeVersion`) or a key taken (`takeKey`), so a write refused,
+   * state (`#state`), a version (`writeVersion`) or a key taken (`takeKey`), so a write refused,
    * answered as not captured or not answered leaves the run's memory as it found it, and each later
    * read answers as though the write never came. Each write keeps that order.
    */
   store(doc: HeldDocument): void {
     const id = String(doc.artifact.id);
     this.#documents.set(id, doc);
-    const state = this.state(doc.issueKey);
+    const state = this.#state(doc.issueKey);
     if (!state.documents.includes(id)) state.documents.push(id);
   }
 
@@ -451,15 +472,17 @@ export class RunMemory {
     return undefined;
   }
 
-  /** The document `name` or its slug names on issue `key`, as the run holds it, else built from the
-   *  capture and stored by none (`#capturedDocument`). */
+  /** The document the literal name or slug names, with an exact slug ahead of any name
+   *  (api/artifacts.go artifactByNameOrSlugSQL), held or captured and stored by none here. */
   documentNamed(key: string, name: string): HeldDocument | undefined {
-    const slug = artifactSlug(name);
-    const named = (artifact: Json) => artifact.name === name || artifact.slug === slug;
-    const held = this.heldNamed(key, named);
-    if (held !== undefined) return held;
-    const captured = this.capturedArtifact(named, key);
-    return captured === undefined ? undefined : this.#capturedDocument(captured.artifact, key);
+    for (const member of ["slug", "name"] as const) {
+      const named = (artifact: Json) => artifact[member] === name;
+      const held = this.heldNamed(key, named);
+      if (held !== undefined) return held;
+      const captured = this.capturedArtifact(named, key);
+      if (captured !== undefined) return this.#capturedDocument(captured.artifact, key);
+    }
+    return undefined;
   }
 
   /** Whether an artifact of issue `key` is the document a block pointer names `document`: the
@@ -578,7 +601,7 @@ export class RunMemory {
     this.store(doc);
     const role = text(doc.artifact.role);
     const member = role === undefined ? undefined : ROLE_MEMBERS[role];
-    if (member !== undefined) this.state(doc.issueKey).patch[member] = String(doc.artifact.id);
+    if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 
   /** The document's next version, of `content`, a text as the case's parser stores it or a file's
@@ -681,55 +704,29 @@ export class RunMemory {
     return issue;
   }
 
-  /** Whether comment `id` of issue `key` is one the run wrote or a captured read holds: the
-   *  issue's comments, or the read of a comment (`GET /api/v1/comments/{id}`, dispatch-http.ts
-   *  getComment) as its comment or as one of its replies, where it is a comment of the issue, as
-   *  loadOwnedComment reads one (commentHasOwner). */
-  commentKnown(key: string, id: string): boolean {
-    if (this.#issues.get(key)?.comments.some((comment) => comment.id === id)) return true;
-    const listed = this.#captured(`/api/v1/issues/${key}/comments`);
-    if (Array.isArray(listed) && listed.some((comment) => isJson(comment) && comment.id === id))
-      return true;
-    const ofIssue = (comment: unknown) =>
-      isJson(comment) && comment.id === id && comment.issue_key === key;
-    return [...this.#byPath.keys()].some((path) => {
-      if (!/^\/api\/v1\/comments\/[^/?]+$/.test(path)) return false;
-      const read = this.#captured(path);
-      return (
-        isJson(read) &&
-        (ofIssue(read.comment) || (Array.isArray(read.replies) && read.replies.some(ofIssue)))
-      );
-    });
+  /** The document a write names, or the shared not-captured refusal where none is held. */
+  knownDocument(id: string): HeldDocument {
+    const doc = this.document(id);
+    if (doc === undefined)
+      throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
+    return doc;
   }
 
-  /** Whether ask `id` of issue `key` is one the run opened or a captured read holds: the issue's
-   *  open asks; a read of its asks under any query (dispatch-http.ts listIssueAsks sends
-   *  `?state=`; `?thread=1` lists them too, and `?order=activity` answers a page of their
-   *  threads), each of which lists asks of the issue alone; or an ask's own read (`GET
-   *  /api/v1/asks/{id}`, dispatch-http.ts getAsk, which `dispatch read dispatch://KEY/ask/<id>`
-   *  makes), where it holds an ask of the issue itself, as describeAsk reads one: of `key`, on no
-   *  document. An answered ask is in no issue read's open asks, so a reply under one is known only
-   *  by these. */
+  /** Whether the run or a captured read holds comment id of key (captured-lookups.ts). */
+  commentKnown(key: string, id: string): boolean {
+    if (this.#issues.get(key)?.comments.some((comment) => comment.id === id)) return true;
+    return capturedCommentKnown(this.#byPath.keys(), (path) => this.#captured(path), key, id);
+  }
+
+  /** Whether the run or a captured read holds an issue-level ask (captured-lookups.ts). */
   askKnown(key: string, id: string): boolean {
     const held = (asks: unknown) =>
       Array.isArray(asks) && asks.some((ask) => isJson(ask) && ask.id === id);
-    if (held(this.#issues.get(key)?.asks) || held(this.#issue(key)?.open_asks)) return true;
-    const asks = `/api/v1/issues/${key}/asks`;
-    return [...this.#byPath.keys()].some((path) => {
-      if (path === asks || path.startsWith(`${asks}?`)) {
-        const listed = this.#captured(path);
-        return held(listed) || (isJson(listed) && held(listed.threads));
-      }
-      if (!/^\/api\/v1\/asks\/[^/?]+$/.test(path)) return false;
-      const read = this.#captured(path);
-      return (
-        isJson(read) &&
-        isJson(read.ask) &&
-        read.ask.id === id &&
-        read.ask.issue_key === key &&
-        (read.ask.artifact_id ?? null) === null
-      );
-    });
+    return (
+      held(this.asks(key)) ||
+      held(this.#issue(key)?.open_asks) ||
+      capturedAskKnown(this.#byPath.keys(), (path) => this.#captured(path), key, id)
+    );
   }
 
   /** The slugs the captured read of issue `key` lists. */

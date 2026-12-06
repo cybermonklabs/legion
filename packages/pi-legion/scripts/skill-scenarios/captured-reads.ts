@@ -1,10 +1,11 @@
 /**
- * What the Dispatch replay stand-in (replay-writes.ts) reads of a document's blocks from the
+ * What the Dispatch replay stand-in's memory (replay-memory.ts) reads of a document's blocks from the
  * capture, and how it lists them: the blocks the capture's `?blocks=true` read of a document lists
  * (`capturedListed`), the comments the capture holds anchored to each block
  * (`capturedAnchoredComments`), and the blocks of a text as Dispatch's blocks reads list them
  * (`blocksOf`). Each reads only what it is given.
  */
+import { capturedEventObjects } from "./captured-lookups";
 import type { ListedBlock, ParsedText } from "./dispatch-blocks";
 import { isJson, type Json, text, tokenOf } from "./replay-values";
 
@@ -32,15 +33,25 @@ export function capturedListed(markdown: string, withBlocks: unknown): ListedBlo
 
 /** How many of the comments the capture holds anchor to each block, by artifact id and then block
  *  id, as Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment of a
- *  captured read at one of `paths` of an issue's comments or of a comment's thread, its body as
- *  `captured` reads it, of any issue, thread or state, whose anchor names a document and a block,
- *  counted once however many captured reads hold it. */
+ *  captured issue-comments read, comment thread or row-shaped event, of any issue, thread or state,
+ *  whose anchor names a document and a block, counted once however many captured reads hold it.
+ *  Explicit comment reads override their historical event rows. */
 export function capturedAnchoredComments(
   paths: Iterable<string>,
   captured: (path: string) => unknown
 ): Map<string, Map<string, number>> {
   const blockOf = new Map<string, { document: unknown; block: string }>();
-  for (const path of paths) {
+  const remember = (comment: unknown) => {
+    if (!isJson(comment)) return;
+    const anchor = isJson(comment.anchor) ? comment.anchor : undefined;
+    const block = text(anchor?.block_id);
+    if (anchor !== undefined && block !== undefined && block !== "")
+      blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
+    else blockOf.delete(String(comment.id));
+  };
+  const all = [...paths];
+  capturedEventObjects(all, captured, "comment").forEach(remember);
+  for (const path of all) {
     const list = /^\/api\/v1\/issues\/[^/?]+\/comments$/.test(path);
     if (!list && !/^\/api\/v1\/comments\/[^/?]+$/.test(path)) continue;
     const body = captured(path);
@@ -51,12 +62,7 @@ export function capturedAnchoredComments(
       : isJson(body)
         ? [body.comment, ...(Array.isArray(body.replies) ? body.replies : [])]
         : [];
-    for (const comment of comments) {
-      const anchor = isJson(comment) && isJson(comment.anchor) ? comment.anchor : undefined;
-      const block = text(anchor?.block_id);
-      if (anchor !== undefined && block !== undefined && block !== "")
-        blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
-    }
+    comments.forEach(remember);
   }
   const anchored = new Map<string, Map<string, number>>();
   for (const { document, block } of blockOf.values()) {

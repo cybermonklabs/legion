@@ -3,7 +3,7 @@
  * reads them from the request (`uploadInput`): from its JSON body (`dispatch artifact --content`,
  * `--content-file`) or its multipart form (`--path`), with the kind of what it carries.
  */
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import type { DispatchParser } from "./dispatch-blocks";
 import { parsedJson } from "./json-text";
 import { isJson, type Json, text } from "./replay-values";
@@ -22,9 +22,9 @@ function isPicture(bytes: Uint8Array): boolean {
 
 /** An upload's fields, from its JSON body or its multipart form (`uploadInput`). */
 export type UploadInput = {
-  readonly name: string | undefined;
+  readonly name: string;
   /** The summary Dispatch stores with the version, null where it stores none: where the upload
-   *  names none or an empty one (api/artifacts.go uploadArtifact, documentSummary). */
+   *  names none or one that is blank once trimmed (api/artifacts.go uploadArtifact). */
   readonly summary: string | null;
   readonly precondition: unknown;
   readonly actor: Json;
@@ -35,7 +35,7 @@ export type UploadInput = {
   readonly blank: boolean;
 };
 
-/** An upload's fields, from its JSON body or its multipart form (`#upload` of dispatch-http.ts). */
+/** An upload's fields, from its JSON body or multipart form (replay-writes.ts `#upload`). */
 export async function uploadInput(
   request: WriteRequest,
   parser: DispatchParser
@@ -59,8 +59,8 @@ export async function uploadInput(
     const markdown = mime.startsWith("text/markdown");
     const decoded = markdown ? new TextDecoder().decode(bytes) : undefined;
     return {
-      name: field("name"),
-      summary: field("summary") || null,
+      name: goTrimSpace(field("name") ?? ""),
+      summary: goTrimSpace(field("summary") ?? "") || null,
       precondition: precondition === undefined ? undefined : parsedJson(precondition),
       actor: isJson(actor) ? actor : UNKNOWN_ACTOR,
       content: decoded === undefined ? { bytes, mime } : { markdown: decoded },
@@ -71,8 +71,8 @@ export async function uploadInput(
   const body = jsonBody(parser, "POST /api/v1/issues/{key}/artifacts", request.bytes);
   const content = text(body.content);
   return {
-    name: text(body.name),
-    summary: text(body.summary) || null,
+    name: goTrimSpace(text(body.name) ?? ""),
+    summary: goTrimSpace(text(body.summary) ?? "") || null,
     precondition: body.precondition ?? undefined,
     actor: actorOf(body),
     content: { markdown: content ?? "" },

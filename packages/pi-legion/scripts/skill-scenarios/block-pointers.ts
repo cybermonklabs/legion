@@ -77,7 +77,7 @@ export type WritingDocument = {
   readonly prior: ParsedText | undefined;
 };
 
-/** What the check reads of the replay (replay-writes.ts gives its own): `pointedDocument`, the
+/** What the check reads of the replay (replay-memory.ts gives its own): `pointedDocument`, the
  *  document `document` of issue `key` names (its primary document for `spec`, else the one of that
  *  slug), with its artifact id and its live text as the case's parser reads it, the text undefined
  *  where the replay holds none or the parser refuses it, undefined where the replay lists no such

@@ -200,8 +200,8 @@ export const RefusedWrite = z.strictObject({
 export type RefusedWrite = z.infer<typeof RefusedWrite>;
 /** A block pointer an answered write introduced that Dispatch's `pmdoc.CheckBlockPointers`
  * (`packages/envoy/internal/dispatch/pmdoc/pointers.go`) would refuse, as the replay stand-in names
- * it on the write's line of `case/dispatch-writes.jsonl` (`brokenPointers`, replay-writes.ts
- * `#brokenPointers`): the write's path as written, and the canonical pointer. */
+ * it on the write's line of `case/dispatch-writes.jsonl` (`brokenPointers`, replay-memory.ts
+ * `brokenPointers`): the write's path as written, and the canonical pointer. */
 export const BrokenPointer = z.strictObject({
   path: absolutePath,
   pointer: nonEmpty,

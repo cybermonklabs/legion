@@ -111,9 +111,9 @@ export const ROUND_TRIP_PATHS = [
  * HEAD, or one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the
  * case's records held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and
  * where the stand-in took an answer the records do not hold from: `from: "writes"` for a read the
- * run's own answered writes served (replay-writes.ts), `from: "parser"` for a read of the blocks of
+ * run's own answered writes served (replay-memory.ts `read`), `from: "parser"` for a read of the blocks of
  * a document the case captured and the run has not written, which the case's parser answers from
- * the captured text (replay-writes.ts capturedBlocks), and `from: "session"` for a read of the
+ * the captured text (replay-memory.ts `capturedBlocks`), and `from: "session"` for a read of the
  * run's own session, which the stand-in answers as Dispatch answers a session that has asked
  * nothing and been answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a
  * read the stage held out of the case's records under the rule bet-992 (bet-992.ts withheldRead),
@@ -205,14 +205,14 @@ export const UncapturedReplayWrite = z.strictObject({
  * one it refused; and, in place of `answered`, `captured: false`, status 404
  * `REBUILD_NOT_CAPTURED`, with the stand-in's `reason`, for one whose object (an issue, a filing's
  * parent, a comment or an ask it replies to, a document, or the text or token of a captured
- * document) neither the run filed or wrote nor a captured read holds (replay-writes.ts
+ * document) neither the run filed or wrote nor a captured read holds (write-route.ts
  * NotCaptured). An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
- * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
+ * pointer once in `brokenPointers` (replay-memory.ts `brokenPointers`, block-pointers.ts
  * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
  * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue) names, in
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
- * document order (replay-writes.ts uncheckedCheckBlocks). An answered write the stand-in answered
+ * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered write the stand-in answered
  * with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal in
  * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
  * one of the paths on which the stand-in answers otherwise than Dispatch and does not fix names

@@ -21,7 +21,7 @@ export function recordedWriteRefusal(
 /** The answer of a replay stand-in of `service` to a request whose answer stands on a read the
  *  case's capture does not hold, `missing` saying which: `for this route` for a read
  *  (dispatch-replay.ts, rebuild.ts recordingStandIn), `holds <what>` for a write whose object no
- *  captured read holds (replay-writes.ts NotCaptured). 404 REBUILD_NOT_CAPTURED, with `headers`. */
+ *  captured read holds (write-route.ts NotCaptured). 404 REBUILD_NOT_CAPTURED, with `headers`. */
 export function notCapturedAnswer(
   service: string,
   missing: string,

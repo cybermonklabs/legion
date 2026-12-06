@@ -64,6 +64,12 @@ export function refusal(status: number, code: string, error: string, extra: Json
   return new Refused(new Answer(status, { code, error, ...extra }));
 }
 
+/** Dispatch's closed-owner refusal, unkeyed where an upload's preflight runs before its body. */
+export function refuseClosed(issue: Json, keyed = true): void {
+  if (typeof issue.closed_at === "string")
+    throw new Refused(new Answer(409, { code: "ISSUE_CLOSED", error: "issue is closed" }), keyed);
+}
+
 /** Dispatch's refusal of a write as the case's parser answers it (dispatch-blocks.ts), which the
  *  write's outcome names as its `dispatchRefusal`. */
 export function parserRefused({ status, body }: ParserRefusal): Refused {

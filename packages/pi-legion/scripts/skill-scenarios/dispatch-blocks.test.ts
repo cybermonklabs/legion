@@ -285,8 +285,7 @@ test("the kept builds' directory is made 0700, and a kept build that another use
   expect(builds.length).toBe(1);
 });
 
-/** The variables of the caller's environment `go build` reads, which a build of the program keeps
- *  and no other. */
+/** The parser build's explicit configuration allowlist; credentials are not build inputs. */
 const GO_BUILD_NAMES = [
   "PATH",
   "HOME",
@@ -303,20 +302,88 @@ const GO_BUILD_NAMES = [
   "GOTOOLCHAIN",
   "CGO_ENABLED",
   "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GONOPROXY",
+  "GOINSECURE",
+  "GOENV",
+  "GOWORK",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "GOMEMLIMIT",
+  "GOGC",
+  "CC",
+  "CXX",
+  "FC",
+  "AR",
+  "PKG_CONFIG",
+  "CGO_CFLAGS",
+  "CGO_CFLAGS_ALLOW",
+  "CGO_CFLAGS_DISALLOW",
+  "CGO_CPPFLAGS",
+  "CGO_CPPFLAGS_ALLOW",
+  "CGO_CPPFLAGS_DISALLOW",
+  "CGO_CXXFLAGS",
+  "CGO_CXXFLAGS_ALLOW",
+  "CGO_CXXFLAGS_DISALLOW",
+  "CGO_FFLAGS",
+  "CGO_FFLAGS_ALLOW",
+  "CGO_FFLAGS_DISALLOW",
+  "CGO_LDFLAGS",
+  "CGO_LDFLAGS_ALLOW",
+  "CGO_LDFLAGS_DISALLOW",
+  "GCCGO",
+  "GCCGOTOOLDIR",
+  "GO111MODULE",
+  "GOARCH",
+  "GOOS",
+  "GOROOT",
+  "GOCACHEPROG",
+  "GODEBUG",
+  "GOEXPERIMENT",
+  "GOFIPS140",
+  "GO_EXTLINK_ENABLED",
+  "GOVCS",
+  "GIT_ALLOW_PROTOCOL",
+  "GO386",
+  "GOAMD64",
+  "GOARM",
+  "GOARM64",
+  "GOMIPS",
+  "GOMIPS64",
+  "GOPPC64",
+  "GORISCV64",
+  "GOWASM",
+  "TMP",
+  "TEMP",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "SystemRoot",
 ];
 
-// Catches: the parser's program, or the build of it, run with the launcher's whole environment, so
-// a credential that rig.sh's environment holds in a Job (here a planted variable) reaches a program
-// that reads none: the program, opened (`dispatch-blocks built`) and called (`schema`), must see
-// `PATH` alone, and `go build` the variables it reads alone. Each program here is a stand-in that
-// writes the names of its environment where the row reads them: the parser answering as a build
-// names itself, and a `go` first on PATH that fails the build.
-test("the parser runs with PATH alone, and its build with the variables go build reads alone", () => {
-  const restore = captureEnvironment(["SKILL_SCENARIOS_PLANTED_TOKEN", "PATH", "GOFLAGS"]);
+// Catches a launcher credential reaching either child, or a named build input being dropped.
+// Each stand-in notes its environment: the parser must see PATH alone, the build the allowlist.
+test("the parser runs with PATH alone, and its build keeps only the configuration allowlist", () => {
+  const restore = captureEnvironment([
+    ...GO_BUILD_NAMES,
+    "SKILL_SCENARIOS_PLANTED_TOKEN",
+    "GOAUTH",
+  ]);
+  const directory = fresh();
   try {
     process.env.SKILL_SCENARIOS_PLANTED_TOKEN = "planted";
+    process.env.GOAUTH = "planted-authentication";
+    for (const name of GO_BUILD_NAMES) {
+      if (name !== "PATH") process.env[name] = `planted-${name}`;
+    }
     process.env.GOFLAGS = "-p=1";
-    const directory = fresh();
     const names = path.join(directory, "names");
     const noting = `require("node:fs").appendFileSync(${JSON.stringify(names)}, JSON.stringify(Object.keys(process.env).sort()) + "\\n");`;
     const commit = "e".repeat(40);
@@ -354,8 +421,8 @@ test("the parser runs with PATH alone, and its build with the variables go build
     expect({
       count: seen.length,
       read: seen[2]?.filter((name) => !GO_BUILD_NAMES.includes(name)),
-      kept: ["PATH", "GOFLAGS"].filter((name) => seen[2]?.includes(name)),
-    }).toEqual({ count: 3, read: [], kept: ["PATH", "GOFLAGS"] });
+      kept: GO_BUILD_NAMES.filter((name) => seen[2]?.includes(name)),
+    }).toEqual({ count: 3, read: [], kept: GO_BUILD_NAMES });
   } finally {
     restore();
   }

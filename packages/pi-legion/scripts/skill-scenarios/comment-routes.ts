@@ -12,7 +12,15 @@ import { modelInteger, modelString } from "./dispatch-model";
 import { postedComment, postedMessage } from "./issue-entries";
 import type { RunMemory } from "./replay-memory";
 import { isJson, type Json, text } from "./replay-values";
-import { Answer, actorOf, NotAnswered, NotCaptured, parserRefused, refusal } from "./write-route";
+import {
+  Answer,
+  actorOf,
+  NotAnswered,
+  NotCaptured,
+  parserRefused,
+  refusal,
+  refuseClosed,
+} from "./write-route";
 
 export function postComment(
   memory: RunMemory,
@@ -31,18 +39,79 @@ export function postComment(
     // A suggestion is the one comment a closed issue refuses, under the owner's lock
     // (lockCommentOwner, refuseClosed), and a closed issue takes every other. The stand-in
     // neither stores a suggestion's proposed edit nor applies one, so it answers no other.
-    if (typeof issue.closed_at === "string") throw refusal(409, "ISSUE_CLOSED", "issue is closed");
+    refuseClosed(issue);
     throw new NotAnswered(
       "a comment's suggestion is a proposed edit, which the stand-in neither stores nor applies"
     );
   }
   const actor = actorOf(input);
   const id = randomUUID();
+  const anchor = commentAnchor(memory, parser, key, input, id, actor);
+  // Dispatch reads the comment a reply names and the ask a reply under an ask names, each of
+  // this issue (loadOwnedComment, describeAsk): the stand-in answers a reply to one it holds or
+  // a captured read lists, and cannot tell any other.
+  const replyTo = text(input.reply_to) ?? null;
+  if (replyTo !== null && !memory.commentKnown(key, replyTo))
+    throw new NotCaptured(
+      `comment ${replyTo} of ${key}`,
+      `neither the run nor a captured read holds comment ${replyTo} of ${key}, so the stand-in cannot tell the reply's answer`
+    );
+  const askId = text(input.ask_id) ?? null;
+  if (askId !== null && !memory.askKnown(key, askId))
+    throw new NotCaptured(
+      `ask ${askId} of ${key}`,
+      `neither the run nor a captured read holds ask ${askId} of ${key}, so the stand-in cannot tell the reply's answer`
+    );
+  const turn = text(input.turn) ?? (askId === null ? null : "human");
+  const comment = postedComment(input, {
+    anchor,
+    askId,
+    actor,
+    body,
+    created: memory.now(),
+    id,
+    key,
+    replyTo,
+    turn,
+  });
+  memory.addComment(key, comment);
+  return new Answer(201, {
+    ...comment,
+    ...(askId === null ? {} : { ask_waiting_on: turn }),
+    ...memory.advice(key),
+  });
+}
+
+export function postMessage(memory: RunMemory, key: string, input: Json): Answer {
+  const body = text(input.body);
+  if (body === undefined || goTrimSpace(body) === "")
+    throw refusal(400, "INVALID_MESSAGE", "message body is required");
+  memory.known(key, "message");
+  const message = postedMessage({
+    actor: actorOf(input),
+    body,
+    created: memory.now(),
+    id: randomUUID(),
+    key,
+  });
+  memory.addMessage(key, message);
+  return new Answer(201, { ...message, ...memory.advice(key) });
+}
+
+/** Resolves a quote anchor and its refusals before any comment is stored (api/anchors.go). */
+function commentAnchor(
+  memory: RunMemory,
+  parser: DispatchParser,
+  key: string,
+  input: Json,
+  id: string,
+  actor: Json
+): Json | null {
   let anchor: Json | null = null;
   if (isJson(input.anchor)) {
     if (input.reply_to != null || input.ask_id != null)
       throw refusal(400, "INVALID_COMMENT", "replies cannot carry anchors");
-    const artifactRef = String(input.anchor.artifact ?? "").trim();
+    const artifactRef = goTrimSpace(text(input.anchor.artifact) ?? "");
     if (artifactRef === "") throw refusal(400, "INVALID_ANCHOR", "anchor artifact is required");
     const quote = text(input.anchor.quote);
     const mark = text(input.anchor.mark_id);
@@ -57,7 +126,7 @@ export function postComment(
         "anchor must provide quote with optional occurrence or mark_id"
       );
     if (quote === "") throw refusal(400, "INVALID_ANCHOR", "anchor quote must not be empty");
-    if (mark !== undefined && mark.trim() === "")
+    if (mark !== undefined && goTrimSpace(mark) === "")
       throw refusal(400, "INVALID_ANCHOR", "anchor mark_id must not be empty");
     // The document the anchor names on this issue, by id or slug (loadAnchorArtifact), read
     // where the run holds it, else from the capture, which a comment takes into nothing.
@@ -126,57 +195,5 @@ export function postComment(
       version: newest,
     };
   }
-  // Dispatch reads the comment a reply names and the ask a reply under an ask names, each of
-  // this issue (loadOwnedComment, describeAsk): the stand-in answers a reply to one it holds or
-  // a captured read lists, and cannot tell any other.
-  const replyTo = text(input.reply_to) ?? null;
-  if (replyTo !== null && !memory.commentKnown(key, replyTo))
-    throw new NotCaptured(
-      `comment ${replyTo} of ${key}`,
-      `neither the run nor a captured read holds comment ${replyTo} of ${key}, so the stand-in cannot tell the reply's answer`
-    );
-  const askId = text(input.ask_id) ?? null;
-  if (askId !== null && !memory.askKnown(key, askId))
-    throw new NotCaptured(
-      `ask ${askId} of ${key}`,
-      `neither the run nor a captured read holds ask ${askId} of ${key}, so the stand-in cannot tell the reply's answer`
-    );
-  const turn = text(input.turn) ?? (askId === null ? null : "human");
-  const comment = postedComment(input, {
-    anchor,
-    askId,
-    actor,
-    body,
-    created: memory.now(),
-    id,
-    key,
-    replyTo,
-    turn,
-  });
-  const state = memory.state(key);
-  state.comments.push(comment);
-  state.writes++;
-  return new Answer(201, {
-    ...comment,
-    ...(askId === null ? {} : { ask_waiting_on: turn }),
-    ...memory.advice(key),
-  });
-}
-
-export function postMessage(memory: RunMemory, key: string, input: Json): Answer {
-  const body = text(input.body);
-  if (body === undefined || body.trim() === "")
-    throw refusal(400, "INVALID_MESSAGE", "body is required");
-  memory.known(key, "message");
-  const message = postedMessage({
-    actor: actorOf(input),
-    body,
-    created: memory.now(),
-    id: randomUUID(),
-    key,
-  });
-  const state = memory.state(key);
-  state.messages.push(message);
-  state.writes++;
-  return new Answer(201, { ...message, ...memory.advice(key) });
+  return anchor;
 }

@@ -382,7 +382,7 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
     .join("");
 }
 /** Each block pointer the replay stand-in named on the line of an answered write of `writes`
- * (`brokenPointers`, replay-writes.ts `#brokenPointers`): one the write introduced that
+ * (`brokenPointers`, replay-memory.ts `brokenPointers`): one the write introduced that
  * Dispatch's `pmdoc.CheckBlockPointers` would refuse, though the stand-in answered it. In log
  * order, each pointer once, with the path of the write that first names it. */
 export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPointer[] {

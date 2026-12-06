@@ -812,8 +812,20 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
   }
 }
 
-/** `GET /legion/v1/issues/<key>/record`, and the key it names. */
-const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
+/** The key matched by GET /legion/v1/issues/<key>/record, with segment boundaries kept even
+ *  where a key contains an escaped slash (goPathSegments). */
+function recordKey(segments: readonly string[]): string | undefined {
+  const [legion, version, issues, key, operation, ...rest] = segments;
+  return legion === "legion" &&
+    version === "v1" &&
+    issues === "issues" &&
+    key !== undefined &&
+    key !== "" &&
+    operation === "record" &&
+    rest.length === 0
+    ? key
+    : undefined;
+}
 
 /** The answer to one request: net/http's 400 for a path it cannot unescape, then the POST routes
  * `handle` serves, then the three GET routes, then the 404 every other request gets. */
@@ -830,15 +842,15 @@ async function answer(method: string, route: string, body: unknown): Promise<Ans
       };
     }
     if (route === "/legion/v1/state") return { response: json(200, STATE) };
-    const record = RECORD_ROUTE.exec(route);
-    if (!controller && record !== null) {
-      const held = STATE.issues?.[segments[3] ?? ""];
+    const key = recordKey(segments);
+    if (!controller && key !== undefined) {
+      const held = STATE.issues?.[key];
       return {
         response:
           held === undefined
             ? json(404, {
                 code: "RECORD_NOT_FOUND",
-                error: `The daemon has no record for ${record[1]}`,
+                error: `The daemon has no record for ${key}`,
               })
             : json(200, held),
       };

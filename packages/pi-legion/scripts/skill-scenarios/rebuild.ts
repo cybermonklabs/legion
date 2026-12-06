@@ -588,9 +588,7 @@ export function keptParsers(directory: string): CaseParser {
  * both before the owner starts, a rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the run answers too
- * (undefined for a case whose writes are not answered). A bundle that holds no block schema is run
- * with the schema its parser's build embeds as its read of the schema route, which the stand-in
- * answers that read with and its answered writes take (block-schema.ts), one reads list for both.
+ * (undefined for a case whose writes are not answered).
  * A fault of the Dispatch stand-in's while it answers the owner, a call of the case's parser that
  * fails among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s
  * signal aborts) and fails the run naming the call and the error, a rig error, whatever the session
@@ -671,9 +669,7 @@ export async function runStagedCase(
     // The stand-in's first fault ends the owner's session at once, and the run with it.
     const stop = new AbortController();
     const faults: StandInFault[] = [];
-    // The reads the stand-in answers and the answered writes take the case's block schema from: the
-    // bundle's read of the schema route, and for a bundle with no read of the route, the schema its
-    // parser's build embeds.
+    // A bundle with no schema read uses its parser's embedded schema, for reads and writes alike.
     const reads =
       parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
         ? staged.dispatch

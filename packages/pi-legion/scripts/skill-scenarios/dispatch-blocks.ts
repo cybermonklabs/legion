@@ -13,8 +13,8 @@
  * from one commit (rebuild.ts runStagedCase); the tests build it from this repository's
  * packages/envoy, at this repository's commit (dispatch-fixtures.ts repositoryParser). A build is
  * kept, one per commit and per digest of the program's sources (keptDispatchBlocks), so the runs of
- * one commit and the test processes of one commit share one build. A build runs with the variables
- * of the caller's environment `go build` reads alone (BUILD_ENVIRONMENT).
+ * one commit and the test processes of one commit share one build. Its build environment is the
+ * explicit configuration allowlist BUILD_ENVIRONMENT, not the launcher's whole environment.
  *
  * Each call runs the built program once, with `PATH` alone in its environment
  * (PROGRAM_ENVIRONMENT), its request as JSON on stdin and its answer as JSON on stdout: a call
@@ -25,7 +25,7 @@
  * (dispatch-replay.ts, rebuild.ts runStagedCase, owner-cases-score.ts ownerCases). The program
  * starts in about 30 ms: a write that leaves a text pays it once for that text, an edit once more
  * for its body (`ops`), and a captured document once more, at its first read by a write over it,
- * by a read of its blocks or by the pointer check (replay-writes.ts `#capturedParsed`).
+ * by a read of its blocks or by the pointer check (replay-memory.ts `capturedParsed`).
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -148,10 +148,9 @@ const KEPT_BUILD_WAIT_MS = 900_000;
 /** How often a call that waits for another's build looks for it. */
 const KEPT_BUILD_POLL_MS = 250;
 
-/** The variables of the caller's environment a build of the program keeps, each one `go build`
- *  reads to find go, its home, its caches and module downloads, its flags, its proxy and checksum
- *  database and its toolchain; it drops every other, so no credential of the launcher's (rig.sh's,
- *  a Job's) reaches the build. */
+/** Explicit build configuration: tool paths, homes, caches, modules, toolchain, workspace,
+ *  compiler and cgo flags, architecture, Go runtime limits, HTTP proxies and trust roots.
+ *  No launcher credential variable or GOAUTH authentication command is forwarded. */
 const BUILD_ENVIRONMENT = [
   "PATH",
   "HOME",
@@ -168,6 +167,70 @@ const BUILD_ENVIRONMENT = [
   "GOTOOLCHAIN",
   "CGO_ENABLED",
   "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GONOPROXY",
+  "GOINSECURE",
+  "GOENV",
+  "GOWORK",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "GOMEMLIMIT",
+  "GOGC",
+  "CC",
+  "CXX",
+  "FC",
+  "AR",
+  "PKG_CONFIG",
+  "CGO_CFLAGS",
+  "CGO_CFLAGS_ALLOW",
+  "CGO_CFLAGS_DISALLOW",
+  "CGO_CPPFLAGS",
+  "CGO_CPPFLAGS_ALLOW",
+  "CGO_CPPFLAGS_DISALLOW",
+  "CGO_CXXFLAGS",
+  "CGO_CXXFLAGS_ALLOW",
+  "CGO_CXXFLAGS_DISALLOW",
+  "CGO_FFLAGS",
+  "CGO_FFLAGS_ALLOW",
+  "CGO_FFLAGS_DISALLOW",
+  "CGO_LDFLAGS",
+  "CGO_LDFLAGS_ALLOW",
+  "CGO_LDFLAGS_DISALLOW",
+  "GCCGO",
+  "GCCGOTOOLDIR",
+  "GO111MODULE",
+  "GOARCH",
+  "GOOS",
+  "GOROOT",
+  "GOCACHEPROG",
+  "GODEBUG",
+  "GOEXPERIMENT",
+  "GOFIPS140",
+  "GO_EXTLINK_ENABLED",
+  "GOVCS",
+  "GIT_ALLOW_PROTOCOL",
+  "GO386",
+  "GOAMD64",
+  "GOARM",
+  "GOARM64",
+  "GOMIPS",
+  "GOMIPS64",
+  "GOPPC64",
+  "GORISCV64",
+  "GOWASM",
+  "TMP",
+  "TEMP",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "USERPROFILE",
+  "SystemRoot",
 ];
 
 /** The variables of the caller's environment the program runs with: `PATH` alone. It reads none:

@@ -22,13 +22,8 @@
  *   `advice`.
  * - `POST` and `DELETE /api/v1/issues/{key}/claim` (`dispatch claim`, `--release`): 200 the issue
  *   with its claim and `legion_managed_status` (route_api_v1_issues_{key}_claim+post.go).
- * - `POST /api/v1/issues/{key}/comments` (`dispatch comment`, on the issue, on a document's quote,
- *   a reply, a reply under an ask): 201 the comment with `advice`
- *   (route_api_v1_issues_{key}_comments+post.go); 404 NOT_FOUND for an anchor naming no document
- *   of its issue (api/anchors.go loadAnchorArtifact), and for one on a document with no version
- *   yet, whose quote it marks (resolveAnchor, docs SnapshotVersion); 409 ISSUE_CLOSED for a
- *   suggestion on a closed issue, which takes every other comment (comment_create.go
- *   lockCommentOwner).
+ * - `POST /api/v1/issues/{key}/comments` (`dispatch comment`): comment-routes.ts `postComment`,
+ *   which owns its anchor, reply and suggestion refusals.
  * - `POST /api/v1/issues/{key}/artifacts` (`dispatch artifact`, JSON for `--content` and
  *   `--content-file`, multipart for `--path`): 201 `{artifact, version, advice}`; an upload over a
  *   held name writes its next version, and one naming a token that is not the document's
@@ -41,16 +36,8 @@
  *   `edit`), 400 NOT_DOCUMENT for a file or an image, 409 ISSUE_CLOSED on a closed issue
  *   (requireOpenOwnerStatus), 404 NOT_FOUND for an edit that changes a document with no version
  *   yet and carries no summary (docs SnapshotVersion).
- * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`): 201 `{approval,
- *   artifact_id, ask, coverage, version}`, its ask naming each document it asks approval of
- *   (`include_verification` adds the issue's Verification document) and its question in Dispatch's
- *   words, and each of those documents reading as awaiting it; refused in the order and with the
- *   statuses, codes and words of Dispatch's route (api/reviews.go requestApproval,
- *   approval-request.ts): 400 SUMMARY_INPUT, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 409
- *   PLAN_APPROVED_BY_REVIEW on a plan, 409 NOT_SPEC_DOCUMENT, 409 NO_VERSION and 409
- *   NO_VERIFICATION_DOCUMENT, then 409 APPROVAL_WAITS_ON_HUMAN for a renewal of the run's open
- *   request that brings a new summary or another document while it waits on the human
- *   (renewApprovalAsk).
+ * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`):
+ *   approval-request.ts `requestApproval`, which owns the request's refusals and its ask.
  *
  * Every other write, and a write of the set the stand-in cannot answer as Dispatch would (a filing
  * past every key the case names or from an external reference, a comment anchored by a browser
@@ -93,8 +80,7 @@
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
  * commit production Dispatch served at the case's time where the case names it, else from the
  * case's commit (rebuild.ts runStagedCase, dispatch-blocks.ts), under the case's own block schema
- * (block-schema.ts `stagedBlockSchema`, the read of `GET /api/v1/schema/blocks` every run's reads
- * hold, the stage's or the schema the parser's build embeds, which runStagedCase adds): a write
+ * (block-schema.ts `stagedBlockSchema`, replay-memory.ts): a write
  * that leaves a document's text (a filing's spec, an upload, an edit) stores the text Dispatch
  * stores, its rendering of what was written, with the blocks and the block ids Dispatch gives it,
  * and each read of the document's blocks lists them, a table with its rows, with the captured and
@@ -119,6 +105,8 @@
  * `version-under-request` (replay-memory.ts `writeVersion`); and `second-request` and `renewal`
  * (approval-request.ts).
  */
+
+import { isIssueStatus } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { type MetPaths, namedPaths, specWriterHolds } from "./approval-paths";
@@ -131,16 +119,16 @@ import {
   type ParsedText,
   type RoundTripAnswer,
 } from "./dispatch-blocks";
-import { artifactSlug, modelString, ROLE_SLUGS } from "./dispatch-model";
+import { artifactSlug, modelString, ROLE_SLUGS, rolePlayed } from "./dispatch-model";
 import { chosenComponents, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type AnsweredWorld, parsedText, RunMemory } from "./replay-memory";
-import { isJson, type Json, text, tokenOf } from "./replay-values";
+import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
-import { type UploadInput, uploadInput } from "./upload-input";
+import { uploadInput } from "./upload-input";
 import {
   Answer,
   actorOf,
@@ -150,6 +138,7 @@ import {
   parserRefused,
   Refused,
   refusal,
+  refuseClosed,
   type WriteRequest,
 } from "./write-route";
 
@@ -202,6 +191,18 @@ function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): 
       );
     })
     .map((block) => block.id);
+}
+
+/** Dispatch's file/image role-name refusal, behind its writer check and before kind comparison
+ *  (api/artifacts.go refuseFileUnderRoleName). A minted suffixed slug plays no role. */
+function refuseFileUnderRoleName(kind: string, name: string, slug: string, role: string): void {
+  if (kind === "doc" || role === "") return;
+  const document = `${role}.md`;
+  throw refusal(
+    400,
+    "ARTIFACT_ROLE_NAME",
+    `${goQuote(name)} names the issue's ${role} document (${slug}), which holds Markdown: upload it as text/markdown (save it as ${document} and send it with dispatch artifact --name ${document} --path ${document}: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name`
+  );
 }
 
 /** Dispatch's writes and, through the run's memory it holds (`memory`, replay-memory.ts), the reads
@@ -309,18 +310,7 @@ export class ReplayWrites {
         return postComment(this.memory, this.#parser, id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
-      if (sub === "artifacts" && method === "POST") {
-        // Dispatch refuses an upload to a closed issue before its keyed layer or its handler reads
-        // the body, so with no Idempotency-Key named back (artifacts.go
-        // refuseUploadToAClosedIssue, refuseOwnerBeforeResolving); an issue no read holds is
-        // answered as not captured, before the body as well.
-        if (typeof this.memory.known(id, "upload").closed_at === "string")
-          throw new Refused(
-            new Answer(409, { code: "ISSUE_CLOSED", error: "issue is closed" }),
-            false
-          );
-        return this.#upload(id, await uploadInput(request, this.#parser), met);
-      }
+      if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
       if (sub === "edits") return this.#edit(id, request.bytes, met);
@@ -348,8 +338,8 @@ export class ReplayWrites {
     if (!project) throw refusal(400, "INVALID_ISSUE", "every create names its project");
     if (input.external !== undefined)
       throw new NotAnswered("a filing from an external reference is not answered");
-    const title = text(input.title) ?? "";
-    if (!title.trim()) throw refusal(400, "INVALID_ISSUE", "title is required");
+    const title = goTrimSpace(text(input.title) ?? "");
+    if (title === "") throw refusal(400, "INVALID_ISSUE", "title is required");
     const parent = text(input.parent) ?? null;
     const above = parent === null ? undefined : this.memory.known(parent, "child's filing");
     if (parent !== null) met.add("spec-writer");
@@ -371,11 +361,10 @@ export class ReplayWrites {
     filed.primary_artifact_id = doc.artifact.id;
     const broken = this.memory.brokenPointers(doc, seeded, undefined, filed);
     this.memory.takeKey(key);
-    const state = this.memory.state(key);
-    state.filed = filed;
+    this.memory.fileIssue(key, filed);
     this.memory.hold(doc);
     this.memory.writeVersion(doc, actor, seeded, null, met);
-    state.writes++;
+    this.memory.countWrite(key);
     return new Answer(
       201,
       { ...this.memory.issueAnswer(key), ...this.memory.advice(key, askBlocks(seeded)) },
@@ -392,8 +381,37 @@ export class ReplayWrites {
    *  which no capture holds, and the stand-in does not make it: it marks an answered update
    *  `spec-writer` (approval-paths.ts) at that check's call, before the row is changed. */
   #updateIssue(key: string, input: Json, met: MetPaths): Answer {
+    const title = typeof input.title === "string" ? goTrimSpace(input.title) : undefined;
+    if (title === "") throw refusal(400, "INVALID_ISSUE", "title must not be blank");
+    const status = typeof input.status === "string" ? goTrimSpace(input.status) : undefined;
+    if (status === "") throw refusal(400, "INVALID_ISSUE", "status must not be blank");
+    if (status !== undefined && !isIssueStatus(status))
+      throw refusal(400, "INVALID_STATUS", "status is not in the Legion lifecycle");
     const issue = this.memory.known(key, "update");
-    const state = this.memory.state(key);
+    // issue_patch.go writeIssue: pointer fields count only when non-null; raw tri-state fields
+    // count when provided, even as null. A reopen takes no otherwise-forbidden field beside it.
+    const links = Array.isArray(input.external_links) ? input.external_links : undefined;
+    const heldLinks = Array.isArray(issue.external_links)
+      ? issue.external_links.filter(isJson)
+      : [];
+    const addsLink =
+      links?.some((link) => !isJson(link) || !heldLinks.some((held) => held.url === link.url)) ??
+      false;
+    const others =
+      ["title", "labels", "labels_add", "route", "blocked_by", "advances"].some(
+        (member) => input[member] !== undefined && input[member] !== null
+      ) ||
+      ["priority", "assignee", "parent", "repo", "due_date"].some((member) => member in input) ||
+      addsLink;
+    if (
+      others ||
+      status === "done" ||
+      (status === undefined &&
+        input.rank == null &&
+        !("components" in input) &&
+        links === undefined)
+    )
+      refuseClosed(issue);
     const now = this.memory.now();
     const fields: Json = {};
     for (const member of [
@@ -410,6 +428,7 @@ export class ReplayWrites {
     ] as const) {
       if (member in input) fields[member] = input[member];
     }
+    if (title !== undefined) fields.title = title;
     if (Array.isArray(input.labels_add)) {
       const held = Array.isArray(issue.labels) ? issue.labels : [];
       fields.labels = [...held, ...input.labels_add.filter((label) => !held.includes(label))];
@@ -419,38 +438,41 @@ export class ReplayWrites {
     if (isJson(input.components)) {
       fields.components = chosenComponents(input.components);
     }
-    if (typeof input.status === "string") {
-      fields.status = input.status;
-      fields.closed_at = input.status === "done" ? (issue.closed_at ?? now) : null;
+    if (status !== undefined) {
+      fields.status = status;
+      fields.closed_at = status === "done" ? (issue.closed_at ?? now) : null;
     }
     if ("repo" in fields && fields.repo === null) fields.resolved_repo = null;
     if (typeof fields.repo === "string") fields.resolved_repo = fields.repo;
     met.add("spec-writer");
-    Object.assign(state.patch, fields, { updated_at: now });
-    state.writes++;
+    this.memory.patchIssue(key, { ...fields, updated_at: now });
+    this.memory.countWrite(key);
     return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
   }
 
   #claim(key: string, actor: Json, release: boolean): Answer {
     this.memory.known(key, release ? "claim's release" : "claim");
-    const state = this.memory.state(key);
-    state.patch.claim = release ? null : { actor, at: this.memory.now() };
+    this.memory.patchIssue(key, { claim: release ? null : { actor, at: this.memory.now() } });
     return new Answer(200, {
       ...this.memory.issueAnswer(key),
       legion_managed_status: this.memory.legionManaged(key),
     });
   }
 
-  /** An upload `input` to issue `key`, answered as Dispatch's upload route answers it
+  /** An upload request to issue key, answered as Dispatch's upload route answers it
    *  (api/artifacts.go uploadArtifact, storeArtifact). A known difference: Dispatch checks who
    *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
    *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
    *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
    *  proves, which no capture holds, and the stand-in does not make it: it marks an upload of such
    *  a document that reaches the check `spec-writer` (approval-paths.ts specWriterHolds). */
-  #upload(key: string, input: UploadInput, met: MetPaths): Answer {
+  async #upload(key: string, request: WriteRequest, met: MetPaths): Promise<Answer> {
+    const issue = this.memory.known(key, "upload");
+    // refuseUploadToAClosedIssue runs before the keyed layer reads the body.
+    refuseClosed(issue, false);
+    const input = await uploadInput(request, this.#parser);
     const name = input.name;
-    if (!name) throw refusal(400, "ARTIFACT_INPUT", "name is required");
+    if (name === "") throw refusal(400, "INVALID_ARTIFACT", "artifact name is required");
     let precondition: string | undefined;
     if (input.precondition !== undefined && input.precondition !== null) {
       if (!isJson(input.precondition) || Array.isArray(input.precondition.blocks)) {
@@ -469,12 +491,7 @@ export class ReplayWrites {
         );
       }
     }
-    const project = modelString(
-      this.memory.known(key, "upload"),
-      "project",
-      `the read of issue ${key}`,
-      "model.Issue"
-    );
+    const project = modelString(issue, "project", `the read of issue ${key}`, "model.Issue");
     const holder = this.memory.documentNamed(key, name);
     if (holder === undefined) {
       const base = artifactSlug(name);
@@ -486,6 +503,7 @@ export class ReplayWrites {
       // under a role's slug and before it refuses a token named for a document it makes
       // (storeArtifact).
       if (!input.blank && specWriterHolds({ slug })) met.add("spec-writer");
+      refuseFileUnderRoleName(input.kind, name, slug, role ?? "");
       if (precondition !== undefined) {
         throw refusal(
           409,
@@ -509,7 +527,7 @@ export class ReplayWrites {
       // The upload's storing step: each of its refusals is above (`store`).
       this.memory.hold(doc);
       const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
-      this.memory.state(key).writes++;
+      this.memory.countWrite(key);
       return new Answer(
         201,
         {
@@ -522,6 +540,10 @@ export class ReplayWrites {
       );
     }
     const artifact = holder.artifact;
+    // The file-role check reaches the writer check before kind comparison.
+    const role = rolePlayed(artifact);
+    if (input.kind !== "doc" && role === "verification") met.add("spec-writer");
+    refuseFileUnderRoleName(input.kind, name, String(artifact.slug), role);
     if (artifact.kind !== input.kind) {
       throw refusal(
         400,
@@ -581,7 +603,7 @@ export class ReplayWrites {
     // The upload's storing step: each of its refusals is above (`store`).
     const version = this.memory.writeVersion(holder, input.actor, content, input.summary, met);
     this.memory.store(holder);
-    this.memory.state(key).writes++;
+    this.memory.countWrite(key);
     return new Answer(
       201,
       {
@@ -613,13 +635,10 @@ export class ReplayWrites {
     const body = new TextDecoder().decode(bytes);
     const ops = this.#parser.editOps(body);
     if (isRefusal(ops)) throw parserRefused(ops);
-    const doc = this.memory.document(id);
-    if (doc === undefined)
-      throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
+    const doc = this.memory.knownDocument(id);
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
-    if (typeof this.memory.known(doc.issueKey, "edit").closed_at === "string")
-      throw refusal(409, "ISSUE_CLOSED", "issue is closed");
+    refuseClosed(this.memory.known(doc.issueKey, "edit"));
     if (specWriterHolds(doc.artifact)) met.add("spec-writer");
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
@@ -663,7 +682,7 @@ export class ReplayWrites {
       ? this.memory.writeVersion(doc, actorOf(input), edited.text, summary, met)
       : undefined;
     this.memory.store(doc);
-    this.memory.state(doc.issueKey).writes++;
+    this.memory.countWrite(doc.issueKey);
     return new Answer(
       200,
       {

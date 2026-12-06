@@ -1,0 +1,762 @@
+import { expect, test } from "bun:test";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { requestApproval } from "./approval-request";
+import { blockSchemaRead } from "./block-schema";
+import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
+import type { CapturedRead } from "./owner-cases-contracts";
+import { type HeldDocument, parsedText, RunMemory } from "./replay-memory";
+import { isJson, type Json } from "./replay-values";
+import { ReplayWrites } from "./replay-writes";
+import { Refused, refusal } from "./write-route";
+
+const parser = repositoryParser();
+const schema = blockSchemaRead(parser.embeddedSchema());
+const at = "2026-01-01T00:00:00Z";
+const actor = { kind: "session", id: "owner" };
+const key = "DEMO-21";
+const issuePath = `/api/v1/issues/${key}`;
+const artifact = {
+  id: "spec-21",
+  issue_key: key,
+  project: "DEMO",
+  name: "spec.md",
+  slug: "spec",
+  kind: "doc",
+  primary: true,
+  versions: [{ number: 1, named: false, summary: null }],
+};
+
+function reads(fields: Json = {}, extra: readonly CapturedRead[] = []): CapturedRead[] {
+  return [
+    schema,
+    capturedAnswer(issuePath, {
+      key,
+      project: "DEMO",
+      title: "Before",
+      status: "todo",
+      closed_at: null,
+      primary_artifact_id: artifact.id,
+      artifacts: [artifact],
+      external_links: [{ url: "https://example.com/kept", kind: "url" }],
+      ...fields,
+    }),
+    capturedAnswer(`/api/v1/artifacts/${artifact.id}/text`, {
+      markdown: "The rule.\n",
+      token: `sha256:${"a".repeat(64)}`,
+      version: 1,
+    }),
+    ...extra,
+  ];
+}
+
+function replay(capture = reads()): ReplayWrites {
+  return new ReplayWrites(capture, { at, filed: ["DEMO-22"] }, parser);
+}
+
+async function send(writes: ReplayWrites, method: string, path: string, input: unknown) {
+  const response = input instanceof FormData ? new Response(input) : undefined;
+  const outcome = await writes.write({
+    method,
+    url: new URL(path, "http://localhost"),
+    headers: new Headers({
+      [IDEMPOTENCY_KEY_HEADER]: "review-contract",
+      "content-type": response?.headers.get("content-type") ?? "application/json",
+    }),
+    bytes:
+      response === undefined
+        ? new TextEncoder().encode(JSON.stringify(input))
+        : new Uint8Array(await response.arrayBuffer()),
+  });
+  const body: unknown = await outcome.response.json();
+  if (!isJson(body)) throw new Error("the write answered no JSON object");
+  return { outcome, status: outcome.response.status, body };
+}
+
+function upload(
+  form: boolean,
+  name: string,
+  summary?: string,
+  kind: "doc" | "file" | "image" = "doc"
+): Json | FormData {
+  if (!form)
+    return {
+      name,
+      content: "The uploaded rule.\n",
+      ...(summary === undefined ? {} : { summary }),
+      actor,
+    };
+  const body = new FormData();
+  body.set("name", name);
+  if (summary !== undefined) body.set("summary", summary);
+  body.set("actor", JSON.stringify(actor));
+  body.set(
+    "file",
+    new Blob(
+      [
+        kind === "image"
+          ? new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          : "The uploaded rule.\n",
+      ],
+      {
+        type:
+          kind === "doc"
+            ? "text/markdown"
+            : kind === "image"
+              ? "image/png"
+              : "application/octet-stream",
+      }
+    ),
+    kind === "doc" ? "proof.md" : kind === "image" ? "proof.png" : "proof.bin"
+  );
+  return body;
+}
+
+// api/artifacts.go jsonUploadInput and multipartArtifactUpload trim with strings.TrimSpace.
+for (const form of [false, true]) {
+  for (const [summary, stored] of [
+    ["  ", null],
+    [" v2 ", "v2"],
+    ["\u0085v2\u0085", "v2"],
+    ["v2", "v2"],
+    [undefined, null],
+  ] as const) {
+    test(`an ${form ? "multipart" : "inline"} upload trims summary ${JSON.stringify(summary)}`, async () => {
+      const writes = replay();
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(form, " proof.md ", summary)
+      );
+      expect(answer.status).toBe(201);
+      expect(answer.body.version).toMatchObject({ summary: stored, named: stored !== null });
+      expect(answer.body.artifact).toMatchObject({ name: "proof.md" });
+      const id = isJson(answer.body.artifact) ? String(answer.body.artifact.id) : "";
+      const held = writes.memory.read(`/api/v1/artifacts/${id}`, new URLSearchParams());
+      expect(held).toBeDefined();
+      expect(JSON.parse(String(held?.body)).versions).toMatchObject([
+        { summary: stored, named: stored !== null },
+      ]);
+    });
+  }
+  for (const name of ["", "  ", "\u0085"]) {
+    test(`an ${form ? "multipart" : "inline"} upload refuses blank name ${JSON.stringify(name)} before a precondition`, async () => {
+      const writes = replay();
+      const input = upload(form, name);
+      if (input instanceof FormData) input.set("precondition", "{}");
+      else input.precondition = {};
+      const answer = await send(writes, "POST", `${issuePath}/artifacts`, input);
+      expect([answer.status, answer.body]).toEqual([
+        400,
+        { code: "INVALID_ARTIFACT", error: "artifact name is required" },
+      ]);
+      expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+    });
+  }
+}
+
+test("a filing and an update store Go-trimmed titles", async () => {
+  const writes = replay();
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "\u0085 A title \u0085",
+    actor,
+  });
+  expect([filed.status, filed.body.title]).toEqual([201, "A title"]);
+  const patched = await send(writes, "PATCH", issuePath, {
+    title: "\u0085 A revision \u0085",
+    actor,
+  });
+  expect([patched.status, patched.body.title]).toEqual([200, "A revision"]);
+  for (const [method, path] of [
+    ["POST", "/api/v1/issues"],
+    ["PATCH", issuePath],
+  ]) {
+    const blank = await send(replay(), method ?? "", path ?? "", {
+      project: "DEMO",
+      title: "\u0085",
+      actor,
+    });
+    expect(blank.status).toBe(400);
+    expect(blank.body.code).toBe("INVALID_ISSUE");
+  }
+});
+
+test("a comment keeps its nonblank body and Go whitespace decides whether messages are blank", async () => {
+  const writes = replay();
+  const comment = await send(writes, "POST", `${issuePath}/comments`, { body: "  Text.  ", actor });
+  expect([comment.status, comment.body.body]).toEqual([201, "  Text.  "]);
+  const refused = await send(writes, "POST", `${issuePath}/messages`, { body: "\u0085", actor });
+  expect([refused.status, refused.body]).toEqual([
+    400,
+    { code: "INVALID_MESSAGE", error: "message body is required" },
+  ]);
+  const kept = await send(writes, "POST", `${issuePath}/messages`, { body: "\ufeff", actor });
+  expect([kept.status, kept.body.body]).toEqual([201, "\ufeff"]);
+});
+
+for (const body of ["", "  "]) {
+  test(`a blank message ${JSON.stringify(body)} has Dispatch's refusal words`, async () => {
+    const answer = await send(replay(), "POST", `${issuePath}/messages`, { body, actor });
+    expect([answer.status, answer.body]).toEqual([
+      400,
+      { code: "INVALID_MESSAGE", error: "message body is required" },
+    ]);
+  });
+}
+
+test("an anchor trims its artifact and tests its mark with Go whitespace", async () => {
+  const anchored = await send(replay(), "POST", `${issuePath}/comments`, {
+    body: "Text.",
+    anchor: { artifact: "\u0085spec\u0085", quote: "The rule." },
+    actor,
+  });
+  expect(anchored.status).toBe(201);
+  expect(anchored.body.anchor).toMatchObject({ artifact_id: artifact.id });
+  const mark = await send(replay(), "POST", `${issuePath}/comments`, {
+    body: "Text.",
+    anchor: { artifact: "spec", mark_id: "\u0085" },
+    actor,
+  });
+  expect([mark.status, mark.body]).toEqual([
+    400,
+    { code: "INVALID_ANCHOR", error: "anchor mark_id must not be empty" },
+  ]);
+});
+
+const closed = { status: "done", closed_at: at };
+// api/issue_patch.go writeIssue: these fields are forbidden even beside a reopening status.
+for (const input of [
+  { title: "After" },
+  { labels: [] },
+  { labels_add: [] },
+  { priority: null },
+  { assignee: null },
+  { route: "" },
+  { parent: null },
+  { blocked_by: [] },
+  { advances: [] },
+  { repo: null },
+  { due_date: null },
+  { external_links: [{ url: "https://example.com/new", kind: "url" }] },
+  { status: "done" },
+  {},
+]) {
+  test(`a closed issue refuses update ${JSON.stringify(input)} without storing state`, async () => {
+    const writes = replay(reads(closed));
+    const answer = await send(writes, "PATCH", issuePath, { ...input, actor });
+    expect([answer.status, answer.body]).toEqual([
+      409,
+      { code: "ISSUE_CLOSED", error: "issue is closed" },
+    ]);
+    expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+    expect("approvalPaths" in answer.outcome).toBeFalse();
+  });
+}
+
+test("a reopen cannot carry a forbidden field, while an open issue takes that field", async () => {
+  const input = { status: "todo", title: "After", actor };
+  const refused = await send(replay(reads(closed)), "PATCH", issuePath, input);
+  expect(refused.status).toBe(409);
+  const accepted = await send(replay(), "PATCH", issuePath, input);
+  expect([accepted.status, accepted.body.title]).toEqual([200, "After"]);
+});
+
+for (const input of [
+  { status: " todo " },
+  { components: { mode: "none", reason: "No architectural work." } },
+  { components: null },
+  { external_links: [] },
+  { external_links: [{ url: "https://example.com/kept", kind: "replacement" }] },
+  { status: "todo", components: { mode: "inherit" }, external_links: [] },
+]) {
+  test(`a closed issue takes the permitted update ${JSON.stringify(input)}`, async () => {
+    const answer = await send(replay(reads(closed)), "PATCH", issuePath, { ...input, actor });
+    expect(answer.status).toBe(200);
+    if ("status" in input)
+      expect([answer.body.status, answer.body.closed_at]).toEqual(["todo", null]);
+    expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
+      "spec-writer",
+    ]);
+  });
+}
+
+test("a blank title and invalid or blank status are refused before the closed-owner gate", async () => {
+  const title = await send(replay(reads(closed)), "PATCH", issuePath, { title: "\u0085", actor });
+  expect([title.status, title.body.code]).toEqual([400, "INVALID_ISSUE"]);
+  for (const [status, code, error] of [
+    ["not-a-status", "INVALID_STATUS", "status is not in the Legion lifecycle"],
+    ["  ", "INVALID_ISSUE", "status must not be blank"],
+  ] as const) {
+    const answer = await send(replay(reads(closed)), "PATCH", issuePath, { status, actor });
+    expect([answer.status, answer.body]).toEqual([400, { code, error }]);
+  }
+});
+
+// A late refusal is injected at the last read before the request's storing step: the original
+// requestApproval called state() before this read. The issue read must still come from capture.
+class LateRefusalMemory extends RunMemory {
+  override hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
+    super.hasOpenApprovalRequest(documents);
+    throw refusal(409, "APPROVAL_WAITS_ON_HUMAN", "a late approval refusal");
+  }
+}
+
+test("an approval refusal after reading asks leaves no issue state", () => {
+  const memory = new LateRefusalMemory(reads(), { at }, parser);
+  try {
+    requestApproval(memory, artifact.id, { actor }, new Set());
+    throw new Error("the injected refusal was not reached");
+  } catch (error) {
+    expect(error).toBeInstanceOf(Refused);
+    if (!(error instanceof Refused)) throw error;
+    expect(error.answer.status).toBe(409);
+  }
+  expect(memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+});
+
+test("advice read by a refused write leaves no issue state", async () => {
+  const writes = replay(reads(closed));
+  const known = writes.memory.known.bind(writes.memory);
+  writes.memory.known = (issue, what) => {
+    const held = known(issue, what);
+    expect(writes.memory.advice(issue)).toMatchObject({
+      advice: { session_writes_since_human: 0, your_open_asks: [] },
+    });
+    return held;
+  };
+  const answer = await send(writes, "POST", `/api/v1/artifacts/${artifact.id}/approval-requests`, {
+    actor,
+  });
+  expect([answer.status, answer.body.code]).toEqual([409, "ISSUE_CLOSED"]);
+  expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+});
+
+for (const form of [false, true]) {
+  test(`an ${form ? "multipart" : "inline"} upload looks its issue up once`, async () => {
+    const writes = replay();
+    const known = writes.memory.known.bind(writes.memory);
+    let lookups = 0;
+    writes.memory.known = (issue, what) => {
+      lookups++;
+      return known(issue, what);
+    };
+    expect(
+      (await send(writes, "POST", `${issuePath}/artifacts`, upload(form, "proof.md"))).status
+    ).toBe(201);
+    expect(lookups).toBe(1);
+  });
+}
+
+function eventRead(
+  type: string,
+  payload: Json,
+  path = `${issuePath}/events?before=100&limit=50`
+): CapturedRead {
+  return capturedAnswer(path, [{ id: 99, type, issue_key: key, payload }]);
+}
+
+for (const type of ["ask.opened", "ask.answered", "ask.edited", "ask.resolved"]) {
+  test(`a captured ${type} payload makes an issue ask known`, async () => {
+    const capture = reads({}, [
+      eventRead(type, { id: "ask-event", issue_key: key, artifact_id: null }),
+    ]);
+    const answer = await send(replay(capture), "POST", `${issuePath}/comments`, {
+      body: "Reply.",
+      ask_id: "ask-event",
+      actor,
+    });
+    expect([answer.status, answer.body.ask_id]).toEqual([201, "ask-event"]);
+    const absent = await send(replay(), "POST", `${issuePath}/comments`, {
+      body: "Reply.",
+      ask_id: "ask-event",
+      actor,
+    });
+    expect(absent.status).toBe(404);
+  });
+}
+
+for (const type of ["comment.created", "comment.edited", "suggestion.created"]) {
+  test(`a captured ${type} payload makes its comment known`, async () => {
+    const capture = reads({}, [eventRead(type, { id: "comment-event", issue_key: key })]);
+    const answer = await send(replay(capture), "POST", `${issuePath}/comments`, {
+      body: "Reply.",
+      reply_to: "comment-event",
+      actor,
+    });
+    expect([answer.status, answer.body.reply_to]).toEqual([201, "comment-event"]);
+  });
+}
+
+test("an artifact.created payload supplies document, replacement and anchor lookups", async () => {
+  const capture = reads({ artifacts: [] }, [eventRead("artifact.created", { artifact })]);
+  const approval = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect([approval.status, approval.body.artifact_id]).toEqual([201, artifact.id]);
+  const edited = await send(replay(capture), "POST", `/api/v1/artifacts/${artifact.id}/edits`, {
+    ops: [],
+    actor,
+  });
+  expect(edited.status).toBe(200);
+  const uploaded = await send(
+    replay(capture),
+    "POST",
+    `${issuePath}/artifacts`,
+    upload(false, "spec.md")
+  );
+  expect(uploaded.status).toBe(201);
+  expect(uploaded.body.artifact).toMatchObject({ id: artifact.id });
+  const anchored = await send(replay(capture), "POST", `${issuePath}/comments`, {
+    body: "Reply.",
+    anchor: { artifact: "spec", quote: "The rule." },
+    actor,
+  });
+  expect(anchored.status).toBe(201);
+});
+
+test("captured artifact identity events retain the newest complete row across pages", async () => {
+  const original = { ...artifact, primary: false, name: "proof.md", slug: "proof-md" };
+  const renamed = { ...original, name: "renamed.md" };
+  const capture = reads({ artifacts: [] }, [
+    capturedAnswer(`${issuePath}/events?before=10`, [
+      { id: 2, type: "artifact.renamed", payload: { artifact: renamed } },
+    ]),
+    capturedAnswer(`${issuePath}/events?before=2`, [
+      { id: 1, type: "artifact.created", payload: { artifact: original } },
+    ]),
+  ]);
+  const writes = replay(capture);
+  expect(writes.memory.documentNamed(key, "renamed.md")?.artifact.name).toBe("renamed.md");
+  const answer = await send(writes, "POST", `/api/v1/artifacts/${artifact.id}/approval-requests`, {
+    actor,
+  });
+  expect([answer.status, answer.body.artifact_id]).toEqual([201, artifact.id]);
+});
+
+test("a captured artifact removal does not revive an earlier creation", async () => {
+  const capture = reads({ artifacts: [] }, [
+    capturedAnswer(`${issuePath}/events?before=10`, [
+      { id: 2, type: "artifact.removed", payload: { artifact } },
+      { id: 1, type: "artifact.created", payload: { artifact } },
+    ]),
+  ]);
+  const answer = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect([answer.status, answer.body.code]).toEqual([404, "REBUILD_NOT_CAPTURED"]);
+});
+
+test("events do not invent ownership, issue-level asks or a partial document", async () => {
+  for (const payload of [
+    { id: "ask-event", issue_key: "DEMO-99", artifact_id: null },
+    { id: "ask-event", issue_key: key, artifact_id: artifact.id },
+    { ask_id: "ask-event" },
+  ]) {
+    const answer = await send(
+      replay(reads({}, [eventRead("ask.opened", payload)])),
+      "POST",
+      `${issuePath}/comments`,
+      { body: "Reply.", ask_id: "ask-event", actor }
+    );
+    expect(answer.status).toBe(404);
+  }
+  const comment = await send(
+    replay(
+      reads({}, [eventRead("comment.created", { id: "comment-event", issue_key: "DEMO-99" })])
+    ),
+    "POST",
+    `${issuePath}/comments`,
+    { body: "Reply.", reply_to: "comment-event", actor }
+  );
+  expect(comment.status).toBe(404);
+  const partial = await send(
+    replay(
+      reads({ artifacts: [] }, [
+        eventRead("artifact.version", {
+          artifact_id: artifact.id,
+          name: artifact.name,
+          version: { number: 1 },
+        }),
+      ])
+    ),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect(partial.status).toBe(404);
+});
+
+/** The error words from api/artifacts.go fileUnderRoleNameRefusal; quotedName is the literal
+ *  spelling Go's %q must give the request's name, not the implementation's quoting helper. */
+function fileRoleRefusal(quotedName: string, role: string, slug: string) {
+  const document = `${role}.md`;
+  return {
+    code: "ARTIFACT_ROLE_NAME",
+    error: `${quotedName} names the issue's ${role} document (${slug}), which holds Markdown: upload it as text/markdown (save it as ${document} and send it with dispatch artifact --name ${document} --path ${document}: its name and its path both end in .md, so every dispatch release sends it as Markdown), or give this file another name`,
+  };
+}
+
+for (const role of ["plan", "verification", "decisions"] as const) {
+  const roleDocument = {
+    ...artifact,
+    id: `held-${role}`,
+    name: `${role}.md`,
+    slug: `${role}-md`,
+    ...(role === "verification" ? { role } : {}),
+    primary: false,
+  };
+  for (const kind of ["file", "image"] as const) {
+    test(`a ${kind} under a held ${role} document is refused before kind comparison`, async () => {
+      const writes = replay(reads({ artifacts: [artifact, roleDocument] }));
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(true, roleDocument.name, undefined, kind)
+      );
+      expect([answer.status, answer.body]).toEqual([
+        400,
+        fileRoleRefusal(`"${roleDocument.name}"`, role, roleDocument.slug),
+      ]);
+      expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+        role === "verification" ? ["spec-writer"] : []
+      );
+      expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+    });
+
+    test(`a ${kind} under a new ${role} slug is refused without storing it`, async () => {
+      const writes = replay();
+      const answer = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(true, roleDocument.name, undefined, kind)
+      );
+      expect([answer.status, answer.body]).toEqual([
+        400,
+        fileRoleRefusal(`"${roleDocument.name}"`, role, roleDocument.slug),
+      ]);
+      expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+        role === "verification" ? ["spec-writer"] : []
+      );
+      expect(writes.memory.read(issuePath, new URLSearchParams())).toBeUndefined();
+    });
+
+    test(`a ${kind} whose minted ${role} slug has a suffix is stored`, async () => {
+      const renamed = { ...roleDocument, name: `Renamed ${role}.md` };
+      const answer = await send(
+        replay(reads({ artifacts: [artifact, renamed] })),
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(true, roleDocument.name, undefined, kind)
+      );
+      expect(answer.status).toBe(201);
+      expect(answer.body.artifact).toMatchObject({
+        name: roleDocument.name,
+        slug: `${roleDocument.slug}-2`,
+        kind,
+      });
+      expect(isJson(answer.body.artifact) && answer.body.artifact.id).not.toBe(roleDocument.id);
+      expect(isJson(answer.body.artifact) && answer.body.artifact.role).toBeUndefined();
+      expect("approvalPaths" in answer.outcome).toBeFalse();
+    });
+  }
+
+  test(`a document under the ${role} name remains accepted, held or new`, async () => {
+    for (const held of [false, true]) {
+      const answer = await send(
+        replay(held ? reads({ artifacts: [artifact, roleDocument] }) : reads()),
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(false, roleDocument.name)
+      );
+      expect(answer.status).toBe(201);
+      expect(answer.body.artifact).toMatchObject({
+        name: roleDocument.name,
+        slug: roleDocument.slug,
+        kind: "doc",
+      });
+      expect(answer.body.version).toMatchObject({ number: held ? 2 : 1 });
+      expect("approvalPaths" in answer.outcome ? answer.outcome.approvalPaths : []).toEqual(
+        role === "verification" ? ["spec-writer"] : []
+      );
+    }
+  });
+}
+
+for (const held of ["none", "name", "slug"] as const) {
+  test(`an exact slug wins over a different artifact's name with ${held} held`, async () => {
+    const byName = {
+      ...artifact,
+      id: "by-name",
+      name: "plan-md",
+      slug: "notes",
+      kind: "file",
+      primary: false,
+    };
+    const bySlug = {
+      ...artifact,
+      id: "by-slug",
+      name: "Renamed plan.md",
+      slug: "plan-md",
+      role: "plan",
+      primary: false,
+    };
+    const writes = replay(reads({ artifacts: [artifact, byName, bySlug] }));
+    if (held !== "none") {
+      const primed = await send(
+        writes,
+        "POST",
+        `${issuePath}/artifacts`,
+        upload(
+          true,
+          held === "name" ? byName.slug : bySlug.name,
+          undefined,
+          held === "name" ? "file" : "doc"
+        )
+      );
+      expect(primed.status).toBe(201);
+      expect(primed.body.artifact).toMatchObject({ id: held === "name" ? byName.id : bySlug.id });
+    }
+    const before = writes.memory.advice(key);
+    const answer = await send(
+      writes,
+      "POST",
+      `${issuePath}/artifacts`,
+      upload(true, "plan-md", undefined, "file")
+    );
+    expect([answer.status, answer.body]).toEqual([
+      400,
+      fileRoleRefusal('"plan-md"', "plan", "plan-md"),
+    ]);
+    expect(writes.memory.advice(key)).toEqual(before);
+  });
+}
+
+test("a file-role refusal uses Go's quoted name and the role rather than its display name", async () => {
+  const named = {
+    ...artifact,
+    id: "quoted-role",
+    name: "proof\u0085copy.bin",
+    slug: "verification-md",
+    role: "verification",
+    primary: false,
+  };
+  const answer = await send(
+    replay(reads({ artifacts: [artifact, named] })),
+    "POST",
+    `${issuePath}/artifacts`,
+    upload(true, named.name, undefined, "file")
+  );
+  expect([answer.status, answer.body]).toEqual([
+    400,
+    fileRoleRefusal('"proof\\u0085copy.bin"', "verification", "verification-md"),
+  ]);
+});
+
+test("a new file-role refusal precedes the missing-document-token refusal", async () => {
+  const input = upload(true, "verification.md", undefined, "file");
+  if (!(input instanceof FormData)) throw new Error("the fixture is not multipart");
+  input.set("precondition", JSON.stringify({ document: `sha256:${"a".repeat(64)}` }));
+  const answer = await send(replay(), "POST", `${issuePath}/artifacts`, input);
+  expect([answer.status, answer.body]).toEqual([
+    400,
+    fileRoleRefusal('"verification.md"', "verification", "verification-md"),
+  ]);
+  expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
+    "spec-writer",
+  ]);
+});
+
+test("approval path marks recognize open approval asks captured only in events", async () => {
+  const ask = {
+    id: "approval-in-events",
+    issue_key: key,
+    artifact_id: null,
+    kind: "approval",
+    state: "open",
+    approval: {
+      documents: [
+        { artifact_id: artifact.id, name: artifact.name, version: 1, requested_version: 1 },
+      ],
+    },
+  };
+  const capture = reads({}, [eventRead("ask.opened", ask)]);
+  const answer = await send(
+    replay(capture),
+    "POST",
+    `/api/v1/artifacts/${artifact.id}/approval-requests`,
+    { actor }
+  );
+  expect(answer.status).toBe(201);
+  expect("approvalPaths" in answer.outcome && answer.outcome.approvalPaths).toEqual([
+    "second-request",
+  ]);
+  const uploaded = await send(
+    replay(capture),
+    "POST",
+    `${issuePath}/artifacts`,
+    upload(false, artifact.name)
+  );
+  expect(uploaded.status).toBe(201);
+  expect("approvalPaths" in uploaded.outcome && uploaded.outcome.approvalPaths).toEqual([
+    "version-under-request",
+    "spec-writer",
+  ]);
+  for (const newer of [
+    capturedAnswer(`${issuePath}/events?before=200`, [
+      { id: 100, type: "ask.answered", payload: { ...ask, state: "answered" } },
+    ]),
+    capturedAnswer(`/api/v1/asks/${ask.id}`, { ask: { ...ask, state: "answered" } }),
+  ]) {
+    const settled = await send(
+      replay(reads({}, [eventRead("ask.opened", ask), newer])),
+      "POST",
+      `/api/v1/artifacts/${artifact.id}/approval-requests`,
+      { actor }
+    );
+    expect(settled.status).toBe(201);
+    expect("approvalPaths" in settled.outcome).toBeFalse();
+  }
+});
+
+test("captured comment events count once on their known block references", () => {
+  const text = parsedText(replay().memory.knownDocument(artifact.id));
+  const block = text?.blocks[0];
+  if (text === undefined || block === undefined) throw new Error("the fixture has no parsed block");
+  const comment = {
+    id: "anchored-event-comment",
+    issue_key: key,
+    anchor: { artifact_id: artifact.id, block_id: block.id },
+  };
+  for (const duplicate of [false, true]) {
+    const capture = reads({}, [
+      capturedAnswer(`/api/v1/artifacts/${artifact.id}/text?blocks=true`, {
+        markdown: text.markdown,
+        blocks: text.blocks,
+      }),
+      eventRead("comment.created", comment),
+      ...(duplicate
+        ? [capturedAnswer(`/api/v1/comments/${comment.id}`, { comment, replies: [] })]
+        : []),
+    ]);
+    const served = replay(capture).memory.capturedBlocks(
+      `/api/v1/artifacts/${artifact.id}/blocks`,
+      new URLSearchParams()
+    );
+    expect(served).toBeDefined();
+    expect(JSON.parse(String(served?.body))).toContainEqual(
+      expect.objectContaining({
+        id: block.id,
+        references: expect.objectContaining({ comments: 1 }),
+      })
+    );
+  }
+});

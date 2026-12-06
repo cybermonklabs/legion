@@ -268,8 +268,7 @@ export type RebuildCase = z.infer<typeof RebuildCase>;
  * withheldRead), which the replay answers as uncaptured and logs as withheld. `dispatch` holds the
  * case's block schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts): the case's
  * own read of that route, else the schema file at `world.served` where the world names it, the
- * commit the run builds its parser at, else at `commit`; the replay of a bundle that holds none
- * takes the schema its parser's build embeds. */
+ * commit the run builds its parser at, else at `commit`. */
 export const StagedCase = z.strictObject({
   version: z.literal(1),
   id: ScratchName,

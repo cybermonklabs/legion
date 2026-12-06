@@ -9,12 +9,9 @@
  * (pmdoc/schema.go blockSchemaJSON) and seeds the store's typed blocks from. So the replay needs
  * no git at run time: the stand-in answers a run's read of the route from the bundle as any read
  * (dispatch-replay.ts), and its answered writes take the case's schema
- * from the bundle's reads (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the
+ * from the bundle's reads (`stagedBlockSchema`, replay-memory.ts) for both of its readers: the
  * case's parser, which installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the
- * pointer check reads (block-pointers.ts). A bundle that holds no read of the route is run with
- * the schema its parser's build embeds (dispatch-blocks.ts `embeddedSchema`) as that read
- * (rebuild.ts runStagedCase), so every run's reads hold one, and a reads list that holds none is
- * refused (`stagedBlockSchema`).
+ * pointer check reads (block-pointers.ts).
  */
 import type { BlockAttributeScope } from "@legion/contracts";
 import { z } from "zod";

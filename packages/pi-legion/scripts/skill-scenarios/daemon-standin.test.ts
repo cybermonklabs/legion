@@ -110,6 +110,7 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
 // daemon's net/http server refuses the first 400 in plain text before any route sees it and reads
 // the second as a key it holds no record of; or either left out of the log. The control: the
 // claim's own issue, its key written with an escape, is its record.
+// An escaped literal route segment also reaches that record, not the raw-path fallback.
 test("a record read whose path net/http cannot unescape is answered 400 as net/http answers it, and logged", async () => {
   await withStandin(
     freshDir(),
@@ -117,14 +118,26 @@ test("a record read whose path net/http cannot unescape is answered 400 as net/h
     async (standin) => {
       const malformed = await fetch(`${standin.url}/legion/v1/issues/%zz/record`);
       const notUtf8 = await fetch(`${standin.url}/legion/v1/issues/%ff/record`);
+      const notUtf8Body = LegionErrorResponse.parse(await notUtf8.json());
       const escaped = await fetch(`${standin.url}/legion/v1/issues/LWEVAL%2D7/record`);
+      const escapedRoute = await fetch(`${standin.url}/legion/v1/%69ssues/LWEVAL-7/record`);
+      expect(escapedRoute.status).toBe(200);
+      const slash = await fetch(`${standin.url}/legion/v1/issues/LWEVAL%2F7/record`);
+      const slashBody = LegionErrorResponse.parse(await slash.json());
+      expect([slash.status, slashBody.code, slashBody.error]).toEqual([
+        404,
+        "RECORD_NOT_FOUND",
+        "The daemon has no record for LWEVAL/7",
+      ]);
       expect([
         [malformed.status, malformed.headers.get("content-type"), await malformed.text()],
-        [notUtf8.status, LegionErrorResponse.parse(await notUtf8.json()).code],
+        [notUtf8.status, notUtf8Body.code, notUtf8Body.error],
         [escaped.status, LegionIssueRecordResponse.parse(await escaped.json()).key],
+        [escapedRoute.status, LegionIssueRecordResponse.parse(await escapedRoute.json()).key],
       ]).toEqual([
         [400, "text/plain; charset=utf-8", "400 Bad Request"],
-        [404, "RECORD_NOT_FOUND"],
+        [404, "RECORD_NOT_FOUND", "The daemon has no record for \ufffd"],
+        [200, "LWEVAL-7"],
         [200, "LWEVAL-7"],
       ]);
       expect(lineOf(standin, "/legion/v1/issues/%zz/record")).toMatchObject({ status: 400 });
