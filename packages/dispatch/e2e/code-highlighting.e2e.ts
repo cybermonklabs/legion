@@ -1,5 +1,7 @@
 /** These rows read real code colours and clipboard text, document-room updates, indexed
- * search hits and streamed agent turns. A stub cannot prove these browser/process effects. */
+ * search hits and streamed agent turns. A stub cannot prove these browser/process effects.
+ * @stack real the document room's updates, the search index's hits and the agent stream's
+ * turns, each drawn with its code coloured */
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
