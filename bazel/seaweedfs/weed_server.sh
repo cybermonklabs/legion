@@ -20,6 +20,11 @@
 #   port plus 10000, can pass 65535 for a port svcinit assigns. The log of the server, which
 #   one-collection.sh reads, is the file LOG names, and the runfiles are $RUNFILES_DIR's, which
 #   svcinit sets, else $TEST_SRCDIR's.
+#
+# With TEST_UNDECLARED_OUTPUTS_DIR set, tools/testservices/seaweedready appends this start's
+# process-start and process-ready parts to services-start.jsonl. The handoff beside the data
+# directory holds this script's pid (weed takes it over at exec), the beginning of preparation
+# and the exec boundary.
 set -euo pipefail
 
 : "${WEED:?weed_server.sh: WEED names no runfiles path of weed}"
@@ -32,11 +37,17 @@ if [ -z "$runfiles" ]; then
   exit 2
 fi
 data=$TEST_TMPDIR/seaweedfs
+began=${EPOCHREALTIME/[.,]/}
 
 # The data of an earlier start (svcinit restarts a service under ibazel) is replaced: the master's
-# one-node raft bootstraps only an empty directory.
-rm -rf -- "$data"
+# one-node raft bootstraps only an empty directory. Its timing handoff and readiness marker go
+# too, so the new process gets its own pair, even on the same ports.
+rm -rf -- "$data" "$data.started" "$data.timed" "$data.timing-error"
 mkdir -p -- "$data"
+if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  started=${EPOCHREALTIME/[.,]/}
+  printf '%s %s %s\n' "$$" "$began" "$started" >"$data.started"
+fi
 exec "$runfiles/$WEED" server -dir="$data" -ip=127.0.0.1 -s3 \
   -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
   -master.raftHashicorp -master.raftBootstrap \

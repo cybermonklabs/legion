@@ -175,7 +175,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":testnats"],
     # Its tests run every NATS server in the test process; the target keeps these tags until it
-    # takes block-network (INFRA-8065, task move).
+    # takes block-network, when the services pilot moves it.
     tags = [
         "no-sandbox",
         "requires-network",

@@ -1,0 +1,8 @@
+The BEP file of the artifact bazel-bep-daemon-go-legs-1 of #6877's run 47556742744 (Bazel 8.9.0,
+--config=ci, x86-64), captured on 2026-12-06 and cut to the started, optionsParsed and
+configuration events and the events of three Postgres members (admit_test, also a NATS member;
+blockers_test; dispatch_test):
+
+  gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47556742744/artifacts?per_page=100'
+  gh run download 47556742744 -R cybermonklabs/legion -n bazel-bep-daemon-go-legs-1 -D daemon-go-legs-1
+  jq -c --argjson keep '["//packages/daemon/internal/admit:admit_test","//packages/daemon/internal/blockers:blockers_test","//packages/daemon/internal/dispatch:dispatch_test"]' 'select(.id.started or .id.optionsParsed or .id.configuration or ((.id.targetConfigured.label // .id.testResult.label // .id.testSummary.label) as $l | $l != null and ($l | IN($keep[]))))' daemon-go-legs-1/bep.json > bep.json

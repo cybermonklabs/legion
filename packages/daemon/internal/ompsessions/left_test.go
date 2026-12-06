@@ -96,13 +96,16 @@ type leftServer struct {
 // connection, since the socket's directory is the test's alone, mode 0700, UTF8 and the
 // en_US.utf8 locale of the image the test ran on before; then the server, as a child of the test
 // process, on its unix socket in that directory (testtmp.Dir) alone and on no TCP address, with
-// postgres16Settings. It makes the logins and databases (prepareLeftServer), and then starts
-// PgBouncer 1.25.2 in front of it through the same socket: pool_mode = transaction,
-// max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
-// one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
-// that the test reads SHOW VERSION and sends RECONNECT on its admin console.
+// postgres16Settings. The server's start is timed from here, its directory and its initdb
+// included, to its first connection (awaitConnection). It makes the logins and databases
+// (prepareLeftServer), and then starts PgBouncer 1.25.2 in front of it through the same socket:
+// pool_mode = transaction, max_prepared_statements = 1000, server_round_robin = 0, its three
+// entries, and postgres both its one login, which it trusts (its socket's directory is the test's
+// alone too), and its admin, so that the test reads SHOW VERSION and sends RECONNECT on its admin
+// console.
 func startLeftServers(t *testing.T, programs pinnedServers) leftServer {
 	t.Helper()
+	began := time.Now()
 	dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
 	if err := refuseRoot(os.Geteuid()); err != nil {
 		t.Fatal(err)
@@ -126,7 +129,7 @@ func startLeftServers(t *testing.T, programs pinnedServers) leftServer {
 		"--locale=en_US.utf8", "--no-sync").CombinedOutput(); err != nil {
 		t.Fatalf("initdb of PostgreSQL 16 (%s): %v\n%s", programs.initdb, err, out)
 	}
-	postgres := startProcess(t, "PostgreSQL 16", syscall.SIGINT, nil, programs.postgres, append([]string{"-D", data,
+	postgres := startProcess(t, "PostgreSQL 16", "postgres", began, syscall.SIGINT, nil, programs.postgres, append([]string{"-D", data,
 		"-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir, "-c", "log_directory=" + filepath.Join(dir, "log")},
 		postgres16Settings...)...)
 	awaitConnection(t, postgres, server.maintenance)

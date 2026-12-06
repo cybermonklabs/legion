@@ -1,0 +1,7 @@
+Executing tests from //bazel/postgres:part_test
+-----------------------------------------------------------------------------
+05:55:11.841491 Starting @@//bazel/postgres:server []
+05:55:13.708791 @@//bazel/postgres:server healthy!
+05:55:13.709361 Executing test: part_test_run
+PASS
+05:55:13.735289 Stopping @@//bazel/postgres:server

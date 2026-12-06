@@ -58,6 +58,14 @@
 # processes, and settings only a superuser reads, which pg_monitor shows; it reads no file and runs
 # no program (start). It is granted SET on session_replication_role too, so a test that writes
 # with triggers off runs as it does in CI; it reaches that one setting (start).
+#
+# Under Bazel, TestPGDisk measures each actual launch inside start(), including each reset and
+# restart, in $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl. process-start includes this
+# start's own initdb/configuration; process-ready ends at pg_ctl --wait's existing success.
+# pid is the pg_ctl startup command's, not the postmaster's. A failed timing append leaves
+# .process-timing-error in the cluster directory for the test rig to fail, even where the
+# launcher's disk check only logs script errors. No timing variable means the same foreground
+# pg_ctl call as before, with no additional process, clock reads or timing files.
 set -eu
 
 name=legion-testpg
@@ -282,7 +290,40 @@ own_log() {
 	chmod 600 "$log" || die "making $log mode 600 failed"
 }
 
+# start_command runs the original pg_ctl command unchanged outside a measured test. In a
+# measured test it observes the startup command's pid and launch, then its existing --wait
+# success. Failed starts return pg_ctl's own status and emit no ready pair. A timing failure
+# must not change the server setup the test is exercising; the rig fails from the error file.
+start_command() {
+	if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+		"$@"
+		return $?
+	fi
+	"$@" &
+	start_pid=$!
+	process_started=$(date +%s%N)
+	if wait "$start_pid"; then
+		process_ready=$(date +%s%N)
+	else
+		return $?
+	fi
+	start_ns=$((process_started - process_began))
+	ready_ns=$((process_ready - process_started))
+	if ! printf '{"service":"postgres","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
+		process-start "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
+		process-ready "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
+		>> "$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"; then
+		message="cannot append pg_ctl startup command $start_pid timing to $TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl"
+		printf '%s\n' "$message" >> "$dir/.process-timing-error" ||
+			die "recording a timing failure in $dir/.process-timing-error failed"
+		printf '%s: %s\n' "$name" "$message" >&2
+	fi
+}
+
 start() {
+	if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+		process_began=$(date +%s%N)
+	fi
 	own_log
 	bin=$(bindir)
 	mkdir -p "$data" "$sockets"
@@ -381,7 +422,7 @@ start() {
 		# hung until the client's timeout. The cost, measured the same day, is about 350 bytes
 		# of log per connection over 4241 connections.
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
-		"$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
+		start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
 			die "pg_ctl start failed; $log holds its output"

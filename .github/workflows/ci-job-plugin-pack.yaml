@@ -296,20 +296,19 @@ jobs:
       # The two e2e-tagged tests of internal/daemon in
       # //packages/daemon/internal/daemon:daemon_step_models_chain_test.
       - name: Run the step-models chain on the real harnesses
-        env:
-          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
-          LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
         uses: ./.github/actions/bazel-test
         with:
           job: step-models-chain
           changes: ${{ inputs.ci-ok-changes }}
           unit: step-models-chain
-          flags: --config=e2e --test_timeout=2400 --test_env=HOME --test_env=TESTCONTAINERS_RYUK_DISABLED --test_env=LEGION_E2E_DAEMON_LOG --test_env=LEGION_E2E_STEP_MODELS_EVIDENCE
+          flags: --config=e2e --test_timeout=2400 --test_env=TESTCONTAINERS_RYUK_DISABLED
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
       # skipped. So a run whose test skipped, or whose -run matched nothing, fails here rather
       # than reporting a green job that proved nothing.
+      # The test writes under TEST_UNDECLARED_OUTPUTS_DIR; bazel-test copies that directory from
+      # the BEP-discovered testlogs path before returning, including when the test fails.
       - name: Fail where the step-models chain did not pass
-        run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
+        run: test -s "$RUNNER_TEMP/bazel-test/step-models-chain-step-models-chain-1/testlogs/packages/daemon/internal/daemon/daemon_step_models_chain_test/test.outputs/step-models-evidence/passed.txt"
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.
@@ -317,7 +316,7 @@ jobs:
         if: always()
         with:
           name: step-models-evidence-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/step-models-evidence
+          path: ${{ runner.temp }}/bazel-test/step-models-chain-step-models-chain-1/testlogs/packages/daemon/internal/daemon/daemon_step_models_chain_test/test.outputs/step-models-evidence
           if-no-files-found: warn
 
       - name: Report ci-ok when this job decides a merge-group run

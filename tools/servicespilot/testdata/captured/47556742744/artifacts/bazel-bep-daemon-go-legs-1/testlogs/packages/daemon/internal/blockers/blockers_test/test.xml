@@ -1,0 +1,145 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.084" name="github.com/sjawhar/legion/daemon/internal/blockers.TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent" timestamp="2026-12-05T19:34:04.912Z">
+		<testcase classname="blockers" name="TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent" time="0.080"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="6" time="0.060" name="github.com/sjawhar/legion/daemon/internal/blockers.TestAReadingLeavesTheValuesItDoesNotCarry" timestamp="2026-12-05T19:34:05.272Z">
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry" time="0.060"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/a_listing" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/an_Observed_fact" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/an_issue_event" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/the_release&#39;s_read" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/the_turn&#39;s_re-read" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestAStartedIssuePastItsReviewWaitsOnNothing" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestAStartedIssuePastItsReviewWaitsOnNothing" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestBlockedIsEmptyWhenNothingWaitsOnALink" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestBlockedIsEmptyWhenNothingWaitsOnALink" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.070" name="github.com/sjawhar/legion/daemon/internal/blockers.TestMirrorWritesEveryRowAControllerTickObserved" timestamp="2026-12-05T19:34:05.332Z">
+		<testcase classname="blockers" name="TestMirrorWritesEveryRowAControllerTickObserved" time="0.070"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="1.391" name="github.com/sjawhar/legion/daemon/internal/blockers.TestMirrorWritesTheClaimAnIssueEventShows" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestMirrorWritesTheClaimAnIssueEventShows" time="1.390"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.180" name="github.com/sjawhar/legion/daemon/internal/blockers.TestMirrorWritesTheClaimOfAClaimEvent" timestamp="2026-12-05T19:34:04.663Z">
+		<testcase classname="blockers" name="TestMirrorWritesTheClaimOfAClaimEvent" time="0.180"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.070" name="github.com/sjawhar/legion/daemon/internal/blockers.TestMirrorWritesTheParentAnAdoptionRead" timestamp="2026-12-05T19:34:05.399Z">
+		<testcase classname="blockers" name="TestMirrorWritesTheParentAnAdoptionRead" time="0.070"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.080" name="github.com/sjawhar/legion/daemon/internal/blockers.TestMirrorWritesTheRowOfADispatchIssueFact" timestamp="2026-12-05T19:34:04.996Z">
+		<testcase classname="blockers" name="TestMirrorWritesTheRowOfADispatchIssueFact" time="0.080"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="77" time="0.200" name="github.com/sjawhar/legion/daemon/internal/blockers.TestOnlyAReadingOfDispatchWritesTheCopy" timestamp="2026-12-05T19:34:05.077Z">
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy" time="0.200"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/BackwardMove" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/BasePush" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/BasisChangesRead" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CatchUpApplied" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CheckBound" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CheckLookEnded" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CheckReport" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CheckWakeDue" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ChildAdoption" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ClaimFailed" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ClaimReady" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ClaimWriteRefused" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CloseChecksRead" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CloseRoot" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ConflictConfirmDone" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ControllerMemoryGuardKill" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ControllerTick_with_no_observation" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ControllerTick_with_observations" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/CutoverMergerRepair" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DaemonBooted" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DefectReport" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DefectWithdrawal" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchApprovalMoved" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchArtifact" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchAskClosed" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchAskOpened" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchAskReply" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchAskRestored" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchClaim" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchConsumerPosition" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchIssue" time="0.020"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/DispatchResultChanged" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/EntrySweep" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/GateAboveDispatch" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/GateRegistered" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/GateRequestFound" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/HandoffComplete" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/Handover" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/LingerDeadline" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/LingerExpired" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ListenerWake" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/MemoryGuardKill" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/MergeQueueReadDone" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/MergeRead" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/OwnersAcceptanceRepair" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/P0BoundChanged" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PendingBasisRead" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PlanGiven" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PodBackstopDue" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ProjectResumed" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestChecks" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestClosed" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestDequeued" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestMergeStateUnread" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestMergeability" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestMerged" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestMissing" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestOpened" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestReview" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestReviewRequests" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/PullRequestSynchronized" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/Push" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/ReparentRead" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/RestartPhase" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/RetroBoundEnded" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/RetroReport" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/RetryOrEscalate" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/SessionLost" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/SessionStoreFault" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/SignOff" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/SignalDeadline" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/TaskConfirmed" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/TaskStopped" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/VolumeNearFull" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/WorkerBackgroundStalled" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestOnlyAReadingOfDispatchWritesTheCopy/WorkerSilent" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.070" name="github.com/sjawhar/legion/daemon/internal/blockers.TestReconcileMirrorsEverySummaryUnderTheFence" timestamp="2026-12-05T19:34:05.465Z">
+		<testcase classname="blockers" name="TestReconcileMirrorsEverySummaryUnderTheFence" time="0.070"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestRowsIndexesTheProjectByKey" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestRowsIndexesTheProjectByKey" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.076" name="github.com/sjawhar/legion/daemon/internal/blockers.TestTheBootListingAndTheTickReReadWriteTheClaim" timestamp="2026-12-05T19:34:04.837Z">
+		<testcase classname="blockers" name="TestTheBootListingAndTheTickReReadWriteTheClaim" time="0.070"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="8" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt" timestamp="2026-12-05T19:34:05.535Z">
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_P0_first_waiting_issue_ranked_late_and_a_P3_holder_ranked_early" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_P3_first_waiting_issue_ranked_early_and_a_P0_holder_ranked_late" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_first_waiting_issue_with_no_priority_of_its_own_under_a_P0_tree_root" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_holder_with_no_priority_of_its_own_under_a_P0_tree_root_the_records_hold" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_holder_with_no_priority_of_its_own_under_a_P0_tree_root_the_records_leave_out" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/a_holder_with_no_priority_on_itself_or_its_tree_root_ranked_early" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt/one_band_on_both_sides,_which_falls_to_rank" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="5" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestUnfinishedHoldsOnEveryBlockerThatIsNotDone" timestamp="2026-12-05T19:34:03.272Z">
+		<testcase classname="blockers" name="TestUnfinishedHoldsOnEveryBlockerThatIsNotDone" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestUnfinishedHoldsOnEveryBlockerThatIsNotDone/a_blocker_with_no_row_of_its_own_is_not_done" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestUnfinishedHoldsOnEveryBlockerThatIsNotDone/a_key_with_no_row_of_its_own_waits_on_nothing" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestUnfinishedHoldsOnEveryBlockerThatIsNotDone/done_is_the_Dispatch_status_done,_exactly" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestUnfinishedHoldsOnEveryBlockerThatIsNotDone/nothing_unfinished_is_an_empty_answer" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="github.com/sjawhar/legion/daemon/internal/blockers.TestUnfinishedOfJudgesAListWhoseIssueHasNoRow" timestamp="2026-12-05T19:34:03.273Z">
+		<testcase classname="blockers" name="TestUnfinishedOfJudgesAListWhoseIssueHasNoRow" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

@@ -1,0 +1,6 @@
+The test.xml of //packages/daemon/internal/blockers:blockers_test in the artifact
+bazel-bep-daemon-go-legs-1 of #6877's run 47556742744, byte for byte, captured on 2026-12-06 (the
+target's run on the job's Postgres server):
+
+  gh run download 47556742744 -R cybermonklabs/legion -n bazel-bep-daemon-go-legs-1 -D daemon-go-legs-1
+  cp daemon-go-legs-1/testlogs/packages/daemon/internal/blockers/blockers_test/test.xml test.xml

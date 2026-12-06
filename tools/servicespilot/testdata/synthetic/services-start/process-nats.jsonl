@@ -1,0 +1,8 @@
+{"service":"nats","part":"process-start","seconds":0.041203917,"pid":9101}
+{"service":"nats","part":"process-ready","seconds":0.083106441,"pid":9101}
+{"service":"nats","part":"process-start","seconds":0.039811204,"pid":9102}
+{"service":"nats","part":"process-ready","seconds":0.091402873,"pid":9102}
+{"service":"nats","part":"process-start","seconds":0.040522871,"pid":9103}
+{"service":"nats","part":"process-ready","seconds":0.088617005,"pid":9103}
+{"service":"nats","part":"process-start","seconds":0.038904113,"pid":9140}
+{"service":"nats","part":"process-ready","seconds":0.102318562,"pid":9140}

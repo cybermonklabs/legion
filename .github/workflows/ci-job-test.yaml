@@ -90,6 +90,7 @@ jobs:
       BAZEL_TARGETS: >-
         //.github/scripts:all
         //bazel:all
+        //bazel/go:defs_test
         //bazel/postgres:server_test
         //bazel/postgres:part_test
         -//.github/scripts:ci_citations_test

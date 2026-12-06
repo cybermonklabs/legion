@@ -1,0 +1,102 @@
+# Written by hand for tools/servicespilot's tests from .github/workflows/ci-job-envoy-go.yaml at
+# b23ea834: each job's id, name, runner, needs and services (each service's key and image), and each
+# step that runs .github/actions/bazel-test with its job, unit and leg, in the layout of the real
+# file, and nothing the reader does not read.
+name: CI job envoy-go
+
+on:
+  workflow_call:
+    inputs:
+      ci-ok-changes:
+        type: string
+
+jobs:
+  envoy-go-legs:
+    name: envoy-go (leg ${{ matrix.leg }})
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    strategy:
+      matrix:
+        leg: [1, 2, 3, 4, 5]
+    steps:
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go
+      - name: Test the Go packages
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: legs
+          leg: ${{ matrix.leg }}
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+
+  envoy-go-alone:
+    name: envoy-go (alone)
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - name: Test the packages that run alone
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          unit: alone
+
+  envoy-go-race-impossible:
+    name: envoy-go (race-impossible)
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - name: Test the packages the race detector cannot run
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          unit: race-impossible
+          flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
+
+  envoy-go-skips:
+    name: envoy-go (skip counter)
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - name: Test the skip counter's packages
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          unit: skips
+
+  envoy-go-natslive:
+    name: envoy-go (natslive)
+    runs-on: ubuntu-24.04-arm
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+    steps:
+      - name: Test natslive
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          unit: natslive
+          flags: --config=natslive
+      - name: Test natslive's plain targets
+        uses: ./.github/actions/bazel-test
+        with:
+          job: envoy-go
+          unit: natslive-plain
+
+  envoy-go-database-skips:
+    name: envoy-go (legs' database skips)
+    needs: envoy-go-legs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report the legs' database skips
+        run: packages/envoy/scripts/database-skips.sh --report

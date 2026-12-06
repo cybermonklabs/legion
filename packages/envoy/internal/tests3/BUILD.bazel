@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
+        "//packages/envoy/testservicetiming",
     ],
 )
 
@@ -31,8 +32,13 @@ go_test(
         "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
     },
     # Its tests start their own servers from the runfiles, on loopback ports alone, and reach no
-    # server outside the target.
-    tags = ["block-network"],  # keep
+    # server outside the target. starts-process names each top-level test whose passing run starts
+    # one (startServer), which services-start.jsonl must then hold (testservicetiming).
+    tags = [
+        "block-network",
+        "starts-process:seaweedfs:TestOneCollectionFailsWhenTheRuleDoesNotHold",
+        "starts-process:seaweedfs:TestTwoServersStartedAtOnceTakeDifferentPorts",
+    ],  # keep
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )
 

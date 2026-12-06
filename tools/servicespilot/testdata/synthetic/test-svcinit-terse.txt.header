@@ -1,0 +1,5 @@
+Synthetic: written by hand on 2026-12-06 from the svcinit lines of test-svcinit.txt (a capture),
+with each "CMD Healthchecking ... (pid <n>)" line left out and its colour escapes dropped: a
+service_test's test.log that names the itest_service svcinit started and no pid of it, as
+--@rules_itest//:terse_svcinit_output would print it (that flag drops the pid; its exact lines are
+not captured here). The reader refuses such a result, since it cannot find the service's start.

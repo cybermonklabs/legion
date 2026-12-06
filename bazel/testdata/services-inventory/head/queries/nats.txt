@@ -1,5 +1,5 @@
 # bazel query --output=label 'kind("go_test rule", rdeps(//..., set(//packages/daemon/internal/testnats:testnats //packages/envoy/internal/testnats:testnats)))'
-# Captured at 4ba204e8 (the head of #6877's branch legion/INFRA-6699) in the issue pod on 2026-12-06, through bazelisk v1.31.0 running Bazel 8.9.0, by bazel/services-inventory.sh itself.
+# Captured at 4ba204e8 (the head of #6877) in the issue pod on 2026-12-06, through bazelisk v1.31.0 running Bazel 8.9.0, by bazel/services-inventory.sh itself.
 //packages/daemon/cmd/legion:legion_test
 //packages/daemon/internal/admit:admit_test
 //packages/daemon/internal/daemon:daemon_group1_test

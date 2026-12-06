@@ -1,9 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # The two tests whose subject is the NATS image itself (nats_monitor_healthcheck_live_test.go): the
-# task's health check, a busybox wget, run inside the clustered hub's image. INFRA-7799's spec v22
-# (R10) gives them Docker in a no-sandbox target of their own, core_image_health_test, and core_test
-# skips them.
+# task's health check, a busybox wget, run inside the clustered hub's image. The approved
+# test-isolation spec (R10) gives them Docker in a no-sandbox target of their own,
+# core_image_health_test, and core_test skips them.
 IMAGE_HEALTH_TESTS = [
     "TestThePrivateTasksHealthCheckPasses",
     "TestThePublicTasksHealthCheckPasses",

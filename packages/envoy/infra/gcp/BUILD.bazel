@@ -159,6 +159,15 @@ go_test(
         "GCP_TEST_NATS_SERVER": "$(rlocationpath @com_github_nats_io_nats_server_v2//:v2)",
         "GCP_TEST_RELOADER": "$(rlocationpath @com_github_nats_io_nack//cmd/nats-server-config-reloader)",
     },
+    # starts-process names each natslive test whose passing run starts nats-server processes of
+    # its own (startLogged, awaitReady), which services-start.jsonl must then hold
+    # (testservicetiming); without --config=natslive none of them is in the binary.
+    tags = [
+        "starts-process:nats:TestClusteredNatsHubCluster",
+        "starts-process:nats:TestClusteredNatsHubRouteAuthorizationRendersAndRuns",
+        "starts-process:nats:TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
+        "starts-process:nats:TestRouteCheckRefusesARouteThatIsNotTheHubs",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/gcp/internal/liveprogram",
@@ -176,6 +185,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
+        "//packages/envoy/testservicetiming",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",

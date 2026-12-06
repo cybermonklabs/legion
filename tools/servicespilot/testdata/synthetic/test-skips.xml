@@ -1,0 +1,15 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.001" name="github.com/sjawhar/legion/daemon/internal/blockers.TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent" timestamp="2026-12-06T10:04:04.912Z">
+		<testcase classname="blockers" name="TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent&#xA;    testdb.go:82: LEGION_TEST_PG_DSN is not set&#xA;--- SKIP: TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent (0.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="6" time="0.060" name="github.com/sjawhar/legion/daemon/internal/blockers.TestAReadingLeavesTheValuesItDoesNotCarry" timestamp="2026-12-06T10:04:05.272Z">
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry" time="0.060"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/a_listing" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/an_Observed_fact" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/an_issue_event" time="0.010"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/the_release&#39;s_read" time="0.000"></testcase>
+		<testcase classname="blockers" name="TestAReadingLeavesTheValuesItDoesNotCarry/the_turn&#39;s_re-read" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

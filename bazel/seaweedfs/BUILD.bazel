@@ -24,8 +24,9 @@ sh_binary(
 # The one server of a target that names bazel/go/services.bzl's seaweedfs service, which gives
 # the test its S3 endpoint (TESTS3_ENDPOINT), its master's and its filer's addresses and its log.
 # Each port is one svcinit assigns on 127.0.0.1, the gRPC ports among them (weed_server.sh says
-# why). The health check is the S3 gateway's answer to GET /, the wait tests3's own servers make;
-# 120 s is that wait's bound (portDeadline in packages/envoy/internal/tests3/seaweedfs.go). The log
+# why). The health check keeps rules_itest's GET /, 50 ms HTTP timeout and 200/204 success
+# statuses, and appends this process's timing before returning success. The service's 120 s
+# bound stays portDeadline in packages/envoy/internal/tests3/seaweedfs.go. The log
 # is in svcinit's socket directory, which the service and the test name alike ($${SOCKET_DIR}).
 # No hygiene test: the targets that name the service start it.
 itest_service(
@@ -47,8 +48,9 @@ itest_service(
         "WEED": "$(rlocationpath :weed)",
     },
     exe = ":weed_server",
+    health_check = "//tools/testservices/seaweedready",
+    health_check_args = ["$${@@//bazel/seaweedfs:server.s3}"],
     health_check_timeout = "120s",
-    http_health_check_address = "http://127.0.0.1:$${@@//bazel/seaweedfs:server.s3}",
     hygienic = False,
     named_ports = [
         "master",

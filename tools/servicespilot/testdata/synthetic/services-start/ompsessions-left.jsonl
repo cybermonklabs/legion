@@ -1,0 +1,8 @@
+{"service":"postgres","part":"initdb","seconds":1.402311,"pid":7665}
+{"service":"postgres","part":"start","seconds":0.731554,"pid":7665}
+{"service":"postgres","part":"healthy","seconds":0.912007,"pid":7665}
+{"service":"postgres","part":"template","seconds":2.513408372,"pid":7702}
+{"service":"postgres","part":"process-start","seconds":1.871204533,"pid":8301}
+{"service":"postgres","part":"process-ready","seconds":0.402117809,"pid":8301}
+{"service":"pgbouncer","part":"process-start","seconds":0.01244187,"pid":8320}
+{"service":"pgbouncer","part":"process-ready","seconds":0.020931554,"pid":8320}

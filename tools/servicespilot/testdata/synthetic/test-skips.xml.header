@@ -1,0 +1,7 @@
+Synthetic: written by hand on 2026-12-06, since no pilot run has run yet, in the shape of the test.xml
+that rules_go writes from -test.v=test2json (the captured blockers_test test.xml under
+captured/47556742744): the first two test suites of that target as a moved run of it might write
+them, where TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent skips, a case its run on the job's
+server ran. Task pilot replaces it with a moved target's test.xml from the first pilot run:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.xml test-skips.xml

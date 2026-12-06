@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testservicetiming",
+    srcs = ["testservicetiming.go"],
+    importpath = "github.com/sjawhar/envoy/testservicetiming",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testservicetiming_test",
+    srcs = ["testservicetiming_test.go"],
+    deps = [":testservicetiming"],
+)

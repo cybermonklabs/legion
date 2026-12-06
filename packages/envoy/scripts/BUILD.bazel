@@ -645,9 +645,9 @@ go_srcs(
 )
 
 # Job daemon-go (legs): TestDaemonPermissionsOnRealServers on the clustered hub's nats-server
-# 2.15.3, the daemon's test package built against that release (D4 of INFRA-8065: the daemon's own
-# target runs the row on the linked 2.15.1). Its workflow runtime takes a database of the target's
-# own Postgres (services).
+# 2.15.3, the daemon's test package built against that release (the daemon's own target runs the
+# row on the linked 2.15.1). Its workflow runtime takes a database of the target's own Postgres
+# (services).
 # keep
 harness_test(
     name = "forced_order_daemon_permissions_v2_15_3_test",

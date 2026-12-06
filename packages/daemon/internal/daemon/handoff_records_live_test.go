@@ -157,7 +157,7 @@ func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsL
 		cliHome: t.TempDir(), claimants: map[claim.Token]*handoffClaimant{},
 	}
 	r.rt.InPod = true
-	r.dispatch = startHandoffDispatch(t, root)
+	r.dispatch = startHandoffDispatch(t, root, os.Getenv(liveDaemonLogEnv))
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -1148,12 +1148,11 @@ type handoffDispatch struct {
 }
 
 // startHandoffDispatch starts the run's Dispatch server from root's packages/envoy on a database
-// of its own. Dispatch's own log goes beside the daemon's in the evidence directory when the
-// script names one.
-func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
+// of its own. Dispatch's own log goes beside daemonLog when that path names a file.
+func startHandoffDispatch(t *testing.T, root, daemonLog string) *handoffDispatch {
 	t.Helper()
 	options := scratchDispatchOptions{root: root}
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
+	if daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}

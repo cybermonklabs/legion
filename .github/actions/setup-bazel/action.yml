@@ -201,6 +201,10 @@ runs:
           fi
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
+        # Bazel runs as many tests at once as the runner has CPUs when a job sets no
+        # --local_test_jobs, and neither its log nor the jobs API says how many that is, so the
+        # services pilot (tools/servicespilot) reads this line for each job's test concurrency.
+        echo "servicespilot: runner_cpus=$(nproc)"
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the

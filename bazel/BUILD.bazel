@@ -80,7 +80,7 @@ harness_test(
     ],
 )
 
-# Job test: services-inventory.sh, the rules of INFRA-8065's services class (its header), with a
+# Job test: services-inventory.sh, the rules of the services class (its header), with a
 # row for each rule broken, naming the target or line, and the rows that pass. A stand-in Bazel
 # answers each query from testdata/services-inventory/<tree>/queries: the queries captured at
 # #6877's head, and a tree in the shape after the moves, written by hand from those labels.

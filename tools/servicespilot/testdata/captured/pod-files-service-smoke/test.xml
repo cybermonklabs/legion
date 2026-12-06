@@ -1,0 +1,8 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="16.305" name="github.com/sjawhar/envoy/internal/dispatch/files.TestS3AgainstAnS3CompatibleServer" timestamp="2026-12-06T08:33:21.467Z">
+		<testcase classname="files" name="TestS3AgainstAnS3CompatibleServer" time="16.300"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="1.270" name="github.com/sjawhar/envoy/internal/dispatch/files.TestTheS3ServerIsTheTargetsSeaweedfsService" timestamp="2026-12-06T08:33:37.772Z">
+		<testcase classname="files" name="TestTheS3ServerIsTheTargetsSeaweedfsService" time="1.270"></testcase>
+	</testsuite>
+</testsuites>

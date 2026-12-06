@@ -1,0 +1,7 @@
+<testsuites>
+	<testsuite errors="0" failures="1" skipped="0" tests="1" time="0.003" name="github.com/sjawhar/legion/envoy/loadtest.TestSamplerHeapReadDelaysNoSample" timestamp="2026-12-06T10:04:04.912Z">
+		<testcase classname="loadtest" name="TestSamplerHeapReadDelaysNoSample" time="0.002">
+			<failure message="Failed" type="">=== RUN   TestSamplerHeapReadDelaysNoSample&#xA;    sample_test.go:470: connect to postgres: LEGION_TEST_PG_DSN is empty&#xA;--- FAIL: TestSamplerHeapReadDelaysNoSample (0.00s)&#xA;</failure>
+		</testcase>
+	</testsuite>
+</testsuites>

@@ -1,0 +1,7 @@
+Executing tests from //packages/envoy/internal/dispatch/api:api_pg_stat_test
+-----------------------------------------------------------------------------
+05:55:11.828839 Assigning port 30145 to @@//bazel/postgres:server_pg_stat
+05:55:11.841491 Starting @@//bazel/postgres:server_pg_stat []
+05:55:11.845156 CMD Healthchecking @@//bazel/postgres:server_pg_stat (pid 7665) : @@//bazel/postgres:pg_ready 30145 +postgres+postgresql_x86_64/bin/pg_isready
+05:55:13.705098 @@//bazel/postgres:server_pg_stat? 127.0.0.1:30145 - accepting connections
+05:55:13.708791 @@//bazel/postgres:server_pg_stat healthy!

@@ -797,6 +797,7 @@ go_test(
         "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
+    services = ["postgres"],
     # The forced-order run of TestDaemonPermissionsOnRealServers on v2.15.3 compiles its tests
     # (go_srcs of //packages/envoy/scripts).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -932,6 +933,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    services = ["postgres"],
 )
 
 # keep
@@ -942,6 +944,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    services = ["postgres"],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -963,7 +966,8 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
 # daemon-go's three 75-minute race legs. Its job passes the runner's HOME (--test_env=HOME), where
 # Oh My Pi and Bun keep the caches the tests write, and linux-sandbox mounts that HOME read-only,
-# so the part runs outside the sandbox.
+# so the part runs outside the sandbox. Its selected tests start none of the measured services;
+# plugin-pack runs this part without a job Postgres for the no-test-services check.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -973,15 +977,17 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    services = [],
     tags = [
         "no-sandbox",
+        "no-test-services",
         "requires-network",
     ],
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
-# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason,
-# and outside the sandbox for the same runner's HOME (--test_env=HOME in its job).
+# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
+# Its own Postgres service puts this candidate under block-network and linux-sandbox.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -999,10 +1005,7 @@ go_test_part(
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    services = ["postgres"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

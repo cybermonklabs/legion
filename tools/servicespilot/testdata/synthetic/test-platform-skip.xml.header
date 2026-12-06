@@ -1,0 +1,9 @@
+Synthetic: written by hand on 2026-12-06 in the shape of the test.xml that rules_go writes from
+-test.v=test2json (the captured blockers_test test.xml under captured/47556742744): a no-service
+target's run in which one case passed and one skipped for a platform reason that names no service.
+The skip's words are those of packages/envoy/internal/testnats ("only Linux routes the whole of
+127.0.0.0/8 to the loopback; elsewhere every server here listens on 127.0.0.1"); the case names are
+made up. The reader keeps such a skip and refuses only a skip that names a missing service. Task
+pilot may replace it with a real tagged result that holds such a skip:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.xml test-platform-skip.xml

@@ -28,7 +28,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	proof.cfg.ReviewRoundCap = 3
 	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 1,
+	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root, os.Getenv(liveDaemonLogEnv)).scratchDispatch, 1,
 		config.Project{ProductionCheck: claim.RoleTester})
 	l := &ownerStepsClientLive{ownerStepsRig: rig, root: root}
 	binary := filepath.Join(t.TempDir(), "legion")

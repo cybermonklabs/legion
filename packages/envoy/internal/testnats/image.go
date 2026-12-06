@@ -3,12 +3,12 @@
 // The container-backed half of the rig, built only under the natslive tag, kept for the two tests
 // whose subject is the NATS image itself: infra/core's TestThePrivateTasksHealthCheckPasses and
 // TestThePublicTasksHealthCheckPasses run the task's health check, a busybox wget, inside the
-// image the clustered hub runs (HubImage). INFRA-7799's spec v22 (R10) gives such a test Docker in
-// a no-sandbox target of its own, //packages/envoy/infra/core:core_image_health_test. Every other
-// server of Envoy's tests runs in the test process (nats.go), the one this binary links, or another
-// release built in by packages/envoy/scripts/forced-order.sh. Keeping this half behind the tag
-// keeps testcontainers out of every other build of this package, and the guard in nats_test.go
-// keeps it out of the rest of the module.
+// image the clustered hub runs (HubImage). The approved test-isolation spec (R10) gives such a test
+// Docker in a no-sandbox target of its own, //packages/envoy/infra/core:core_image_health_test.
+// Every other server of Envoy's tests runs in the test process (nats.go), the one this binary
+// links, or another release built in by packages/envoy/scripts/forced-order.sh. Keeping this half
+// behind the tag keeps testcontainers out of every other build of this package, and the guard in
+// nats_test.go keeps it out of the rest of the module.
 
 package testnats
 

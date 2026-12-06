@@ -11,7 +11,7 @@
 # each query from the fixture's queries/ file whose first line is that very command, and logs each
 # query.
 #
-# head/ is the tree at 4ba204e8 (#6877's branch legion/INFRA-6699): bazelrc and the two workflows
+# head/ is the tree at 4ba204e8 (the head of #6877): bazelrc and the two workflows
 # are copies of .bazelrc, ci-job-daemon-go.yaml and ci-job-pi-envoy.yaml there; queries/ holds what
 # bazel/services-inventory.sh asked the pod's Bazel there, captured through bazelisk v1.31.0
 # (Bazel 8.9.0) with each command in its header:
@@ -154,6 +154,23 @@ drop() {
 }
 kept_file() { printf '%s\n' "$root/bazel/go/services-kept.txt"; }
 exceptions_file() { printf '%s\n' "$root/bazel/go/services-r10-exceptions.txt"; }
+# The content hash of the approved test-isolation spec version, which the program's APPROVED holds
+# and moved/'s exceptions file names on each line.
+approved=sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
+# no_service <label> [<env JSON object>]: a Postgres and NATS member tagged no-test-services, a
+# go_test_part as bazel/go/defs.bzl writes it: its env gives each Postgres URL and each NATS URL a
+# job runs empty unless the second argument names its env.
+no_service() {
+  local env=${2:-'{"GOPROXY": "off", "BROKER_TEST_DATABASE_URL": "", "DISPATCH_PG_STAT_DATABASE_URL": "", "DISPATCH_TEST_DATABASE_URL": "", "LEGION_TEST_NATS_MONITOR_URL": "", "LEGION_TEST_NATS_URL": "", "LEGION_TEST_PG_DSN": ""}'}
+  echo "$1" >> "$root.queries/postgres.txt"
+  echo "$1" >> "$root.queries/nats.txt"
+  # shellcheck disable=SC2016 # a jq program: $label and $env are jq's
+  jq -cn --arg label "$1" --argjson env "$env" '{type: "RULE", rule: {name: $label, ruleClass: "go_test", attribute: [
+    {name: "env", type: "STRING_DICT", stringDictValue: ($env | to_entries | map({key, value})), explicitlySpecified: true},
+    {name: "tags", type: "STRING_LIST", stringListValue: ["exclusive", "no-sandbox", "no-test-services", "requires-network"], explicitlySpecified: true, nodep: false}]}}' \
+    >> "$root.queries/rules.jsonl"
+}
+alone=//packages/envoy/loadtest:loadtest_alone_test
 
 echo "case: the tree at #6877's head breaks rules 1, 4 and 6, naming each target and line"
 checkout head head
@@ -207,6 +224,57 @@ run --members
 check "the go_test is in the Postgres and runfiles-binary classes" \
   "$(has "$out" "//packages/daemon/internal/launcher:launcher_test_inner${tab}postgres,runfiles-binary")"
 check "its service_test in the runfiles-binary class" "$(has "$out" "//packages/daemon/internal/launcher:launcher_test${tab}runfiles-binary")"
+
+echo "case: rule 8, a member tagged no-test-services keeps its classes in --members and adds no-service"
+checkout moved r8-members
+no_service "$alone"
+run --members
+check "exits 0" "$(is "$status" 0)"
+check "its line holds its classes and no-service" "$(has "$out" "$alone${tab}postgres,nats,no-service")"
+check "an ordinary member's line is as it was" "$(has "$out" "//packages/envoy/internal/kvwatch:kvwatch_test${tab}nats")"
+
+echo "case: rule 8, a no-service member is neither wrapped nor kept nor an owner, and passes"
+run
+check "exits 0" "$(is "$status" 0)"
+check "rules 1 and 4 leave it out, and the count names it" \
+  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 7 Postgres members (3 wrapped), 6 NATS members, 2 version-harness members, 7 runfiles-binary members; 2 kept, 2 excepted; 1 no-service")"
+
+echo "case: rule 8, a no-service member that a service_test wraps"
+checkout moved r8-wrapped
+tags //packages/daemon/internal/store:store_test_inner '["manual", "no-test-services"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it and its service_test" \
+  "$(has "$out" "::error:://packages/daemon/internal/store:store_test_inner is tagged no-test-services, its tests need no server, but the service_test //packages/daemon/internal/store:store_test starts servers for it")"
+
+echo "case: rule 8, a no-service member on the kept file"
+checkout moved r8-kept
+no_service "$alone"
+kept_line "$alone" postgres "half-limit plain 1s/300s" >> "$(kept_file)"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the line" \
+  "$(has "$out" "::error file=bazel/go/services-kept.txt,line=4::bazel/go/services-kept.txt:4 names $alone, which is tagged no-test-services")"
+
+echo "case: rule 8, a no-service member whose env gives a Postgres URL, a NATS URL, or none"
+checkout moved r8-url
+no_service "$alone" '{"GOPROXY": "off", "BROKER_TEST_DATABASE_URL": "", "DISPATCH_PG_STAT_DATABASE_URL": "", "DISPATCH_TEST_DATABASE_URL": "", "LEGION_TEST_NATS_MONITOR_URL": "", "LEGION_TEST_NATS_URL": "", "LEGION_TEST_PG_DSN": "postgres://postgres:ci@localhost:5432/postgres"}'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the member and the variable" \
+  "$(has "$out" "::error::$alone is tagged no-test-services, but its env does not give LEGION_TEST_PG_DSN empty")"
+check "and no other variable" "$(is "$(grep -c 'does not give' <<<"$out")" 1)"
+checkout moved r8-nats-url
+no_service "$alone" '{"GOPROXY": "off", "BROKER_TEST_DATABASE_URL": "", "DISPATCH_PG_STAT_DATABASE_URL": "", "DISPATCH_TEST_DATABASE_URL": "", "LEGION_TEST_NATS_MONITOR_URL": "", "LEGION_TEST_PG_DSN": ""}'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the NATS URL its env leaves out" \
+  "$(has "$out" "::error::$alone is tagged no-test-services, but its env does not give LEGION_TEST_NATS_URL empty")"
+check "and no other variable" "$(is "$(grep -c 'does not give' <<<"$out")" 1)"
+checkout moved r8-no-env
+no_service "$alone" '{"GOPROXY": "off"}'
+run
+check "an env that names no URL names each of the six" "$(is "$(grep -c "$alone is tagged no-test-services, but its env does not give" <<<"$out")" 6)"
 
 echo "case: rule 1, a Postgres member that is neither wrapped nor kept"
 checkout moved r1-unwrapped
@@ -467,15 +535,17 @@ run
 check "exits 0" "$(is "$status" 0)"
 check "and counts no kept target for it" "$(has "$out" "; 2 kept, 2 excepted")"
 
-echo "case: rule 7, an exception line that names no approved version"
+echo "case: rule 7, an exception line that names an unapproved digest"
+# A digest of no approved spec version: every one of its 64 hex digits is 0.
+unapproved=sha256:0000000000000000000000000000000000000000000000000000000000000000
 checkout moved r7-version
-sed -i '3s#spec@v22#spec@v20#' "$(exceptions_file)"
+sed -i "3s#$approved#$unapproved#" "$(exceptions_file)"
 run
 check "exits 1" "$(is "$status" 1)"
 check "names the line" \
-  "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test docker-subject dispatch://INFRA-7799/spec@v20\" is not '<label> docker-subject dispatch://INFRA-7799/spec@v22'")"
+  "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::bazel/go/services-r10-exceptions.txt:3 \"//packages/envoy/internal/smoke:smoke_test docker-subject $unapproved\" is not '<label> docker-subject $approved'")"
 checkout moved r7-no-version
-sed -i '3s# dispatch://INFRA-7799/spec@v22##' "$(exceptions_file)"
+sed -i "3s# $approved##" "$(exceptions_file)"
 run
 check "a line with no version at all fails too" "$(has "$out" "::error file=bazel/go/services-r10-exceptions.txt,line=3::")"
 
@@ -496,7 +566,7 @@ check "names the line" \
 echo "case: rule 7, the declaration file in the tree: a kept target without it, then an owner with it"
 checkout moved r7-declaration
 mkdir -p "$root/.github/ci"
-echo "# INFRA-7803's service declaration file, as this row plants it" > "$root/.github/ci/service-containers.yaml"
+echo "# The shard jobs' service declaration file, as this row plants it" > "$root/.github/ci/service-containers.yaml"
 sed -i '1s#so_reuseport_aware,args --noproto#so_reuseport_aware,args,data --noproto#' "$root.queries/rules.jsonl"
 run
 check "exits 1" "$(is "$status" 1)"

@@ -1,0 +1,8 @@
+//packages/daemon/internal/admit:admit_test	postgres,nats
+//packages/daemon/internal/blockers:blockers_test	postgres
+//packages/daemon/internal/dispatch:dispatch_test	postgres
+//packages/daemon/internal/pause:pause_test	postgres
+//packages/envoy/internal/testnats:testnats_test	nats
+//packages/envoy/internal/testpg/roundtrips:roundtrips_test	postgres
+//packages/envoy/internal/testpg/testdb:testdb_test	postgres
+//packages/envoy/loadtest:loadtest_test	postgres,nats

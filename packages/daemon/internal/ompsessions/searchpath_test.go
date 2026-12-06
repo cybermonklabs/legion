@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/testservicetiming"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -390,7 +391,8 @@ type poolTarget struct {
 // startPool starts PgBouncer 1.25.2 from the test's runfiles (programs) in front of the server
 // target names, set up as settings says, and answers the directory of the pool's unix socket, once a
 // connection through it has opened (poolURL reaches a database through it). It runs as a child of
-// the test process, stopped when the test ends (startProcess).
+// the test process, stopped when the test ends (startProcess). Its start is timed from here, its
+// socket directory and its two files included, to its first connection (awaitConnection).
 //
 // The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir), and on
 // no TCP port. A port is the machine's: one the test probed and released for PgBouncer to bind by
@@ -403,6 +405,7 @@ type poolTarget struct {
 // machine may lack in its lib/ (LD_LIBRARY_PATH).
 func startPool(t *testing.T, programs pinnedServers, target poolTarget, settings pool) string {
 	t.Helper()
+	began := time.Now()
 	socketDir := testtmp.Dir(t, ".s.PGSQL."+poolPort)
 	address, err := poolURL(target.users[0][0], target.users[0][1], target.ready, socketDir)
 	if err != nil {
@@ -447,7 +450,7 @@ func startPool(t *testing.T, programs pinnedServers, target poolTarget, settings
 		libraries += string(os.PathListSeparator) + inherited
 	}
 	// SIGQUIT is PgBouncer's immediate shutdown; SIGINT and SIGTERM wait on its clients.
-	pool := startProcess(t, "the pool", syscall.SIGQUIT, []string{"LD_LIBRARY_PATH=" + libraries}, programs.pgbouncer, ini)
+	pool := startProcess(t, "the pool", "pgbouncer", began, syscall.SIGQUIT, []string{"LD_LIBRARY_PATH=" + libraries}, programs.pgbouncer, ini)
 	awaitConnection(t, pool, address)
 	return socketDir
 }
@@ -480,11 +483,15 @@ func poolInFrontOf(t *testing.T, programs pinnedServers, direct string, settings
 
 // serverProcess is a server the test started from its runfiles (startProcess): what names it in a
 // failure, the file its output goes to, and a channel closed once it has exited, with its Wait's
-// answer in exit.
+// answer in exit; and, for the timing file (testservicetiming), the service it is, its pid, when
+// its start began and when its Start returned.
 type serverProcess struct {
-	what, output string
-	exited       chan struct{}
-	exit         error
+	what, output   string
+	exited         chan struct{}
+	exit           error
+	service        string
+	pid            int
+	began, started time.Time
 }
 
 // wrote is what the server wrote to its output so far.
@@ -500,10 +507,12 @@ func (p *serverProcess) wrote() string {
 // test's own environment and its output in a file of the test's own, and stops it when the test
 // ends: stop, the server's own shutdown signal, then a wait of up to serverStop for its exit, after
 // which it is killed and the test fails. A server started later stops first, so the pool stops
-// before the PostgreSQL behind it. what names the server in a failure.
-func startProcess(t *testing.T, what string, stop os.Signal, env []string, program string, args ...string) *serverProcess {
+// before the PostgreSQL behind it. what names the server in a failure; service is its name in the
+// timing file, and began is when the caller began to prepare this start, which awaitConnection
+// times from, with the moment Start returned.
+func startProcess(t *testing.T, what, service string, began time.Time, stop os.Signal, env []string, program string, args ...string) *serverProcess {
 	t.Helper()
-	p := &serverProcess{what: what, output: filepath.Join(t.TempDir(), "output.log"), exited: make(chan struct{})}
+	p := &serverProcess{what: what, output: filepath.Join(t.TempDir(), "output.log"), exited: make(chan struct{}), service: service, began: began}
 	output, err := os.Create(p.output)
 	if err != nil {
 		t.Fatal(err)
@@ -515,6 +524,7 @@ func startProcess(t *testing.T, what string, stop os.Signal, env []string, progr
 		_ = output.Close()
 		t.Fatalf("start %s (%s): %v", what, program, err)
 	}
+	p.started, p.pid = time.Now(), server.Process.Pid
 	go func() {
 		p.exit = server.Wait()
 		close(p.exited)
@@ -536,7 +546,11 @@ func startProcess(t *testing.T, what string, stop os.Signal, env []string, progr
 }
 
 // awaitConnection waits until a connection to address opens, for at most serverReadiness, and
-// fails the test with what the server p wrote where it exits first or the bound passes.
+// fails the test with what the server p wrote where it exits first or the bound passes. At that
+// first connection it appends p's start to the timing file (testservicetiming.Process): from its
+// began to its Start, and from its Start to that connection. Each caller waits once for each start
+// startProcess made, so each start appends one pair, and a start that never answers appends none.
+// An append that fails fails the test.
 func awaitConnection(t *testing.T, p *serverProcess, address string) {
 	t.Helper()
 	deadline := time.Now().Add(serverReadiness)
@@ -544,8 +558,12 @@ func awaitConnection(t *testing.T, p *serverProcess, address string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		conn, err := pgx.Connect(ctx, address)
 		if err == nil {
+			ready := time.Now()
 			_ = conn.Close(ctx)
 			cancel()
+			if err := testservicetiming.Process(p.service, p.pid, p.began, p.started, ready); err != nil {
+				t.Fatalf("%s answered a connection, and its start was not timed: %v", p.what, err)
+			}
 			return
 		}
 		cancel()

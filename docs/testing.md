@@ -1465,8 +1465,9 @@ under `block-network`, so the modules and checksums it reads are the lists
 `packages/envoy/scripts/forced-order-inputs.sh` writes, with the network, from its line of
 `selections.txt`; `bazel/services-inventory.sh` fails a target with no line, and the
 `forced_order_offline_<version>_test` targets fail a list that misses a file. Only a test whose
-subject is the NATS image itself starts a container, from `bazel/go/services-r10-exceptions.txt`
-(INFRA-7799 spec v22).
+subject is the NATS image itself starts a container, and each such test is a line of
+`bazel/go/services-r10-exceptions.txt`, which names the approved test-isolation spec version by its
+content hash.
 
 The fixture reads the server's client connections when a test takes it and again when that test
 ends, so a connection that was not there at the start and is still there at the end fails the

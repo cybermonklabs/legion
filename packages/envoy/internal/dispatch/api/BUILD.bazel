@@ -1580,6 +1580,7 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
     ],
+    services = ["postgres"],
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1720,6 +1721,7 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
+# Only api_test takes its own Postgres in the first pilot; no sibling part moves with it.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -1728,6 +1730,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    services = [],
 )
 
 # keep
@@ -1738,6 +1741,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    services = [],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
@@ -1752,6 +1756,7 @@ go_test_part(
         anchored(REPOSITORY_WALKS),
     ],
     data = ["//:tree"],
+    services = [],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -1765,6 +1770,7 @@ go_test_part(
         "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    services = [],
     tags = ["exclusive"],
 )
 
@@ -1788,6 +1794,7 @@ go_test_part(
         ]),
     ],
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = [],
 )
 
 # The two tests of the work of the walks of the list of terms, which read raceEnabled: the plain
@@ -1807,6 +1814,7 @@ go_test_part(
             "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
         ]),
     ],
+    services = [],
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -1823,6 +1831,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
+    services = [],
     tags = ["exclusive"],
 )
 
@@ -1868,6 +1877,7 @@ go_test_part(
         ":commands_go_srcs",
         "//packages/envoy:tree",
     ],
+    services = [],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual

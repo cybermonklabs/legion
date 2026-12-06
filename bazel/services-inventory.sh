@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The Go test targets that need Postgres or NATS, and every target that owns a server, follow the
-# rules of INFRA-8065 (dispatch://INFRA-8065/artifact/plan-md, task inventory): each Postgres
-# target starts its own PostgreSQL 18 through rules_itest, each NATS test runs its server in its
-# own process, and each target that owns a server runs under block-network, so no test reaches a
-# server that a CI job started. A Postgres target that waits for a cut keeps the job's Postgres
-# (bazel/go/services-kept.txt), and an image-subject test that INFRA-7799 spec v22 excepts keeps
-# Docker (bazel/go/services-r10-exceptions.txt). A target that breaks a rule would reach a server
-# outside its sandbox with no failure, so this check fails, naming each target or line. Its model is
-# bazel/test-inventory.sh: a bazel query, a list of what breaks each rule, exit 1.
+# rules below: each Postgres target starts its own PostgreSQL 18 through rules_itest, each NATS
+# test runs its server in its own process, and each target that owns a server runs under
+# block-network, so no test reaches a server that a CI job started. A Postgres target that waits
+# for a cut keeps the job's Postgres (bazel/go/services-kept.txt), and an image-subject test that
+# the approved test-isolation spec excepts keeps Docker (bazel/go/services-r10-exceptions.txt). A
+# target that breaks a rule would reach a server outside its sandbox with no failure, so this check
+# fails, naming each target or line. Its model is bazel/test-inventory.sh: a bazel query, a list of
+# what breaks each rule, exit 1.
 #
 # The classes, each a bazel query:
 # - Postgres: the go_test targets that reach the internal/testpg/testdb of either module, the
@@ -54,19 +54,26 @@
 #    kept file (a postgres service only: a kept target runs its NATS in the process) or a test
 #    target that is no Go test (a Bun suite, Stage 1's //scripts:stage1_skeleton_test).
 # 7. Each line of the kept file that does not start with # is three fields separated by tabs,
-#    <label>\t<service>\t<bar>, the format that INFRA-7803's architect agreed
-#    (dispatch://INFRA-8065/comment/8717c57c-62a0-4487-b199-e79922c61adc): the label names a
+#    <label>\t<service>\t<bar>, the format that the planned CI shard jobs read: the label names a
 #    Postgres member that is not wrapped; the service is postgres (port 5432) or postgres-5433 (the
 #    second server), postgres-5433 exactly when the target's env names DISPATCH_PG_STAT_DATABASE_URL;
 #    the bar is `half-limit <config> <median>s/<limit>s` or `suite <job> <path>s`. Each line of the
-#    exceptions file that does not start with # is `<label> docker-subject
-#    dispatch://INFRA-7799/spec@v22`, and its target takes no service URL from the job, so it is no
-#    line of the kept file. Where INFRA-7803's service declaration file (DECLARATION below) is in
-#    the tree, each kept target holds it in its data and no owner does.
+#    exceptions file that does not start with # is `<label> docker-subject <APPROVED>`, APPROVED
+#    below being exactly the content hash of the approved test-isolation spec version that names
+#    the route, and its target takes no service URL from the job, so it is no line of the kept
+#    file. Where the shard jobs' service declaration file (DECLARATION below) is in the tree, each
+#    kept target holds it in its data and no owner does.
+# 8. A member whose selected tests need no running server carries the tag no-test-services
+#    (NO_SERVICES below; bazel/go/defs.bzl), and it is in the no-service class beside the classes
+#    its dependencies give it. It owns no server and keeps none of the job's: rules 1 and 4 leave it
+#    out, no service_test wraps it, it is no line of the kept file, and its env gives each Postgres
+#    URL variable and each NATS URL a job runs empty, so no job's URL that .bazelrc or the job passes
+#    reaches its tests.
 # A missing kept file or exceptions file reads as empty.
 #
 # Usage: bazel/services-inventory.sh [--members]
-#   --members prints each member, its label and its classes separated by a tab, and checks nothing.
+#   --members prints each member, its label and its classes separated by a tab (no-service last for
+#   a member of rule 8), and checks nothing.
 # BAZEL names the Bazel command to run (default: bazel). SERVICES_INVENTORY_ROOT names the checkout
 # it reads (default: the one that holds this script); bazel/services-inventory.test.sh points both
 # at its fixtures. Exit 0 when every rule holds, 1 when one breaks, 2 when a query fails.
@@ -96,12 +103,16 @@ PG_SERVERS='//bazel/postgres:server //bazel/postgres:server_pg_stat'
 PINNED='//bazel/postgres:postgres //bazel/postgres:postgres16 //bazel/postgres:pgbouncer //bazel/seaweedfs:weed'
 KEPT=bazel/go/services-kept.txt
 EXCEPTIONS=bazel/go/services-r10-exceptions.txt
-# INFRA-7803's service declaration file: the one file that declares a service container's image
-# digest and its settings in the job. INFRA-7803's plan names no path for it yet
-# (dispatch://INFRA-7803/artifact/plan-md, task cache); whichever of INFRA-8065's and INFRA-7803's
-# pull requests merges second writes its path here.
+# Rule 8's tag: a member whose tests need no running server (bazel/go/defs.bzl's NO_TEST_SERVICES).
+NO_SERVICES=no-test-services
+# The service declaration file of the planned CI shard jobs: the one file that declares a service
+# container's image digest and its settings in the job. Their plan names no path for it yet;
+# whichever of this change and theirs merges second writes its path here.
 DECLARATION=.github/ci/service-containers.yaml
-APPROVED=dispatch://INFRA-7799/spec@v22
+# The approved test-isolation spec version that names each exception's route (rule 7), by the
+# content hash Dispatch gives that version: the public tree names no deployment issue, and the
+# services pilot's record holds the version's link.
+APPROVED=sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d
 NATS_URLS='LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL'
 PG_URLS='LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL'
 PG_STAT_URL=DISPATCH_PG_STAT_DATABASE_URL
@@ -188,13 +199,6 @@ done
 while IFS= read -r label; do in_postgres[$label]=1; done < "$scratch/postgres"
 LC_ALL=C sort -u "$scratch/postgres" "$scratch/nats" "$scratch/version-harness" "$scratch/runfiles-binary" > "$scratch/members"
 
-if $members_only; then
-  while IFS= read -r label; do
-    printf '%s\t%s\n' "$label" "${classes[$label]}"
-  done < "$scratch/members"
-  exit 0
-fi
-
 # The attributes the rules read, of each member, each service_test and each itest_service under
 # //bazel/..., one target a line of streamed_jsonproto. args is read only for SELECTIONS, data only
 # for the declaration file.
@@ -245,6 +249,19 @@ while IFS=$'\t' read -r label field value; do
 done < "$scratch/rules.tsv"
 
 has_tag() { [[ ${tags[$1]:-} == *" $2 "* ]]; }
+
+# Rule 8's members: no_service[<label>] is set for each member tagged NO_SERVICES.
+declare -A no_service=()
+while IFS= read -r label; do
+  ! has_tag "$label" "$NO_SERVICES" || no_service[$label]=1
+done < "$scratch/members"
+
+if $members_only; then
+  while IFS= read -r label; do
+    printf '%s\t%s%s\n' "$label" "${classes[$label]}" "${no_service[$label]:+,no-service}"
+  done < "$scratch/members"
+  exit 0
+fi
 holds_data() { [[ ${data[$1]:-} == *" $2 "* ]]; }
 
 # wrapper[<target>]: the service_test whose test is <target>, or whose test is <name>_run when
@@ -286,7 +303,9 @@ done < <(first_words "$EXCEPTIONS")
 # Rule 1.
 wrapped_count=0
 while IFS= read -r member; do
-  if [ -n "${pg_wrapper[$member]:-}" ]; then
+  if [ -n "${no_service[$member]:-}" ]; then
+    continue # rule 8 holds it
+  elif [ -n "${pg_wrapper[$member]:-}" ]; then
     wrapped_count=$((wrapped_count + 1))
   elif [ -z "${kept[$member]:-}" ] && [ -z "${excepted[$member]:-}" ]; then
     fail '' "$member reaches testdb, but no service_test of //bazel/postgres:server wraps it and it is no line of $KEPT or $EXCEPTIONS: give its go_test services = [\"postgres\"] (bazel/go/defs.bzl), or add its line to $KEPT with the bar the pilot's record gives it (rule 1)"
@@ -297,7 +316,7 @@ done < "$scratch/postgres"
 # servers <target> owns: a wrapped member's go_test, its _run and its service_test are one owner.
 declare -A owned=()
 while IFS= read -r member; do
-  [ -z "${kept[$member]:-}" ] && [ -z "${excepted[$member]:-}" ] || continue
+  [ -z "${kept[$member]:-}" ] && [ -z "${excepted[$member]:-}" ] && [ -z "${no_service[$member]:-}" ] || continue
   if [ -n "${in_postgres[$member]:-}" ]; then
     target=${pg_wrapper[$member]:-}
     [ -n "$target" ] || continue # rule 1 names it
@@ -368,6 +387,21 @@ if [ -f "$SELECTIONS" ]; then
       fail '' "$member runs $SCRIPT with \"${run#"$SCRIPT "}\", which is no line of $SELECTIONS: run packages/envoy/scripts/forced-order-inputs.sh, which writes its line and the module lists its build reads, so the offline row builds it (rule 3)"
   done < "$scratch/version-harness"
 fi
+
+# Rule 8.
+while IFS= read -r member; do
+  [ -n "$member" ] || continue
+  if [ -n "${wrapper[$member]:-}" ]; then
+    fail '' "$member is tagged $NO_SERVICES, its tests need no server, but the service_test ${wrapper[$member]} starts servers for it: drop its services, or drop the tag (rule 8)"
+  fi
+  if [ -n "${kept[$member]:-}" ]; then
+    fail " file=$KEPT,line=${kept[$member]}" "$KEPT:${kept[$member]} names $member, which is tagged $NO_SERVICES: a target whose tests need no server keeps none of the job's (rule 8)"
+  fi
+  for variable in $PG_URLS $PG_STAT_URL $NATS_URLS; do
+    [[ ${envs[$member]:-} == *" $variable= "* ]] ||
+      fail '' "$member is tagged $NO_SERVICES, but its env does not give $variable empty: a job's server URL that .bazelrc passes would reach its tests; give it through bazel/go/defs.bzl's go_test, which empties each (rule 8)"
+  done
+done < <(printf '%s\n' "${!no_service[@]}" | LC_ALL=C sort)
 
 # Rule 5.
 while IFS= read -r service; do
@@ -538,7 +572,7 @@ if [ -f "$EXCEPTIONS" ]; then
     [[ $line != \#* ]] || continue
     read -r label route version extra <<< "$line" || true
     if [[ $label != //* ]] || [ "$route" != docker-subject ] || [ "$version" != "$APPROVED" ] || [ -n "$extra" ]; then
-      fail " file=$EXCEPTIONS,line=$number" "$EXCEPTIONS:$number \"$line\" is not '<label> docker-subject $APPROVED': an exception holds only where the version of INFRA-7799's spec that INFRA-6469's architect approved names its route (rule 7)"
+      fail " file=$EXCEPTIONS,line=$number" "$EXCEPTIONS:$number \"$line\" is not '<label> docker-subject $APPROVED': an exception holds only where the approved test-isolation spec version, which that hash names, names its route (rule 7)"
     fi
   done < "$EXCEPTIONS"
 fi
@@ -548,4 +582,6 @@ if [ "$breaks" -gt 0 ]; then
   echo "::error::the services class breaks its rules $breaks times (bazel/services-inventory.sh's header says what each rule is for)"
   exit 1
 fi
-echo "the services class holds its rules: $(count postgres) Postgres members ($wrapped_count wrapped), $(count nats) NATS members, $(count version-harness) version-harness members, $(count runfiles-binary) runfiles-binary members; $kept_entries kept, ${#excepted[@]} excepted"
+no_service_note=
+[ "${#no_service[@]}" -eq 0 ] || no_service_note="; ${#no_service[@]} no-service"
+echo "the services class holds its rules: $(count postgres) Postgres members ($wrapped_count wrapped), $(count nats) NATS members, $(count version-harness) version-harness members, $(count runfiles-binary) runfiles-binary members; $kept_entries kept, ${#excepted[@]} excepted$no_service_note"

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// The timing lines of INFRA-8065's pilot: each part of a server's start is one JSON object
+// The timing lines of the services pilot: each part of a server's start is one JSON object
 // {"service": "nats", "part": …, "seconds": …, "pid": …} on a line of its own, appended to
 // services-start.jsonl in the directory where Bazel keeps a test's undeclared outputs
 // ($TEST_UNDECLARED_OUTPUTS_DIR, which each CI job's bazel-bep-* artifact keeps), and written

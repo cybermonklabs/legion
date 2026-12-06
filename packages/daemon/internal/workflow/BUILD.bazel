@@ -384,12 +384,7 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
     ],
     embed = [":workflow"],
-    # Its tests run their NATS servers in the test process (testnats); the target keeps these tags
-    # until it takes block-network (INFRA-8065, task move).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

@@ -1,0 +1,4 @@
+{"service":"seaweedfs","part":"process-start","seconds":0.051240338,"pid":9501}
+{"service":"seaweedfs","part":"process-ready","seconds":1.204873115,"pid":9501}
+{"service":"seaweedfs","part":"process-start","seconds":0.049917402,"pid":9502}
+{"service":"seaweedfs","part":"process-ready","seconds":1.187305662,"pid":9502}

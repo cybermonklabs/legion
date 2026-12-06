@@ -131,6 +131,17 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 	testPGServedDSN = r.dsn
 	t.Cleanup(func() { testPGServedDSN = TestPGDSN })
 	t.Cleanup(func() { r.stop(t) })
+	// checkTestPGDisk deliberately logs script errors instead of failing the launcher. Timing
+	// errors must still fail this test, without changing the startup/reset behavior it checks.
+	// Later cleanups wait for background checks before this reads their timing failures.
+	t.Cleanup(func() {
+		path := filepath.Join(r.dir, ".process-timing-error")
+		if text, err := os.ReadFile(path); err == nil {
+			t.Errorf("record the test's pg_ctl startup command timing:\n%s", text)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("read the test's startup timing failures: %v", err)
+		}
+	})
 	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
 		t.Fatal(err)
 	}

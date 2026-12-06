@@ -1,0 +1,8 @@
+Synthetic: written by hand on 2026-12-06 in the shape of the test.xml that rules_go writes from
+-test.v=test2json (the captured blockers_test test.xml under captured/47556742744): the one test of
+//packages/envoy/loadtest:loadtest_alone_test failing because it found no database, as a target that
+opens one would fail when tagged no-test-services, whose env gives every server URL empty. The
+reader's negative control: such a result must not read as a target that needs no service. Task
+pilot may replace it with a real failed result of a tagged target:
+  gh run download <run> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <dir>
+  cp <dir>/testlogs/<package>/<target>/test.xml test-failure.xml

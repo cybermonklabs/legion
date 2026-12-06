@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // The variables a test target gives this package. TESTS3_WEED is the runfiles path of SeaweedFS's
@@ -218,6 +219,8 @@ var portFlags = []string{
 // directory and a log of its own, killed when t ends, and answers it once its S3 port answers GET /,
 // within portDeadline; a server that exits first fails t at once, and so does the deadline, each
 // with the end of its log.
+// Its preparation through weed.Start's return is process-start in the timing file, and that
+// return through the first GET / with 200 is process-ready, both with weed's own pid.
 //
 // It listens on 127.0.0.1 alone, on ports the kernel chose and t holds for its whole life
 // (testport.Reserve): a reservation binds its port with SO_REUSEADDR and never listens, so weed,
@@ -228,6 +231,7 @@ var portFlags = []string{
 // //bazel/seaweedfs:server's (bazel/seaweedfs/weed_server.sh says why each is set).
 func startServer(t testing.TB) server {
 	t.Helper()
+	began := time.Now()
 	s := server{weed: weedPath(t), dir: t.TempDir()}
 	for range portFlags {
 		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
@@ -264,6 +268,7 @@ func startServer(t testing.TB) server {
 		_ = log.Close()
 		t.Fatalf("start the S3-compatible server (%s): %v", s.weed, err)
 	}
+	started := time.Now()
 	// exited is closed once weed has exited, with exit its Wait's answer.
 	exited := make(chan struct{})
 	var exit error
@@ -286,6 +291,9 @@ func startServer(t testing.TB) server {
 	for {
 		status, _, err := request(context.Background(), http.MethodGet, s.endpoint+"/", "", 5*time.Second)
 		if err == nil && status == http.StatusOK {
+			if err := testservicetiming.Process("seaweedfs", weed.Process.Pid, began, started, time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			return s
 		}
 		select {

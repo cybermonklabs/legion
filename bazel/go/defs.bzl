@@ -39,6 +39,54 @@ load("//bazel/sh:defs.bzl", "step_test")
 _SERVICES = SERVICES
 _SANDBOX_EXITS = SANDBOX_EXITS
 
+# The tag of a go_test whose selected tests need no running server, though its sources reach a
+# server's helper (bazel/services-inventory.sh's no-service class). Such a target names no
+# services, and each variable a service of _SERVICES gives as its server's URL, and each of
+# _JOB_NATS_URLS, is empty in the target's env: a test's own env overrides --test_env, so the job's
+# server URL .bazelrc still passes for the targets that wait reaches no test of it.
+NO_TEST_SERVICES = "no-test-services"
+
+# The URLs of the NATS server a CI job runs. Every Go NATS test runs its server in its own process,
+# so no service of _SERVICES gives them and no go_test reads them (the Bun suites of pi-envoy and
+# pi-legion inherit LEGION_TEST_NATS_URL from their jobs); a target tagged NO_TEST_SERVICES still
+# takes each empty, so a job or a caller that sets one reaches none of its tests.
+_JOB_NATS_URLS = ["LEGION_TEST_NATS_MONITOR_URL", "LEGION_TEST_NATS_URL"]
+
+def _service_variables():
+    """Each variable a service of _SERVICES gives a test, and each of _JOB_NATS_URLS, sorted."""
+    names = list(_JOB_NATS_URLS)
+    for service in _SERVICES.values():
+        for key in service.env:
+            if key not in names:
+                names.append(key)
+    return sorted(names)
+
+def no_services_env(name, services, env, env_inherit, inherited = []):
+    """The env and env_inherit of the go_test `name`, tagged NO_TEST_SERVICES.
+
+    Each service URL variable is "" in its env and is none of its env_inherit (a variable Bazel
+    inherits overrides one the env gives). A URL variable the caller gives a value, or inherits,
+    is refused rather than dropped; one that go_test_part copied from its `of` (`inherited` names
+    "env" or "env_inherit") is dropped, since the part's own tests need no server.
+
+    Returns:
+      struct(env, env_inherit, error), error "" when the target holds the tag's rules.
+    """
+    if services:
+        return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, its tests need no server, and services names %s" % (name, NO_TEST_SERVICES, ", ".join(services)))
+    variables = _service_variables()
+    for key in variables:
+        if env.get(key) and "env" not in inherited:
+            # The value is not named: a server's URL may hold its password.
+            return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, and env gives %s a value: its tests need no server, so it takes no server's URL" % (name, NO_TEST_SERVICES, key))
+        if key in env_inherit and "env_inherit" not in inherited:
+            return struct(env = env, env_inherit = env_inherit, error = "go_test %s: it is tagged %s, and env_inherit names %s, the URL of a job's server: its tests need no server, so it inherits no server's URL" % (name, NO_TEST_SERVICES, key))
+    return struct(
+        env = {key: value for key, value in env.items() if key not in variables} | {key: "" for key in variables},
+        env_inherit = [variable for variable in env_inherit if variable not in variables],
+        error = "",
+    )
+
 # How long and how a test runs, which the service_test takes from the inner test: Bazel times and
 # shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -89,9 +137,15 @@ def go_test(name, data = [], **kwargs):
     all_files()
     _test(name = name, data = data + [":all_files", "//:bazel_pins"], **kwargs)
 
-def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit = [], visibility = None, **kwargs):
-    """go_test, its data already holding the package's all_files and //:bazel_pins."""
+def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit = [], visibility = None, inherited = [], **kwargs):
+    """go_test, its data already holding the package's all_files and //:bazel_pins. `inherited`
+    names the attributes go_test_part copied from its `of`."""
     env = {"GOPROXY": "off"} | env
+    if NO_TEST_SERVICES in tags:
+        given = no_services_env(_label(name), services, env, env_inherit, inherited)
+        if given.error:
+            fail(given.error)
+        env, env_inherit = given.env, given.env_inherit
     if not services:
         _go_test(
             name = name,
@@ -179,15 +233,17 @@ def go_test_part(name, of, args, data = None, **kwargs):
         base = native.existing_rule(of + "_inner")
         if not base:
             fail("go_test_part %s: %s is a service_test that go_test did not write (no %s_inner before it)" % (name, of, of))
-        if "services" not in kwargs:
-            kwargs["services"] = _services_of(wrapped)
         if "tags" not in kwargs:
             # The target's own tags with block-network, which go_test gives a part with services
             # again; the inner's hold manual.
             kwargs["tags"] = _without(wrapped["tags"], ["block-network"])
+        if "services" not in kwargs and NO_TEST_SERVICES not in kwargs["tags"]:
+            kwargs["services"] = _services_of(wrapped)
+    inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]
+            inherited.append(attr)
     common = dict(
         name = name,
         srcs = base["srcs"],
@@ -196,6 +252,7 @@ def go_test_part(name, of, args, data = None, **kwargs):
         importpath = base.get("importpath", ""),
         deps = base.get("deps", []),
         args = args,
+        inherited = inherited,
         **kwargs
     )
     if data == None:

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testservicetiming"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -416,6 +417,9 @@ type hubServer struct {
 	// through a proxy.
 	routeURLs []string
 	proc      *cmdtest.Process
+	// preparation is this server's own configuration work, consumed by its first start.
+	// Time between preparing different servers and starting them is not preparation.
+	preparation time.Duration
 }
 
 // newHubServer is a server named name of the pods r renders, on natsConf and r's auth.conf, as the
@@ -424,6 +428,7 @@ type hubServer struct {
 // client, monitoring and route ports there, from reservePortsOn.
 func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, host string, ports []int) *hubServer {
 	t.Helper()
+	began := time.Now()
 	s := &hubServer{name: name, dir: t.TempDir(), binary: binary, host: host, client: ports[0], monitor: ports[1], route: ports[2]}
 	// jetstream.store_dir: /data, the pod's claim, is the one value replaced in the server's copy
 	// of nats.conf: nats-server v2.15.1 reads the file onto the options its flags set and refuses
@@ -439,6 +444,7 @@ func (r *clusteredHubRender) newHubServer(t *testing.T, name, binary, natsConf, 
 	require.Contains(t, r.container(t, "nats")["env"], map[string]any{"name": "SERVER_NAME", "value": "$(POD_NAME)"},
 		"each server is named after its pod")
 	s.env = []string{"SERVER_NAME=" + s.name}
+	s.preparation = time.Since(began)
 	return s
 }
 
@@ -505,9 +511,11 @@ func (s *hubServer) routeRemotes() (map[string]bool, error) { return routeRemote
 // it at once.
 func (s *hubServer) start(t *testing.T) {
 	t.Helper()
+	preparation := s.preparation
+	s.preparation = 0
 	cmd := exec.Command(s.binary, s.commandArgs()...)
 	cmd.Env = append(os.Environ(), s.env...)
-	s.proc = startReady(t, s.name, cmd, func(p *cmdtest.Process) error {
+	s.proc = startReadyPrepared(t, s.name, cmd, preparation, func(p *cmdtest.Process) error {
 		if !strings.Contains(p.Output.String(), "Listening for route connections on "+net.JoinHostPort(s.host, strconv.Itoa(s.route))) {
 			return errors.New("not listening yet")
 		}
@@ -515,10 +523,40 @@ func (s *hubServer) start(t *testing.T) {
 	})
 }
 
+// natsProcessStarts holds each nats-server's boundaries between its start and its first passing
+// readiness check. startLogged and awaitReady are also used separately by the staged route
+// fixture, and by helpers that start exporters, reloaders and listeners. Match the exact pinned
+// nats-server program, not a name, so none of those other programs becomes a NATS measurement.
+// Entries are consumed once at readiness, or discarded at test cleanup after a failed start.
+var natsProcessStarts sync.Map // *cmdtest.Process -> natsProcessStart
+
+type natsProcessStart struct {
+	began, started time.Time
+	preparation    time.Duration
+}
+
 // startLogged starts cmd as cmdtest.Start does, and logs its output when the test fails.
 func startLogged(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
 	t.Helper()
+	return startLoggedPrepared(t, name, cmd, 0)
+}
+
+// startLoggedPrepared is startLogged with only this server's measured configuration work,
+// excluding the time it waited for other servers to be prepared or started.
+func startLoggedPrepared(t *testing.T, name string, cmd *exec.Cmd, preparation time.Duration) *cmdtest.Process {
+	t.Helper()
+	began := time.Now()
 	p := cmdtest.Start(t, name, cmd)
+	started := time.Now()
+	root := os.Getenv("RUNFILES_DIR")
+	if root == "" {
+		root = os.Getenv("TEST_SRCDIR")
+	}
+	program := os.Getenv(natsServerTool.Env)
+	if root != "" && program != "" && cmd.Path == filepath.Join(root, filepath.FromSlash(program)) {
+		natsProcessStarts.Store(p, natsProcessStart{began, started, preparation})
+		t.Cleanup(func() { natsProcessStarts.Delete(p) })
+	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s output:\n%s", name, p.Output.String())
@@ -741,7 +779,13 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 // the test with the process's output when it exits or the 30 s pass first.
 func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) *cmdtest.Process {
 	t.Helper()
-	p := startLogged(t, name, cmd)
+	return startReadyPrepared(t, name, cmd, 0, ready)
+}
+
+// startReadyPrepared adds this server's own preparation to its start part once.
+func startReadyPrepared(t *testing.T, name string, cmd *exec.Cmd, preparation time.Duration, ready func(*cmdtest.Process) error) *cmdtest.Process {
+	t.Helper()
+	p := startLoggedPrepared(t, name, cmd, preparation)
 	if err := awaitReady(p, ready); err != nil {
 		t.Fatalf("%s did not start: %v\n%s", name, err, p.Output.String())
 	}
@@ -749,7 +793,9 @@ func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Pr
 }
 
 // awaitReady waits up to 30 s for ready to return nil while p runs, and returns ready's last error
-// otherwise.
+// otherwise. A first pass for a nats-server appends that start's non-overlapping process parts,
+// with its actual child pid, before returning; a later readiness check records nothing. An
+// append error is returned too, so each caller fails its test rather than losing a measurement.
 func awaitReady(p *cmdtest.Process, ready func(*cmdtest.Process) error) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -759,7 +805,17 @@ func awaitReady(p *cmdtest.Process, ready func(*cmdtest.Process) error) error {
 		default:
 		}
 		err := ready(p)
-		if err == nil || time.Now().After(deadline) {
+		if err == nil {
+			at := time.Now()
+			if boundaries, ok := natsProcessStarts.LoadAndDelete(p); ok {
+				start := boundaries.(natsProcessStart)
+				// The helper's first interval is launch time plus only the measured work
+				// for this server, not the wall time between separate preparation/start loops.
+				return testservicetiming.Process("nats", p.Cmd.Process.Pid, start.began.Add(-start.preparation), start.started, at)
+			}
+			return nil
+		}
+		if time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(100 * time.Millisecond)
