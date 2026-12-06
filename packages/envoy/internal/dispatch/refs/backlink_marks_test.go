@@ -456,7 +456,8 @@ func backlinkFingerprint(t *testing.T, q Queryer) string {
 // write into a leaf and one through the parent each leave their mark; missing-trigger-fails
 // drops a trigger, and leaves a leaf without its own, and requires the check to name each; and
 // fingerprint-covers-the-statement holds the build's dependency lists to the same reads and
-// shows backlink_count_fingerprint_of over them moves with what the statement reads alone.
+// shows both backlink_count_fingerprint_of and G2 itself, using the stored read's G2 SQL, move
+// with counted changes, while an unrelated table and an unread column move neither.
 func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -589,6 +590,24 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		if elsewhere != fingerprint {
 			t.Errorf("two databases of one schema answer the fingerprints %s and %s: it must read no oid", fingerprint, elsewhere)
 		}
+		process := newBacklinkProcess(t, other, "backlink-catalog-guard", thisBacklinkBuild())
+		definition := process.current(t)
+		build := thisBacklinkBuild()
+		// Compare G2 itself using the stored read's SQL, not a copy. A stored read could answer
+		// through the fingerprint fallback even when its G2 stamp no longer matches.
+		guardMatches := func(q Queryer) bool {
+			t.Helper()
+			stamp, _ := registeredCatalogRows(t, q, definition.ID)
+			var matches bool
+			if err := q.QueryRow(ctx, `select (`+backlinkCatalogRowsSQL("$1", "$2", "$3")+`) = $4`,
+				build.relations, build.views, build.functions, stamp).Scan(&matches); err != nil {
+				t.Fatalf("compare G2 with its registered stamp: %v", err)
+			}
+			return matches
+		}
+		if !guardMatches(other.Pool) {
+			t.Fatal("G2 rejects the catalog its definition was just registered over")
+		}
 		for _, change := range []struct {
 			name, statement string
 			moves           bool
@@ -618,6 +637,12 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 					t.Errorf("the fingerprint stayed %s, and the change is of what the statement reads", fingerprint)
 				case !change.moves && changed != fingerprint:
 					t.Errorf("the fingerprint moved from %s to %s, and the change is of nothing the statement reads", fingerprint, changed)
+				}
+				switch matches := guardMatches(tx); {
+				case change.moves && matches:
+					t.Error("G2 still matches the registered stamp, and the change is of what the statement reads")
+				case !change.moves && !matches:
+					t.Error("G2 no longer matches the registered stamp, and the change is of nothing the statement reads")
 				}
 			})
 		}
@@ -722,7 +747,9 @@ func marksText(marks []backlinkMark) string {
 // ACME-1's spec with one block, which cites ACME-2 and the notes document; an issue's node and
 // the block's; the block's mention of ACME-2 as a tuple; a comment's mention of ACME-3 and the
 // spec's of the notes in refs; and of each item kind an item with a first block citing ACME-2,
-// and a second item.
+// and a second item. After commit, newMarkSeed removes only ACME-5's derived issue_resolved row
+// to preserve the unreferenced leaf the key-update case requires; otherwise
+// issue_resolved_issue_key_fkey would refuse that update.
 type markSeed struct {
 	specID, specRef, notesID, notesRef, specBlock string
 	tuple                                         int64
@@ -797,6 +824,10 @@ func newMarkSeed(t *testing.T, database *store.Store) markSeed {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
+	}
+	// Delete after commit: the deferred issues_issue_resolved_insert trigger creates ACME-5's row then.
+	if _, err := database.Pool.Exec(ctx, `delete from issue_resolved where issue_key = 'ACME-5'`); err != nil {
+		t.Fatalf("remove ACME-5's row of issue_resolved: %v", err)
 	}
 	return seed
 }
@@ -1172,8 +1203,8 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	run("every-issue", []backlinkMark{newBacklinkMark("", "restore", append(slices.Clone(every), "ACME-0"))},
 		func(t *testing.T, tx pgx.Tx) {
 			execFixture(t, tx, "store a count of a removed issue", `
-				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-				values ('definition', 'build', 'catalog', '{}', now(), now());
+				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+				values ('definition', 'build', 'catalog', 'rows', '{}', now(), now());
 				insert into issue_backlink_counts (issue_key, definition_id, part, count, counted_at, first_counted_at, generation)
 				values ('ACME-0', 'definition', '', 1, now(), now(), 1), ('ACME-1', 'definition', '', 1, now(), now(), 1)`)
 			execFixture(t, tx, "mark every issue", `select backlink_mark_every_issue('restore')`)

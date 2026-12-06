@@ -18,11 +18,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -543,6 +545,50 @@ func requireStoredRead(t *testing.T, database *store.Store, issue, definition st
 	}
 }
 
+// storedBacklinkReadAndFingerprintCalls runs one stored read on a dedicated connection that
+// counts SQL function calls (track_functions = 'all', since 'pl' does not count the fingerprint).
+// pg_stat_xact_user_functions reads this session's unreported calls; a session reports them only
+// while idle outside a transaction, at most once a second. Its counts may include earlier calls,
+// but inside this transaction they change only by its own calls, so the difference counts this
+// read alone. Without the right to set track_functions it skips outside CI (testdb.SkipOutsideCI).
+func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, issue, definition string) (StoredBacklinkCount, int64) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect to count the stored read's fingerprint calls: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `set track_functions = 'all'`); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+		}
+		t.Fatalf("count SQL function calls: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the stored read's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	fingerprintCalls := func(when string) int64 {
+		t.Helper()
+		var calls int64
+		if err := tx.QueryRow(ctx, `
+			select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
+			where schemaname = 'public' and funcname = 'backlink_count_fingerprint_of'`).Scan(&calls); err != nil {
+			t.Fatalf("read the fingerprint's calls %s the stored read: %v", when, err)
+		}
+		return calls
+	}
+	before := fingerprintCalls("before")
+	read, err := ReadStoredBacklinkCount(ctx, tx, issue, definition, model.Actor{})
+	if err != nil {
+		t.Fatalf("read the stored backlink count of %s: %v", issue, err)
+	}
+	return read, fingerprintCalls("after") - before
+}
+
 // storedReadText is what a stored read answered, as a failure names it.
 func storedReadText(read StoredBacklinkCount) string {
 	if !read.Stored {
@@ -730,6 +776,173 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		t.Parallel()
 		requireKept(t, `alter table public.issues add column backlink_unread text`)
 	})
+}
+
+// registeredCatalogRows reads the persisted G2 stamp and the definition row's version. The
+// version lets an unchanged tick prove that it writes no row.
+func registeredCatalogRows(t *testing.T, q Queryer, definition string) (stamp, version string) {
+	t.Helper()
+	if err := q.QueryRow(context.Background(), `
+		select catalog_rows, xmin::text from backlink_count_definitions where id = $1
+	`, definition).Scan(&stamp, &version); err != nil {
+		t.Fatalf("read the catalog row stamp of %s: %v", definition, err)
+	}
+	return stamp, version
+}
+
+// TestACatalogRowChangeKeepsTheDefinitionAndCounts recreates a counted function with its exact
+// text in a separate committed transaction. Only its catalog row version changes: reads answer
+// the original stored count through the fingerprint before the tick and through G2 before the
+// recreation and after the tick, without a worker pass, a refill or a wake. The owed write keeps
+// that stored value distinct from live.
+func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	process := newBacklinkProcess(t, database, "backlink-catalog-rows", thisBacklinkBuild())
+	process.fill(t, database)
+	definition := process.current(t)
+	before := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID)
+	started, ended := fillTimes(t, database, definition.ID)
+	if started.IsZero() || ended.IsZero() {
+		t.Fatal("the fixture's fill has not ended")
+	}
+	stamp, _ := registeredCatalogRows(t, database.Pool, definition.ID)
+	process.identity.marksRegistered.clear()
+	process.identity.fillRegistered.clear()
+	process.identity.released.clear()
+	citeFromTheComment(t, database, seed, "ACME-2")
+	if q := baseBacklinkCount(t, database.Pool, "ACME-2", nil); q == before[""].count {
+		t.Fatal("the owed write did not distinguish the stored count from live")
+	}
+	requireRead := func(wantCalls int64, when string) {
+		t.Helper()
+		read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+		if !read.Stored || read.Count != before[""].count {
+			t.Errorf("%s the read answers %+v, want the original stored count %d", when, read, before[""].count)
+		}
+		if calls != wantCalls {
+			t.Errorf("%s the stored read called backlink_count_fingerprint_of %d times, want %d", when, calls, wantCalls)
+		}
+	}
+	requireRead(0, "before the identical-text recreation,")
+
+	var text, version string
+	if err := database.Pool.QueryRow(ctx, `
+		select pg_catalog.pg_get_functiondef(p.oid), p.xmin::text from pg_catalog.pg_proc p
+		where p.oid = pg_catalog.to_regprocedure('public.' || $1)
+	`, blockRefListedFunction).Scan(&text, &version); err != nil {
+		t.Fatalf("read the counted function: %v", err)
+	}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "recreate the counted function with exactly its installed text", text)
+	})
+	var recreated string
+	if err := database.Pool.QueryRow(ctx, `
+		select p.xmin::text from pg_catalog.pg_proc p
+		where p.oid = pg_catalog.to_regprocedure('public.' || $1)
+	`, blockRefListedFunction).Scan(&recreated); err != nil {
+		t.Fatal(err)
+	}
+	if recreated == version {
+		t.Fatal("recreating the function did not move its catalog row version")
+	}
+	if after := backlinkDefinitionIn(t, database.Pool, thisBacklinkBuild()); after.ID != definition.ID || after.Catalog != definition.Catalog {
+		t.Fatalf("identical function text changed the full fingerprint or identity: before %+v, after %+v", definition, after)
+	}
+	requireRead(1, "after the identical-text recreation and before the tick,")
+	requireTheLiveStatementIsQ(t, database, "ACME-2", "before the tick,")
+
+	process.tick(t)
+	if after := process.current(t); after.ID != definition.ID || after.Catalog != definition.Catalog {
+		t.Errorf("the tick moved the definition from %+v to %+v", definition, after)
+	}
+	moved, rowVersion := registeredCatalogRows(t, database.Pool, definition.ID)
+	if moved == stamp {
+		t.Error("the tick did not refresh the moved G2 stamp")
+	}
+	requireRead(0, "after one tick,")
+	if after := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID); !maps.EqualFunc(before, after, backlinkStoredRow.equal) {
+		t.Errorf("the tick changed stored parts or generations: before %v, after %v", before, after)
+	}
+	if start, end := fillTimes(t, database, definition.ID); !start.Equal(started) || !end.Equal(ended) {
+		t.Errorf("the tick moved fill progress from (%s, %s) to (%s, %s)", started, ended, start, end)
+	}
+	if len(process.identity.marksRegistered)+len(process.identity.fillRegistered)+len(process.identity.released) != 0 {
+		t.Error("refreshing only the stamp woke a worker loop")
+	}
+	if lines := process.logs.Lines("definition registered"); strings.Count(lines, "\n") != 1 {
+		t.Errorf("refreshing only the stamp registered a definition again:\n%s", lines)
+	}
+	if lines := process.logs.Lines("definition unverifiable"); lines != "" {
+		t.Errorf("identical function text became unverifiable:\n%s", lines)
+	}
+	var definitions int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from backlink_count_definitions`).Scan(&definitions); err != nil {
+		t.Fatal(err)
+	}
+	if definitions != 1 {
+		t.Errorf("the tick left %d definitions, want the original alone", definitions)
+	}
+	process.tick(t)
+	if _, unchanged := registeredCatalogRows(t, database.Pool, definition.ID); unchanged != rowVersion {
+		t.Error("an unchanged-catalog tick rewrote the definition row")
+	}
+}
+
+// TestStartupRefreshRepairsTheCatalogRowStamp holds the pre-serving Refresh to a persisted stamp
+// that no longer describes the database. A fresh identity repairs it on re-registration, retaining
+// the definition, every stored part and its generation, and the completed fill, without a recount.
+// Its first read uses G2 without calling the full fingerprint.
+func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	first := newBacklinkProcess(t, database, "backlink-before-restart", thisBacklinkBuild())
+	first.fill(t, database)
+	definition := first.current(t)
+	before := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID)
+	started, ended := fillTimes(t, database, definition.ID)
+	stamp, _ := registeredCatalogRows(t, database.Pool, definition.ID)
+	citeFromTheComment(t, database, seed, "ACME-2")
+	if q := baseBacklinkCount(t, database.Pool, "ACME-2", nil); q == before[""].count {
+		t.Fatal("the owed write did not distinguish the stored count from live")
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
+	`, definition.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := newBacklinkProcess(t, database, "backlink-after-restart", thisBacklinkBuild())
+	if after := fresh.current(t); after.ID != definition.ID || after.Catalog != definition.Catalog {
+		t.Errorf("startup changed the definition from %+v to %+v", definition, after)
+	}
+	if repaired, _ := registeredCatalogRows(t, database.Pool, definition.ID); repaired != stamp || repaired == "stale-at-startup" {
+		t.Errorf("startup kept the stamp %q, want the current stamp %q before its first serving read", repaired, stamp)
+	}
+	read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", fresh.current(t).ID)
+	if !read.Stored || read.Count != before[""].count {
+		t.Errorf("the first read after startup answers %+v, want the original stored count %d", read, before[""].count)
+	}
+	if calls != 0 {
+		t.Errorf("the first read after startup called backlink_count_fingerprint_of %d times, want 0", calls)
+	}
+	if after := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID); !maps.EqualFunc(before, after, backlinkStoredRow.equal) {
+		t.Errorf("startup changed stored parts or generations: before %v, after %v", before, after)
+	}
+	if start, end := fillTimes(t, database, definition.ID); !start.Equal(started) || !end.Equal(ended) {
+		t.Errorf("startup moved fill progress from (%s, %s) to (%s, %s)", started, ended, start, end)
+	}
+	var definitions int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from backlink_count_definitions`).Scan(&definitions); err != nil {
+		t.Fatal(err)
+	}
+	if definitions != 1 {
+		t.Errorf("startup left %d definitions, want the original alone", definitions)
+	}
 }
 
 // blockRefListedCall is a call of block_ref_listed in a statement, whose arguments may hold one

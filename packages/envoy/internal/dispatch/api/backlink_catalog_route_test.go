@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The route's half of refs's checks of a catalog change (refs, backlink_definition_test.go):
@@ -161,4 +164,125 @@ func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
 		t.Fatalf("after migration %d A's process holds %+v (%v), want its definition %s", version, held, ok, rig.definition)
 	}
 	requireRouteMisses(t, rig, logged, "once migration "+strconv.FormatInt(version, 10)+" committed")
+}
+
+// catalogRouteProgress holds every stored part, generation and count timestamp of the rig's
+// definition, its fill progress, and how many definitions exist. A stamp refresh changes none.
+func catalogRouteProgress(t *testing.T, rig *backlinkFormRig) string {
+	t.Helper()
+	var progress string
+	if err := rig.raw.Pool.QueryRow(context.Background(), `
+		select pg_catalog.jsonb_build_array(
+			(select pg_catalog.jsonb_agg(to_jsonb(c) order by c.issue_key, c.part)
+				from issue_backlink_counts c where c.definition_id = $1),
+			(select pg_catalog.jsonb_build_array(d.id, d.fill_started_at, d.fill_ended_at)
+				from backlink_count_definitions d where d.id = $1),
+			(select count(*) from backlink_count_definitions))::text
+	`, rig.definition).Scan(&progress); err != nil {
+		t.Fatalf("read the stored parts and fill progress: %v", err)
+	}
+	return progress
+}
+
+// routeCatalogStamp reads the persisted stamp and the current full fingerprint over the reading
+// definition's own dependency lists, without calling any new production helper.
+func routeCatalogStamp(t *testing.T, rig *backlinkFormRig) (stamp, fingerprint string) {
+	t.Helper()
+	if err := rig.raw.Pool.QueryRow(context.Background(), `
+		select d.catalog_rows, public.backlink_count_fingerprint_of(
+			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'relations')),
+			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'views')),
+			array(select pg_catalog.jsonb_array_elements_text(d.inputs->'functions')))
+		from backlink_count_definitions d where d.id = $1
+	`, rig.definition).Scan(&stamp, &fingerprint); err != nil {
+		t.Fatalf("read the stored stamp and current fingerprint: %v", err)
+	}
+	return stamp, fingerprint
+}
+
+// TestACatalogRowChangeKeepsTheDefinitionAndCounts holds the real route across an identical-text
+// recreation of a counted function. Both forms answer the original stored value and log stored
+// before and after one controlled identity tick, under exactly the same definition and with no
+// count or refill. The fingerprint fallback keeps reads stored until the tick refreshes G2.
+func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	ctx := context.Background()
+	rig := countedFormRig(t)
+	logged := captureLog(t)
+	requireRouteKeeps(t, rig, logged, "before recreating the counted function")
+	before := catalogRouteProgress(t, rig)
+	stamp, fingerprint := routeCatalogStamp(t, rig)
+	var text, version string
+	if err := rig.raw.Pool.QueryRow(ctx, `
+		select pg_catalog.pg_get_functiondef(p.oid), p.xmin::text from pg_catalog.pg_proc p
+		where p.oid = pg_catalog.to_regprocedure('public.' || $1)
+	`, blockRefListedSignature).Scan(&text, &version); err != nil {
+		t.Fatalf("read the counted function: %v", err)
+	}
+	rig.applyRigMigration(t, rig.newestRigMigration(t)+1, text)
+	var recreated string
+	if err := rig.raw.Pool.QueryRow(ctx, `
+		select p.xmin::text from pg_catalog.pg_proc p
+		where p.oid = pg_catalog.to_regprocedure('public.' || $1)
+	`, blockRefListedSignature).Scan(&recreated); err != nil {
+		t.Fatal(err)
+	}
+	if recreated == version {
+		t.Fatal("recreating the function did not move its catalog row version")
+	}
+	if unchanged, current := routeCatalogStamp(t, rig); unchanged != stamp || current != fingerprint {
+		t.Fatalf("the recreation changed the stored stamp or full fingerprint: (%q, %q) became (%q, %q)", stamp, fingerprint, unchanged, current)
+	}
+	requireRouteKeeps(t, rig, logged, "after the identical-text recreation and before the tick")
+
+	if err := rig.identity.Refresh(ctx); err != nil {
+		t.Fatalf("run one controlled identity tick: %v", err)
+	}
+	if held, ok := rig.identity.Current(); !ok || held.ID != rig.definition || held.Catalog != fingerprint {
+		t.Errorf("the tick holds %+v (%v), want the original definition %s over %s", held, ok, rig.definition, fingerprint)
+	}
+	if moved, current := routeCatalogStamp(t, rig); moved == stamp || current != fingerprint {
+		t.Errorf("the tick left stamp %q and fingerprint %q, want a moved stamp under %q", moved, current, fingerprint)
+	}
+	requireRouteKeeps(t, rig, logged, "after one identity tick without a worker pass")
+	if after := catalogRouteProgress(t, rig); after != before {
+		t.Errorf("the tick or reads changed stored parts, generations or fill progress:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// TestStartupRefreshRepairsTheCatalogRowStamp starts a fresh serving identity over a persisted
+// stale stamp. Its pre-serving Refresh repairs the stamp on the existing definition; its first
+// reads answer the old stored count, not the owed write's live count, without recounting.
+func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	ctx := context.Background()
+	rig := countedFormRig(t)
+	logged := captureLog(t)
+	before := catalogRouteProgress(t, rig)
+	stamp, fingerprint := routeCatalogStamp(t, rig)
+	if _, err := rig.raw.Pool.Exec(ctx, `
+		update backlink_count_definitions set catalog_rows = 'stale-at-startup' where id = $1
+	`, rig.definition); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := refs.NewBacklinkIdentity(rig.raw.Pool, "backlink-restarted-route", nil)
+	if err := fresh.Refresh(ctx); err != nil {
+		t.Fatalf("refresh the fresh identity before serving: %v", err)
+	}
+	if held, ok := fresh.Current(); !ok || held.ID != rig.definition || held.Catalog != fingerprint {
+		t.Errorf("startup holds %+v (%v), want the original definition %s over %s", held, ok, rig.definition, fingerprint)
+	}
+	if repaired, current := routeCatalogStamp(t, rig); repaired != stamp || repaired == "stale-at-startup" || current != fingerprint {
+		t.Errorf("startup kept stamp %q and fingerprint %q, want (%q, %q) before its first serving read", repaired, current, stamp, fingerprint)
+	}
+	rig.identity = fresh
+	rig.deps.BacklinkCounts = fresh
+	mux := http.NewServeMux()
+	t.Cleanup(Register(mux, t.Context(), rig.deps).Wait)
+	rig.handler = mux
+	requireRouteKeeps(t, rig, logged, "the fresh identity's first serving reads after Refresh")
+	if after := catalogRouteProgress(t, rig); after != before {
+		t.Errorf("startup or reads changed stored parts, generations or fill progress:\nbefore %s\nafter  %s", before, after)
+	}
 }

@@ -500,8 +500,8 @@ func TestReadForm(t *testing.T) {
 	// moved's rows go to another definition, registered over the same catalog: the reading
 	// definition holds no count of moved, another does.
 	if _, err := rig.raw.Pool.Exec(context.Background(), `
-		insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-		select 'another-definition', build_hash, catalog_fingerprint, inputs, registered_at, seen_at
+		insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+		select 'another-definition', build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at
 		from backlink_count_definitions where id = $1`, rig.definition); err != nil {
 		t.Fatalf("register another definition: %v", err)
 	}
@@ -696,8 +696,8 @@ func TestNoStoredCountOfTheReadingDefinition(t *testing.T) {
 			rig.settle(t)
 			ctx := context.Background()
 			if _, err := rig.raw.Pool.Exec(ctx, `
-				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-				select 'another-definition', build_hash, catalog_fingerprint, inputs, registered_at, seen_at
+				insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+				select 'another-definition', build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at
 				from backlink_count_definitions where id = $1`, rig.definition); err != nil {
 				t.Fatalf("register another definition: %v", err)
 			}

@@ -257,8 +257,8 @@ test("the count work reads a fill of the newest definition that has not started 
   const unfilled = sqlLiteral("e2e-reset-unfilled-definition");
   try {
     await sql(
-      `insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-        values (${unfilled}, 'e2e', 'e2e', '{}', clock_timestamp(), clock_timestamp())`
+      `insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+        values (${unfilled}, 'e2e', 'e2e', 'e2e', '{}', clock_timestamp(), clock_timestamp())`
     );
     expect(
       await sql(COUNT_WORK_SQL),

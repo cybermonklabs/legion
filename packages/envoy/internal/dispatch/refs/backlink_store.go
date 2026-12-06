@@ -24,16 +24,19 @@ type StoredBacklinkCount struct {
 // (graphstore.BoundAuthorSQL), which names the key the worker stores that author's part under
 // (graphstore.AuthorSQL) exactly when the visibility predicate lets the reader see that author's
 // nodes; so the sum is the count the issue read's statement gives that reader. It answers no row
-// unless backlink_count_fingerprint_of over the lists of the definition's build is the
-// definition's catalog fingerprint, and a null where the definition holds no empty part row of the
-// issue.
+// unless catalog_rows matches G2 over the build's lists in this statement or, where it differs,
+// the full fingerprint over those lists is the definition's. It answers a null where the definition
+// holds no empty part row of the issue. The fast path deparses nothing and depends on no worker
+// state. The fallback keeps reads answering the stored count between a change that moves only G2
+// and the identity tick that refreshes the stamp.
 var backlinkStoredSQL = `
 	select (select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')
 		+ coalesce((select c.count from public.issue_backlink_counts c
 			where c.issue_key = $1 and c.definition_id = d.id and c.part = (` + graphstore.BoundAuthorSQL("$3") + `)::text), 0)
 	from public.backlink_count_definitions d
-	where d.id = $2 and d.catalog_fingerprint = public.backlink_count_fingerprint_of($4, $5, $6)`
+	where d.id = $2 and case when d.catalog_rows = (` + backlinkCatalogRowsSQL("$4", "$5", "$6") + `) then true
+		else d.catalog_fingerprint = public.backlink_count_fingerprint_of($4, $5, $6) end`
 
 // StoredBacklinkCountStatement is the stored read of issue key's count under definition, a
 // definition of this build, for who: the statement and its arguments, $3 who's credential as every
@@ -43,7 +46,7 @@ func StoredBacklinkCountStatement(key, definition string, who model.Actor) (stri
 }
 
 // storedBacklinkCountStatement is the stored read of a definition made of build, which reads the
-// catalog's fingerprint over build's lists.
+// catalog's G2 stamp first and, where it differs, the full fingerprint over build's lists.
 func storedBacklinkCountStatement(key, definition string, build *backlinkBuild, who model.Actor) (string, []any) {
 	return backlinkStoredSQL, []any{key, definition, VisibilityArg(who), build.relations, build.views, build.functions}
 }

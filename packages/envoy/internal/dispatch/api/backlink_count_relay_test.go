@@ -960,8 +960,8 @@ func TestBacklinkCountRecovery(t *testing.T) {
 		rig.scans(t, 1)
 		const other = "another-build-definition"
 		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-			select $2, build_hash, catalog_fingerprint, inputs, registered_at, seen_at
+			insert into backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+			select $2, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at
 			from backlink_count_definitions where id = $1`, rig.definition, other); err != nil {
 			t.Fatalf("register another definition: %v", err)
 		}

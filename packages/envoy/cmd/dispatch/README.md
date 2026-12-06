@@ -2530,11 +2530,23 @@ Each fill, fold and recount takes one advisory lock inside its own transaction, 
   The build's part is the issue read's count statement, the node kinds it binds, the relations with the columns, the views and the SQL functions it reads, the sha256 of the three files of the author rule the statement's reader credential comes from (`graphstore/author.go`, `model/canonical_login.go`, `internal/fold/fold.go`, each embedded in the build by its own package), the credential that rule binds for one actor of each of its branches, and the visibility predicate the statement's arms render.
   So an edit of one of those files, a comment included, makes a new definition and a refill.
   The catalog's part is `backlink_count_fingerprint_of` over the build's own lists (migration `20261203182500`).
-  The process registers its definition before it serves, in a transaction of its own under the advisory lock collection takes: the definition's row of `backlink_count_definitions`, or `seen_at` moved to now where the row is there, and logs `dispatch: backlink count definition registered`.
+  The process registers its definition before it serves, in a transaction of its own under the advisory lock collection takes: the definition's row of `backlink_count_definitions`, or `seen_at` and `catalog_rows` refreshed where the row is there, and logs `dispatch: backlink count definition registered`.
   A registration that fails is logged and tried again at the next tick of the identity timer.
 
-- The identity timer (`refs.RunBacklinkIdentity`, `refs.BacklinkIdentityTick`) reads, every second and in one statement, that fingerprint and the md5 of each listed function's and view's installed definition, and registers the build's definition over the catalog it reads when a migration moved it, whatever the migration's number and whichever process ran it: a count is stored only under a fingerprint its own transaction read, so the old definition's counts are no longer stored from the migration's commit on, and the new definition fills.
-  A migration that changes nothing the statement reads, a new table or a column it does not read, leaves the definition and its counts.
+- The identity timer (`refs.RunBacklinkIdentity`, `refs.BacklinkIdentityTick`) reads, every second and in one statement, that full fingerprint, guard G2 and the md5 of each listed function's and view's installed definition.
+  G2 is an md5 over the database-local oid and `xmin` of the listed columns, views' columns and rewrite rules, listed functions, public `backlink_mark_*` triggers and their functions, and the fingerprint function itself, stored as `backlink_count_definitions.catalog_rows` outside the definition's identity.
+  It omits `pg_class.xmin`, which also moves on changes the count does not read, but still reads `pg_class.relnamespace` to scope the triggers.
+  Registration reads the fingerprint and G2 in one statement too, so a concurrent catalog change cannot pair a new stamp with an old fingerprint.
+  When the fingerprint is unchanged, the timer refreshes a moved stamp on the same definition without refilling, waking a worker or changing any stored part or generation; an unchanged stamp writes nothing.
+  The pre-serving `Refresh` also repairs a persisted stamp that is stale after a restore, without recounting.
+  When the fingerprint changes, the timer registers the build's definition over the new catalog, whatever the migration's number and whichever process ran it, and the new definition fills.
+  The count pass still checks the full fingerprint in its own transaction before storing a count.
+  A stored read is read-only and compares `catalog_rows` with G2 over the reading build's lists first, then the full fingerprint only where G2 differs, in its own SQL statement.
+  The fast path deparses nothing, and the read checks no worker state.
+  A change that moves both the catalog-row stamp (G2) and the full fingerprint makes reads miss at once, before the next tick: today's page reads the live count and the new page answers null.
+  Recreating a counted function with exactly the same text moves only G2, so reads answer the stored count at once through the fingerprint until the next tick refreshes the stamp under the same definition.
+  A migration that changes neither value, such as a new unrelated table or a column the statement does not read, leaves the definition and its counts available throughout.
+  A name printed in definition text but held outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.
   While a listed function's or view's installed definition is not the one this build's migrations made (`refs.backlinkCountDefinitions`), the process cannot check what that body reads: it holds no definition, counts and fills nothing, and logs `dispatch: backlink count definition unverifiable` with `process` and `object` once for each change it sees, until every md5 matches again.
   In a roll, the build that applied such a migration fills, and an older build counts nothing until it is replaced.
 

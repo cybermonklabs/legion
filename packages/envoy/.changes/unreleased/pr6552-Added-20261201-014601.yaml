@@ -8,6 +8,12 @@ body: |-
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
   count equal to the one stored acknowledges its marks and stores and tells nothing. No save waits
   for a count.
+  A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
+  only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
+  Registration and the identity timer read both values together. When only the stamp changes,
+  stored counts stay available until the timer refreshes the stamp under the same definition,
+  without recounting, refilling or waking a worker. Before serving, startup refreshes a stale
+  persisted stamp while keeping the stored counts and fill progress.
   `GET /api/v1/issues/{key}` takes `referenced_by_count=stored` (the stored count, or null with no
   count statement sent) and `referenced_by_count=stored_or_live` (the stored count, or the live
   one); a read without it answers as before, and its access-log line names `count_source`. A fill

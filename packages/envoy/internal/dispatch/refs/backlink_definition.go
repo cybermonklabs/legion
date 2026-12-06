@@ -50,11 +50,14 @@ import (
 // rows name, and the SQL functions' and views' bodies recursively.
 //
 // A count pass stores a count only under a catalog its own transaction read as the definition's
-// (backlink_worker.go), and the stored read answers only where its own statement reads the same
-// (backlink_store.go): so a migration that changes what a build's statement reads turns that
-// build's stored counts into misses at its commit, whatever its number, and the process's identity
-// timer (RunBacklinkIdentity) then registers the build's definition over the new catalog, which the
-// fill counts again (backlink_fill.go).
+// (backlink_worker.go). Registration reads the full fingerprint and G2's database-local catalog
+// row stamp together and stores the stamp outside the identity. The stored read compares G2 first
+// and the full fingerprint where G2 differs, deparsing nothing on the fast path
+// (backlink_store.go). A change that moves both the G2 stamp and the full fingerprint makes reads
+// miss at once. A fingerprint-only change is detected at the next identity timer tick
+// (RunBacklinkIdentity). A G2-only change is answered through the fingerprint until the timer
+// refreshes the stamp under the same definition, without a refill. A changed definition is
+// registered and counted again by the fill (backlink_fill.go).
 //
 // What the fingerprint cannot see is a listed function's or view's body coming to read a
 // function, table or view the lists do not name. So the build also carries the md5 of each listed
@@ -254,33 +257,34 @@ func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinit
 	}, nil
 }
 
-// backlinkCatalog is one read of what the catalog says of a build: the fingerprint over its lists,
-// the md5 of the installed definition of each listed view and function, "" where none is
-// installed, and whether the definition the read named is registered.
+// backlinkCatalog is one catalog observation of a build: its full fingerprint and database-local
+// G2 stamp, the md5 of each listed view's and function's installed definition ("" if missing),
+// and the named definition's stored stamp, nil if it is not registered.
 type backlinkCatalog struct {
-	fingerprint string
-	installed   map[string]string
-	registered  bool
+	fingerprint, rows string
+	installed         map[string]string
+	storedRows        *string
 }
 
-// backlinkCatalogSQL is that read, in one statement over the build's lists, $1 to $3 as
-// backlink_count_fingerprint_of takes them and $4 the definition whose row it looks for. Each
-// object is looked up by name as the fingerprint looks it up.
-const backlinkCatalogSQL = `
+// backlinkCatalogSQL reads the fingerprint and G2 in the same statement, so neither can certify
+// catalog rows observed at another moment. $1 to $3 are the build's lists as the fingerprint takes
+// them, and $4 is the definition whose stored stamp it reads. Each object is looked up by name.
+var backlinkCatalogSQL = `
 	select public.backlink_count_fingerprint_of($1, $2, $3),
+		(` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `),
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_viewdef(pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(v.name)))), '')
 			from pg_catalog.unnest($2::text[]) with ordinality v (name, place) order by v.place),
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || f.name))), '')
 			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
-		exists (select 1 from public.backlink_count_definitions d where d.id = $4)`
+		(select d.catalog_rows from public.backlink_count_definitions d where d.id = $4)`
 
-// readBacklinkCatalog reads what the catalog says of build through q, and whether definition is
-// registered.
+// readBacklinkCatalog reads what the catalog says of build through q, and definition's stored
+// stamp if it is registered. It writes nothing.
 func readBacklinkCatalog(ctx context.Context, q Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
 	var catalog backlinkCatalog
 	var views, functions []string
 	if err := q.QueryRow(ctx, backlinkCatalogSQL, build.relations, build.views, build.functions, definition).
-		Scan(&catalog.fingerprint, &views, &functions, &catalog.registered); err != nil {
+		Scan(&catalog.fingerprint, &catalog.rows, &views, &functions, &catalog.storedRows); err != nil {
 		return backlinkCatalog{}, fmt.Errorf("read the catalog the backlink count reads: %w", err)
 	}
 	catalog.installed = make(map[string]string, len(views)+len(functions))
@@ -309,9 +313,10 @@ func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
 
 // registerBacklinkDefinition registers build's definition over the catalog as it reads now, in a
 // transaction of its own under the lock collection takes (backlinkDefinitionsLock): the
-// definition's row of backlink_count_definitions with both parts, or, for one registered already,
-// its seen_at moved to now. So no raw mark the definition has not taken is collected from then on,
-// and a collection that committed before it deleted only marks the definition's fill counts after.
+// definition's row with both identity parts and its catalog row stamp, or, for one registered
+// already, its seen_at and stamp refreshed. So no raw mark the definition has not taken is
+// collected from then on, and a prior collection deleted only marks the definition's fill counts
+// after. The fingerprint and stamp come from one observation, even if DDL commits before the write.
 // While the installed definition of a listed view or function is not the build's own
 // (backlinkBuild.unverifiable), it registers nothing and answers those objects.
 func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *backlinkBuild) (BacklinkDefinition, []string, error) {
@@ -335,10 +340,10 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 		return BacklinkDefinition{}, nil, err
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into public.backlink_count_definitions (id, build_hash, catalog_fingerprint, inputs, registered_at, seen_at)
-		values ($1, $2, $3, $4::jsonb, pg_catalog.now(), pg_catalog.now())
-		on conflict (id) do update set seen_at = excluded.seen_at
-	`, definition.ID, definition.Build, definition.Catalog, string(definition.inputs)); err != nil {
+		insert into public.backlink_count_definitions (id, build_hash, catalog_fingerprint, catalog_rows, inputs, registered_at, seen_at)
+		values ($1, $2, $3, $4, $5::jsonb, pg_catalog.now(), pg_catalog.now())
+		on conflict (id) do update set seen_at = excluded.seen_at, catalog_rows = excluded.catalog_rows
+	`, definition.ID, definition.Build, definition.Catalog, catalog.rows, string(definition.inputs)); err != nil {
 		return BacklinkDefinition{}, nil, fmt.Errorf("register backlink count definition %s: %w", definition.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -439,8 +444,9 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 // another fingerprint, or holds one whose row is gone (retired by collection, or deleted by a
 // test's reset), logs `dispatch: backlink count definition registered`, and wakes the mark loop
 // and the fill at once, without waiting for either, so both start under the definition then
-// rather than at their next BacklinkFallbackTick; a catalog that reads as the definition's
-// registers nothing.
+// rather than at their next BacklinkFallbackTick. An unchanged fingerprint refreshes a moved G2
+// stamp on the same registered row without waking either loop or refilling; an unchanged stamp
+// writes nothing. The fingerprint and stamp used for a refresh come from the same observation.
 func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -458,7 +464,17 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 		return nil
 	}
 	clear(i.logged)
-	if held != nil && held.Catalog == catalog.fingerprint && catalog.registered {
+	if held != nil && held.Catalog == catalog.fingerprint && catalog.storedRows != nil {
+		if *catalog.storedRows != catalog.rows {
+			// Bind both values from the read above: evaluating G2 again here could pair a new
+			// stamp with an old fingerprint after concurrent DDL.
+			if _, err := i.pool.Exec(ctx, `
+				update public.backlink_count_definitions set catalog_rows = $3
+				where id = $1 and catalog_fingerprint = $2 and catalog_rows <> $3
+			`, held.ID, catalog.fingerprint, catalog.rows); err != nil {
+				return fmt.Errorf("refresh the catalog row stamp of backlink count definition %s: %w", held.ID, err)
+			}
+		}
 		return nil
 	}
 	definition, differ, err := registerBacklinkDefinition(ctx, i.pool, i.build)

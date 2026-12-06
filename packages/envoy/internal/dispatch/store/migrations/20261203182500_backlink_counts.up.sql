@@ -7,14 +7,17 @@
 -- often than it is read, so it is kept in the background: each write leaves a mark naming what it
 -- changed, and a worker counts each named issue again after the write has committed, with the
 -- same statement, and stores the count. This migration makes the tables the worker and the read
--- keep that in, and the marks. No code reads or writes the tables yet but the triggers.
+-- keep that in, and the marks.
 --
 -- The tables:
 --
 --   - backlink_count_definitions, one row per definition: the identity of what the stored counts
 --     count (the build's statement, its constants and what it reads, and the catalog's
 --     fingerprint of that, backlink_count_fingerprint_of below), with when it was registered,
---     last seen, filled and swept.
+--     last seen, filled and swept. catalog_rows is G2's database-local oid/xmin stamp, stored
+--     outside that identity: the read compares it first, without deparsing definitions, and falls
+--     back to the full fingerprint where it differs. Registration and the identity timer refresh
+--     it from the same observation as the full fingerprint.
 --   - backlink_marks, the raw marks: one row per write statement that changed what the count
 --     reads, with the relation, the operation, the issues the changed rows name (issues, sorted
 --     and distinct) and the other nodes they name (nodes, a jsonb array of [kind, id] pairs, so a
@@ -151,6 +154,7 @@ create table public.backlink_count_definitions (
   id text primary key,
   build_hash text not null,
   catalog_fingerprint text not null,
+  catalog_rows text not null,
   inputs jsonb not null,
   registered_at timestamptz not null,
   seen_at timestamptz not null,
