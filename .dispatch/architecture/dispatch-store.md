@@ -88,6 +88,8 @@ Priority nodes use the same strict decoder with `prioritystore.Attributes`.
 `prioritystore.AttributesPatch` leaves a field unchanged when its pointer is nil.
 For a new attribute on a strictly decoded node, ship its struct field in a release before the release that writes the key, whether a migration or a writer first stores it.
 
+Migration `20261201193844_graph_supertags_version_15` requires `20261201081635_graph_supertags_check_ci_repo` first, and its release follows `legion-envoy-v35.69.0`, as those two migrations' releases do. It moves all eight block types to version 15 over what `20261201081635` left, by the same bounded writes with a `version` tuple each, and moves the `creatable_since` of the `plan_role` type node and of the `check/ci_repo` attribute node from 15 to 16, with a `creatable_since` tuple each, leaving their `since` as it was, since this release writes neither. It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201081635` gave them, so version 15, the release that writes them, creates them.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
