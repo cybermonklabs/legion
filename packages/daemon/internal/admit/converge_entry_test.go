@@ -355,6 +355,7 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 // Admission.Apply), so a pass that read the start it had just written as missing would write one
 // for every pass until the lane ran.
 func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
@@ -377,6 +378,7 @@ func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsPhasesRowNames(t *tes
 // to drift: a shape the pass sends work to and the sweep does not would mean a worker waiting on
 // the project's next fact for work the record already names.
 func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)

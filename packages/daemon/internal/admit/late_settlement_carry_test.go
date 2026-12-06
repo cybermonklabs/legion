@@ -23,6 +23,7 @@ import (
 // message the intake gave up on, is as stale after the carry as it was before: the record keeps
 // the newer settlement's generation and snapshot, and the later status of its commit.
 func TestAnEarlierSettlementOfACarriedPullRequestsHeadChangesNothing(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,

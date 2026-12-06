@@ -795,9 +795,11 @@ MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
 {gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
 CISTORE_MEMORY_STEP = "Memory tests of the CI store"
+# The job of ci-job-dispatch-memory.yaml, beside dispatch-memory, that runs that step.
+CISTORE_MEMORY_JOB = "dispatch-memory-cistore"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
-{gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
+{gotestsum_prefix(CISTORE_MEMORY_JOB, verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
@@ -2921,10 +2923,12 @@ GUIDE_LAYOUT_READS = reads(
     ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
 ) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
-    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/testing.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
+    ("docs/testing/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#testingGuideFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#TESTING`"),
     ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),

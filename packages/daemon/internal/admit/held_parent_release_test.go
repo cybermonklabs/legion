@@ -57,6 +57,7 @@ func assertRetroStarted(t *testing.T, pool *pgxpool.Pool, key, why string) {
 // In each the retro starts in the fact that leaves nothing open beneath the parent in a tree
 // that runs, and not before: the premise of each row is read at the step before it.
 func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *testing.T) {
+	t.Parallel()
 	t.Run("a re-parent in Dispatch moves the last issue beneath it away", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -166,6 +167,7 @@ func assertRetriesRefused(t *testing.T, pool *pgxpool.Pool, admission *Admission
 //   - the parent, handed over as a root of its own with its hold and its plan, waits in the line
 //     for its tree to be opened while its project is paused, which promotes nothing.
 func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
+	t.Parallel()
 	t.Run("its tree lingers with nothing open beneath it", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
@@ -180,7 +182,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		assertHeldForChildren(t, pool, inRetro, "while its tree lingers")
 
 		assertRetriesRefused(t, pool, admission, engine, inRetro, inRetro+" waits before its retro, and no issue holds it any longer: its tree "+finishedRoot+
-			" lingers after its root left the workflow, and Legion starts the retro once the tree runs again. This retry changed nothing.")
+			" lingers after its root left the workflow, and Legion starts its retro once the tree runs again. This retry changed nothing.")
 	})
 
 	t.Run("it waits in the line as a root of its own with nothing beneath it", func(t *testing.T) {
@@ -230,7 +232,7 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		assertHeldForChildren(t, pool, parent, "while it waits in the line")
 
 		waits := parent + " waits before its retro, and no issue holds it any longer: its tree " + parent +
-			" waits in the line to be opened, and Legion starts the retro once the tree runs."
+			" waits in the line to be opened, and Legion starts its retro once the tree runs."
 		assertRetriesRefused(t, pool, admission, engine, parent, waits+" This retry changed nothing.")
 
 		// A person moves the waiting root and sets it to todo again. The todo leaves the hold, and

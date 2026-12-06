@@ -86,11 +86,12 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects, and pi-legion, whose controller-p0-run.test.ts, and rig.test.ts's
-row "a kept notice" in each of its two batches, build the Envoy listener and the Dispatch server
-and run the connection sizing program, all of the envoy module, and which restores this family
-after its go-daemon restore;
+out of that same set, the two jobs of .github/workflows/ci-job-dispatch-memory.yaml and
+dispatch-multiprocess, whose tests and ceiling steps (dispatch-memory-cistore has none) read its
+modules and objects, and pi-legion, whose controller-p0-run.test.ts, and rig.test.ts's row
+"a kept notice" in its one batch, build the Envoy listener and the Dispatch server and run the
+connection sizing program, all of the envoy module, and which restores this family after its
+go-daemon restore;
 .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
