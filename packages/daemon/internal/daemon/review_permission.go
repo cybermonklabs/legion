@@ -176,8 +176,12 @@ const tokenRefusedWait = 5 * time.Second
 // still running, or the secrets broker's request for this owner waiting on a person) is the same
 // one-minute RetryLater with no hold: GitHub refused nothing, and the broker answers each owner's
 // grant apart, so a review on another owner is read at once. A mint that fails for any other
-// reason is returned as is, and told to nobody: each caller returns it to intake, which delivers
-// the review again, so it is no stop.
+// reason is returned as is, and told to nobody, because every path that reaches it goes on, so it
+// is no stop. reviewBody returns it to intake, which delivers the review again. readPermission
+// returns it to reviewerCanWrite, which has two callers: intake's ReviewPermission, which delivers
+// the review again, and the per-issue read's review list (intake.ResolveAuthorCanWrite in
+// review_reads.go), which returns it to the callers of readIssuePullRequest. Those log it, and the
+// reads of the issue's base, the task's next handoff or the daemon's next start read it again.
 func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo.Repository) (githubrest.Client, appauth.Lease, ghrepo.Repository, error) {
 	serving := w.repositories.serving(repository)
 	lease, err := w.tokens.Token(ctx, appauth.Review, serving.Owner())
