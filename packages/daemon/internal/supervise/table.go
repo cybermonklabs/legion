@@ -1279,6 +1279,13 @@ func GoneStates() []ClaimState {
 	return slices.Clone(gone)
 }
 
+// UnreadyStates are the states of a claim whose start is under way and has not reached its agent's
+// ready (unready: queued, launch_uncertain, launching, shim_connected, registered). It is a copy,
+// so no caller changes the table's own set.
+func UnreadyStates() []ClaimState {
+	return slices.Clone(unready)
+}
+
 // IsGone is whether state is one of GoneStates: a claim in it has had its process let go.
 func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
 
