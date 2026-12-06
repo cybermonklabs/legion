@@ -686,6 +686,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
 	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
 	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
+	"question_owner_revisions": {
+		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's",
+		rows: []map[string]string{
+			{"artifact_id": "null"},
+			{"issue_key": "null", "artifact_id": "(select id from artifacts order by id limit 1)"},
+		},
+	},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
