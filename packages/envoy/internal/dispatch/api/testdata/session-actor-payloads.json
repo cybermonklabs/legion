@@ -1,5 +1,11 @@
 [
   {
+    "event": "document.retired",
+    "path": "superseded_approval.approved_by",
+    "kind": "actor",
+    "probe": "TestEveryEventPayloadActorSiteFollowsItsReadersSight"
+  },
+  {
     "event": "artifact.approved",
     "path": "actor",
     "kind": "actor",

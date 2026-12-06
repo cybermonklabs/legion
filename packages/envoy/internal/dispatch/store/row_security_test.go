@@ -192,6 +192,24 @@ func definer(reason string) functionSecurity { return functionSecurity{definer: 
 // what the caller cannot, or invoker. A function a migration adds fails
 // TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole until it is reviewed here.
 var reviewedFunctionSecurity = map[string]functionSecurity{
+	// A send's claim needs deployment facts, not the sender's or recipient's filtered rows.
+	"dispatch_delivery_frame_limits": definer("each API delivery try reads whether any project is private and any project or limited member can require a frame mask, beside its existing claim statement; the sender's viewer may see neither, so both probes run as the owner, write nothing and return an explicit read failure for the sender's existing retry"),
+
+	// Main's moved-address walk and decisions-document read run under their caller's policies.
+	"moved_to_reach":      invoker,
+	"block_moved_to":      invoker,
+	"decisions_documents": invoker,
+	// The relay reads only the deleted sources; insert triggers owe their transition rows.
+	// Their queues are class N and none needs owner privileges.
+	"refs_decisions_forms_relay":                           invoker,
+	"refs_decisions_forms_owe_inserted_block_refs":         invoker,
+	"refs_decisions_forms_owe_inserted_comment_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_message_block_refs": invoker,
+	"refs_decisions_forms_owe_inserted_ask_block_refs":     invoker,
+	"dispatch_pull_request_heads_in_repo":                  definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_document_version_event":                      definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_decision_actor_relations":                    definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":                                invoker,
 	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
@@ -718,6 +736,8 @@ func readsOnly(answers string) string {
 // request_pool_test.go calls each), and dispatch_app is granted EXECUTE on it only where a
 // function that runs as its invoker calls it under the request role.
 var reviewedPublicCalls = map[string]string{
+	"dispatch_delivery_frame_limits": readsOnly("whether any project is private and whether a private project or a limited member can require masking, or an explicit read failure; it reads only projects.visibility and people.member_kind"),
+
 	// The rules of the policies (plan D4, D5): each answers one boolean.
 	"session_clause_visible":             readsOnly("whether the viewer passes access.SessionClause for a session, from the session's pairs, its listener record and the private projects"),
 	"session_content_visible":            readsOnly("whether the viewer passes access.SessionContentClause for a session, from the session's pairs, ties, reached projects and listener record"),
@@ -774,6 +794,9 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_block_refs_by_source":       readsOnly("the primary key and kind of each block_refs row from a document to a target"),
 	"dispatch_document_anchored_asks":     readsOnly("the ids of the asks anchored to a document"),
 	"dispatch_document_anchored_comments": readsOnly("the ids of the comments anchored to a document"),
+	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
+	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
 
 	// The api readers' lookups (plan D6 groups D and E).
 	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),

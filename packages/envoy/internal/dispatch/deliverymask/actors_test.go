@@ -146,6 +146,12 @@ func TestAPayloadNamesAHiddenSessionAsASessionIDThatDoesNotExist(t *testing.T) {
 		payload:   `{"author": {"id": "ada", "act": {"session": "ses_hidden", "session_proven": true}, "kind": "user", "proven": true}, "deliveries": [{"requested_by": {"id": "ses_hidden", "kind": "session", "service": "sa"}, "attempt": 1}]}`,
 		want:      `{"author":{"id":"ada","act":{"session":"ses_hidden"},"kind":"user","proven":true},"deliveries":[{"attempt":1,"requested_by":{"id":"ses_hidden","kind":"session"}}]}`,
 		sessions:  []string{hiddenSession, hiddenSession},
+	}, {
+		name:      "the approval a document retirement superseded",
+		eventType: "document.retired",
+		payload:   `{"artifact_id":"a1","superseded_approval":{"approved_by":{"id":"ses_hidden","kind":"session","origin":{"session_title":"The hidden approval"}},"review_id":"r1","approved_version":1,"kind":"person"}}`,
+		want:      `{"artifact_id":"a1","superseded_approval":{"kind":"person","review_id":"r1","approved_by":{"id":"ses_hidden","kind":"session"},"approved_version":1}}`,
+		sessions:  []string{hiddenSession},
 	}}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -198,5 +204,34 @@ func TestAMaskedPayloadListsItsKeysAsOneOfASessionThatDoesNotExist(t *testing.T)
 	}
 	if string(masked) != string(want) {
 		t.Errorf("the masked payload\n%s\ndiffers from the one of a session id that does not exist\n%s", masked, want)
+	}
+}
+
+// Red patch: remove document.retired from EventActorSites. Neither its feed nor shared copy
+// then reduces the approval actor. Removing the contract's optional withheld field separately
+// fails dispatch-api-withheld.test.ts's written-payload census.
+func TestARetirementCopyMasksOnlyItsApprovalActor(t *testing.T) {
+	t.Parallel()
+	const original = `{"artifact_id":"a1","superseded_approval":{"review_id":"r1","approved_by":{"kind":"session","id":"ses_hidden","origin":{"session_title":"The hidden approval"}}}}`
+	const bare = `{"artifact_id":"a1","superseded_approval":{"review_id":"r1","approved_by":{"kind":"session","id":"ses_hidden"}}}`
+	for _, shared := range []bool{false, true} {
+		masked, changed, err := MaskPayloadActorCopy("document.retired", []byte(original), hiddenSet(), shared)
+		if err != nil || !changed {
+			t.Fatalf("retirement copy shared=%t changed=%t: %v", shared, changed, err)
+		}
+		want := []byte(bare)
+		if shared {
+			want = []byte(strings.TrimSuffix(bare, "}") + `,"withheld":["superseded_approval"]}`)
+		}
+		want, err = Canonical(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(masked) != string(want) {
+			t.Errorf("retirement shared=%t = %s, want %s", shared, masked, want)
+		}
+		if masked, changed, err := MaskPayloadActorCopy("document.retired", []byte(original), nil, shared); err != nil || changed || masked != nil {
+			t.Errorf("all-public retirement shared=%t changed=%t: %s (%v)", shared, changed, masked, err)
+		}
 	}
 }

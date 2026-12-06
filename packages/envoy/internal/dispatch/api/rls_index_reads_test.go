@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -740,8 +741,16 @@ var indexDisposition = map[string]indexUse{
 	}},
 	// The shadows read a comment's creating event through dispatch_comment_created_at, which
 	// events_comment_state serves, and a document's versions from artifact_versions.
-	"events_comment_created_id":      {group: "D", systemOnly: "no request read keys it: the graph census's backfill of comments and blocks (graphcensus/backfill_comments.go, backfill_blocks.go) reads it on the system store"},
-	"events_artifact_version_number": {group: "D", systemOnly: "no request read keys it: the graph census's backfill (graphcensus/backfill.go, backfill_blocks.go) reads it on the system store"},
+	"events_comment_created_id": {group: "D", systemOnly: "no request read keys it: the graph census's backfill of comments and blocks (graphcensus/backfill_comments.go, backfill_blocks.go) reads it on the system store"},
+	"events_artifact_version_number": {group: "D", readers: []indexReader{
+		{at: "decisionread/decisions.go versionEventRead (Decisions shaped links)", form: indexFormOwnerLookup,
+			explain: withLookup(&indexExplain{fixture: groupDFixture, viewer: groupCViewer,
+				holding: "dispatch_document_version_event",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := decisionread.Decisions(ctx, q, groupCActor, []decisionread.Node{{Kind: refs.BlockNodeKind, ID: groupDDocument + "#b1"}})
+					return err
+				}}, "dispatch_document_version_event", groupCArtifact, 1)},
+	}},
 	"events_ask_answered_by_user": {group: "D", readers: []indexReader{
 		// A person's reads of their own words.
 		{at: "api/answers.go var myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
@@ -870,6 +879,10 @@ var indexDisposition = map[string]indexUse{
 				_, _, err := delivery.MergedPullRequestOf(ctx, q, groupGRepo, groupCRead, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
+		{at: "delivery/window_facts.go readWindowPullRequests heads (ReadWindow)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGWindowRecorded("dispatch_pull_request_heads_in_repo"), "dispatch_pull_request_heads_in_repo", groupGRepo)},
+		{at: "delivery/window_facts.go readWindowPullRequests reviews (ReadWindow)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGWindowRecorded("dispatch_pull_request_head_of"), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
 	}},
 	"pull_request_heads_merged_head_ref": {group: "G", readers: []indexReader{
 		{at: "delivery/merge_holds.go var landingQuery (LandingOf)", form: indexFormOwnerLookup,
@@ -967,6 +980,20 @@ var (
 // groupGFixture, under groupCViewer.
 func groupGRecorded(holding string, read func(ctx context.Context, q refs.Queryer) error) *indexExplain {
 	return &indexExplain{fixture: groupGFixture, viewer: groupCViewer, record: read, holding: holding}
+}
+
+// ReadWindow's heads are open and have real review rows, unlike the merged-head fixture above.
+func groupGWindowRecorded(holding string) *indexExplain {
+	fixture := append(slices.Clone(groupGFixture),
+		`update pull_request_heads set state = 'open'`,
+		`insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			select lower(repo), number, 'alice', number, 'APPROVED', head_sha, now(), true from pull_request_heads`,
+		`analyze pull_request_heads, pull_request_reviews`)
+	return &indexExplain{fixture: fixture, viewer: groupCViewer, holding: holding,
+		record: func(ctx context.Context, q refs.Queryer) error {
+			_, err := delivery.ReadWindow(ctx, q, groupGRepo)
+			return err
+		}}
 }
 
 // groupHWindows is explain over groupDFixture with a window of each fixture document of kind

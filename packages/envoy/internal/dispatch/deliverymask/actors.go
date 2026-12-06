@@ -169,6 +169,7 @@ var EventActorSites = map[string][]Site{
 	"comment.edited":                       commentSites,
 	"comment.reopened":                     commentSites,
 	"comment.resolved":                     commentSites,
+	"document.retired":                     {{"superseded_approval.approved_by", SiteActor}},
 	"issue.claimed":                        issueClaimSites,
 	"issue.closed":                         issueStateSites,
 	"issue.created":                        issueStateSites,

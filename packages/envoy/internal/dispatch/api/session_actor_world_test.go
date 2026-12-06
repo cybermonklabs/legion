@@ -77,7 +77,7 @@ func newActorAnswerWorld(t *testing.T) *actorAnswerWorld {
 	w.values["notes"], w.values["notesSlug"] = notes.Artifact.ID, notes.Artifact.Slug
 	guide := w.document(t, "/api/v1/projects/"+rlsOpen, "guide.md", "# Covered guide\n\nRead dispatch://"+issue.Key+"/artifact/"+notes.Artifact.Slug+".\n")
 	w.values["guide"], w.values["guideSlug"] = guide.Artifact.ID, guide.Artifact.Slug
-	decisions := w.document(t, owner, "decisions.md", "## Covered decision\n\nShapes dispatch://"+issue.Key+"/spec#r1.\n")
+	decisions := w.document(t, owner, "choices.md", ":::decision{#covered-choice shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\nThe covered choice.\n:::\n")
 	w.values["decisionsRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + decisions.Artifact.Slug)
 	w.document(t, owner, "verification.md", tourChecks)
 	approval := w.writeT(t, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/approval-requests", nil, http.StatusCreated)

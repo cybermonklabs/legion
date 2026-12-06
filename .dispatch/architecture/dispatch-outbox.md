@@ -153,6 +153,8 @@ A batch reads this once for all its sends, after it plans them (`maskChains`), a
 With no project private and no limited member every copy is the stored one, and the outbox reads one statement for it and nothing more (`mayHide`): once for each batch, fallback pass and handover whose copies name a session other than their own reader.
 The API masks what a request's viewer reads by the same rule (`api/delivery_sight.go`), and the stored rows, the events and the send keep the true state.
 A frame the API sends itself, a mention's or a message's through the listener and the copy of a message it queues for a session no store of the listener's holds, is masked by the rule of the outbox's copy to the same destination (`api/delivery_frames.go`, `deliverymask.Readers`): the session's own subject, or, for a role route, the role's kept lane.
+Each API try reads its paired global private-project and limited-member facts in its existing claim statement, through the read-only owner-run `dispatch_delivery_frame_limits` function with `search_path` pinned, and seeds only that try's frame reader with them (`deliverymask.NewReadersWithLimits`).
+Retries and queued copies read fresh pairs, so no all-public API frame adds a statement and no failed fact read sends an unjudged copy.
 
 The same `copyMasks` pass reduces session actors, acts and role-holder lists through the API's pure reductions (`deliverymask.ReduceActor`, `MaskPayloadActors`).
 It adds the event actor's session and every nested payload actor's session to the existing batched `Readers.Hidden` read, alongside delivery and mention sessions.

@@ -28,8 +28,8 @@ import (
 //     and, for a reader tied to nobody, only where it acted in no private project that the reader's
 //     recorded token list does not name (Readers.ownSight). A session always sees itself.
 //
-// With no private project and no limited member every reader sees every session, and Readers reads
-// one statement for it and nothing more (MayHide).
+// With no private project and no limited member every reader sees every session. A caller that
+// already read Limits passes them to NewReadersWithLimits; otherwise MayHide reads one statement.
 
 // Reader is who reads one copy: every reader of an owner's subjects that many sessions may read,
 // for an event of Project, where Shared is true, and else the one session Session.
@@ -52,18 +52,23 @@ func TopicReader(project string) Reader { return Reader{Shared: true, Project: p
 // SessionReader is the reader of a copy to session's own subject.
 func SessionReader(session string) Reader { return Reader{Session: session} }
 
+// Limits is the deployment-wide pair read at one send's claim or one outbox pass.
+// Private is needed by sharedReaders even when Hides is already known.
+// Failure records an unread pair, never permission to send an unjudged copy.
+type Limits struct {
+	Private bool
+	Hides   bool
+	Failure string
+}
+
 // Readers reads which sessions and references a copy's reader cannot see.
 // One Readers serves one pass. It reads deployment limits and each project's shared-reader row once.
 // It also resolves each person and reads each session's tied people once.
 type Readers struct {
-	q access.Querier
-	// hides is whether a reader may not see some session (MayHide), read once; nil until read.
-	// private is whether a project is private, read with it, which the open reader of a shared
-	// subject is resolved with (sharedReaders).
-	hides   *bool
-	private bool
-	// people is each person a reader's sight was read for, as the visibility argument the access
-	// clauses read (personReaders).
+	q          access.Querier
+	limits     Limits
+	limitsRead bool
+	// people is each person's visibility argument (personReaders).
 	people map[string][]byte
 	// shared caches sharedReadersQuery by project.
 	// owners caches sessionOwners by session. Both maps are allocated only on their first use.
@@ -82,23 +87,31 @@ func NewReaders(q access.Querier) *Readers {
 	return &Readers{q: q, people: map[string][]byte{}}
 }
 
+// NewReadersWithLimits uses the complete pair the caller read for this send or pass.
+// Neither the pair nor this Readers may be reused for a later try.
+func NewReadersWithLimits(q access.Querier, limits Limits) *Readers {
+	r := NewReaders(q)
+	r.limits, r.limitsRead = limits, true
+	return r
+}
+
 // mayHideQuery reads whether any project is private and whether any reader can hide a session.
 // It returns one row even when no project exists.
 var mayHideQuery = `select exists (select 1 from projects where visibility = 'private'), ` + access.AnySightMayWithholdSQL()
 
-// MayHide reads once whether a reader may not see some session (mayHideQuery), and with it whether
-// a project is private (Readers.private). With neither a private project nor a limited member,
-// every reader sees every session and no copy is masked.
+// MayHide uses the caller's pair, or reads it once (mayHideQuery).
+// With neither a private project nor a limited member, every reader sees every session.
 func (r *Readers) MayHide(ctx context.Context) (bool, error) {
-	if r.hides != nil {
-		return *r.hides, nil
+	if !r.limitsRead {
+		if err := r.q.QueryRow(ctx, mayHideQuery).Scan(&r.limits.Private, &r.limits.Hides); err != nil {
+			return false, fmt.Errorf("read whether a project is private or a person is a limited member: %w", err)
+		}
+		r.limitsRead = true
 	}
-	var private, hides bool
-	if err := r.q.QueryRow(ctx, mayHideQuery).Scan(&private, &hides); err != nil {
-		return false, fmt.Errorf("read whether a project is private or a person is a limited member: %w", err)
+	if r.limits.Failure != "" {
+		return false, fmt.Errorf("read whether a project is private or a person is a limited member: %s", r.limits.Failure)
 	}
-	r.private, r.hides = private, &hides
-	return hides, nil
+	return r.limits.Hides, nil
 }
 
 // Hidden is which of sessions reader may not learn of (the file's comment): none where no reader
@@ -180,7 +193,7 @@ func (r *Readers) sharedReaders(ctx context.Context, project string, includeLimi
 	}
 	// The open reader is resolved as access.Resolve resolves an open viewer: AnyPrivate is whether
 	// any project is private (MayHide), so with none it sees every session, as such a viewer does.
-	open := access.VisibilityArgument(model.Viewer{Open: true, Sees: row.sees, AnyPrivate: r.private})
+	open := access.VisibilityArgument(model.Viewer{Open: true, Sees: row.sees, AnyPrivate: r.limits.Private})
 	return append([][]byte{open}, members...), nil
 }
 
@@ -310,7 +323,7 @@ func (r *Readers) ReferenceViewers(ctx context.Context, reader Reader) ([]byte, 
 		return nil, err
 	}
 	if len(viewers) == 0 {
-		viewers = [][]byte{access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: r.private})}
+		viewers = [][]byte{access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: r.limits.Private})}
 	}
 	return viewersArray(viewers), nil
 }

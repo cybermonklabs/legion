@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -345,6 +346,8 @@ type pendingMessageDelivery struct {
 	// is closing or private, and a copy Dispatch queues itself takes its private form then
 	// (sendResolvedDelivery, queueForUnknownSession).
 	project string
+	// limits is read in this try's claim statement, never reused by its next try or queued copy.
+	limits deliverymask.Limits
 }
 
 // messageDeliveryRoute is what a targeted send resolves against the listener: the session a
@@ -510,10 +513,11 @@ func (s *server) recordPendingMessageDelivery(
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
 			set session_id = coalesce(nullif(session_id, ''), $3), claimed_at = now()
+			from public.dispatch_delivery_frame_limits() limits
 			where message_id = $1 and attempt = $2 and state = 'pending'
-			returning claimed_at, session_id
+			returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 		`, message.ID, pending.attempt, resolved.attemptSessionID,
-		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
+		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 		if err := finishPendingMessageDelivery(ctx, tx, s, message, replyThread, &pending); err != nil {
@@ -591,10 +595,11 @@ func (s *server) recordPendingMessageDelivery(
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
 			set delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()
+			from public.dispatch_delivery_frame_limits() limits
 			where message_id = $1 and attempt = $2
-			returning claimed_at, session_id
+			returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
-		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
+		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 	default:
@@ -729,6 +734,7 @@ func (s *server) insertMessageDeliveryAttempt(
 		return err
 	}
 	return tx.QueryRow(ctx, `
+		with limits as materialized (select * from public.dispatch_delivery_frame_limits())
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at,
 		                                requested_by, connected_only)
 		values (
@@ -737,9 +743,10 @@ func (s *server) insertMessageDeliveryAttempt(
 			$2, $3, 'pending', now(), $4,
 			(select connected_only from message_deliveries where message_id = $1 order by attempt limit 1)
 		)
-		returning attempt, claimed_at, `+model.ConnectedOnlySQL+`
+		returning attempt, claimed_at, `+model.ConnectedOnlySQL+`,
+		          (select any_private from limits), (select hides from limits), (select failure from limits)
 	`, message.ID, resolved.Delivery, resolved.attemptSessionID, requester,
-	).Scan(&pending.attempt, &pending.claimedAt, &pending.connectedOnly)
+	).Scan(&pending.attempt, &pending.claimedAt, &pending.connectedOnly, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure)
 }
 
 // messageDeliveryReceipt is the message.delivery receipt an attempt row owes, read off that
@@ -949,6 +956,10 @@ func (s *server) deliverMessageWith(
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
+			if pending.limits.Failure != "" {
+				outcome = sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}
+				return outcome.failure
+			}
 			// A session that does not see the message's project is sent nothing.
 			if withheld := s.withheldFromDelivery(ctx, pending.resolved, message.IssueKey, nil); withheld != "" {
 				outcome = sendOutcome{failure: withheld}
@@ -956,7 +967,7 @@ func (s *server) deliverMessageWith(
 			}
 			outcome = s.sendResolvedDelivery(
 				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
-				pending.project,
+				pending.project, pending.limits,
 			)
 			return outcome.failure
 		},
@@ -1056,10 +1067,11 @@ func (s *server) holdMessageDeliveryClaim(
 	err = tx.QueryRow(ctx, `
 		update message_deliveries
 		set claimed_at = now(), session_id = coalesce(nullif(session_id, ''), $4)
+		from public.dispatch_delivery_frame_limits() limits
 		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		returning claimed_at, session_id
+		returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 	`, message.ID, pending.attempt, pending.claimedAt, next.resolved.attemptSessionID,
-	).Scan(&next.claimedAt, &next.resolved.attemptSessionID)
+	).Scan(&next.claimedAt, &next.resolved.attemptSessionID, &next.limits.Private, &next.limits.Hides, &next.limits.Failure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pending, false, nil
 	}

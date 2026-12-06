@@ -109,11 +109,15 @@ type WindowPullRequest struct {
 }
 
 // WindowRead is ReadWindow's answer: the repository's row (nil before the reconcile's first
-// complete read), the pull requests, and the heads of the merge groups GitHub has open.
+// complete read), the pull requests, the heads of the merge groups GitHub has open, and the merge
+// queue as the last read of it found it, front first, with when that read began (QueueReadAt, nil
+// before the first read recorded one).
 type WindowRead struct {
 	Repository   *WindowRepository
 	PullRequests []WindowPullRequest
 	MergeGroups  []string
+	Queue        []mergewindow.QueueEntry
+	QueueReadAt  *time.Time
 }
 
 // unreadEdit is the SQL of a facts row's unread array with the names of the text[] parameter add
@@ -508,8 +512,9 @@ func windowReviewer(login string) string {
 // answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
-// request's facts are those of its current head (readWindowPullRequests). It closes each cursor
-// before asking for the next, so it works on a transaction too.
+// request's facts are those of its current head (readWindowPullRequests). Beside them it answers
+// the open merge groups and the merge queue the last queue read recorded (merge_window_queues). It
+// closes each cursor before asking for the next, so it works on a transaction too.
 func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
 	var repository WindowRepository
@@ -559,8 +564,22 @@ func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, e
 	if err != nil {
 		return read, err
 	}
-	read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	return read, err
+	if read.MergeGroups, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return read, err
+	}
+	var queueReadAt time.Time
+	var entries []windowQueueEntry
+	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&queueReadAt, &entries); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return read, nil
+	case err != nil:
+		return read, err
+	}
+	read.QueueReadAt = &queueReadAt
+	for _, e := range entries {
+		read.Queue = append(read.Queue, mergewindow.QueueEntry{Number: e.Number, Position: e.Position, Head: e.Head, Group: e.Group, State: e.State, AgainstHeld: e.AgainstHeld})
+	}
+	return read, nil
 }
 
 // windowLayers indexes the open pull requests a chain can step onto by their head branch, one for
@@ -628,7 +647,8 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			c.head_sha, c.failed_checks, coalesce(c.unread, true)
-		from pull_request_heads h
+		from public.dispatch_pull_request_heads_in_repo($1) found
+		join pull_request_heads h on h.repo = found.repo and h.number = found.number
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
@@ -677,7 +697,9 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 	}
 	rows, err = q.Query(ctx, `
 		select r.number, r.reviewer, r.review_id, r.state, r.commit_sha, r.submitted_at
-		from pull_request_reviews r join pull_request_heads h on lower(h.repo) = lower(r.repo) and h.number = r.number
+		from pull_request_reviews r
+		cross join lateral public.dispatch_pull_request_head_of(r.repo, r.number) found
+		join pull_request_heads h on h.repo = found.repo and h.number = found.number
 		where r.repo = $1 and h.state = 'open' and (r.state <> 'APPROVED' or r.write_access)
 		order by r.number, r.reviewer`, repo)
 	if err != nil {

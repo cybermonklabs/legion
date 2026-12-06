@@ -383,6 +383,12 @@
       "kind": "actor"
     }
   ],
+  "document.retired": [
+    {
+      "path": "superseded_approval.approved_by",
+      "kind": "actor"
+    }
+  ],
   "issue.claimed": [
     {
       "path": "claim.actor",

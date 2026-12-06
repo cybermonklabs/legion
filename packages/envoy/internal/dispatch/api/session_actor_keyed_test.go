@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +183,123 @@ func TestAKeyedClaimRefusalNamesAHiddenHolderAsItsSessionIDAlone(t *testing.T) {
 	}
 	if stored := w.text(t, `select claimed_by->'origin'->>'session_title' from issues where key=$1`, w.issue); stored != sightHiddenTitle {
 		t.Errorf("stored claim title=%q, want %q", stored, sightHiddenTitle)
+	}
+}
+
+// sightNoScopeToken is login's personal token holding no scope, minted through the route a person
+// mints one on with the project list actorAnswerWorld.readerToken gives a reader: HUSH for alice,
+// so her token still sees T once HUSH is private, and none for bob, whose token then does not. The
+// token keeps its person's viewer, but with no person scope it has no person's override on a
+// release (releaseIssueClaimAs), so its release of a claim a live session holds is refused
+// ISSUE_CLAIMED (actorWriteClaimConflict). A row mints it while every project is public, so the
+// key it sends then is sent again with the same credential once bob does not see T. readerToken
+// is not called for it: it requires that only alice's token sees HUSH and T, which holds only once
+// HUSH is private, and the refusals the row reads show what each token sees.
+func sightNoScopeToken(t *testing.T, w *actorSightWorld, login string) string {
+	t.Helper()
+	projects := []string{}
+	if login == rlsOwner {
+		projects = append(projects, rlsHush)
+	}
+	token := decodeBody[createAgentTokenResponse](t, w.asOK(t, login, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		"name": "release-" + uuid.NewString(), "scopes": []string{}, "projects": projects,
+	}, http.StatusCreated))
+	if token.Token == "" || len(token.Scopes) != 0 || !slices.Equal(token.Projects, projects) {
+		t.Fatalf("%s's token scopes=%v projects=%v, want a real token holding no scope and listing %v", login, token.Scopes, token.Projects, projects)
+	}
+	return token.Token
+}
+
+// TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone (rd-session-sight's refusal row,
+// ISSUE_CLAIMED, on the release): T holds OPEN's issue, and the listener answers T live under a
+// title of its own. bob and alice release it on DELETE /api/v1 and /api/v2 through a token of
+// their own that holds no scope (sightNoScopeToken), naming U, which holds nothing, as the session
+// they act for, so each is refused ISSUE_CLAIMED, and the refusal offers the release's own
+// alternative, any human's, never a force the release does not have. While every project is
+// public each refusal is main's bytes: the listener's title and T's liveness in the words, T's
+// stored actor whole. Once bob does not see T, his fresh refusal, its repeat under its key and the
+// repeat of his key kept while he saw T each name T by its kind and id alone, in the claim and in
+// the words, which still offer any human's release; /api/v2 replays both repeats from their keys,
+// and /api/v1, which keys no DELETE, runs each again. alice's answers are main's bytes still, each
+// /api/v2 key keeps main's refusal, and the stored claim is the one T made.
+func TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone(t *testing.T) {
+	t.Parallel()
+	listener, _ := newBroadcastListener(t, `[{"session_id":"`+sightHidden+`","title":"`+sightHiddenLiveTitle+`","state":"live","capabilities":["btw","steer"]}]`)
+	w := newActorSightWorldWith(t, rlsServerConfig{envoyURL: listener.URL})
+	claimAsSession(t, w, sightHidden, sightHiddenTitle)
+	claim := storedIssueClaim(t, w)
+	at := claim.At.UTC().Format(time.RFC3339)
+	whole := encodedAnswer(t, issueClaimedError{Claim: &claim, Code: "ISSUE_CLAIMED", Error: "session " + sightHidden + " (" + sightHiddenLiveTitle +
+		") claimed this issue at " + at + " and is still running; ask that session to release it, or any human can"})
+	unseen := "session " + sightHidden + " claimed this issue at " + at + "; ask that session to release it, or any human can"
+	tokens := map[string]string{}
+	for _, login := range []string{rlsMember, rlsOwner} {
+		tokens[login] = sightNoScopeToken(t, w, login)
+	}
+	releases := []sightClaimRoute{
+		{http.MethodDelete, "/api/v1/issues/" + w.issue + "/claim"},
+		{http.MethodDelete, "/api/v2/issues/" + w.issue + "/claim"},
+	}
+	// keyed is whether route keeps an answer under its key: /api/v2's release does, and /api/v1's,
+	// which keyedMethod leaves unkeyed, runs each request again.
+	keyed := func(route sightClaimRoute) bool { return strings.HasPrefix(route.target, "/api/v2/") }
+	release := func(login string, route sightClaimRoute, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := brokerRequest(t, route.method, route.target, map[string]any{"actor": claimActorBody(sightSeen, sightSeenTitle)}, "Bearer "+tokens[login], "")
+		request.Header.Set("Idempotency-Key", key)
+		return w.serve(t, request)
+	}
+	keptWhileSeen := map[string]string{}
+	var keptKeys []string
+	for _, route := range releases {
+		for _, login := range []string{rlsMember, rlsOwner} {
+			key := uuid.NewString()
+			keptWhileSeen[login+"'s "+route.target] = key
+			if keyed(route) {
+				keptKeys = append(keptKeys, key)
+			}
+			what := login + "'s release on " + route.target + " while every project is public"
+			response := wantStatus(t, what, release(login, route, key), http.StatusConflict)
+			if got := response.Body.String(); got != whole || replayed(response) {
+				t.Errorf("%s = %s, replayed %t; want main's %s, not replayed", what, got, replayed(response), whole)
+			}
+		}
+	}
+	w.hush(t)
+	for _, route := range releases {
+		for _, login := range []string{rlsMember, rlsOwner} {
+			fresh := uuid.NewString()
+			if keyed(route) {
+				keptKeys = append(keptKeys, fresh)
+			}
+			for _, answer := range []struct {
+				what, key string
+				repeat    bool
+			}{
+				{"fresh refusal", fresh, false},
+				{"repeat under its key", fresh, true},
+				{"repeat under the key kept while every project was public", keptWhileSeen[login+"'s "+route.target], true},
+			} {
+				what := login + "'s release on " + route.target + " " + answer.what
+				response := wantStatus(t, what, release(login, route, answer.key), http.StatusConflict)
+				if want := answer.repeat && keyed(route); replayed(response) != want {
+					t.Errorf("%s: replayed = %t, want %t", what, replayed(response), want)
+				}
+				if login == rlsMember {
+					requireUnseenRefusal(t, what, response, "ISSUE_CLAIMED", unseen)
+				} else if got := response.Body.String(); got != whole {
+					t.Errorf("%s = %s, want main's %s", what, got, whole)
+				}
+			}
+		}
+	}
+	for _, key := range keptKeys {
+		if kept := keptAnswer(t, w, key); kept != whole {
+			t.Errorf("key %s keeps %s, want the refusal main answered: %s", key, kept, whole)
+		}
+	}
+	if stored := storedIssueClaim(t, w); encodedAnswer(t, stored) != encodedAnswer(t, claim) {
+		t.Errorf("stored claim = %+v, want the claim T made, untouched: %+v", stored, claim)
 	}
 }
 

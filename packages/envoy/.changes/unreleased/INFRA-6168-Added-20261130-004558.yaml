@@ -53,7 +53,11 @@ body: |-
   names its session alone. The object, event or claim stays readable, and every other field
   stays. An issue's role-holder reads and every `issue.role_holders_changed` event leave such a
   session out of each holder list, while the stored set and the role-holder writes stay whole. A
-  claim refusal names such a holder by its id alone. A keyed write keeps the unreduced answer
+  claim refusal names such a holder by its id alone. Both API versions keep a hidden session's
+  persisted subscriber interest, without registry or heartbeat-cache enrichment. Its `last_seen`
+  falls back to the interest's `updated_at`, not a heartbeat, before sorting. Its title is empty,
+  `live` is false and `state` is absent. Its topics, removability and `via` stay unchanged.
+  A keyed write keeps the unreduced answer
   within its 1 MiB limit and sends a reduced copy; above that limit it sends the reduced bytes
   and keeps only the status. A replay reduces its answer for its own reader without changing
   the key's row. A restricted reader's reference-target answers go out under a tag of their reduced
@@ -66,6 +70,13 @@ body: |-
   `payload.withheld`; an event-level `withheld` names only `actor`. Actor reductions on new
   known-session copies add neither list, and handover preserves earlier markers. The opaque actor
   id in `SourceSession`, every other envelope member and every stored event remain unchanged.
+  Each API delivery try reads the paired private-project and limited-member facts in its existing
+  claim statement through a read-only owner-run function with a pinned search_path, and passes
+  them only to that try's frame reader. Retries and unknown-session queued copies read fresh
+  pairs. A failed fact read sends nothing and takes the existing sight-read retry. With no
+  private project and no limited member, masking adds no statement, including for a
+  session-authored issue mention or direct message; stored events, attempts and frame bytes stay
+  as before.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

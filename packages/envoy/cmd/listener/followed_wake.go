@@ -196,7 +196,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				return nil
 			}
 			if publish {
-				err := storeKeyedWake(context.Background(), cfg.client, cfg.logger, lane,
+				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger, lane,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval))
 				cfg.followedWakes.finish(key, pending, err)

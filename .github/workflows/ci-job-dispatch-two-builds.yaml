@@ -371,7 +371,7 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always() && (inputs.dispatch_two_builds_go == 'true')
         uses: ./.github/actions/go-test-events-upload
@@ -529,7 +529,7 @@ jobs:
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

@@ -21,10 +21,11 @@ import (
 // session, and else in the form of a session id that does not exist, with no pin, title or
 // capability (deliverymask.MaskPayload). On a role route that reader is the role's next holder,
 // unknown, so a holder can be sent its own role mention with no pin, as a copy kept on the lane
-// is. A frame on a session's own subject whose event names no other session reads nothing. Every
-// other frame that names a session reads one statement, which with no private project and no
-// limited member answers that no reader may be hidden anything (Readers.MayHide), and the frame is
-// sent unmasked.
+// is. Each try reads the paired private-project and limited-member facts in its existing claim
+// statement (dispatch_delivery_frame_limits), as the owner with search_path pinned, and passes
+// them only to that try's frame. A failed fact read sends nothing and takes the existing
+// frameUnreadFailure retry. With no private project and no limited member the frame keeps its
+// bytes and masking adds no statement, including a session-authored frame to another session.
 
 // outboundFrame is one frame Dispatch sends: the event it delivers and its delivery's own fields
 // (attempt, mode and the like), encoded as {"event":..., "delivery":...}. A frame on a role route
@@ -36,8 +37,11 @@ type outboundFrame struct {
 
 // encodeFrame is frame as the reader of its send to session reads it (frameEvent), encoded. role
 // is the role the send is marked with, "" for none (routeRole).
-func (s *server) encodeFrame(ctx context.Context, frame outboundFrame, role, session string) ([]byte, error) {
-	event, err := s.frameEvent(ctx, frame.Event, role, session)
+func (s *server) encodeFrame(ctx context.Context, frame outboundFrame, role, session string, limits deliverymask.Limits) ([]byte, error) {
+	if limits.Failure != "" {
+		return nil, fmt.Errorf("read the delivery frame's limits: %s", limits.Failure)
+	}
+	event, err := s.frameEvent(ctx, frame.Event, role, session, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +60,7 @@ func (s *server) encodeFrame(ctx context.Context, frame outboundFrame, role, ses
 // reply's quote of a deleted post among them (deliverymask.ReduceActor,
 // deliverymask.MaskPayloadActors). A masked payload is decoded into the Go type of the payload it
 // masks, so the frame lists its keys as the same frame about a session id that does not exist does.
-func (s *server) frameEvent(ctx context.Context, event model.Event, role, session string) (model.Event, error) {
+func (s *server) frameEvent(ctx context.Context, event model.Event, role, session string, limits deliverymask.Limits) (model.Event, error) {
 	payload := eventPayloadJSON(event)
 	found := deliverymask.ReadPosted(event.Type, payload)
 	named := deliverymask.AppendActorSessions(found.Sessions(), event.Actor)
@@ -77,7 +81,7 @@ func (s *server) frameEvent(ctx context.Context, event model.Event, role, sessio
 	if err != nil {
 		return event, err
 	}
-	readers := deliverymask.NewReaders(pool)
+	readers := deliverymask.NewReadersWithLimits(pool, limits)
 	if hides, err := readers.MayHide(ctx); err != nil || !hides {
 		return event, err
 	}

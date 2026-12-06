@@ -248,6 +248,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.EditQueueFull, docs.ErrPreconditionBusy.Error())
 		return
 	}
+	var answeredAskKept *docs.ErrAnsweredAskKept
+	if errors.As(err, &answeredAskKept) {
+		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
+		return
+	}
 	var invalidAskBlock *docs.ErrInvalidAskBlock
 	if errors.As(err, &invalidAskBlock) {
 		writeError(w, r, apicode.InvalidAskBlock, invalidAskBlock.Error())
@@ -317,15 +322,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
-	// A row that row security hides answers as a row that is not there (plan D9): a single read
-	// that matches no row is pgx.ErrNoRows, and a write whose row a policy refuses (an insert
-	// under a parent the caller does not see, an update or upsert meeting or moving a row out of
-	// the caller's sight) is PostgreSQL's 42501 naming the policy. Any other 42501 is a grant
-	// dispatch_app lacks, a broken deployment and no missing object, so it is a 500 that names
-	// its table in the operator's log (privilegeRefusal).
+	// A row hidden by row security is missing, not a privilege or document-state disclosure.
 	refusal := privilegeRefusal(err)
 	if errors.Is(err, pgx.ErrNoRows) || refusal == refusedByRowSecurity {
 		writeError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	// Document writes report retirement only after their viewer-bound owner lookup succeeds.
+	var retired *docs.RetiredDocumentError
+	if errors.As(err, &retired) {
+		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
+		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")

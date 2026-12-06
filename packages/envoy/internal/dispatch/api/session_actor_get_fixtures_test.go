@@ -24,7 +24,7 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 
 	// A document block reference uses the block-address grammar, not a heading anchor.
 	w.document(t, owner, "spec.md", driveSpec+"\n"+waveAsk+"\nThe lantern guide is dispatch://"+rlsOpen+"/artifact/"+w.values["guideSlug"]+".\n")
-	w.document(t, owner, "decisions.md", "## Covered decision\n\nShapes dispatch://"+w.issue+"/spec#b-r1.\n")
+	w.document(t, owner, "choices.md", ":::decision{#covered-choice shaped=\"dispatch://"+w.issue+"/spec#b-r1\"}\nThe covered choice.\n:::\n")
 	awaitSettled(t, w.database, w.values["spec"])
 	blockAsks := indexedDecisionBlocks(t, w.handler, w.issue, w.values["spec"], map[string]string{"wave": "How many regions take the first wave?"})
 	w.seedGETAskThread(t, owner, blockAsks["wave"])
@@ -71,6 +71,16 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 			both("/asks/{id}", "/asks/"+askID+"?include=thread")
 		}
 	}
+	// The native decisions entries include resolutions from the ask node. Exercise both a
+	// session actor and a person's act; the two exact occurrences have separate witnesses.
+	actorAsk := idOf(t, "T's resolved decision entry", w.writeT(t, http.MethodPost, owner+"/asks",
+		map[string]any{"question": "Which resolved choice belongs to T?"}, http.StatusCreated))
+	w.writeT(t, http.MethodPost, "/api/v1/asks/"+actorAsk+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "T settled this choice."}, http.StatusOK)
+	actAsk := idOf(t, "the person's resolved decision entry", w.writeT(t, http.MethodPost, owner+"/asks",
+		map[string]any{"question": "Which resolved choice belongs to the person acting through T?"}, http.StatusCreated))
+	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/asks/"+actAsk+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "The person settled this choice."}, http.StatusOK)
 
 	// A selected reply exercises a quote on the detail read. Its thread root and
 	// replies independently exercise their deletion and resolution marks.

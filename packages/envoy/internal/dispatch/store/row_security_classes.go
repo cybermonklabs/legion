@@ -207,6 +207,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// D: through a document.
 	"artifact_versions":          {RowSecurityThroughDocument, reasonThroughDocument},
+	"artifact_retirements":       {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_updates":                {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_snapshots":              {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_checkpoints":            {RowSecurityThroughDocument, reasonThroughDocument},
@@ -340,6 +341,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"deploys":                    {RowSecurityRepositories, reasonRepository},
 	"merge_window_merge_groups":  {RowSecurityRepositories, reasonRepository},
 	"merge_window_repositories":  {RowSecurityRepositories, reasonRepository},
+	"merge_window_queues":        {RowSecurityRepositories, reasonRepository},
 	"pull_request_reviews":       {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_checks": {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_facts":  {RowSecurityRepositories, reasonRepository},
@@ -415,6 +417,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"block_grammar_owed":              {RowSecurityNone, reasonMachinery},
 	"refs_grammar_owed":               {RowSecurityNone, reasonMachinery},
 	"refs_forms_owed":                 {RowSecurityNone, reasonMachinery},
+	"refs_decisions_forms_owed":       {RowSecurityNone, reasonMachinery},
+	"refs_decisions_forms_seed_owed":  {RowSecurityNone, reasonMachinery},
 	"doc_compaction_owed":             {RowSecurityNone, reasonMachinery},
 	"doc_settlements_pending":         {RowSecurityNone, reasonMachinery},
 	"reference_excerpt_backoff":       {RowSecurityNone, reasonMachinery},
