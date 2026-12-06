@@ -1,6 +1,7 @@
 import type { Node } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
+  NodeSelection,
   Plugin,
   PluginKey,
   TextSelection,
@@ -596,6 +597,22 @@ export const outlinerFoldsPlugin = $prose(
         return {};
       },
       props: {
+        handleScrollToSelection(view) {
+          // ProseMirror calls this before measuring the selection's head or selected node.
+          // A range can end inside a fold without opening it, so scroll its outermost hidden
+          // block instead: measuring the head would lay out text the reader cannot see.
+          if (!outlineFoldsKey.getState(view.state)?.folds.size) return false;
+          const { selection } = view.state;
+          const node =
+            selection instanceof NodeSelection
+              ? view.nodeDOM(selection.from)
+              : view.domAtPos(selection.head).node;
+          if (node === null) return false;
+          const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+          if (!element?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) return false;
+          foldAnchor(element).scrollIntoView({ block: "nearest", inline: "nearest" });
+          return true;
+        },
         // A document with no hidden block gives the view no set, as prosemirror-view's own empty
         // set gives none, so it adds no member to the view's decoration group.
         decorations: (state) => {

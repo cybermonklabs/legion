@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
-import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { EditorState, NodeSelection, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyDomWindow } from "happy-dom";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -324,6 +324,143 @@ test("a position a fold hides is measured at its hidden block, without coordsAtP
       hiddenBox.mockRestore();
     }
   });
+});
+
+/** Records what a fold must keep unmeasured while `run` runs: each `coordsAtPos` of a position
+ *  inside a hidden block, and each box read of an element inside a hidden block. The outermost
+ *  hidden block is the fold's anchor, which may be measured, and so may a visible position: the
+ *  action bar measures a visible selection end with `coordsAtPos`. Each native scroll is recorded
+ *  with its target. happy-dom lays out and scrolls nothing. */
+function watchFoldReads(
+  view: EditorView,
+  run: () => void
+): { hiddenReads: string[]; scrolled: Element[] } {
+  const hidden = `[${OUTLINE_HIDDEN_ATTR}]`;
+  const hiddenReads: string[] = [];
+  const scrolled: Element[] = [];
+  const prototype = window.Element.prototype;
+  const bounds = prototype.getBoundingClientRect;
+  const rects = prototype.getClientRects;
+  const boundsSpy = spyOn(prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.parentElement?.closest(hidden)) {
+      hiddenReads.push(`getBoundingClientRect(${this.textContent})`);
+    }
+    return bounds.call(this);
+  });
+  const rectsSpy = spyOn(prototype, "getClientRects").mockImplementation(function (this: Element) {
+    if (this.parentElement?.closest(hidden))
+      hiddenReads.push(`getClientRects(${this.textContent})`);
+    return rects.call(this);
+  });
+  const scroll = spyOn(prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    scrolled.push(this);
+  });
+  const coords = spyOn(view, "coordsAtPos").mockImplementation((pos) => {
+    const { node } = view.domAtPos(pos);
+    const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (element?.closest(hidden)) hiddenReads.push(`coordsAtPos(${pos})`);
+    return { top: 0, bottom: 0, left: 0, right: 0 };
+  });
+  try {
+    run();
+  } finally {
+    coords.mockRestore();
+    scroll.mockRestore();
+    rectsSpy.mockRestore();
+    boundsSpy.mockRestore();
+  }
+  return { hiddenReads, scrolled };
+}
+
+for (const kind of ["range", "node"] as const) {
+  test(`ProseMirror scrolls a folded ${kind} selection at its outermost fold without reading hidden content or changing shared state`, async () => {
+    await withMarksEditor(
+      "# Heading\n\n- Parent\n  - Hidden words\n\n# End\n",
+      ({ view, ydoc, depths }) => {
+        // This range starts on a visible line and ends inside two folds. Neither fold may
+        // collapse it to a caret or open merely because a keymap asks to show the selection.
+        select(view, "Heading", "Hidden words");
+        toggleFold(view, listItem(view.state.doc, "Parent").pos);
+        toggleFold(view, paragraph(view.state.doc, "Heading").pos);
+        const anchor = view.dom.querySelector("ul");
+        if (anchor === null) throw new Error("Missing outer fold anchor");
+        expect(anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)).toBe(true);
+        expect(view.state.selection.empty).toBe(false);
+        if (kind === "node") {
+          view.dispatch(
+            view.state.tr.setSelection(
+              NodeSelection.create(view.state.doc, listItem(view.state.doc, "Parent").pos)
+            )
+          );
+        }
+        view.updateState(
+          view.state.reconfigure({
+            plugins: [
+              ...view.state.plugins,
+              new Plugin({
+                props: {
+                  handleKeyDown(editor, event) {
+                    if (event.key !== "F8") return false;
+                    editor.dispatch(editor.state.tr.scrollIntoView());
+                    return true;
+                  },
+                },
+              }),
+            ],
+          })
+        );
+        view.focus();
+        const before = Y.encodeStateAsUpdate(ydoc);
+        const history = depths();
+        const folds = outlineFoldsKey.getState(view.state);
+        const selection = view.state.selection.toJSON();
+        let pressed: boolean | undefined;
+        const { hiddenReads, scrolled } = watchFoldReads(view, () => {
+          pressed = press(view, "F8", {});
+        });
+        expect(pressed).toBe(true);
+        expect(hiddenReads).toEqual([]);
+        expect(scrolled.length).toBe(1);
+        expect(scrolled[0] === anchor).toBe(true);
+        expect(view.state.selection.toJSON()).toEqual(selection);
+        expect(outlineFoldsKey.getState(view.state)).toBe(folds);
+        expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+        expect(depths()).toEqual(history);
+      }
+    );
+  });
+}
+
+test("Tab keeps a range whose head stays folded and reads no hidden content", async () => {
+  await withMarksEditor(
+    "- Before\n\n- Parent\n  - Hidden words\n\n- After\n",
+    ({ view }) => {
+      select(view, "Parent", "Hidden words");
+      toggleFold(view, listItem(view.state.doc, "Parent").pos);
+      const before = view.state.doc;
+      let pressed: boolean | undefined;
+      const { hiddenReads, scrolled } = watchFoldReads(view, () => {
+        pressed = press(view, "Tab", {});
+      });
+      expect(pressed).toBe(true);
+      expect(view.state.doc.eq(before)).toBe(false);
+      expect(view.state.selection.empty).toBe(false);
+      expect(view.state.selection.$head.parent.textContent).toBe("Hidden words");
+      expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(1);
+      expect(hiddenReads).toEqual([]);
+      expect(scrolled.length).toBeGreaterThan(0);
+      expect(
+        scrolled.every(
+          (element) =>
+            element.hasAttribute(OUTLINE_HIDDEN_ATTR) &&
+            element.parentElement?.closest(`[${OUTLINE_HIDDEN_ATTR}]`) == null
+        )
+      ).toBe(true);
+    },
+    { undo: "shared" }
+  );
 });
 
 for (const access of ["comment", "read"] as const) {
