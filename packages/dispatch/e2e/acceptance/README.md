@@ -4,36 +4,6 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 
 ## Acceptance drivers
 
-`e2e/acceptance/block-coverage.sh` takes `DISPATCH_URL`, the server; `DISPATCH_TOKEN`, an agent
-bearer, or `DISPATCH_TOKEN_FILE`, a file holding one, which the script reads itself and never
-prints; and an optional `PROJECT` (unset, every project). It only reads. For every document it can
-list (each project's documents and each issue's documents), it counts the document as not indexed
-when `GET /api/v1/artifacts/{id}/blocks` lists blocks while
-`GET /api/v1/references?to=<document>&kind=part_of` lists none, and prints
-`documents=<n> indexed=<n> not_indexed=<n>`, then each not-indexed document's reference. A document
-with no blocks counts as indexed, since it owes no nodes.
-
-`e2e/acceptance/graph-sizing.sh` is a tool, not a test: it reads production, so no CI job runs it,
-and the tester who decides the check c-growth runs it by hand. It drives
-`envoy-dispatch census --store --sizing`: the write rate by kind, every table this branch's
-migrations touch, where the two store tables reach in a year, two runs printing one report, and
-the block-index backlog, with the reconciliation's own drain timed beside a request that indexes
-the same document itself, a reading that gates nothing. It takes `DISPATCH_URL`, the bearer,
-`PROJECT` (an existing project key), `DATABASE_URL`, the built `envoy-dispatch` on `PATH`, and two
-required inputs of the production reading: `PRODUCTION_PROJECT`, the Google Cloud project whose
-Cloud Monitoring holds production's disk use, and `PRODUCTION_DATABASE_ID`, the Cloud SQL instance
-whose disk use it reads, through this pod's own Google identity. This repository is public and
-names neither, so the tool refuses to start without them (exit 2). `PRODUCTION_WINDOW_DAYS` is
-optional (21 unset, refused below 14). It writes a corpus under an issue of its own and removes
-it on exit, since a corpus left behind is read by the next run as growth:
-
-```bash
-DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e DISPATCH_URL=http://127.0.0.1:8777 \
-  DISPATCH_TOKEN=e2e-token PROJECT=CORE PRODUCTION_PROJECT=<gcp-project> \
-  PRODUCTION_DATABASE_ID=<gcp-project>:<cloud-sql-instance> \
-  bash packages/dispatch/e2e/acceptance/graph-sizing.sh
-```
-
 `e2e/acceptance/priority-list-production.sh` is the driver of the check `c-both-plans-production`:
 it measures how long production's server takes to answer the issue list filtered by a priority, as
 the p90 of the access log's `elapsed_ms` over 200 reads of each of three requests.
@@ -192,7 +162,7 @@ The command runs with every variable of the stack exported, and `e2e-token` is t
 the harness pins. The browser suite starts its stacks through Playwright's own global setup,
 which no shell driver can reach.
 
-Five drivers source `e2e/acceptance/lib.sh`: the four above, and
+Three drivers source `e2e/acceptance/lib.sh`: the two above, and
 `e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
 It holds the preamble they share: it refuses an unset input or a missing command with exit 2, and
 reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting

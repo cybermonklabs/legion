@@ -8,7 +8,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const directories = temporaryDirectories("graph-database-guard");
-const drivers = ["node-projects.sh", "graph-sizing.sh"];
+const drivers = ["node-projects.sh"];
 
 // Run each real driver only through its guard. Its first HTTP call leaves a marker and fails,
 // so a bad URL can reach neither a real server nor a database even if the guard lets it through.
@@ -35,8 +35,6 @@ async function drive(driver: string, databaseUrl: string) {
       AGENT_SESSION: "test-session",
       DEV_SIGNIN_LOGIN: "alice",
       FAKE_ENVOY_PORT: "9023",
-      PRODUCTION_PROJECT: "test-project",
-      PRODUCTION_DATABASE_ID: "test-project:test-database",
     },
     from: import.meta.url,
   });
