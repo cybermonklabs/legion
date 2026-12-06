@@ -735,10 +735,10 @@ func roomResident(service *Service, artifactID string) bool {
 // comment, provider/websocket/inject.go:480-484 in the ygo go.mod pins), so a browser that dials
 // as soon as its socket ended can land in the room being closed and have its socket ended again
 // by the same close. The dashboard's editor dials again after such a close
-// (features/doc/connection.ts); a test's browser does not, so a test reconnects a browser only
-// after this wait. It waits for that room alone, not for the service to hold none: the room's
-// last browser leaving runs the settlement the document owes at once (settleLastPeer), on the
-// closed issue as on an open one, and its warm-up can load the document into a new room before
+// (packages/proof-editor/src/transport.ts, createDocumentConnection); a test's browser does not,
+// so a test reconnects a browser only after this wait. It waits for that room alone, not for the
+// service to hold none: the room's last browser leaving runs the settlement the document owes at
+// once (settleLastPeer), on the closed issue as on an open one, and its warm-up can load the document into a new room before
 // the poll reads the old one gone. That room stays resident until the departing browser's socket
 // ends and retires it, or until it idles out (roomIdleTimeout) when something took it up
 // (retireSettlementRoom), which says nothing about the close.

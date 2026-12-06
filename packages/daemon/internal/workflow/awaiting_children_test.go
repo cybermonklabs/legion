@@ -333,7 +333,8 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"awaiting_children":                      awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open}).Reason,
 		"sign-off refusal":                       signOff.Refusal.Message,
 		"close refusal":                          closeRoot.Refusal.Message,
-		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, held, false).Reason,
+		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, held, false, phase.Retro).Reason,
+		"retro-held over an open Dispatch child, before its merge": retroHeldNotice(cwParent, held, false, phase.Merging).Reason,
 	} {
 		if got := strings.Count(text, sentence); got != 1 {
 			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)
@@ -453,8 +454,9 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, and the cap's message names the parent as waiting on its children; only the pr-blocked
-// notice to the architect adds that a child of another project is not theirs to release or end.
+// round, and the cap's message names the parent as waiting on its children and the agents it
+// prompted, each of whom gets the cap's prompt; only the pr-blocked notice to the architect adds
+// that a child of another project is not theirs to release or end.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -505,7 +507,8 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
 		posted := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
+			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)." +
+			capPromptedOnDefault
 		if bodies := messageBodies(t, pool); len(bodies) != 1 || bodies[0] != posted {
 			t.Fatalf("messages = %q, want the cap's %q", bodies, posted)
 		}
@@ -513,6 +516,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
 			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
 		}
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}

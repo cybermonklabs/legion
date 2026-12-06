@@ -32,8 +32,12 @@ export interface DispatchAuthor {
 export interface DispatchMarks {
   readonly author?: DispatchAuthor;
   readonly deleted?: PostDeletion;
+  /** The durable turn key of a locally keyed Send once its stored message is known. */
+  readonly dispatchTurn?: string;
   readonly dispatch?: true;
   readonly edited?: string;
+  /** The stable row key used to find the held Send's controls in the live view. */
+  readonly heldSendRowKey?: string;
   readonly model?: string;
   readonly turn?: string;
   readonly withdrawnBody?: string;
@@ -76,8 +80,10 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
   return {
     author: readAuthor(custom.author),
     deleted: readDeleted(custom.deleted),
+    dispatchTurn: typeof custom.dispatchTurn === "string" ? custom.dispatchTurn : undefined,
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
+    heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
     withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
@@ -99,5 +105,20 @@ export type KeyedMessage = ThreadMessageLike & { readonly id: string };
  * sides spell the key here rather than each in its own expression.
  */
 export function turnKey(custom: Readonly<Record<string, unknown>>, id: string): string {
-  return readDispatchMarks(custom).turn ?? id;
+  return typeof custom.turn === "string" ? custom.turn : id;
+}
+
+/** The transcript key, whether it names a streamed turn, a stored message, or a local Send. */
+export function messageKey({ id, metadata }: KeyedMessage): string {
+  return metadata?.custom === undefined ? id : turnKey(metadata.custom, id);
+}
+
+const SEND_ROW_PREFIX = "send:";
+
+export function sendRowId(rowKey: string): string {
+  return `${SEND_ROW_PREFIX}${rowKey}`;
+}
+
+export function rowKeyFromSendId(id: string | undefined): string | undefined {
+  return id?.startsWith(SEND_ROW_PREFIX) ? id.slice(SEND_ROW_PREFIX.length) : undefined;
 }
