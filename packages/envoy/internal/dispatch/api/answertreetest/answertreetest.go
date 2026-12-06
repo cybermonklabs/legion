@@ -141,10 +141,11 @@ func (w *walker) walk(node any, path string) {
 	}
 	w.onPath = append(w.onPath, s.entered...)
 	defer func() { w.onPath = w.onPath[:len(w.onPath)-len(s.entered)] }()
+	names := slices.Sorted(maps.Keys(s.members))
 	if len(s.members) > 0 {
-		w.record(path, s)
+		w.record(path, s, names)
 	}
-	for _, name := range slices.Sorted(maps.Keys(s.members)) {
+	for _, name := range names {
 		w.walk(s.members[name], step(path, name))
 	}
 	for _, element := range s.elements {
@@ -204,18 +205,18 @@ func (w *walker) flatten(node any, s *shape) {
 	}
 }
 
-// record adds the object s describes at path to what the walk found.
-func (w *walker) record(path string, s shape) {
+// record adds the object s describes at path to what the walk found; names are its members,
+// sorted.
+func (w *walker) record(path string, s shape, names []string) {
 	object := Object{Path: path, Schema: s.name}
-	for name, member := range s.members {
-		if isTree(name, member) {
+	for _, name := range names {
+		if isTree(name, s.members[name]) {
 			object.Trees = append(object.Trees, name)
 		}
 	}
-	slices.Sort(object.Trees)
 	_, object.QuestionDocument = s.members[QuestionDocument]
 	_, object.AskQuestionDocument = s.members[AskQuestionDocument]
-	key := strings.Join(append([]string{path, s.name}, slices.Sorted(maps.Keys(s.members))...), "\x00")
+	key := strings.Join(append([]string{path, s.name}, names...), "\x00")
 	w.found[key] = object
 }
 

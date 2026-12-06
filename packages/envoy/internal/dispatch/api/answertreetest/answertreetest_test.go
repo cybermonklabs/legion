@@ -1,6 +1,7 @@
 package answertreetest
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -120,10 +121,7 @@ func TestAnswerFindsEachObjectThatHoldsATreeWhereTheAnswerHoldsIt(t *testing.T) 
 		{Path: "replies[].ask.answer", Trees: []string{"selected_trees"}},
 		{Path: "replies[].ask.options[]", Trees: []string{"label_tree"}},
 	}
-	if !slices.EqualFunc(got, want, func(a, b Object) bool {
-		return a.Path == b.Path && a.Schema == b.Schema && slices.Equal(a.Trees, b.Trees) &&
-			a.QuestionDocument == b.QuestionDocument && a.AskQuestionDocument == b.AskQuestionDocument
-	}) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the walk found\n%+v\nwant\n%+v", got, want)
 	}
 }

@@ -1,6 +1,7 @@
 package answertreetest
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -115,23 +116,20 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 			})
 			var own, unowned []string
 			for _, tree := range object.Trees {
-				if _, ok := c.Own[object.Schema+"."+tree]; ok {
-					own = append(own, object.Schema+"."+tree)
+				entry := object.Schema + "." + tree
+				if _, ok := c.Own[entry]; ok {
+					own = append(own, entry)
+					usedOwn[entry] = true
 				} else {
-					unowned = append(unowned, object.Schema+"."+tree)
+					unowned = append(unowned, entry)
 				}
-			}
-			if part >= 0 {
-				usedParts[part] = true
-			}
-			for _, entry := range own {
-				usedOwn[entry] = true
 			}
 			var classes []string
 			if named {
 				classes = append(classes, "it names its document")
 			}
 			if part >= 0 {
+				usedParts[part] = true
 				classes = append(classes, "the part list holds it")
 			}
 			if len(own) > 0 {
@@ -177,12 +175,11 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 func (c Classes) checkHolders(route string, part Object, holders []string, objects []Object) []Finding {
 	var findings []Finding
 	for _, holder := range holders {
-		at := slices.DeleteFunc(slices.Clone(objects), func(object Object) bool { return object.Path != holder })
-		if len(at) == 0 {
+		if !slices.ContainsFunc(objects, func(object Object) bool { return object.Path == holder }) {
 			findings = append(findings, Finding{Problem: NoHolder, Route: route, Object: part, Detail: holder})
 			continue
 		}
-		if slices.ContainsFunc(at, func(object Object) bool { return !object.QuestionDocument }) {
+		if slices.ContainsFunc(objects, func(object Object) bool { return object.Path == holder && !object.QuestionDocument }) {
 			findings = append(findings, Finding{Problem: HolderNamesNoDocument, Route: route, Object: part, Detail: holder})
 		}
 		if !c.Cased(route, holder, QuestionDocument) {
@@ -194,16 +191,10 @@ func (c Classes) checkHolders(route string, part Object, holders []string, objec
 
 // pathName is a path as a failure names it: the empty path is the answer itself.
 func pathName(path string) string {
-	if path == "" {
-		return "the answer's root"
-	}
-	return path
+	return cmp.Or(path, "the answer's root")
 }
 
 // schemaName is a schema as a failure names it.
 func schemaName(schema string) string {
-	if schema == "" {
-		return "a schema written in place"
-	}
-	return schema
+	return cmp.Or(schema, "a schema written in place")
 }

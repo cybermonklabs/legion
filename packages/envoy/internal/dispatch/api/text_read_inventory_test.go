@@ -70,7 +70,7 @@ import (
 )
 
 // scopedReadField is the member every text object of the inventory's reads carries.
-const scopedReadField = "question_document"
+const scopedReadField = answertreetest.QuestionDocument
 
 const (
 	// scopedReadProject is the project every seeded issue and document belongs to.
@@ -108,7 +108,7 @@ const scopedReadEventAsk = "event ask"
 // scopedReadAskField is the member a reader-specific event carries, beside question_document, for
 // the ask its comment.created payload quotes (ask_question, ask_id): the ask's document for the
 // reader, which can differ from the reply's own.
-const scopedReadAskField = "ask_question_document"
+const scopedReadAskField = answertreetest.AskQuestionDocument
 
 // scopedReadHolder is the id field of a scopedTextAt whose objects name the text that holds them
 // by a dispatch:// reference, `ref` (or `node`), as kind and id: a reply's reply_block by its
@@ -153,6 +153,10 @@ func (at scopedTextAt) place() string {
 	}
 	return at.path
 }
+
+// member is the member the object a scopedTextAt judges names the text's document in: field, or
+// scopedReadField where empty.
+func (at scopedTextAt) member() string { return cmp.Or(at.field, scopedReadField) }
 
 // scopedRead is one member of the inventory: one mounted route and one form of its request.
 type scopedRead struct {
@@ -1012,7 +1016,7 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	answers := map[string][]answertreetest.Object{}
 	for _, read := range reads {
 		for _, at := range read.texts {
-			cased[read.key()+" "+at.place()+" "+cmp.Or(at.field, scopedReadField)] = true
+			cased[read.key()+" "+at.place()+" "+at.member()] = true
 		}
 		if _, walked := answers[read.key()]; walked {
 			continue
@@ -1510,7 +1514,7 @@ func scopedTextsOf(answer any, read scopedRead) []scopedText {
 			}
 			if kind, id := at.identify(object); kind != "" && id != "" {
 				found = append(found, scopedText{kind: kind, id: id, object: object, at: cmp.Or(at.path, "the answer"),
-					field: cmp.Or(at.field, scopedReadField)})
+					field: at.member()})
 			}
 		}
 	}
