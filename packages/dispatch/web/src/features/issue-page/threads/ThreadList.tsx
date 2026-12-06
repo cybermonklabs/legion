@@ -1101,6 +1101,7 @@ export function ThreadList({
             <FailedReadLine
               controlClassName={THREADS_CONTROL}
               failure={read.failure}
+              inlineAction
               message={read.message}
               onRetry={read.retry}
               retrying={read.retrying}
@@ -1111,6 +1112,7 @@ export function ThreadList({
           <div className="px-4 py-2">
             <FailedReadLine
               controlClassName={THREADS_CONTROL}
+              inlineAction
               message={ANSWER_LINES.threads_older_build}
               onRetry={shown.olderBuild.retry}
               retrying={shown.olderBuild.retrying}

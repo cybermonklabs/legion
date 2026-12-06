@@ -248,7 +248,7 @@ export function ThreadsBar({
   // Filter's three fields, each the shared multi-select, one list open at a time. Built here and
   // handed to the trigger as the render prop it takes, so a shut panel costs nothing.
   const fields = (): ReactNode => (
-    <>
+    <div className="flex w-full shrink-0 flex-col items-start gap-2 [&>[data-field-choices]]:w-full">
       <MultiSelect
         {...fieldPanel("kind")}
         emptyMessage={EMPTY_STATE_LINES.threads_no_kind}
@@ -256,6 +256,7 @@ export function ThreadsBar({
         onChange={(next) => filters({ kind: THREAD_KINDS.filter((one) => next.includes(one)) })}
         optionLabel={kindWord}
         options={THREAD_KINDS}
+        placement="inline"
         searchLabel={THREADS_WORDS.field_search.kind}
         selected={view.kind}
         size="page"
@@ -267,6 +268,7 @@ export function ThreadsBar({
         onChange={(next) => filters({ state: THREAD_STATES.filter((one) => next.includes(one)) })}
         optionLabel={stateWord}
         options={THREAD_STATES}
+        placement="inline"
         searchLabel={THREADS_WORDS.field_search.state}
         selected={view.state}
         size="page"
@@ -289,6 +291,7 @@ export function ThreadsBar({
         }}
         optionLabel={nameOf}
         options={loadingAgents ? [] : withOptions}
+        placement="inline"
         searchLabel={THREADS_WORDS.field_search.with}
         selected={view.with === undefined ? [] : [view.with]}
         size="page"
@@ -297,12 +300,13 @@ export function ThreadsBar({
         <FailedReadLine
           controlClassName={THREADS_CONTROL}
           failure={collaborators.errorUpdateCount}
+          inlineAction
           message={ANSWER_LINES.threads_people_unreadable}
           onRetry={() => void collaborators.refetch()}
           retrying={collaborators.isFetching}
         />
       ) : null}
-    </>
+    </div>
   );
 
   return (
@@ -310,6 +314,7 @@ export function ThreadsBar({
       chips={chips}
       clear={narrowing === 0 ? undefined : () => filters({ kind: [], state: [], with: [] })}
       display={{
+        align: "right",
         label: THREADS_WORDS.view,
         onOpenChange: setViewOpen,
         open: viewOpen,

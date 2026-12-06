@@ -14,6 +14,7 @@ import {
 } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { AskAvatar } from "../../ask-body/ask-agent";
+import { useAgents } from "../../conversation/useAgents";
 import { formatAskAge } from "../../inbox/ask-age";
 import { useAgentText } from "../../refs/AgentName";
 import {
@@ -31,11 +32,13 @@ import {
 import { questionReferences, useQuestionMap } from "../../refs/reference-target";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { issueOfRoute, shortForm } from "../../refs/routes";
+import { AgentNameText } from "../../refs/SessionName";
 import { useRelativeTimeTick } from "../../refs/Timestamp";
 import { readTextReferences, textSourceOf } from "../../refs/text-references";
 import type { OneLineBox } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
+import { recipientActor } from "./message-recipient";
 import type { ThreadRecord } from "./thread-records";
 import {
   cutRowLine,
@@ -50,7 +53,7 @@ import {
 const CURRENT_BAR = "shadow-[inset_2px_0_0_var(--color-page-question)]";
 const NO_ARTIFACTS: readonly Artifact[] = [];
 const NO_ADDRESSES: readonly string[] = [];
-/** The mark occupies one em, but is painted by the shared StatusGlyph, never by a font. */
+/** The mark occupies one rem (the design's 16 px icon), painted by the shared StatusGlyph. */
 const MARK = "\ufffc";
 const JOIN = "\u00a0";
 
@@ -172,7 +175,7 @@ function FirstLine({
       const withoutMarks = words.replaceAll(MARK, "");
       return (
         box.widthOf(withoutMarks, 0.875, unread ? 500 : undefined) +
-        (words.length - withoutMarks.length) * 0.875 * box.rem
+        (words.length - withoutMarks.length) * box.rem
       );
     };
     return cutRowLine(whole, box.width - 60, widthOf);
@@ -200,7 +203,7 @@ function FirstLine({
   painted.push(<WrappingWords key={`words-${from}`} text={drawn.slice(from)} />);
   return (
     <span
-      className={`mt-1 ml-7 block text-sm leading-5 ${pageInkText} [overflow-wrap:anywhere]${unread ? " font-medium" : ""}`}
+      className={`mt-1 ml-7 block text-sm leading-5 ${pageInkText} [&_svg[data-status-glyph]]:size-4 [overflow-wrap:anywhere]${unread ? " font-medium" : ""}`}
       data-thread-first-line=""
       title={whole.replaceAll(`${MARK}${JOIN}`, "").replaceAll(JOIN, " ")}
       {...authorText}
@@ -238,9 +241,19 @@ export function ThreadRow({
   readonly record: ThreadRecord;
 }): ReactNode {
   const naming = useAgentText();
+  const { agents } = useAgents(false);
   const named = useMemo(
-    () => threadRow(record, { author: naming.author, project: issueProject(issueKey), reader }),
-    [issueKey, naming, reader, record]
+    () =>
+      threadRow(record, {
+        author: naming.author,
+        project: issueProject(issueKey),
+        reader,
+        recipient:
+          record.kind === "message" && record.root.target !== null
+            ? recipientActor(agents, record.root.target)
+            : undefined,
+      }),
+    [agents, issueKey, naming, reader, record]
   );
   const wide = box !== undefined && box.width >= 1280;
   const phone = box !== undefined && box.width < 400;
@@ -429,7 +442,9 @@ export function KindWords({ text }: { readonly text: RowText }): ReactNode {
   ) : (
     <Fragment>
       {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
+      <span {...authorText}>
+        <AgentNameText name={text.agent} />
+      </span>
     </Fragment>
   );
 }

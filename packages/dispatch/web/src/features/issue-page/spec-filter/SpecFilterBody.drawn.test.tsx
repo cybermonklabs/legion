@@ -2098,9 +2098,14 @@ function layOut(height: number): () => void {
     configurable: true,
     get: () => height,
   });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
+  const rect = new DOMRect(0, 0, 600, height);
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this instanceof HTMLElement ? rect : new DOMRect();
+  });
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
@@ -2441,9 +2446,12 @@ test("a press on a decision's cell or away from it changes what the body draws o
 // a key moves the focus to is scrolled down below the heads, by the rule's 8 px.
 test("a statement or a cell a key moves the focus to is scrolled down from under the column heads", async () => {
   const user = userEvent.setup();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     if (this.dataset.nodeId === "spec#b-r2") return new DOMRect(0, 27, 600, 48);
     if (this.parentElement?.hasAttribute("data-spec-cell") === true && this.tagName === "DIV") {
@@ -2486,9 +2494,12 @@ function layOutPage(
   scroll?: (delta: number) => void
 ) {
   const sizes = installResizeObserver();
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
+    if (!(this instanceof HTMLElement)) return new DOMRect();
     if (this.hasAttribute("data-spec-head")) return new DOMRect(0, 0, 1000, 31);
     return boxOf(this) ?? new DOMRect(0, 200, 600, 48);
   });

@@ -21,6 +21,8 @@ export interface SearchBoxProps {
     readonly activeId?: string;
     /** The id of the listbox the box drives. */
     readonly controls: string;
+    /** A list notice the field describes, such as a failed registry read. */
+    readonly describedBy?: string;
     /** Whether that list is showing. */
     readonly expanded: boolean;
   };
@@ -95,6 +97,7 @@ export function SearchBox({
       : {
           "aria-activedescendant": combobox.activeId,
           "aria-controls": combobox.controls,
+          "aria-describedby": combobox.describedBy,
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };

@@ -19,7 +19,13 @@ import { newestAttempt } from "../../agents/exchange-delivery";
 import { AskAvatar } from "../../ask-body/ask-agent";
 import { deliveryMode } from "../../conversation/delivery";
 import { useAgents } from "../../conversation/useAgents";
-import { placeInView } from "../../doc/readers-place";
+import {
+  moveTheBox,
+  nearestScroll,
+  placeInView,
+  placingPort,
+  whatScrolls,
+} from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { useAgentText } from "../../refs/AgentName";
@@ -37,7 +43,6 @@ import { ThreadHead } from "../../threads/ThreadHead";
 import { threadLayout } from "../../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../../threads/thread-order";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
-import { agentRoleWord } from "../agent-role";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { CommentBox, CommentEditBox } from "./CommentBox";
@@ -50,7 +55,7 @@ import { recordDocument, ThreadQuote } from "./ThreadQuote";
 import { POINTER_HEIGHT, THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
-import { type RowNames, threadRow } from "./thread-row";
+import { threadRow } from "./thread-row";
 
 /** The record card's frame: its rounded border and its paper, as the opened record draws it
  *  (`OpenedRecord`) and as the record column draws it round its line while it has no record to
@@ -205,26 +210,6 @@ function Participants({
   );
 }
 
-/**
- * The names `threadRow` takes for the opened record's head (R7, root R9): a person by the page's
- * name of them, and an agent by its role's word, out of the title the page names its session by
- * (`agentRoleWord`), as the outline's row does (`NodeRow.tsx`). `threadRow` names the Legion
- * daemon itself. A message to a session reads "Message to" and that agent's role word there
- * (`KindWords`). The list's rows name their authors and their targets by `useAgentText`'s whole
- * titles (`ThreadRow`).
- */
-function useRowNames(project: string): RowNames {
-  const text = useAgentText();
-  return useMemo(
-    () => ({
-      author: (actor) =>
-        actor.kind === "session" ? agentRoleWord(text.author(actor)) : text.author(actor),
-      project,
-    }),
-    [project, text]
-  );
-}
-
 /** One frame per record. AskCard owns every ask state, its thread and its box. Other kinds
  * share a source, quote, whole root, shared reply head and fold, and one composer beside the
  * newest reply. The surrounding ThreadsView alone draws Back/Previous/Next. */
@@ -265,8 +250,16 @@ export function OpenedRecord({
       : threadRecords(withEarlier(page, pages.replies, pages.remaining));
   const record = read?.find((one) => one.id === given.id) ?? given;
   const thread = read ?? givenThread;
-  const names = useRowNames(issue.project);
-  const named = threadRow(record, names);
+  const text = useAgentText();
+  const { agents } = useAgents(false);
+  const named = threadRow(record, {
+    author: text.author,
+    project: issue.project,
+    recipient:
+      record.kind === "message" && record.root.target !== null
+        ? recipientActor(agents, record.root.target)
+        : undefined,
+  });
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
   const [expanded, setExpanded] = useState(focus !== undefined);
@@ -274,7 +267,27 @@ export function OpenedRecord({
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
-    if (article.current !== null) placeInView(article.current, { block: "nearest" });
+    const element = article.current;
+    if (element !== null) {
+      placeInView(element, { block: "nearest" });
+      // The page's scroll padding knows its header, not Threads' strip. On this opening alone,
+      // reveal the existing head by the same nearest rule, with the measured strip and 8 px clear.
+      const strip = element.parentElement?.querySelector<HTMLElement>("[data-thread-strip]") ?? null;
+      const head = element.querySelector<HTMLElement>(
+        "[data-thread-record-head], [data-ask-card-head]"
+      );
+      if (strip !== null && head !== null && head.getClientRects().length > 0) {
+        const scroller = whatScrolls(head);
+        const port = placingPort(scroller);
+        moveTheBox(
+          scroller,
+          nearestScroll(head.getBoundingClientRect(), {
+            bottom: port.bottom,
+            top: Math.max(port.top, strip.getBoundingClientRect().bottom + 8),
+          })
+        );
+      }
+    }
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;
@@ -320,7 +333,6 @@ export function OpenedRecord({
           onRead: pages.read,
           reading: page === undefined || pages.reading,
         };
-  const { agents } = useAgents(false);
   const registry = useAgentRegistry(false);
   const target = record.kind === "message" ? messageThread(record, thread) : undefined;
   const recipient = target === undefined ? undefined : recipientActor(agents, target.target);

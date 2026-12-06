@@ -11,6 +11,7 @@ import { type AgentText, useAgentText } from "../refs/AgentName";
 import { registeredAgent } from "../refs/agent-registry";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
+import { AgentNameText } from "../refs/SessionName";
 
 /** The agent a single choice picked: the address a write to it names, a role it holds or its
  *  session, and the name its row shows. */
@@ -27,8 +28,8 @@ type ChoiceState = "not-running" | "running" | "unresponsive";
 export interface AgentChoiceWords {
   /** The trigger's words while no agent is chosen: "Choose an agent". */
   readonly choose: string;
-  /** The line under the list where the registry's read failed, with no retry of its own: the
-   *  shell's poller reads the registry again by itself. */
+  /** The failed registry read's line, with no retry of its own: the shell's poller reads the
+   *  registry again by itself. */
   readonly failed: string;
   /** The visible label over the trigger, and the list's name: "Agent". */
   readonly label: string;
@@ -297,6 +298,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
         emptyMessage={emptyLine(words, rows !== undefined, searched, live.isError)}
         error={live.isError ? words.failed : null}
         formFilter
+        errorAtHead
         label={words.label}
         mode="single"
         onOpenChange={(next) => {
@@ -323,6 +325,8 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
           byTarget.get(target)?.name ?? (target === chosen?.target ? chosen.name : undefined)
         }
         options={[...byTarget.keys()]}
+        panelHeight={{ desktop: 288, phone: 201 }}
+        renderOptionLabel={(name) => <AgentNameText name={name} />}
         panelWidth={{ max: 560 }}
         searchLabel={words.search}
         size="page"

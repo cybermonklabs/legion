@@ -44,6 +44,19 @@ These states have an empty head band and use the record's normal content inset.
 When the list refreshes a complete opened thread, the record shows its new replies instead of an older cached address lookup.
 It sends no extra record read.
 
+Threads uses the shared agent chooser in single-choice mode.
+Its open panel keeps 288 px on desktop and 201 px on a phone, capped by available viewport space.
+Loading, empty and failed states keep that height.
+A registry failure stays beside the search field above any available issue or retained agents.
+Agent names keep a trailing issue key whole.
+Message rows, record heads and recipient lines use the same cached recipient lookup and full agent name.
+In the split layout, each record's existing head stays pinned inside its own scrolling column.
+The standing comment box hides its reply chip without changing its reply address or saved draft.
+Opening a record keeps nearest placement, then reveals any head hidden by the measured navigation strip with 8 px clear.
+This correction runs only on opening, not during later reader scrolls.
+Filter's lists expand inside its panel without a nested frame, above the fields that follow.
+View opens on its trigger's right edge and scrolls choices that exceed the available height.
+
 An adaptive control bar fits controls to the space inside its padding.
 Its phone form does not gain space by extending into the page margin.
 

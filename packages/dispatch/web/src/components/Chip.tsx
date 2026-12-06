@@ -120,7 +120,7 @@ const pageGhostShape = `max-w-full rounded-full ${PAGE_PILL_TYPE}`;
 
 /** Threads' ghost choice at the pointer's control height (content U8 and NEW-3).
  * The other shapes keep their sizes. `ds-control` supplies the invisible 44 px press target. */
-const pageGhostControlShape = `ds-control inline-flex max-w-full h-9 pointer-fine:h-7 shrink-0 items-center rounded-full px-3 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+const pageGhostControlShape = `ds-control inline-flex max-w-full h-7 max-md:h-9 pointer-coarse:h-9 shrink-0 items-center rounded-full px-3 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
 
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
  *  of the chip's look; the ghost switch, in its own two looks, which say only whether the chip

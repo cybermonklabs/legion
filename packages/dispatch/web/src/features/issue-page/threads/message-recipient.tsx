@@ -7,6 +7,7 @@ import { AgentName, useAgentText } from "../../refs/AgentName";
 import { registeredAgent, useAgentRegistry } from "../../refs/agent-registry";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
+import { AgentNameText } from "../../refs/SessionName";
 import { authorText } from "../page-structure";
 import { nameOf } from "./thread-row";
 
@@ -25,7 +26,11 @@ export function RecordAuthor({
     <AgentName actor={actor} inline markAfterName />
   ) : (
     <span {...authorText}>
-      {project === undefined ? text.author(actor) : nameOf(actor, { author: text.author, project })}
+      <AgentNameText
+        name={
+          project === undefined ? text.author(actor) : nameOf(actor, { author: text.author, project })
+        }
+      />
     </span>
   );
 }

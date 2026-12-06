@@ -2511,9 +2511,14 @@ function layOut(height: number): () => void {
     configurable: true,
     get: () => height,
   });
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 600, height)
-  );
+  // On Element, which owns the method (`docs/testing.md`). An element that is not HTML, such as
+  // an SVG one, keeps the empty box the DOM gives it.
+  const rect = new DOMRect(0, 0, 600, height);
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this instanceof HTMLElement ? rect : new DOMRect();
+  });
   return () => {
     if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
     else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);

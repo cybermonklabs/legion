@@ -12,6 +12,9 @@ import type { ThreadRecord } from "./thread-records";
 export interface RowNames {
   readonly author: (actor: Actor) => string;
   readonly project: string;
+  /** The target's actor from the already-held registry, resolved by `recipientActor`. A vacant
+   *  role has none and keeps its existing role-token fallback. */
+  readonly recipient?: Actor;
   /** Unknown while the login read is out or failed. */
   readonly reader?: string;
 }
@@ -40,12 +43,13 @@ export function nameOf(actor: Actor, names: RowNames): string {
 
 function targetName(target: string, record: ThreadRecord, names: RowNames): string {
   const party = partyOfAddress(target);
-  if (party?.kind === "role") return party.role;
-  const session = party?.kind === "agent-session" ? party.session : target;
+  if (party?.kind === "role" && names.recipient === undefined) return party.role;
+  const session =
+    names.recipient?.id ?? (party?.kind === "agent-session" ? party.session : target);
   const author = record.writes.find(
     (write) => write.author.kind === "session" && write.author.id === session
   )?.author;
-  return nameOf(author ?? { id: session, kind: "session" }, names);
+  return nameOf(author ?? names.recipient ?? { id: session, kind: "session" }, names);
 }
 
 /** The row reads state from the page's own record; it makes no block read (S8). */

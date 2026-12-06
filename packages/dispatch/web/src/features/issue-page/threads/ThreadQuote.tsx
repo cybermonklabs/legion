@@ -69,7 +69,7 @@ export function ThreadQuote({
   return (
     <div className="min-w-0 space-y-1">
       <blockquote
-        className={`relative ml-7 text-sm leading-5 before:absolute before:inset-y-0 before:-left-7 before:w-0.5 before:rounded before:bg-page-hair ${whole ? "" : "line-clamp-6"} ${pageMutedText}`}
+        className={`relative pl-7 text-sm leading-5 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:rounded before:bg-page-hair ${whole ? "" : "line-clamp-6"} ${pageMutedText}`}
         data-thread-quote=""
         ref={quote}
         {...authorText}
@@ -91,10 +91,12 @@ export function ThreadQuote({
             {THREADS_WORDS.row_in} <span {...authorText}>{document.name}</span>
           </span>
         ) : (
-          <Link className={ROW_LINK} to={document.current}>
+          <span>
             <span {...pageChrome}>{THREADS_WORDS.row_in} </span>
-            <span {...authorText}>{document.name}</span>
-          </Link>
+            <Link className={ROW_LINK} to={document.current} {...authorText}>
+              <span>{document.name}</span>
+            </Link>
+          </span>
         )}
         {document.changed ? (
           <>

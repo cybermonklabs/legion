@@ -51,6 +51,26 @@ test("ROW-1, U1: a targeted message names its role or its session's whole title"
   expect(threadRow(note, names).agent).toBeUndefined();
 });
 
+test("ROW-1, U1: the row uses the resolved role holder's whole name and keeps the vacant-role fallback", () => {
+  const shown = record("2dc5b959");
+  const recipient = {
+    id: "current-holder",
+    kind: "session",
+    origin: { session_title: "Legion architect · ACME-1196" },
+  } as const;
+  expect(threadRow(shown, { ...names, recipient })).toMatchObject({
+    agent: "Legion architect · ACME-1196",
+    kind: "Message to Legion architect · ACME-1196",
+  });
+  expect(threadRow(shown, names).kind).toBe("Message to planner");
+  expect(
+    threadRow(shown, {
+      ...names,
+      recipient: { ...recipient, origin: { session_title: "The current live title" } },
+    }).kind
+  ).toBe("Message to The current live title");
+});
+
 test("ROW-2: approvals say Changes requested or Approved, not the ask head's Answered", () => {
   expect(threadRow(approval, names).state).toBe("Changes requested");
   if (approval.kind !== "ask" || approval.root.answer === null)

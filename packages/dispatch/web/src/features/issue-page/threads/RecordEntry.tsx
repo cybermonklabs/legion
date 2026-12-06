@@ -1,4 +1,11 @@
-import { type CSSProperties, type ReactNode, type Ref, useCallback } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
 import { EditIcon, ReplyIcon } from "../../../components/design-controls";
@@ -73,6 +80,29 @@ export function RecordEntry({
   readonly source?: ReactNode;
   readonly unread?: boolean;
 }): ReactNode {
+  const byline = useRef<HTMLSpanElement>(null);
+  const name = useRef<HTMLSpanElement>(null);
+  const separator = useRef<HTMLSpanElement>(null);
+  const age = useRef<HTMLSpanElement>(null);
+  const placeSeparator = useCallback(() => {
+    const dot = separator.current;
+    const lastName = name.current?.getClientRects();
+    const nameLine = lastName?.[lastName.length - 1];
+    const ageLine = age.current?.getBoundingClientRect();
+    if (dot === null || nameLine === undefined || ageLine === undefined) return;
+    const top = dot.getBoundingClientRect().top;
+    // Keep its room so hiding a separator at either line edge cannot move the wrap.
+    dot.style.visibility =
+      Math.abs(nameLine.top - top) < 8 && Math.abs(ageLine.top - top) < 8 ? "" : "hidden";
+  }, []);
+  useLayoutEffect(placeSeparator);
+  useLayoutEffect(() => {
+    const element = byline.current;
+    if (element === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(placeSeparator);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [placeSeparator]);
   const deleted = postDeletion(post);
   const entryRef = useCallback(
     (element: HTMLLIElement | null) => {
@@ -113,16 +143,25 @@ export function RecordEntry({
             />
           ) : null}
         </span>
-        <span className="min-w-0 flex-1" data-thread-byline="">
-          <RecordAuthor actor={post.author} project={project} />
-          {source}
-          <span className="whitespace-nowrap" {...pageChrome}>
+        <span className="min-w-0 flex-1" data-thread-byline="" ref={byline}>
+          <span data-thread-byline-name="" ref={name}>
+            <RecordAuthor actor={post.author} project={project} />
+            {source}
+          </span>
+          <span
+            className="whitespace-nowrap"
+            data-thread-byline-separator=""
+            ref={separator}
+            {...pageChrome}
+          >
             {" · "}
           </span>
           <span
             className={`inline-flex items-center gap-2 whitespace-nowrap align-top ${ENTRY_LINE_BOX}`}
           >
-            <Timestamp at={post.created_at} />
+            <span ref={age}>
+              <Timestamp at={post.created_at} />
+            </span>
             <EditedMark at={post.edited_at} deleted={deleted} />
             {deleted !== null || edit !== undefined ? null : (
               <>
@@ -152,7 +191,7 @@ export function RecordEntry({
       )}
       {beforeWords}
       <div
-        className={`mt-1 ml-7 min-w-0 text-sm ${pageInkText}`}
+        className={`mt-1 ${depth === 0 ? "" : "ml-7"} min-w-0 text-sm ${pageInkText}`}
         data-thread-words=""
         {...authorText}
       >

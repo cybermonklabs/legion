@@ -17,6 +17,7 @@ import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { recordBox, threadsCount } from "./issue-page-threads";
+import { wordsInField } from "./issue-page-l";
 import { watchLiveSockets } from "./live-socket-watch";
 import { pauseClock } from "./page-clock";
 import { settledState, settledValue } from "./settled";
@@ -440,6 +441,15 @@ test.describe("every view of the layouts is drawn at its six widths with nothing
               });
               const found = findingLines(await auditThreads(opened.page, { coarse }));
               expect.soft(found, `${view.name} at ${width} px: off the design's scale`).toEqual([]);
+              if (
+                width >= 2560 &&
+                [
+                  "pictures-1098",
+                  "pictures-1098-run12",
+                ].includes(view.name)
+              ) {
+                await expectSplitHeadPinned(opened.page, `${view.name} at ${width} px`);
+              }
               await view.undo?.(opened.page);
             }
           });
@@ -927,6 +937,22 @@ test("c-built: the list's filter narrows the list", async ({ browser, context, p
         threadsEmpty(on).getByText(NO_FILTER_MATCH),
         `at ${width} px: the filters' empty line`
       ).toBeVisible();
+      if (width === 1024) {
+        const field = searchBox(on);
+        await expect(field, "the filtered 1024 px bar keeps its search input visible").toBeVisible();
+        await expect(field).toHaveValue("");
+        await expect(field).toHaveAttribute("placeholder", SEARCH_THREADS);
+        await expect(field, "the placeholder fits at rest, not only while focused").not.toBeFocused();
+        await expect
+          .poll(
+            async () => {
+              const metric = await wordsInField(field, SEARCH_THREADS);
+              return metric.room - metric.width;
+            },
+            { message: "the complete placeholder fits the filtered 1024 px input, by canvas width" }
+          )
+          .toBeGreaterThanOrEqual(-0.5);
+      }
       await threadsEmpty(on).getByRole("button", { exact: true, name: CLEAR_FILTERS }).click();
       await expectAddress(on, listPath, { choice: "all" });
       await on.reload();
@@ -1477,6 +1503,89 @@ async function expectListRows(
     .toEqual([shapes.records.crowded]);
 }
 
+/** Read the initial opening before any test scroll: the head and its controls clear the strip. */
+async function expectOpeningClearsStrip(page: Page, at: string): Promise<void> {
+  await page.evaluate(() => document.fonts.ready);
+  await expect
+    .poll(
+      async () => {
+        const head = await boxOf(recordHead(page), `the initial head at ${at}`);
+        const strip = await boxOf(
+          threadsView(page).locator("[data-thread-strip]"),
+          `the initial strip at ${at}`
+        );
+        return head.y - strip.y - strip.height;
+      },
+      { message: `${at}: the initial head clears the strip by 8 px without a test scroll` }
+    )
+    .toBeGreaterThanOrEqual(7.5);
+  const controls = recordHead(page).getByRole("button");
+  for (const control of await controls.all()) {
+    await expect(control, `${at}: an initial head control is wholly on screen`).toBeInViewport({
+      ratio: 1,
+    });
+  }
+}
+
+/** Scroll the real split column, then restore it. A head merely in the DOM is not pinned. */
+async function expectSplitHeadPinned(page: Page, at: string): Promise<void> {
+  const column = recordColumn(page);
+  const before = await column.evaluate((element) => element.scrollTop);
+  await column.evaluate((element) => {
+    element.scrollTop = Math.min(300, element.scrollHeight - element.clientHeight);
+  });
+  await nextFrames(page);
+  expect(
+    await column.evaluate((element) => element.scrollTop),
+    `${at}: the column actually scrolls`
+  ).toBeGreaterThan(0);
+  const head = await boxOf(recordHead(page), `the pinned head at ${at}`);
+  const port = await boxOf(column, `the record column at ${at}`);
+  expect
+    .soft(Math.abs(head.y - port.y), `${at}: the existing head stays at the column's top`)
+    .toBeLessThanOrEqual(1);
+  await expect
+    .soft(recordHead(page).getByRole("button").last(), `${at}: the head's controls remain visible`)
+    .toBeInViewport();
+  await column.evaluate((element, top) => {
+    element.scrollTop = top;
+  }, before);
+}
+
+/** Hold the planned height unless shared panel placement caps it to the available space. */
+async function expectChooserHeight(page: Page, width: number, at: string): Promise<void> {
+  const panel = listOf(chooserTrigger(page));
+  const box = await boxOf(panel, `the chooser panel at ${at}`);
+  const cap = await panel.evaluate((element) =>
+    Number.parseFloat(getComputedStyle(element).maxHeight)
+  );
+  const preferred = width < 768 ? 201 : 288;
+  const expected = Number.isFinite(cap) ? Math.min(preferred, cap) : preferred;
+  expect
+    .soft(
+      Math.abs(box.height - expected),
+      `${at}: the chooser keeps its ${preferred} px open height`
+    )
+    .toBeLessThanOrEqual(1);
+}
+
+/** An alert must be inside the visible client area, not merely in the scrollable DOM. */
+async function expectChooserFailure(page: Page, at: string): Promise<void> {
+  const alert = listOf(chooserTrigger(page)).getByRole("alert");
+  await expect(alert, `${at}: the failed registry line appears`).toHaveText(STATE_LINES.agentsFailed);
+  const placed = await alert.evaluate((element) => {
+    const panel = element.closest<HTMLElement>("[data-anchored-panel]");
+    if (panel === null) throw new Error("The registry alert has no shared panel.");
+    const box = panel.getBoundingClientRect();
+    const line = element.getBoundingClientRect();
+    const top = box.top + panel.clientTop;
+    return line.top >= top && line.bottom <= top + panel.clientHeight;
+  });
+  expect
+    .soft(placed, `${at}: the failure is above the chooser's fold without scrolling`)
+    .toBe(true);
+}
+
 /** The opened record at one width (`REC-1` to `REC-19`, `U2` to `U5`, `U9`). */
 async function expectOpenedRecord(
   on: Page,
@@ -1498,6 +1607,7 @@ async function expectOpenedRecord(
     await gotoThreads(on, threadsPath(key, id, { choice: "all" }));
     await expect(openedRecord(on), `${at}: ${what} opens`).toBeVisible();
     await expect.soft(recordHead(on), `${at}: ${what}'s frame head`).toBeVisible();
+    if (width < 2560) await expectOpeningClearsStrip(on, `${what} at ${at}`);
     await expect
       .soft(headKind(recordHead(on)), `${at}: ${what}'s head names its kind`)
       .toHaveText(HEAD_KIND_LINE);
@@ -1516,6 +1626,25 @@ async function expectOpenedRecord(
           `${at}: the quote names its document`
         )
         .toBeVisible();
+      const documentLink = openedRecord(on).getByRole("link", { exact: true, name: DOCKET_NAME });
+      const gap = await documentLink.evaluate((element) => {
+        const prefix = element.previousElementSibling;
+        if (prefix?.firstChild == null) throw new Error("The document has no separate in-prefix.");
+        const before = document.createRange();
+        before.selectNodeContents(prefix);
+        before.setEnd(prefix.firstChild, (prefix.textContent ?? "").trimEnd().length);
+        const name = document.createRange();
+        name.selectNodeContents(element);
+        return name.getBoundingClientRect().left - before.getBoundingClientRect().right;
+      });
+      expect
+        .soft(gap, `${at}: in and the linked document have a painted space`)
+        .toBeGreaterThan(0);
+      if (width === 390) {
+        expect
+          .soft((await boxOf(documentLink, "the document touch target")).height)
+          .toBeGreaterThanOrEqual(44);
+      }
     }
   }
 
@@ -1571,8 +1700,9 @@ async function expectOpenedRecord(
       expect.soft(`entry ${entry.id} draws no avatar, byline or words`, at).toBe("");
       continue;
     }
+    const wordIndent = entry.depth === 0 ? 0 : NAMED_INDENT;
     expect
-      .soft(Math.abs(words.left - avatar.left - NAMED_INDENT), `${at}: entry ${entry.id}'s words`)
+      .soft(Math.abs(words.left - avatar.left - wordIndent), `${at}: entry ${entry.id}'s words`)
       .toBeLessThanOrEqual(1);
     if (dot === null) {
       expect
@@ -1729,6 +1859,7 @@ async function expectOpenedRecord(
   await gotoThreads(on, threadsPath(seed.key, seed.longNote, { choice: "all" }));
   await expect(openedRecord(on), `${at}: the long note opens`).toBeVisible();
   if (width < 2560) {
+    await expectOpeningClearsStrip(on, `the long note at ${at}`);
     await openedRecord(on).getByText("Paragraph 60 of the long note.").scrollIntoViewIfNeeded();
     for (const name of [BACK_TO_LIST, PREVIOUS_THREAD, NEXT_THREAD] as const) {
       await expect
@@ -1739,6 +1870,7 @@ async function expectOpenedRecord(
     await expect
       .soft(stripControl(on, BACK_TO_LIST), `${at}: the split draws "${BACK_TO_LIST}"`)
       .toHaveCount(0);
+    await expectSplitHeadPinned(on, at);
   }
 }
 
@@ -1756,6 +1888,9 @@ async function expectOneBox(
   await expect(openedRecord(on), `${at}: the reader's post opens`).toBeVisible();
   await expect.soft(recordTextboxes(on), `${at}: the record draws one box`).toHaveCount(1);
   await expect.soft(footBox(on), `${at}: the box next to the newest reply`).toHaveCount(1);
+  await expect
+    .soft(footBox(on).getByText(/Replying to/), `${at}: the standing foot box has no reply chip`)
+    .toHaveCount(0);
   // Earlier width cases can mark these replies read. Reveal the first reply if U3 folded it.
   const firstReply = openedRecord(on).getByText(ORDER_REPLIES[0] ?? "", { exact: true });
   if (
@@ -1773,6 +1908,9 @@ async function expectOneBox(
   expect
     .soft(await replyOrder(on, footBox(on)), `${at}: Newest first`)
     .toEqual(["box", "reply 3", "reply 2", "reply 1"]);
+  await expect
+    .soft(footBox(on).getByText(/Replying to/), `${at}: Newest first keeps the foot chip absent`)
+    .toHaveCount(0);
   await threadOrderControl(on).click();
   await expect(threadOrderControl(on), `${at}: the order is back`).toHaveAccessibleName(
     `Thread order: ${SORT_ORDER.oldest}`
@@ -1864,6 +2002,87 @@ async function expectOneBox(
 
 /** The registry's sessions by name, as the chooser lists them. */
 const CHOOSER_NAMES: readonly string[] = Object.values(CHOOSER_AGENTS).map((agent) => agent.name);
+
+/** Filter expands in its own frame; every Thread order row can be revealed inside View. */
+async function expectThreadPanels(page: Page, width: number): Promise<void> {
+  const at = `${width} px`;
+  const controls =
+    (await barForm(page)) === "phone" ? await openPhoneOptions(page) : threadsBar(page);
+  const filter = control(controls, CONTROL.panelTrigger);
+  await filter.click();
+  const panel = page.getByRole("dialog", { exact: true, name: FILTER });
+  const kind = listTrigger(panel, "Kind");
+  await kind.click();
+  const choices = listOf(kind);
+  await expect(choices.getByRole("combobox", { name: "Search kinds" })).toBeFocused();
+  await expect(choices.getByRole("option")).toHaveCount(Object.keys(KIND_FILTER_WORDS).length);
+  const expanded = await boxOf(choices, `Kind's expanded list at ${at}`);
+  const room = await panel.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      element.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+  expect(
+    Math.abs(expanded.width - room),
+    `${at}: Kind's list takes Filter's content width`
+  ).toBeLessThanOrEqual(1);
+  for (const name of ["State", "With"]) {
+    const following = await boxOf(listTrigger(panel, name), `${name} after Kind at ${at}`);
+    expect(
+      following.y - expanded.y - expanded.height,
+      `${at}: ${name} stays below Kind's list`
+    ).toBeGreaterThanOrEqual(0);
+  }
+  await page.keyboard.press("Escape");
+  await expect(choices, `${at}: Escape closes Kind alone`).toHaveCount(0);
+  await expect(panel, `${at}: Filter stays open`).toBeVisible();
+  await filter.click();
+
+  const view = control(controls, CONTROL.displayMenu);
+  await view.click();
+  const menu = page.getByRole("dialog", { exact: true, name: VIEW });
+  if (width >= 768) {
+    const trigger = await boxOf(view, `View's trigger at ${at}`);
+    const opened = await boxOf(menu, `View's menu at ${at}`);
+    expect(
+      Math.abs(opened.x + opened.width - trigger.x - trigger.width),
+      `${at}: View opens on its trigger's right edge`
+    ).toBeLessThanOrEqual(1);
+  }
+  const order = menu.getByRole("group", { name: THREAD_ORDER_SECTION });
+  for (const name of [SORT_ORDER.oldest, SORT_ORDER.newest]) {
+    const option = order.getByRole("radio", { exact: true, name });
+    const row = option.locator("..");
+    await row.scrollIntoViewIfNeeded();
+    await expect(row, `${at}: Thread order's complete ${name} row is on screen`).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(option, `${at}: Thread order's ${name} is reachable`).toBeEnabled();
+    const whole = await row.evaluate((element) => {
+      const panel = element.closest<HTMLElement>("[data-anchored-panel]");
+      if (panel === null) throw new Error("The Thread order row has no shared panel.");
+      const row = element.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      const top = box.top + panel.clientTop;
+      const left = box.left + panel.clientLeft;
+      return (
+        row.top >= top - 0.5 &&
+        row.bottom <= top + panel.clientHeight + 0.5 &&
+        row.left >= left - 0.5 &&
+        row.right <= left + panel.clientWidth + 0.5
+      );
+    });
+    expect(whole, `${at}: Thread order's complete ${name} row is inside View after reveal`).toBe(true);
+  }
+  await view.click();
+  if ((await barForm(page)) === "phone") {
+    await page.keyboard.press("Escape");
+    await expect(phoneOptions(page)).toHaveCount(0);
+  }
+}
 
 /** New thread at one width: its place in the bar, the bar's controls and form, and its chooser's
  *  states (`NEW-1` to `NEW-19`, `SF-1`, `PH-2`). */
@@ -1998,6 +2217,8 @@ async function expectNewThread(
       .soft(phoneControl(on, SEARCH_THREADS), `${at}: the focus goes back to Search threads`)
       .toBeFocused();
   }
+  await gotoThreads(on, allList(seed.key));
+  await expectThreadPanels(on, width);
 
   // The chooser, AgentRecipientList's single-choice form: its list open as New thread opens, with
   // the caret in its filter, the shared SearchBox; the label "Agent" and the trigger's words
@@ -2031,10 +2252,12 @@ async function expectNewThread(
       CHOOSER_AGENTS.checker.name,
       ...CHOOSER_NAMES.filter((name) => name !== CHOOSER_AGENTS.checker.name).sort(),
     ]);
+  await expectChooserHeight(on, width, `${at}: loaded`);
   await chooserSearch(on).fill(NO_MATCH_WORD);
   await expect
     .soft(on.getByText(noAgentMatch(NO_MATCH_WORD)), `${at}: the chooser's matching-nothing line`)
     .toBeVisible();
+  await expectChooserHeight(on, width, `${at}: no match`);
   await shutChooser(on);
   await postMode(on);
   await expect
@@ -2050,6 +2273,7 @@ async function expectNewThread(
     await expect
       .soft(loading.page.getByText(STATE_LINES.agentsLoading), `${at}: the loading line`)
       .toBeVisible();
+    await expectChooserHeight(loading.page, width, `${at}: loading`);
   } finally {
     await loading.close();
   }
@@ -2073,6 +2297,8 @@ async function expectNewThread(
         `${at}: the failed line in the chooser's list`
       )
       .toBeVisible();
+    await expectChooserHeight(failed.page, width, `${at}: failed`);
+    await expectChooserFailure(failed.page, at);
     await expect
       .soft(
         list.getByRole("button", { exact: true, name: RETRY }),
@@ -3861,6 +4087,14 @@ test.describe("c-picker: New thread lists the issue's agents first, and no row m
           `${at}: no ${role} in the list, as the reviewed layouts draw none`
         ).toHaveCount(0);
       }
+      for (const agent of [seed.vacant, seed.others[0]]) {
+        if (agent === undefined) throw new Error("The picker seed has no other agent.");
+        const key = agent.name.match(/[A-Z][A-Z0-9]*-\d+$/u)?.[0];
+        if (key === undefined) throw new Error("The picker seed's agent has no issue key.");
+        const keyRun = chooserOption(page, agent.name).locator("[data-name-key]");
+        await expect(keyRun, `${at}: ${agent.name}'s protected key`).toContainText(key);
+        expect(await referenceRunLines(keyRun, key), `${at}: the key itself never breaks`).toBe(1);
+      }
 
       // The keys highlight the fourth row, the second agent of the other project.
       for (let press = 0; press < 3; press += 1) await page.keyboard.press("ArrowDown");
@@ -3885,6 +4119,12 @@ test.describe("c-picker: New thread lists the issue's agents first, and no row m
         chooserSearch(page),
         `${at}: the highlighted row stays highlighted`
       ).toHaveAttribute("aria-activedescendant", highlighted);
+      await installFaults(page, [{ answer: "fail", path: /^\/api\/v1\/agents$/ }]);
+      await expectChooserFailure(page, `${at}: refresh failure with retained rows`);
+      await expect(
+        options,
+        `${at}: a failed refresh retains every available choice`
+      ).toHaveCount(listed.length + 1);
     });
   }
 });
@@ -3917,6 +4157,13 @@ test.describe("c-picker: a press chooses each of the issue's agents, and the cho
           chooserTrigger(page),
           `${at}: the trigger names ${chosen.name}`
         ).toHaveAccessibleName(`${CHOOSER} ${chosen.name}`);
+        const key = chosen.name.match(/[A-Z][A-Z0-9]*-\d+$/u)?.[0];
+        if (key !== undefined) {
+          expect(
+            await referenceRunLines(chooserTrigger(page).locator("[data-name-key]"), key),
+            `${at}: the chosen key stays whole`
+          ).toBe(1);
+        }
         await expect(
           newThreadPanel(page).getByText(toAgent(boxName)),
           `${at}: the box names ${chosen.name}`

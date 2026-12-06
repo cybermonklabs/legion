@@ -699,6 +699,9 @@ export interface CardReplyLook {
   readonly refused: string;
   /** The send's words: "Reply". */
   readonly send: string;
+  /** Whether the box draws its reply quote, as it does by default. Threads hides only this
+   *  presentation in its standing foot box, without changing the reply address or draft. */
+  readonly showReplyQuote?: boolean;
   /** The host's own classes for the send, added to the card's: Threads' boxes give it Threads'
    *  control height (`issue-page/threads/thread-controls.ts`). None by default, so the send keeps
    *  the card's own box (the ask card's reply box, `inbox/AskThread.tsx`). */
@@ -1464,24 +1467,25 @@ export function MentionComposer({
   // nothing, its frame with it.
   if (dormant) return null;
   // Keep this mount here: the reading-list test follows the reply's excerpt and tree to it.
-  const replyQuote = !outlined && replyTo !== null && (
-    <ReplyQuote
-      agentNames={agentNames}
-      author={replyTo.actor}
-      className="min-w-0 flex-1"
-      deleted={postDeletion(replyParent)}
-      edited={replyParent?.edited_at}
-      excerpt={replyParent === undefined ? "" : replyTo.excerpt}
-      excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
-      palette={palette}
-      source={textSourceOf(
-        replyTo.parentKind,
-        replyTo.id,
-        owner.kind === "issue" ? owner.issueKey : undefined
-      )}
-      to={replyTo.to}
-    />
-  );
+  const replyQuote =
+    !outlined && replyTo !== null && cardReply?.showReplyQuote !== false && (
+      <ReplyQuote
+        agentNames={agentNames}
+        author={replyTo.actor}
+        className="min-w-0 flex-1"
+        deleted={postDeletion(replyParent)}
+        edited={replyParent?.edited_at}
+        excerpt={replyParent === undefined ? "" : replyTo.excerpt}
+        excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
+        palette={palette}
+        source={textSourceOf(
+          replyTo.parentKind,
+          replyTo.id,
+          owner.kind === "issue" ? owner.issueKey : undefined
+        )}
+        to={replyTo.to}
+      />
+    );
   const formPresentation = composerFormPresentation(
     outline,
     compact,

@@ -33,6 +33,9 @@ const CARD_REPLY: CardReplyLook = {
   sending: THREADS_WORDS.box.replying,
 };
 
+/** The foot box keeps its reply address but needs no visual chip (content BOX-4). */
+const STANDING_REPLY: CardReplyLook = { ...CARD_REPLY, showReplyQuote: false };
+
 /** New thread's post box in the card's look (content NEW-17, NEW-19, BOX-3): its field named
  *  "Post", its send "Send" at Threads' control height, "Sending…" while the send is out, and New
  *  thread's refusal, its Retry and Discard draft Threads' own control. */
@@ -104,7 +107,7 @@ export function CommentBox({
         agentNames="cache"
         agents={agents}
         box="threads-reply"
-        cardReply={CARD_REPLY}
+        cardReply={onLeave === undefined ? STANDING_REPLY : CARD_REPLY}
         closed={closed}
         inline
         mutationKey={sendKey}

@@ -158,8 +158,8 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
     // that less the page's scroll: a list scrolled 640 px puts the view's top above the window.
     let scrolled = 0;
     const viewTop = 200;
-    const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: HTMLElement
+    const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
     ) {
       if (this.matches(`section[aria-label="${PRESET_NAMES.threads}"]`)) {
         return new DOMRect(0, viewTop - scrolled, 0, 0);

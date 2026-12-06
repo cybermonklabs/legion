@@ -341,3 +341,33 @@ test("ROW-13 to ROW-15: the current row has selected fill, a leading bar and one
   expect(links[0]?.className).toContain("hover:");
   expect(links[0]?.className).toContain("focus-visible:");
 });
+
+test("MSG-1: a row names a live role through the same recipient resolver as its record", async () => {
+  const shown = record("2dc5b959");
+  if (shown.kind !== "message") throw new Error("The fixture is no message.");
+  const view = drawRow(shown);
+  try {
+    const role = (agentsBody[0]?.roles ?? [])[0];
+    const title = agentsBody[0]?.title;
+    if (role === undefined || title === undefined) throw new Error("No captured role holder.");
+    const source = { ...shown, root: { ...shown.root, target: `role:${role}` } };
+    view.rerender(
+      <MemoryRouter>
+        <AppProviders client={view.client}>
+          <NoTooltips>
+            <ol>
+              <ThreadRow href="/threads" issueKey={KEY} mark={undefined} record={source} />
+            </ol>
+          </NoTooltips>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-thread-kind]")?.textContent).toBe(
+        `Message to ${title}`
+      )
+    );
+  } finally {
+    view.unmount();
+  }
+});

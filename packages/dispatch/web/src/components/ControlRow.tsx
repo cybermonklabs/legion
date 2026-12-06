@@ -822,6 +822,14 @@ export function ControlRow<TData = unknown>({
         (Number.parseFloat(style.paddingLeft) || 0) -
         (Number.parseFloat(style.paddingRight) || 0)
     );
+    const searchSlot = searchSlotRef.current;
+    const placeholder = placeholderRef.current;
+    if (searchSlot !== null && placeholder !== null) {
+      // The fit calculation's floor must also constrain the actual flex item. Otherwise the
+      // search can shrink below it while a filter and its overflow chip share the line.
+      const floor = `${placeholder.getBoundingClientRect().width}px`;
+      if (searchSlot.style.minWidth !== floor) searchSlot.style.minWidth = floor;
+    }
     const need = inPhone
       ? undefined
       : lineNeed(
@@ -1000,7 +1008,7 @@ export function ControlRow<TData = unknown>({
             // A bar that fits its form to its width reads the placeholder's own width, which the
             // slot never narrows past (`lineNeed`): at the slot's start, rather than stretched
             // across it, it is drawn at that width, in a box no taller than nothing.
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}${fits ? " self-start" : ""}`}
+            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}${fits ? " w-max self-start" : ""}`}
             ref={placeholderRef}
           >
             {search.placeholder}

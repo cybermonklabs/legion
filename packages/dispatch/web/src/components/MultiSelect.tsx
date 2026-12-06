@@ -221,6 +221,9 @@ interface SharedProps {
    *  and the selection bar say a refusal), and the text box names them as its description while
    *  they stand. */
   readonly error?: string | null;
+  /** Keep the error with the sticky search head instead of below the options. Off by default.
+   *  The head's measured height then also bounds keyboard option reveal. */
+  readonly errorAtHead?: boolean;
   /** Shown in place of the list when nothing is left to choose or nothing matches the search. A
    *  single pick shows it over its `onCreate` row too: that row takes the typed value as it is,
    *  and the message says no option holds it. */
@@ -267,6 +270,9 @@ interface SharedProps {
    *  reads as itself; the search matches this text, and a single pick's trigger shows it for the
    *  picked value. Defaults to the value itself. */
   readonly optionLabel?: (value: string) => string | undefined;
+  /** Optional presentation of a label in its row and chosen trigger. `optionLabel` remains the
+   *  string used for filtering, tooltips and accessible names. */
+  readonly renderOptionLabel?: (label: string) => ReactNode;
   /** Muted text at the end of a value's row, such as how many items carry it, or `undefined`
    *  for a row with no detail at all. The row's accessible name reads it after the label and a
    *  comma ("api, 3"), never run together. */
@@ -306,6 +312,10 @@ interface SharedProps {
    *  wider than the window less 16 px. None by default, where the panel is 256 px wide. Threads'
    *  New thread chooser passes 560 (dispatch://INFRA-6935, content NEW-4 and O5). */
   readonly panelWidth?: { readonly max: number };
+  /** Preferred open height in pixels, including the search and any notice, even with no options.
+   *  The existing panel placement can still cap it to the available viewport space. Unset, the
+   *  panel sizes to its contents as before. */
+  readonly panelHeight?: { readonly desktop: number; readonly phone: number };
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
    *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
@@ -406,6 +416,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     disabledOption,
     emptyMessage,
     error = null,
+    errorAtHead = false,
     focusOnOpen = true,
     formFilter = false,
     label,
@@ -422,6 +433,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionLabel = (value: string) => value,
     onRetry,
     panelWidth,
+    panelHeight,
+    renderOptionLabel,
     placement = "popover",
     searchable = true,
     searchInvalid,
@@ -730,6 +743,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const shown = rowsShown();
     if (shown !== null) scrollToShow(shown.box, option.getBoundingClientRect(), shown);
   };
+  // A notice arriving in the sticky head can cover the active row without resizing the panel.
+  // Reveal it against the same measured head bounds the arrows use, only when that notice changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads this commit's refs and active row; ordinary renders must not undo a reader's scroll.
+  useLayoutEffect(() => {
+    if (open && errorAtHead && activeRow !== undefined) showOption(activeRow);
+  }, [error, errorAtHead, open]);
   // ArrowDown and ArrowUp show the option they mark active whole. The reader has moved on from the
   // option the list opened on, which is no longer kept shown (`letGo`), and from what a change of
   // theirs waited for (`awaiting`), which then scrolls nothing.
@@ -973,20 +992,26 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       {avatarOf(value)}
       {tooltips ? (
         <TruncatedText className="min-w-0 flex-1" title={words}>
-          {words}
+          {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
         </TruncatedText>
       ) : (
         // Inside `NoTooltips` (the new issue page) no `title` can give back what an ellipsis
         // cut, so the words wrap instead and are read whole.
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{words}</span>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
+        </span>
       )}
     </>
   );
   // The picked value's row text, which a single pick's trigger shows unless its host passes
   // words of its own.
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
+  const pickedText =
+    pickedLabel === undefined || renderOptionLabel === undefined
+      ? pickedLabel
+      : renderOptionLabel(pickedLabel);
   const triggerText = single
-    ? (children ?? pickedLabel ?? label)
+    ? (children ?? pickedText ?? label)
     : (children ?? (selected.length === 0 ? label : `${label} · ${selected.length}`));
   // A single pick's picked value's avatar, on the trigger's edge before its words.
   const triggerAvatar = single && selected[0] !== undefined ? avatarOf(selected[0]) : null;
@@ -1030,6 +1055,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       combobox={{
         activeId: activeRow === undefined ? undefined : optionId(activeRow),
         controls: listboxId,
+        describedBy: error === null ? undefined : errorId,
         expanded: true,
       }}
       label={searchLabel}
@@ -1072,9 +1098,46 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     headRef.current = head;
     const panel = head?.parentElement;
     const width = triggerRef.current?.getBoundingClientRect().width ?? 0;
-    if (panelWidth === undefined || panel === null || panel === undefined || width <= 0) return;
-    panel.style.width = `${Math.min(width, panelWidth.max)}px`;
+    if (panel === null || panel === undefined) return;
+    if (panelWidth !== undefined && width > 0) {
+      panel.style.width = `${Math.min(width, panelWidth.max)}px`;
+    }
+    if (panelHeight !== undefined) {
+      panel.style.setProperty("--list-panel-height", `${panelHeight.desktop}px`);
+      panel.style.setProperty("--list-panel-phone-height", `${panelHeight.phone}px`);
+    }
   };
+  const errorLine =
+    error === null ? null : (
+      <>
+        <p
+          className={
+            inline
+              ? `${FIELD_NOTE} ${dangerText}`
+              : `border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`
+          }
+          id={errorId}
+          role="alert"
+        >
+          {inline ? <span /> : null}
+          {error}
+        </p>
+        {onRetry === undefined ? null : (
+          <button
+            className={
+              inline
+                ? `${FIELD_CHOICE} ${linkText}`
+                : `mx-2 mb-2 min-h-11 rounded-lg px-3 text-left text-sm font-medium ${linkText}`
+            }
+            onClick={onRetry}
+            type="button"
+          >
+            {inline ? <span /> : null}
+            Retry
+          </button>
+        )}
+      </>
+    );
   const searchHead = !searchable ? null : inline ? (
     // The search line: the glyph in the mark column, the words over a rule in the words column
     // (the panels design, 4.4), so its words start on the choices' words.
@@ -1087,7 +1150,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   ) : (
     <div
       className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
-      ref={panelWidth === undefined ? headRef : sizeHead}
+      ref={panelWidth === undefined && panelHeight === undefined ? headRef : sizeHead}
     >
       {atPageHeight && !formFilter ? (
         <label className="ds-control block" htmlFor={searchId}>
@@ -1096,6 +1159,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ) : (
         searchInput
       )}
+      {errorAtHead ? errorLine : null}
     </div>
   );
   // An option's row: inline, a choice of the field list (its mark, its words, its count), else
@@ -1127,7 +1191,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           <>
             <FieldMark checked={isSelected} multiple={!single} />
             <TruncatedText className="min-w-0" title={words}>
-              {words}
+              {renderOptionLabel === undefined ? words : renderOptionLabel(words)}
             </TruncatedText>
             <span className={`text-xs tabular-nums ${textMutedOnSurfaceMuted}`}>{detail}</span>
           </>
@@ -1224,37 +1288,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       )}
     </div>
   );
-  const errorLine =
-    error === null ? null : (
-      <>
-        <p
-          className={
-            inline
-              ? `${FIELD_NOTE} ${dangerText}`
-              : `border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`
-          }
-          id={errorId}
-          role="alert"
-        >
-          {inline ? <span /> : null}
-          {error}
-        </p>
-        {onRetry === undefined ? null : (
-          <button
-            className={
-              inline
-                ? `${FIELD_CHOICE} ${linkText}`
-                : `mx-2 mb-2 min-h-11 rounded-lg px-3 text-left text-sm font-medium ${linkText}`
-            }
-            onClick={onRetry}
-            type="button"
-          >
-            {inline ? <span /> : null}
-            Retry
-          </button>
-        )}
-      </>
-    );
   const clearPress = heldPress(selected.length === 0, () => {
     // Clear keeps active the option it finds active, which it shows whole once the
     // host's pick holds nothing (`awaiting`).
@@ -1389,7 +1422,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ) : (
         <AnchoredPanel
           anchorRef={triggerRef}
-          className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
+          className={`max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg ${panelHeight === undefined ? "" : "h-[var(--list-panel-height)] max-md:h-[var(--list-panel-phone-height)]"} ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.panel}`}
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
@@ -1399,7 +1432,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         >
           {searchHead}
           {listbox}
-          {errorLine}
+          {errorAtHead && searchable ? null : errorLine}
           {foot}
         </AnchoredPanel>
       )}

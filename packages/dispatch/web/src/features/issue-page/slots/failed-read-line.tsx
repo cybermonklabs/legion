@@ -1,4 +1,12 @@
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
@@ -28,6 +36,9 @@ export interface FailedReadLineProps {
    *  given, the line counts the failures it sees itself: each run it saw end while it stayed
    *  drawn failed again. */
   failure?: number;
+  /** Keep the words and Retry in one text flow, 8 px apart where they fit. A wrapped Retry starts
+   *  at the line edge. Off by default, as other views keep their existing flex layout. */
+  inlineAction?: boolean;
   /** What the view says of the read that failed, in the page's words. */
   message: string;
   /** Asks that read alone again. */
@@ -61,12 +72,41 @@ export interface FailedReadLineProps {
 export function FailedReadLine({
   controlClassName = pageHeaderControl,
   failure,
+  inlineAction = false,
   message,
   onRetry,
   retrying,
   speaks = true,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
+  const root = useRef<HTMLDivElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const alignAction = useCallback(() => {
+    const element = root.current;
+    const action = retry.current;
+    if (element === null || action === null) return;
+    // Keep the 8 px gap in flow, but not at the start of a wrapped line. Translation changes
+    // no line break, so this cannot oscillate at a width where the action just fails to fit.
+    action.style.translate = "";
+    if (
+      Math.abs(action.getBoundingClientRect().left - element.getBoundingClientRect().left - 8) < 1
+    ) {
+      action.style.translate = "-8px";
+    }
+  }, []);
+  useLayoutEffect(() => {
+    if (inlineAction) alignAction();
+    else if (retry.current !== null && retry.current.style.translate !== "") {
+      retry.current.style.translate = "";
+    }
+  });
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!inlineAction || element === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(alignAction);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [alignAction, inlineAction]);
   // The failures the line has seen while drawn, for a view that names none: a run it saw end left
   // the line drawn, so the read failed again.
   const [seen, setSeen] = useState({ failures: 0, retrying });
@@ -78,18 +118,24 @@ export function FailedReadLine({
   // One function for every render, so React runs its cleanup only when the line leaves the page.
   // React runs that cleanup before it takes the line off the page, while the focus is still in it.
   const line = useCallback(
-    (element: HTMLDivElement | null) =>
-      element === null
+    (element: HTMLDivElement | null) => {
+      root.current = element;
+      return element === null
         ? undefined
         : () => {
             if (element.contains(document.activeElement)) leaves?.();
-          },
+          };
+    },
     [leaves]
   );
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm" data-failed-read="" ref={line}>
+    <div
+      className={inlineAction ? "text-sm" : "flex flex-wrap items-center gap-3 text-sm"}
+      data-failed-read=""
+      ref={line}
+    >
       <p
-        className={pageFailedText}
+        className={`${pageFailedText}${inlineAction ? " inline" : ""}`}
         key={failure ?? next.failures}
         role={speaks ? "alert" : undefined}
       >
@@ -97,10 +143,11 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
-        className={`${controlClassName} aria-busy:opacity-50`}
+        className={`${controlClassName} aria-busy:opacity-50${inlineAction ? " ml-2 px-0! align-baseline" : ""}`}
         onClick={() => {
           if (!retrying) onRetry();
         }}
+        ref={retry}
         type="button"
         {...pageChrome}
       >

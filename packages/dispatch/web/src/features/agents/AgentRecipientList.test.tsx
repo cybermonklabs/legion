@@ -128,10 +128,16 @@ const ORDER = [
 ];
 
 /** The single choice over `REGISTRY` on ACME-1, with a box after it, as New thread draws it. */
-function drawChoice(registry: readonly Agent[] = REGISTRY) {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...registry]);
+function drawChoice(
+  registry: readonly Agent[] = REGISTRY,
+  failed = false,
+  own: readonly IssueCollaboratorAgent[] = COLLABORATORS
+) {
+  const listAgents = spyOn(api, "listAgents");
+  if (failed) listAgents.mockRejectedValue(new Error("registry unavailable"));
+  else listAgents.mockResolvedValue([...registry]);
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-    issueCollaborators({ agents: [...COLLABORATORS], issue_key: "ACME-1" })
+    issueCollaborators({ agents: [...own], issue_key: "ACME-1" })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const picks: ChosenAgent[] = [];
@@ -391,3 +397,61 @@ test("the list says no agent is connected only where the issue offers none of it
     read.mockRestore();
   }
 });
+
+test("searching a chooser's issue key preserves the full accessible name and picked session address", async () => {
+  const name = "Legion architect · ACME-1196";
+  const drawn = drawChoice(
+    REGISTRY.map((agent) =>
+      agent.session_id === ROUTE.session_id ? { ...agent, title: name } : agent
+    )
+  );
+  const user = userEvent.setup();
+  try {
+    const option = await screen.findByRole("option", { name: `${name}, Running` });
+    await user.type(filter(), "ACME-1196");
+    expect(options()).toEqual([option]);
+    await user.click(option);
+    expect(drawn.picks).toEqual([{ name, target: "session:route" }]);
+    expect(trigger()).toHaveAccessibleName(`Agent ${name}`);
+  } finally {
+    drawn.done();
+  }
+});
+
+for (const failedFirst of [true, false]) {
+  test(`a ${failedFirst ? "first" : "refresh"} registry failure announces the error and retains available choices`, async () => {
+    const own: readonly IssueCollaboratorAgent[] = [
+      ...COLLABORATORS,
+      ...Array.from({ length: 12 }, (_, index) => ({
+        kind: "session" as const,
+        last_at: null,
+        legion: null,
+        reasons: ["posted" as const],
+        session_id: `own-${index}`,
+        title: `Legion architect · ACME-${index + 10}`,
+      })),
+    ];
+    const drawn = drawChoice(REGISTRY, failedFirst, failedFirst ? own : COLLABORATORS);
+    try {
+      if (!failedFirst) {
+        await waitFor(() => expect(targets()).toEqual(ORDER));
+        drawn.listAgents.mockRejectedValue(new Error("registry unavailable"));
+        await act(async () => {
+          await drawn.queryClient.refetchQueries({ queryKey: agentsQuery().queryKey });
+        });
+      }
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(WORDS.failed);
+      expect(filter()).toHaveAccessibleDescription(WORDS.failed);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      await waitFor(() =>
+        expect(options().length).toBeGreaterThanOrEqual(
+          failedFirst ? own.length : COLLABORATORS.length
+        )
+      );
+      if (!failedFirst) expect(targets()).toEqual(ORDER);
+    } finally {
+      drawn.done();
+    }
+  });
+}

@@ -61,6 +61,9 @@ export interface DisplayMenuSection {
 }
 
 export interface DisplayMenuProps {
+  /** The panel's edge on its trigger. Unset, list menus open left-aligned, and field lists and
+   *  menus inside More open right-aligned. */
+  readonly align?: "left" | "right";
   /** How the trigger is drawn (`PanelTriggerAppearance`): in the control bar's look where the bar
    *  draws the menu - quiet, and its glyph alone below 640 px of the bar's width, its label still
    *  its name - and in **More**'s item's look where **More** holds it (`role`). A menu outside
@@ -442,6 +445,7 @@ export function DisplayFields({
  * narrows the value it is handed back.
  */
 export function DisplayMenu({
+  align,
   appearance,
   closeOnChoice = false,
   label,
@@ -463,8 +467,8 @@ export function DisplayMenu({
   const fields = layout === "fields";
   return (
     <PanelTrigger
-      // A field list stands under the trigger's right edge, under the button that opened it.
-      align={role === undefined && !fields ? "left" : "right"}
+      // The host can choose its edge without changing the default for fields or More.
+      align={align ?? (role === undefined && !fields ? "left" : "right")}
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
       fields={fields}

@@ -24,6 +24,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
+import { plannerAgent } from "../../../__tests__/search-fixture";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { pictureRun } from "../../../__tests__/picture-runs";
 import { answerInboxDismisses, answerThreadReads } from "../../../__tests__/send-answers";
@@ -40,6 +41,7 @@ import {
 } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS, ASK_FORM_WORDS } from "../../ask-body/ask-body-words";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { agentsQuery } from "../../refs/agent-registry";
 import * as readersPlace from "../../doc/readers-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -412,6 +414,42 @@ describe("the boxes and the send (R9, R11)", () => {
     } finally {
       view.unmount();
       read.mockRestore();
+    }
+  });
+
+  test("BOX-4: only an entry reply draws its named chip and Cancel reply, while both boxes keep their own drafts", async () => {
+    answerThreads();
+    const user = userEvent.setup();
+    const view = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(box("foot")).toBeDefined());
+      expect(within(box("foot") as HTMLElement).queryByText(/Replying to/)).toBeNull();
+      expect(
+        within(box("foot") as HTMLElement).queryByRole("button", { name: "Cancel reply" })
+      ).toBeNull();
+      await user.type(replyField("foot"), "The standing draft.");
+      await user.click(
+        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+          name: CONTROL_LABELS.reply,
+        })
+      );
+      expect(within(box(REMARK.comment.id) as HTMLElement).getByText(/Replying to/)).toBeTruthy();
+      await user.type(replyField(REMARK.comment.id), "The entry draft.");
+      await user.click(
+        within(box(REMARK.comment.id) as HTMLElement).getByRole("button", {
+          name: "Cancel reply",
+        })
+      );
+      expect(replyField("foot")).toHaveValue("The standing draft.");
+      expect(within(box("foot") as HTMLElement).queryByText(/Replying to/)).toBeNull();
+      await user.click(
+        within(entry(REMARK.comment.id) as HTMLElement).getByRole("button", {
+          name: CONTROL_LABELS.reply,
+        })
+      );
+      expect(replyField(REMARK.comment.id)).toHaveValue("The entry draft.");
+    } finally {
+      view.done();
     }
   });
 
@@ -1149,9 +1187,15 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
       const user = userEvent.setup();
       try {
         expect(view.getByText(thread.comment.anchor.quote)).toBeTruthy();
-        expect(view.getByText(artifact.name).parentElement?.textContent).toContain(
+        const documentName = view.getByText(artifact.name);
+        expect(documentName.closest("[data-thread-quote-links]")?.textContent).toContain(
           `in ${artifact.name}`
         );
+        const documentLink = documentName.closest("a");
+        if (deleted) expect(documentLink).toBeNull();
+        else {
+          expect(documentLink).toHaveAccessibleName(artifact.name);
+        }
         expect(view.container.querySelector("[data-thread-state]")?.textContent).toBe(
           deleted ? THREADS_WORDS.row_states.deleted : undefined
         );
@@ -1728,3 +1772,99 @@ test("the record entry renderer lays a run of pictures side by side without repl
     summary.mockRestore();
   }
 });
+
+test("MSG-1: a role target has the same whole live name in the head, source and To line, with no new registry read", async () => {
+  if (FIRST_MESSAGE === undefined || FIRST_MESSAGE.message.target === null) {
+    throw new Error("The captured message has no target.");
+  }
+  const title = "Legion architect · ACME-1196";
+  const holder = plannerAgent({
+    roles: [FIRST_MESSAGE.message.target.slice("role:".length)],
+    session_id: "current-role-holder",
+    title,
+  });
+  const client = signedInAsReader(newQueryClient());
+  client.setQueryData(agentsQuery().queryKey, [holder]);
+  const list = spyOn(api, "listAgents");
+  const view = drawOpenedRecord(capturedRecord(FIRST_MESSAGE), { client });
+  const expectName = (name: string) => {
+    expect(view.container.querySelector("[data-thread-kind]")?.textContent).toBe(
+      `Message to ${name}`
+    );
+    expect(view.container.querySelector("[data-thread-source]")).toHaveTextContent(name);
+    expect(box("foot")).toHaveTextContent(`To ${name}`);
+  };
+  try {
+    expectName(title);
+    await act(async () => {
+      client.setQueryData(agentsQuery().queryKey, [{ ...holder, title: "The live session title" }]);
+    });
+    expectName("The live session title");
+    await act(async () => {
+      client.setQueryData(agentsQuery().queryKey, []);
+    });
+    expectName(FIRST_MESSAGE.message.target.slice("role:".length));
+    expect(list).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    list.mockRestore();
+  }
+});
+
+test("a cache-only record author keeps its stamped name without a state mark or registry read", () => {
+  const record = capturedRecord({
+    ...REMARK,
+    comment: {
+      ...REMARK.comment,
+      author: {
+        id: "stopped-architect",
+        kind: "session",
+        origin: { session_title: "Legion architect · ACME-6165" },
+      },
+    },
+  });
+  const list = spyOn(api, "listAgents");
+  const view = drawOpenedRecord(record);
+  try {
+    const byline = view.container.querySelector("[data-thread-source] [data-thread-byline]");
+    expect(byline).toHaveTextContent("Legion architect · ACME-6165");
+    expect(byline?.querySelector("[data-agent-state]")).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    list.mockRestore();
+  }
+});
+
+for (const wrapped of [false, true]) {
+  test(`a reply byline ${wrapped ? "hides" : "keeps"} the middle dot when its age ${wrapped ? "wraps" : "shares the name's line"}`, () => {
+    const getRects = Element.prototype.getClientRects;
+    const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(
+      function (this: Element) {
+        return this.hasAttribute("data-thread-byline-name")
+          ? Object.assign([new DOMRect(0, 0, 100, 12)], { item: () => null })
+          : getRects.call(this);
+      }
+    );
+    const getBox = Element.prototype.getBoundingClientRect;
+    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        if (this.hasAttribute("data-thread-byline-separator")) return new DOMRect(100, 0, 8, 12);
+        if (this.tagName === "SPAN" && this.firstElementChild?.tagName === "TIME") {
+          return new DOMRect(0, wrapped ? 28 : 0, 100, 12);
+        }
+        return getBox.call(this);
+      }
+    );
+    const view = drawOpenedRecord(capturedRecord(REMARK));
+    try {
+      const separator = view.container.querySelector<HTMLElement>("[data-thread-byline-separator]");
+      expect(separator?.style.visibility).toBe(wrapped ? "hidden" : "");
+      expect(separator?.textContent).toBe(" · ");
+    } finally {
+      view.unmount();
+      boxes.mockRestore();
+      rects.mockRestore();
+    }
+  });
+}

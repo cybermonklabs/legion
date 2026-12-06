@@ -80,6 +80,10 @@ interface DrawnRecord {
  *  16 px on a phone, as the layouts' strip does. */
 const PINNED_STRIP = `${PAGE_PINNED_TOP} z-[5] -mt-2.5 border-b py-3 max-md:py-4 ${pageLineBorder} ${pagePaperBg}`;
 
+/** Each existing card head pins to the split's own scrollport, not to the page header. */
+const SPLIT_PINNED_HEADS =
+  "[&>[data-thread-record]>[data-thread-record-head]]:sticky [&>[data-thread-record]>[data-thread-record-head]]:top-0 [&>[data-thread-record]>[data-thread-record-head]]:z-[4] [&>[data-thread-record]>[data-ask-card]>[data-ask-card-head]]:sticky [&>[data-thread-record]>[data-ask-card]>[data-ask-card-head]]:top-0 [&>[data-thread-record]>[data-ask-card]>[data-ask-card-head]]:z-[4]";
+
 /** The strip's line: its controls on the card's content edges, inside a 1 px side border and the
  *  card's 16 px (12 px on a phone), so "Back to the list" lines up with the record's words. */
 const STRIP_LINE =
@@ -454,6 +458,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
           {/* A read Retry sends makes the lookup reading again, so the line is never drawn busy. */}
           <FailedReadLine
             controlClassName={THREADS_CONTROL}
+            inlineAction
             message={ANSWER_LINES.threads_record_unreadable}
             onRetry={lookup.retry}
             retrying={false}
@@ -561,7 +566,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
           <div
             className={
               split
-                ? "flex min-h-0 min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain pb-6 pl-2"
+                ? `flex min-h-0 min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain pb-6 pl-2 ${SPLIT_PINNED_HEADS}`
                 : "flex min-w-0 flex-col gap-3 pb-6"
             }
             data-thread-main=""
