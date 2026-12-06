@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -72,6 +73,16 @@ type mark struct {
 	ready bool
 }
 
+// disposition says what ends a stage, independently of the amount of work observed in it.
+// Exhausting an unfinished stage is neither a successful close nor a workflow leave.
+type disposition uint8
+
+const (
+	unfinished disposition = iota
+	completed
+	parked
+)
+
 // stage is one stretch of an issue's recorded work that runs from one arrival: the work from
 // its first arrival, and the work the record shows after each reopen, so an issue that reopens
 // keeps its later work. Its pieces run at their recorded offsets from the stage's own start.
@@ -84,6 +95,18 @@ type stage struct {
 	recBase time.Time
 	pieces  []piece
 	marks   []mark
+	// stays is each recorded queue stay of the issue's pull requests that the stage holds
+	// (run.readQueues): a stay its work places (a mark), a stay standing in the queue at the
+	// window's start, and a stay that ended before that start. Its work and these stays are
+	// the stage's obligations (lastObligation). marks says only where the run places facts,
+	// and holds none of the stays standing at the start or ended before it.
+	stays []*queueEntry
+	// terminal is the first workflow exit after this stage's start, exit its recorded
+	// moment, and worked the recorded end of its last observed work segment. With no exit the
+	// stage stays unfinished even after every observed piece has run.
+	terminal disposition
+	exit     time.Time
+	worked   time.Time
 }
 
 // issueRun is one issue of a window as a run runs it.
@@ -125,6 +148,9 @@ type issueRun struct {
 	started bool
 	base    time.Time
 	out     bool
+	// exited is the last workflow exit's moment, including parking, which bounds any
+	// later external close so it cannot precede simulated work the rule moved later.
+	exited time.Time
 	// dueAt is when the next start fell due.
 	dueAt time.Time
 	// inQueue is how many pull requests of the issue stand in a merge queue.
@@ -286,9 +312,16 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 			length:   length,
 			turns:    stretchesIn(turns, segment.Start, segment.Start.Add(length)),
 		})
+		stage := stages[at]
+		stage.terminal, stage.exit = unfinished, time.Time{}
+		// held_merge records a merged pull request whose issue still waits to close.
+		// Only an actual terminal phase move makes this outcome a successful exit.
+		if !segment.End.IsZero() && segment.EndedBy == "move" && segment.Outcome == string(raw.TriggerPullRequestMerged) {
+			stage.terminal, stage.exit = completed, segment.End
+		}
 	}
 	worked := stages[:0]
-	for _, each := range stages {
+	for at, each := range stages {
 		if len(each.pieces) == 0 {
 			continue
 		}
@@ -296,10 +329,89 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 		for at := range each.pieces {
 			each.pieces[at].due = each.pieces[at].recStart.Sub(each.recBase)
 		}
+		var until time.Time
+		if at+1 < len(stages) {
+			until = stages[at+1].arrive
+		}
+		if terminal, exit := stageExit(in, each.recBase, until); terminal != unfinished {
+			each.terminal, each.exit = terminal, exit
+		}
+		for _, ran := range each.pieces {
+			each.worked = maxTime(each.worked, ran.recEnd)
+		}
 		worked = append(worked, each)
 	}
 	readSendBacks(in, worked)
 	return worked
+}
+
+// lastObligation is the moment the stage's last obligation ended: worked for its work, and,
+// for each of its queue stays, the moment end reads of that stay. The record's side
+// (residual) and the run's side (run.leaveIfOver) read the same obligations through this one
+// walk, so no obligation counts on one side alone.
+func (s *stage) lastObligation(worked time.Time, end func(*queueEntry) time.Time) time.Time {
+	last := worked
+	for _, stay := range s.stays {
+		last = maxTime(last, end(stay))
+	}
+	return last
+}
+
+// residual is the time the record shows from the stage's last obligation to its exit: from the
+// end of its last work segment or the recorded exit of its last queue stay, whichever is later.
+// A run keeps only this gap after its own last obligation (run.leaveIfOver), so a rule that
+// moves the work or the queue moves the close with them, and no part of the gap counts twice.
+func (s *stage) residual() time.Duration {
+	if s.exit.IsZero() {
+		return 0
+	}
+	recorded := s.lastObligation(s.worked, func(stay *queueEntry) time.Time { return stay.recExited })
+	return max(s.exit.Sub(recorded), 0)
+}
+
+// entering says whether a queue stay of the stage has still to be offered to its queue: its
+// work has placed the entry, or will place it, and no step of the run has offered it yet.
+func (s *stage) entering() bool {
+	return slices.ContainsFunc(s.stays, func(stay *queueEntry) bool { return !stay.offered })
+}
+
+// stageExit reads the first workflow exit of a stage, before the next arrival. A daemon
+// leave or move is authoritative; Dispatch supplies the exit where the daemon shows none.
+// A Dispatch close after a park is not that stage's exit (run.timeline keeps it separately).
+func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time) {
+	kind, exit := unfinished, time.Time{}
+	consider := func(at time.Time, terminal disposition) {
+		if at.Before(from) || (!until.IsZero() && !at.Before(until)) {
+			return
+		}
+		if exit.IsZero() || at.Before(exit) {
+			kind, exit = terminal, at
+		}
+	}
+	for _, leave := range in.Timeline.Leaves {
+		terminal := parked
+		if leftDone(leave.Status) {
+			terminal = completed
+		}
+		consider(leave.At, terminal)
+	}
+	for _, move := range in.Timeline.Moves {
+		if move.To == string(phase.Done) {
+			consider(move.At, completed)
+		}
+	}
+	if exit.IsZero() {
+		for _, status := range in.Status {
+			if raw.OutOfWorkflow(status.Status) {
+				terminal := parked
+				if status.Status == "done" {
+					terminal = completed
+				}
+				consider(status.At, terminal)
+			}
+		}
+	}
+	return kind, exit
 }
 
 // readSendBacks puts each send-back the record shows on the piece it follows: a backward phase

@@ -218,6 +218,8 @@ func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *t
 			"%d: each round adds its rework and the review the issue comes back in", more, fewer)
 	}
 
+	t.Run("held-out terminal dispositions", checkForecastTerminalDispositions)
+
 	moved := fixture(t, "three", "2001-03-07", 10)
 	for at := range moved.W.Issues["ACME-2"].Status {
 		moved.W.Issues["ACME-2"].Status[at].At = moved.W.Issues["ACME-2"].Status[at].At.Add(3 * time.Hour)

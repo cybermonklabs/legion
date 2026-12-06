@@ -334,3 +334,51 @@ func TestTheLegionLabelIsReadWithoutCase(t *testing.T) {
 		t.Errorf("Entries = %+v, want %+v", got, want)
 	}
 }
+
+// A workflow leave is a real end, not a cut at the window's edge. Keeping that end lets the
+// next arrival reach its own work instead of running the first visit through the reopen.
+func TestALeaveEndsItsBuiltSegmentBeforeReopenedWork(t *testing.T) {
+	t.Parallel()
+	manifest := shortWindow(t)
+	manifest.To = mustAt(t, "2001-03-05T14:00:00Z")
+	dir := writeRawDir(t, manifest, map[string]string{
+		RawLogFile: jsonLines(
+			bootLine,
+			`{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`,
+			`{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"implementing","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T10:01:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":1}`,
+			`{"time":"2001-03-05T11:00:00Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"backlog"}`,
+			`{"time":"2001-03-05T12:00:00Z","level":"INFO","msg":"admission: a pass moved slots","slots":1,"cap":4,"given":[{"issue":"ACME-1","kind":"queued_root"}],"taken":null,"passed":null}`,
+			`{"time":"2001-03-05T12:00:00Z","level":"INFO","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-1","from":"admitted","to":"implementing","trigger":"gate_opened","status":"in_progress"}`,
+			`{"time":"2001-03-05T12:01:00Z","level":"INFO","msg":"supervise: a turn started","claim":"legion-acme-acme-1-implementer","generation":2}`,
+			`{"time":"2001-03-05T12:30:00Z","level":"INFO","msg":"workflow: issue left the workflow","issue":"ACME-1","tree":"ACME-1","status":"done"}`,
+		),
+		RawEventsDir + "/ACME-1.jsonl": jsonLines(
+			`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T09:30:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T11:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"backlog","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+			`{"id":103,"seq":3,"issue_key":"ACME-1","project":"ACME","type":"issue.updated","actor":{"kind":"user","id":"person-1"},"created_at":"2001-03-05T12:00:00Z","payload":{"key":"ACME-1","project":"ACME","status":"todo","rank":"a0","priority":1,"labels":["legion"],"parent":null,"blocked_by":[],"changed":["status"]}}`,
+		),
+	})
+	w, err := Build(dir, BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := w.Issues["ACME-1"]
+	var worked []window.WorkSegment
+	for _, segment := range issue.Timeline.Segments {
+		if segment.Phase == "implementing" {
+			worked = append(worked, segment)
+		}
+	}
+	if len(worked) != 2 {
+		t.Fatalf("implementing segments = %+v; want two visits", worked)
+	}
+	for i, end := range []string{"2001-03-05T11:00:00Z", "2001-03-05T12:30:00Z"} {
+		if !worked[i].End.Equal(mustAt(t, end)) || worked[i].EndedBy != "left" {
+			t.Errorf("visit %d ends at %s by %q; want %s by left", i+1, worked[i].End, worked[i].EndedBy, end)
+		}
+	}
+	if len(issue.Timeline.Entries) != 2 || !issue.Timeline.Entries[1].Reopen {
+		t.Errorf("entries = %+v; want the arrival and the 12:00 reopen", issue.Timeline.Entries)
+	}
+}

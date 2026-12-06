@@ -1849,7 +1849,7 @@ func (b *traceBuilder) segments(iss *issueTrace) {
 				seg.End, seg.EndedBy = v.out.at, "move"
 			}
 		case v.left:
-			seg.EndedBy = "left"
+			seg.End, seg.EndedBy = v.exit, "left"
 		}
 		v.segment = seg
 	}

@@ -184,13 +184,17 @@ type event struct {
 // fact of its instant, and only the course of the issue whose turn it is changes.
 const passTurn PassKind = "turn"
 
+// passLeave reaches the terminal boundary after a stage's last worker segment.
+const passLeave PassKind = "leave"
+
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
 // instant in (PassKinds), and passTurn's after them all.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+1)
+	order := make(map[PassKind]int, len(PassKinds)+2)
 	for place, kind := range PassKinds {
 		order[kind] = place
 	}
+	order[passLeave] = order[PassSegment]
 	order[passTurn] = len(PassKinds)
 	return order
 }()
@@ -277,6 +281,12 @@ type queueEntry struct {
 	// run's queue at the moment the record shows it entering (run.readQueues).
 	counted  bool
 	standing bool
+	// offered says the stay was offered to its queue (run.offerEntry), or that it ended before
+	// the window's start. A stay of a stage that is not offered yet holds that stage open
+	// (stage.entering). exited is the moment the stay left its queue in the run, or the moment
+	// the record shows for a stay that ended before the window's start (stage.lastObligation).
+	offered bool
+	exited  time.Time
 	// stays is how long the models say the stay lasts and drawn says they were asked: the
 	// outcome is drawn when the stay is offered, so that every merge rule reads the models
 	// and no exit of the window a forecast is about (run.drawStay).
@@ -621,14 +631,28 @@ func (r *run) readQueues() {
 				if r.lengths != nil && try > 0 && !pull.OtherProject {
 					break
 				}
-				if !stay.Exited.IsZero() && !stay.Exited.After(r.w.From) {
+				iss, runs := r.issues[pull.Issue]
+				var held *stage
+				if runs {
+					held = markStage(iss, stay.Entered)
+				}
+				past := !stay.Exited.IsZero() && !stay.Exited.After(r.w.From)
+				if past && held == nil {
 					continue
 				}
 				entry := &queueEntry{
 					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
 					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
 				}
-				iss, runs := r.issues[pull.Issue]
+				// Every stay of a stage is one of its obligations, whichever way the run reads
+				// it below: the record's past, standing at the start, or placed by its work.
+				if held != nil {
+					held.stays = append(held.stays, entry)
+				}
+				if past {
+					entry.offered, entry.exited = true, stay.Exited
+					continue
+				}
 				if stay.Entered.Before(r.w.From) {
 					entry.standing = true
 					if runs {
@@ -638,12 +662,11 @@ func (r *run) readQueues() {
 					standing = append(standing, entry)
 					continue
 				}
-				if !runs || len(iss.stages) == 0 {
+				if held == nil {
 					r.schedule(event{at: stay.Entered, kind: PassMerge, repo: name, enter: entry})
 					continue
 				}
-				stage := markStage(iss, stay.Entered)
-				stage.marks = append(stage.marks, mark{rec: stay.Entered, entry: entry})
+				held.marks = append(held.marks, mark{rec: stay.Entered, entry: entry})
 			}
 		}
 	}
@@ -850,6 +873,9 @@ func (r *run) loop() {
 		if r.stops {
 			r.stopWork()
 		}
+		if ev.kind == passLeave {
+			ev.kind = PassSegment
+		}
 		r.pass(ev.kind)
 		r.record()
 	}
@@ -867,6 +893,12 @@ func (r *run) apply(ev event) bool {
 			r.turnMoved(iss)
 		}
 		return false
+	case passLeave:
+		iss := r.issues[ev.issue]
+		if iss == nil || iss.gen != ev.gen {
+			return false
+		}
+		r.leaveIfOver(iss)
 	case PassSegment:
 		iss := r.issues[ev.issue]
 		if iss == nil || !iss.running || iss.gen != ev.gen {
@@ -1479,6 +1511,7 @@ func (r *run) fileChild(key string, at time.Time) {
 // enter the queue has not finished its work (R12 of the merge window's spec, version 25: a
 // merger whose pull request the window holds waits).
 func (r *run) offerEntry(entry *queueEntry) {
+	entry.offered = true
 	queue := r.queues[entry.repo]
 	if queue == nil || queue.holds(entry.pullRequest) {
 		return
@@ -1598,6 +1631,7 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		}
 		if iss := r.issues[entry.issue]; iss != nil {
 			iss.inQueue--
+			entry.exited = r.now
 			if !outcome.Merged {
 				r.reEnter(entry)
 			}
@@ -1782,16 +1816,30 @@ func (r *run) queueSettings(name string) window.QueueParams {
 	return settings
 }
 
-// leaveIfOver takes an issue out of the workflow once its work is over and no pull request of it
-// stands in a queue: its slot comes back, it is done at that moment, and the work a reopen of it
-// brings back waits for the reopen's own moment.
+// leaveIfOver takes an issue out of the workflow only when its stage has a known terminal
+// disposition, and its work and its queue stays have ended, none of them still to enter. The
+// exit then follows the stage's last obligation in the run by the recorded gap that remains
+// after the last obligation of the record (stage.residual). Parking releases the slot and ends
+// flight without setting done. Unfinished work stays in flight. Either kind of exit leaves the
+// next stage reachable at its reopen.
 func (r *run) leaveIfOver(iss *issueRun) {
 	if iss.inQueue > 0 || !iss.workOver() || iss.current() == nil {
 		return
 	}
+	stage := iss.current()
+	if stage.terminal == unfinished || stage.entering() {
+		return
+	}
+	settled := stage.lastObligation(iss.ended, func(stay *queueEntry) time.Time { return stay.exited })
+	if leave := settled.Add(stage.residual()); r.now.Before(leave) {
+		r.schedule(event{at: leave, kind: passLeave, issue: iss.key, gen: iss.gen})
+		return
+	}
 	r.releaseSlot(iss, false)
-	iss.done = r.now
-	iss.out = true
+	if stage.terminal == completed {
+		iss.done = r.now
+	}
+	iss.out, iss.exited = true, r.now
 	iss.stage++
 	if _, flew := iss.flight.finish(r.now); flew {
 		r.flying--

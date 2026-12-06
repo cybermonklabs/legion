@@ -20,7 +20,10 @@ A measure a `measures` or `record` map does not name stands at 0, and each windo
 
 A run plays each issue's recorded work from the moment the rules let it start: the pieces keep their recorded lengths and their offsets from the start of the work, so a rule that moves a start moves every later piece and every fact of that work with it.
 An occupancy measure gives `hours`, the integral of a count over the window's four hours, `max`, the largest the count reaches at any instant, and `average`, the hours over four.
-`inFlight` counts the issues that have started and are not done; a run counts an issue in flight until its work is over and no pull request of it stands in a queue.
+`inFlight` counts issues whose first phase has started and that have neither reached done nor left the workflow.
+A run keeps exhausted unfinished work in flight.
+Only a recorded close or park ends a stage.
+That end comes after the work and the queue stays of the stage end, and after the recorded time from the last of them to the close.
 `slotHours.inTurn` is the hours a slot is held while a worker of its issue is in a turn, and `slotHours.noTurn` the hours it is held while none is.
 `waitOnlyForSlot` counts a started issue that runs no turn, holds no slot and waits on nothing else, `startedWithoutSlot` every started issue before its review that holds no slot, and `waitingPods.hours` the pod-hours of a started issue that runs no turn and holds no slot, a wait on another issue included.
 In a run every issue in flight has a pod; in a record an issue has one while the file's `pods` give it one.
@@ -178,12 +181,31 @@ Under `github-queue` the queue builds 10's group ten seconds after it enters, at
 The queue builds 20's group again twenty seconds later, at 10:50:30; it is a group the queue built again, so `queue[acme/repo-1].rebuiltGroups` is 1.
 That group ends at 11:00:30 and passes, and 20 merges thirteen and a half seconds later, at 11:00:43.5, a stay of 15 minutes and 43.5 seconds.
 The other project's entry stays as the record gives it, from 11:30 to 11:45, fifteen minutes, so the two merges give a median of 15.3625 minutes and a 90th percentile of 15.725.
-ACME-1's merging work ends at 11:00 and its pull request has left, so it is done then; ACME-2's work ends at 11:00 but its pull request stands in the queue, so it is done at 11:00:43.5.
-The hours in flight are 1 and 1 hour 43.5 seconds, so `inFlight.hours` is 2.0120833333333334 and the average a quarter of it; both are in flight throughout, so the maximum is 2.
-Each holds a slot in a turn for its half hour of implementing, so `slotHours.inTurn` is 1, and each stands past its review with no slot from 10:30 to its done, 1.0120833333333332 hours in all with both standing so from 10:30 to 11:00.
-ACME-2 runs no turn and holds no slot from 11:00 to 11:00:43.5, so `waitOnlyForSlot.hours` and `waitingPods.hours` are both 0.012083333333333333.
+ACME-1's merging work ends at 11:00 and its pull request has left, but no event closes or parks the issue.
+So ACME-1 stays unfinished through 14:00.
+ACME-2's work ends at 11:00, and its pull request merges at 11:00:43.5.
+That merge is the last obligation of ACME-2, and the record shows no time between its merge and its close, so the merge closes it.
+Thus `done` is 1 and `workLeft` is 1.
+The hours in flight are 4 for ACME-1 and 1 hour 43.5 seconds for ACME-2.
+That is 5.012083333333334 hours, with an average of 1.2530208333333334 and a maximum of 2.
+Each holds a slot in a turn for its half hour of implementing, so `slotHours.inTurn` is 1.
+ACME-1 stands past its review without a slot for 3.5 hours, and ACME-2 for half an hour and 43.5 seconds.
+That is 4.012083333333333 hours, with an average of 1.0030208333333333 and a maximum of 2.
+After their work ends at 11:00, both wait without a turn or a slot until ACME-2 merges.
+Then ACME-1 waits alone to 14:00.
+So `waitOnlyForSlot.hours` and `waitingPods.hours` are 3 hours and 43.5 seconds, which is 3.0120833333333334 hours.
+`waitOnlyForSlot` has an average of 0.7530208333333334 and a maximum of 2.
 Under `github-queue+build=1+merge=1` the queue builds one group at a time: 20 gets no group while 10's runs, and when 10 fails at 10:50:10 there is no group of 20 to take back, so the queue builds its first group ten seconds later, at 10:50:20, and no group is built again.
-That group ends at 11:00:20 and 20 merges at 11:00:33.5, a stay of 15 minutes and 33.5 seconds, so the median of the two merges is 15.279166666666667 and the 90th percentile 15.558333333333334, and ACME-2 is done ten seconds earlier than before.
+That group ends at 11:00:20 and 20 merges at 11:00:33.5, a stay of 15 minutes and 33.5 seconds, so the median of the two merges is 15.279166666666667 and the 90th percentile 15.558333333333334.
+ACME-2 is done ten seconds earlier.
+ACME-1 stays unfinished.
+The hours in flight are 4 + 1 + 33.5/3600 = 5.009305555555556.
+The hours past review without a slot are 3.5 + 0.5 + 33.5/3600 = 4.009305555555556.
+The hours of waiting without a slot are 3 + 33.5/3600 = 3.0093055555555557.
+Each average is the hours divided by four.
+The terminal-state repair changed these run values.
+Before it, finite observed work and a failed queue removal counted as a successful close.
+No queue event and no value of the record changed.
 The record's own stays are 10 minutes for 10, which was removed, and 20 and 15 minutes for the two merges, so its medians are 10 and 17.5 minutes; the record shows ACME-1 still in flight at the window's end, which is one issue of work left, and ACME-2 done at 11:05.
 
 ## conflict-kept-as-recorded
@@ -222,7 +244,14 @@ Two issues reach done; the hours in flight are 1 and 1.5, so `inFlight.hours` is
 Both hold a slot with a worker in a turn throughout, so `slotHours.inTurn` is 2.5.
 The first starts waited 0 and 60 minutes, whose median is 30 and whose 90th percentile is 60.
 ACME-1's own recorded loop is one round of a quarter of an hour, from the move at 10:30 to its return into testing at 10:45.
-The record shows ACME-1 holding its slot to the window's end with no turn after 11:00, which is one issue of work left, two slot-hours in a turn and three with none, and five hours in flight with a maximum of two.
+ACME-1 now has an explicit successful leave at 11:00.
+A run needs that close to count ACME-1 as done.
+In the record each of the two issues is in flight for one hour.
+So `done` is 2, `workLeft` is 0, and `inFlight.hours` is 2, with an average of 0.5 and a maximum of 2.
+The fixture still shows ACME-1's slot open after its leave.
+The record counts each slot over its own span, so the two slot-hours in a turn and the three with none do not change.
+Before the fixture had that close, the record kept ACME-1 in flight through 14:00.
+That gave five hours in flight, an average of 1.25, one issue done and one issue of work left.
 
 ## conflict-moved-past-a-push
 

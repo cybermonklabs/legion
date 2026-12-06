@@ -70,6 +70,9 @@ func issueOf(t *testing.T, day, key, todo, from string, segs ...seg) *window.Iss
 		}
 		moment = ends
 	}
+	if len(segs) > 0 && segs[len(segs)-1].outcome == "merged" {
+		iss.Timeline.Leaves = []window.Leave{{At: moment, Status: "done"}}
+	}
 	return iss
 }
 

@@ -106,7 +106,10 @@ func TestAReopenedIssueKeepsItsLaterWork(t *testing.T) {
 		{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1},
 		{At: at(t, "13:00"), Tree: "ACME-1", Generation: 2, Reopen: true},
 	}
-	reopened.Timeline.Leaves = []window.Leave{{At: at(t, "11:00"), Status: "done"}}
+	reopened.Timeline.Leaves = []window.Leave{
+		{At: at(t, "11:00"), Status: "done"},
+		{At: at(t, "14:00"), Status: "done"},
+	}
 	got := runFixture(t, fixtureWindow(t, 1, reopened), Options{
 		Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival", Seed: 1,
 	})

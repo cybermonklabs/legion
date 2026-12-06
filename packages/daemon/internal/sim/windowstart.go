@@ -76,6 +76,7 @@ func (r *run) enter() {
 // brings, as an issue the run took out of the workflow does (run.leaveIfOver), and the record
 // made its first start before the window's.
 func (r *run) passStage(iss *issueRun) {
+	iss.exited = iss.current().exit
 	iss.stage++
 	iss.out, iss.entered = true, true
 	iss.dueAt, iss.left = time.Time{}, 0
@@ -132,6 +133,13 @@ func (r *run) enterStage(iss *issueRun) {
 	}
 	r.enterSlot(iss)
 	r.touch(iss)
+	// Assumption 6's fallback is confined to initialization: all observed work ended
+	// before the window and the record gives no exit or remaining place in it. Work
+	// exhausted after entry, including a censored segment moved earlier, gets no fallback.
+	if stage.terminal == unfinished && iss.workOver() &&
+		stage.pieces[len(stage.pieces)-1].recEnd.Before(r.w.From) && iss.inQueue == 0 {
+		stage.terminal = completed
+	}
 	r.leaveIfOver(iss)
 }
 

@@ -21,8 +21,16 @@ to: given apart from the slots (assumption 11).
   An issue that never reached the line is no work a rule could move, and another project's issue is in the window only as a blocker or a parent.
   An issue is done at the moment the daemon took it out of the workflow at `done` or moved it to `done`, and a later write of `done` in Dispatch is that same close.
   Where Dispatch shows the issue leaving `done` after that moment and reaching it again, the last close counts, and where the daemon shows no `done`, Dispatch's own moment does.
-  A run counts an issue whose work it runs as done at the run's own leave of it.
+  A run with recorded lengths counts a successful close only when the simulated work and the queue stays of that stage end.
+  The run then keeps the recorded time from the last obligation of the stage to its close.
+  That obligation is the end of the last work segment or the exit of the last queue stay, whichever is later.
+  A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
+  It releases the slot and ends flight, and a later reopen can start the next stage.
+  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
+  Exhausting an unfinished segment does not make a close.
+  This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
+  Forecasts take their outcomes from the fitted models, not the held-out window's future done, parked or censored disposition.
   `doneWithoutWork` is how many of them stood in flight at no moment of the window: issues that did no work in it, which no rule moves, counted apart so that a reader sees their share.
   `workLeft` is the work still under way at its end, and `neverStarted` the issues the record never started in it, each counted apart (assumptions 8 and 12).
 
@@ -97,6 +105,7 @@ to: against the time that stay stood in the queue.
   Evidence: A window's first facts are the slots, phases and turns the record shows at its start, which the collection reads from before the window's own span (`window.Window.Before`).
   The run starts there and runs nothing before it: each issue in flight enters at the piece of its work the start falls in, with the part the record ran before the start and the slot the record shows it holding, and each issue in the line keeps its recorded arrival (`run.enter`).
   Where the record gives no place in the work, an issue whose recorded work had all ended before the start and that stands in no merge queue is done at the start, and a piece whose length a model gives runs that length less the part the record ran.
+  This before-window fallback does not turn parking or work exhausted inside the window into a successful close.
   If it is wrong, every measure: Sound for one window and not for a steady state: the start state carries the recorded rule's choices into every rule's first day, which favours the recorded rule.
   If it is wrong, `firstDay`: The first day is read apart for this reason, so that a reader can weigh the rest of the window without it.
   The reading that would test it: Read the same measures over the window's first day and over the rest of it, under each rule, and compare the two.

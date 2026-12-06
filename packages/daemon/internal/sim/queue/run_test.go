@@ -46,7 +46,9 @@ func mustRegisterAdmission(rule sim.Rule[sim.AdmissionRule]) {
 // pull request of acme/repo-1 that the record shows entering the queue while the issue merges,
 // each approved at its head, and git's verdict between the two heads showing that the one
 // adds a conflict to the other. The record holds a group run of forty minutes for #10 and one
-// of ten minutes for #20.
+// of ten minutes for #20. The daemon takes each issue out of the workflow at done at the moment
+// the record shows its pull request leaving the queue merged, so a run closes each issue when
+// its own merge rule merges that pull request.
 func runFixture(t *testing.T) window.Window {
 	t.Helper()
 	w := window.Window{
@@ -59,19 +61,22 @@ func runFixture(t *testing.T) window.Window {
 		Issues:       map[string]*window.Issue{},
 	}
 	for _, each := range []struct {
-		key, todo, planned, merging, done string
+		key, todo, planned, merging, done, closed string
 	}{
-		{"ACME-1", "10:00", "11:00", "11:00", "11:15"},
-		{"ACME-2", "10:30", "11:30", "11:30", "11:45"},
+		{"ACME-1", "10:00", "11:00", "11:00", "11:15", "13:00"},
+		{"ACME-2", "10:30", "11:30", "11:30", "11:45", "14:00"},
 	} {
 		w.Issues[each.key] = &window.Issue{
 			Key: each.key, Project: "ACME", Repo: "acme/repo-1",
 			Status: []window.StatusAt{{At: at(t, each.todo), Status: "todo"}},
 			Labels: []window.LabelsAt{{At: at(t, each.todo), Labels: []string{"legion"}}},
-			Timeline: window.IssueTimeline{Segments: []window.WorkSegment{
-				{Phase: string(phase.Planning), Start: at(t, each.todo), End: at(t, each.planned), EndedBy: "move"},
-				{Phase: string(phase.Merging), Start: at(t, each.merging), End: at(t, each.done), EndedBy: "move"},
-			}},
+			Timeline: window.IssueTimeline{
+				Segments: []window.WorkSegment{
+					{Phase: string(phase.Planning), Start: at(t, each.todo), End: at(t, each.planned), EndedBy: "move"},
+					{Phase: string(phase.Merging), Start: at(t, each.merging), End: at(t, each.done), EndedBy: "move"},
+				},
+				Leaves: []window.Leave{{At: at(t, each.closed), Status: "done"}},
+			},
 		}
 	}
 	w.Repositories = map[string]*window.Repository{"acme/repo-1": {

@@ -47,16 +47,23 @@ func work(t *testing.T, name phase.Phase, from, to string) window.WorkSegment {
 }
 
 // fixtureIssue is an issue of a fixture window: it reaches todo with the project's label at the
-// moment todo names, and the record shows it working the segments given, each at its own time.
+// moment todo names, works the given segments, and closes when its last finite segment ends.
+// A test of unfinished or parked work supplies its own leaves instead.
 func fixtureIssue(t *testing.T, key, todo string, segments ...window.WorkSegment) *window.Issue {
 	t.Helper()
-	return &window.Issue{
+	issue := &window.Issue{
 		Key:      key,
 		Project:  "ACME",
 		Status:   []window.StatusAt{{At: at(t, todo), Status: "todo"}},
 		Labels:   []window.LabelsAt{{At: at(t, todo), Labels: []string{"legion"}}},
 		Timeline: window.IssueTimeline{Segments: segments},
 	}
+	if len(segments) > 0 {
+		if end := segments[len(segments)-1].End; !end.IsZero() {
+			issue.Timeline.Leaves = []window.Leave{{At: end, Status: "done"}}
+		}
+	}
+	return issue
 }
 
 // fixtureWindow is a window of the fixtures' day: from 08:00 to 20:00, with slots as the cap in

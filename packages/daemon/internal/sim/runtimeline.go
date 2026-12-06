@@ -132,7 +132,10 @@ func (r *run) drawWork() {
 // the donor's own work, which belong to the donor and not to the issue that draws its lengths.
 func drawnWork(donor *issueRun, arrive time.Time) []*stage {
 	from := donor.stages[0]
-	drawn := &stage{arrive: arrive, recBase: from.recBase, pieces: slices.Clone(from.pieces)}
+	drawn := &stage{
+		arrive: arrive, recBase: from.recBase, pieces: slices.Clone(from.pieces),
+		terminal: from.terminal, exit: from.exit, worked: from.worked,
+	}
 	for at := range drawn.pieces {
 		drawn.pieces[at].back, drawn.pieces[at].backFrom = "", ""
 	}
@@ -406,6 +409,15 @@ func (r *run) timeline() Timeline {
 			// An issue the run runs no work of is done where the record shows it done: no
 			// rule moves it, and the scorecard gives such issues apart (DoneWithoutWork).
 			course.Done = recordedDone(iss.in)
+		} else if r.lengths == nil && iss.out && iss.current() == nil {
+			// A Dispatch-only close after the last worked stage parked is external: the
+			// run moves that stage's leave, not a later close with no work behind it.
+			last := iss.stages[len(iss.stages)-1]
+			if last.terminal == parked {
+				if close := recordedDone(iss.in); close.After(last.exit) {
+					course.Done = maxTime(close, iss.exited)
+				}
+			}
 		}
 		for _, slot := range iss.slots {
 			course.Slots = append(course.Slots, slot.Taken)

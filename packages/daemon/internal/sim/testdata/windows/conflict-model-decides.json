@@ -101,7 +101,8 @@
             "trigger": "implementation_ready"
           }
         ],
-        "pods": [{ "start": "2001-03-05T10:00:00Z" }]
+        "pods": [{ "start": "2001-03-05T10:00:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:00:00Z", "status": "done" }]
       }
     },
     "ACME-2": {
@@ -193,11 +194,11 @@
       }
     ],
     "record": {
-      "done": 1,
-      "workLeft": 1,
-      "inFlight.average": 1.25,
+      "done": 2,
+      "workLeft": 0,
+      "inFlight.average": 0.5,
       "inFlight.max": 2,
-      "inFlight.hours": 5,
+      "inFlight.hours": 2,
       "slotHours.inTurn": 2,
       "slotHours.noTurn": 3,
       "loops[conflict].rounds": 1,
