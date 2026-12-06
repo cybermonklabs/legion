@@ -864,6 +864,8 @@ During that interval, the window keeps the pull request in its snapshot with its
 This prevents a new success for its shared head or a lower-ranked conflicting pull request.
 A confirmed queue entry keeps its `Queued` success.
 The existing stale-read rule still applies.
+Outside the merge queue, a pull request that GitHub answers `CONFLICTING` at its current head and base is refused before its reviews are read.
+It holds nothing, so a lower-ranked conflicting pull request can get a success.
 
 `delivery.ReadWindow` reads the head rows and the reviews in two statements.
 The evaluator's read (`delivery.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
@@ -950,7 +952,7 @@ A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
-A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews.
+A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
 A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.

@@ -48,6 +48,8 @@ An approval counts only once a writers-only GitHub read returns it. A review eve
 `ReadWindow` keeps a pull request's reviews unread while an event's approval awaits a recorded writers-only read.
 This prevents new successes for a shared head and lower-ranked conflicting pull requests.
 Confirmed queue stays and the existing stale-read rule keep their usual precedence.
+GitHub's `CONFLICTING` answer at the current head and base also takes precedence.
+Outside the queue, `Ready` refuses such a pull request before it reads its reviews, so it holds no other pull request, and a lower-ranked conflicting pull request can get a success.
 `ReadWindow` reads the head rows and the reviews in two queries.
 `LoadWindowSnapshot` and `ReadWindowTail` run both queries in one read-only REPEATABLE READ transaction, so both queries read one snapshot.
 The review query identifies unconfirmed approvals in the same snapshot as confirmed reviews.

@@ -992,8 +992,10 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 // page answers no pull request, fails, or has a cursor that does not advance, is recorded with its
 // reviews unread: its head row and facts are written from this read, and its review rows are left
 // as they were (ReviewsUnread), so a pull request no event has reached is still a subject of the
-// window, judged unknown. That write of its facts has a context of its own, bound to a second as
-// markReviewsUnread's is, so a page that the read's cancellation or deadline cut short still
+// window, judged unknown unless GitHub answers it CONFLICTING at its head and base: outside the
+// merge queue, mergewindow.Ready refuses it on that conflict before it reads the reviews, so it
+// holds no other pull request. That write of its facts has a context of its own, bound to a second
+// as markReviewsUnread's is, so a page that the read's cancellation or deadline cut short still
 // records the pull request. Nothing is written over an event that reached the row since started,
 // except that a page that fails or does not advance also marks the reviews unread over it
 // (markReviewsUnread). That failure is the first error readPull returns, after these writes, and
