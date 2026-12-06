@@ -224,6 +224,15 @@ def check_merge_group_base(repo):
         tree = subprocess.run(["git", "archive", "HEAD", "--", *paths], cwd=repo, env=clean, check=True,
                               capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(work)], input=tree, check=True)
+        # This case checks the merge-group base for fixture and airlock only; a model directory
+        # outside the extracted paths would make manifest.Load refuse the whole manifest.
+        manifest_path = work / "tests/models/manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["models"] = [m for m in manifest["models"] if m["id"] in ("fixture", "airlock")]
+        missing = {"fixture", "airlock"} - {m["id"] for m in manifest["models"]}
+        if missing:
+            raise AssertionError(f"merge group: this case needs {', '.join(sorted(missing))} in the manifest")
+        manifest_path.write_text(json.dumps(manifest) + "\n")
         git(work, "init", "-q", "-b", "main")
         git(work, "add", "-A")
         git(work, "commit", "-qm", "main")
