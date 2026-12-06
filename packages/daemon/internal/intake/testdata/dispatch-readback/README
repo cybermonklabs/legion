@@ -2,9 +2,11 @@ Dispatch events as the daemon's read-back meets them (dispatch://INFRA-6845, pla
 variant, the Envoy envelope as Dispatch's outbox published it on the bus (<variant>.envelope.json)
 and Dispatch's answer to GET /api/v1/issues/<KEY>/events?ids=<id> for the same event
 (<variant>.ids.json), the read the daemon makes before it applies a Dispatch fact. Every event was
-written and published by a real scratch Dispatch on 2026-12-01; no file is written by hand but the
-synthetic pair named below. internal/dispatch's testdata/reviews holds the reviews lists and the
-artifact reads captured in the same runs; its README names them.
+written and published by a real scratch Dispatch: on 2026-12-01, but for the four of a check's
+result, its retraction, a pull request's attribution and a deploy, on 2026-12-06 (the d1066d6d run
+below). No file is written by hand but the synthetic pair named below. internal/dispatch's
+testdata/reviews holds the reviews lists and the artifact reads captured in the 2026-12-01 runs;
+its README names them.
 
 The builds. Each binary is cmd/dispatch of packages/envoy, built with go1.27.3:
 
@@ -19,6 +21,11 @@ The builds. Each binary is cmd/dispatch of packages/envoy, built with go1.27.3:
             Each of the two older trees was exported, never checked out, and built in it:
               git -C <workspace> archive <commit> | tar -x -C "$CAP/tree-<commit>"
               cd "$CAP/tree-<commit>/packages/envoy" && go build -o "$CAP/bin/dispatch-<commit>" ./cmd/dispatch
+  d1066d6d  d1066d6d361c9b3c49d5dd87ab0c53a087f4838d, the head of legion/INFRA-6845 one commit after
+            its merge (430f36f8) of legion/INFRA-6844 at 9649345e, which carries main and added the
+            result events result.recorded, result.retracted, issue.pull_request_attribution_changed
+            and deploy.recorded. Built from the workspace's tree, as head was:
+              cd packages/envoy && go build -o "$CAP/bin/dispatch-head" ./cmd/dispatch
   $CAP is a directory of the capture's own under $TMPDIR (mktemp -d), removed after the capture.
 
 The files, each with the issue of the head capture whose event it holds (event ids are the
@@ -96,6 +103,21 @@ capture's own):
                                 read from the head binary started afterwards on the same database
                                 (`kind` person and no `carries_version` key, the shape of a review
                                 event stored before INFRA-6844).
+  From the d1066d6d run, on a database of its own, whose event ids are its own:
+  result-recorded               ACME-1, event 5, result.recorded: session ...0001's fail of the
+                                check `unit` at 1111111111111111111111111111111111111111 (write 77)
+  result-retracted              ACME-1, event 6, result.retracted of that result by the session
+                                that recorded it (write 78)
+  deploy-recorded               ACME-1, event 8, deploy.recorded: the person's deploy of the program
+                                widgets-api, which the check `live` (subject production) reads, on
+                                the one open issue holding a result of it not retracted (write 80)
+  issue-pull-request-attribution-changed
+                                ACME-2, event 12, issue.pull_request_attribution_changed by the
+                                system actor delivery-attribution: pull request #5 of acme/widgets
+                                reaching ACME-2 from nobody by its branch legion/ACME-2 (`from`
+                                null, `to` ACME-2, `source` branch), which Dispatch learned from
+                                GitHub, the stand-in ghstandin below, for the commit of a result
+                                recorded at that pull request's head (write 83)
 
 artifact.digest has no pair here: no Dispatch at the head writes it. Its row builds the whole event
 in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent
@@ -125,6 +147,12 @@ decodes to one more field of the fact:
   issue.claimed                                payload.claim.actor    DispatchClaim.ClaimedBy
   issue.released                               the stored release's `claim` is null, against a
                                                delivered copy whose `claim` names a holder
+  result.recorded                              payload.verdict        DispatchResultChanged.Verdict
+  result.retracted                             payload.result_id      DispatchResultChanged.ResultID
+  issue.pull_request_attribution_changed, deploy.recorded
+                                               none but `seq`         DispatchResultChanged holds
+                                                                      the event's issue and Seq
+                                                                      alone
 The rows of a `kind` or a `carries_version` that no Dispatch writes are synthetic too, each a
 captured shape with that one key changed: `kind` "" (empty), null and 1 (a number), and
 `carries_version` "x" and 0, in the payload of artifact-approved-person.ids.json (and on the
@@ -158,6 +186,20 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
   535f64ce  Dispatch :14736, NATS :14743, database w1capture_535f64ce_<epoch>; then stopped and the
             head binary started on the same database, port and NATS server, which applied
             20261130181700_artifact_reviews_carries_version and its back-fill 20261130181734.
+  d1066d6d  Dispatch :14933, NATS :14931 (monitor :14932), database w10capture_head_<epoch>.
+            Restarted once on the same database and port, for write 83 alone, with the settings
+            startScratchDispatchOn adds for a server given a GitHub (scratchAppKey), its GitHub the
+            stand-in ghstandin below on :14934:
+              DISPATCH_GITHUB_API_BASE=http://127.0.0.1:14934
+              DISPATCH_APP_CLIENT_ID=Iv1.scratch
+              DISPATCH_APP_PEM_B64=<the base64 of a PEM RSA key made for the run (openssl genrsa
+                -traditional 2048), kept under $CAP and never written down>
+            No Dispatch with no App key writes issue.pull_request_attribution_changed: its one
+            writer is a head row's change of issue (delivery/pull_request_heads.go,
+            UpsertPullRequestHead), and each writer of a head row reads GitHub: the `pull_request`
+            envelope's intake, idle with no App key (delivery/intakes.go, startIntakes), the
+            reconcile's read of a pull request, and the read-through a recorded result makes for its
+            commit (api/results.go, readThroughPullRequests), the one write 83 makes.
 
 The subscriber, started on each NATS server before the run's first write, kept each message's raw
 body, one envelope a line:
@@ -298,6 +340,29 @@ string's content.
   69 person POST /api/v1/artifacts/<ACME-1 spec>/reviews {"state":"approved"}  -> artifact.approved (event 7)
   70-72 the writes of 54 to 56 on ACME-2 (internal/dispatch's testdata/reviews, carry-of-carry)
 
+  d1066d6d, :14933. CHECKS is :::check{#unit surface="cli" run="go test ./..." negative_control="A
+  widget built broken fails go test ./..."}\nThe widgets build and their tests pass.\n:::\n\n
+  :::check{#live when="after_merge" subject="production" program="widgets-api"}\nThe deployed
+  widgets API answers.\n:::\n, and UNIT its first block alone, through its :::\n, each a JSON
+  string's content (its quotes escaped).
+  73 person POST /api/v1/projects {"key":"ACME","name":"Capture"}
+  74 person PUT /api/v1/projects/ACME/default-repository {"repo":"acme/widgets"}
+  75 agent POST /api/v1/issues {"project":"ACME","title":"Results of a Verification document","spec":"# Results\n\nAn issue whose checks take a result, a retraction and a deploy.\n","actor":ACTOR}  -> ACME-1
+  76 agent POST /api/v1/issues/ACME-1/artifacts {"name":"verification.md","content":CHECKS,"actor":ACTOR}  -> ACME-1's Verification document
+  77 agent POST /api/v1/issues/ACME-1/results {"check":"unit","verdict":"fail","commit":"1111111111111111111111111111111111111111","failed":1,"surface":"cli","run":"go test ./...","observed":"One widget test failed.","actor":ACTOR}  -> result.recorded (event 5)
+  78 agent POST /api/v1/results/<the result of write 77>/retract {"reason":"The run read the wrong commit.","actor":ACTOR}  -> result.retracted (event 6)
+  79 agent POST /api/v1/issues/ACME-1/results {"check":"live","verdict":"pass","commit":"2222222222222222222222222222222222222222","surface":"api","run":"curl the widgets API","observed":"The widgets API answered 200.","actor":ACTOR}  -> result.recorded (event 7)
+  80 person POST /api/v1/deploys {"repo":"acme/widgets","program":"widgets-api","commit":"2222222222222222222222222222222222222222"}  -> deploy.recorded (event 8), appended on each open issue of acme/widgets holding a result, not retracted, of a check of production or the graph that reads widgets-api or names no program (delivery/deploys.go, liveCheckIssues): ACME-1 alone
+  81 agent POST /api/v1/issues {"project":"ACME","title":"Pull request attributed by its branch","spec":"# Attribution\n\nAn issue whose pull request Dispatch learns from a result recorded at its head.\n","actor":ACTOR}  -> ACME-2
+  82 agent POST /api/v1/issues/ACME-2/artifacts {"name":"verification.md","content":UNIT,"actor":ACTOR}
+  The server was stopped and started again with the App settings above, the stand-in run as
+  `ghstandin 127.0.0.1:14934 5555555555555555555555555555555555555555 5 legion/ACME-2 6666666666666666666666666666666666666666 'Attribute the widgets pull request'`:
+  83 agent POST /api/v1/issues/ACME-2/results {"check":"unit","verdict":"pass","commit":"6666666666666666666666666666666666666666","surface":"cli","run":"go test ./...","observed":"Every widget test passed.","negative_control":"A widget built broken fails go test ./...","actor":ACTOR}  -> result.recorded (event 11), then issue.pull_request_attribution_changed (event 12)
+     Dispatch asked the stand-in for acme/widgets' installation (its token was minted at the
+     restart), whether the repository holds the commit (200, the SHA), and for the commit's pull
+     requests (#5, whose branch names ACME-2 and whose title names no issue), and wrote #5's head
+     row credited to ACME-2.
+
 The reads. Every read was made under the agent token, as the daemon reads:
   printf 'Authorization: Bearer %s' "$AGENT_TOKEN" | curl -sS -H @- "$BASE/api/v1/issues/<KEY>/events?ids=<id>"
 the envelope of the same event being the subscriber's line whose `event_id` is dispatch-<id>, of
@@ -311,8 +376,11 @@ replaced: the project was created as ACME on each server, the sessions' ids were
 00000000-0000-7000-8000-00000000000<n> from the first write, and the person is the rigs' own
 `smoke`. The files were then formatted with `bunx --package @biomejs/biome@2.5.15 biome format
 --write`, which changes whitespace alone.
+The d1066d6d run's filter was jq-1.7's own release binary (jq-linux-amd64 of jqlang/jq's jq-1.7)
+under $CAP, the pod's /usr/bin/jq being jaq 3.1.1 by then; it changed nothing in those four events,
+none of whose actors carries `origin`, `act` or `owner`, and biome's format changed nothing either.
 
-The two helper programs, which lived only under $CAP:
+The helper programs, which lived only under $CAP:
 
   w1blockpeer, built in packages/envoy/cmd/w1blockpeer of an export of 9f889c4a (git archive
   9f889c4a packages/envoy), so it reaches the module's internal packages: it dials
@@ -331,3 +399,29 @@ The two helper programs, which lived only under $CAP:
     GET /v1/sessions            -> 200 [record]
     POST /v1/messages/send      -> 200 {"event_id":"envelope-1","recipient":"<session>"}
     anything else               -> 404 {"error":"not found"}
+
+  ghstandin, of the d1066d6d run, a module of its own that imports the standard library alone: a
+  stand-in for GitHub's REST API as newDoneByChecksGitHub (internal/daemon/
+  done_by_checks_rig_test.go) answers Dispatch, holding acme/widgets with main at a base commit and
+  one open pull request from a branch at a head commit after it. It checks no signature and prints
+  each request:
+    ghstandin <addr> <main's commit> <number> <branch> <head commit> <title>
+    GET /app/installations, GET /repos/acme/widgets/installation
+                                -> 200 the App's one installation, 77, on acme
+    POST /app/installations/{id}/access_tokens
+                                -> 201 a token
+    GET /installation/repositories
+                                -> 200 acme/widgets alone
+    GET /repos/acme/widgets     -> 200 its name, and its default branch main
+    GET /repos/acme/widgets/pulls, and /pulls/<number> with /commits or /reviews after it
+                                -> the open pull request (the title, body "", author smoke, the
+                                   branch at the head commit and base main, both of acme/widgets),
+                                   its one commit, whose message is the title, and no review; a
+                                   list asked for closed ones, or a page after the first, is []
+    GET /repos/acme/widgets/commits/{ref}
+                                -> 200 the commit main, the branch or a held commit names (the SHA
+                                   alone under application/vnd.github.sha), and 422 "No commit
+                                   found for SHA: <ref>" for any other
+    GET /repos/acme/widgets/commits/{sha}/pulls
+                                -> 200 [the pull request] for its head commit, [] for any other
+    anything else               -> 404 {"message":"Not Found"}

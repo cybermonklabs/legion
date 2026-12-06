@@ -463,13 +463,15 @@ func isIssueEvent(typ string) bool {
 
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
-// close, hand-back and edit, a comment on an ask, and an issue's claim and release. An event of
-// any other type is no fact.
+// close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
+// what Dispatch computes for an issue's checks: a result's record and retraction, a pull request
+// reaching the issue or leaving it, and a deploy. An event of any other type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
+	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
