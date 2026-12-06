@@ -16,7 +16,8 @@ import (
 // before merging (MergeComesNext) - retro, or accepting where no step of the task follows the
 // acceptance, which on the default steps is every accepting, or held from one of them - nothing is
 // acted on, whatever the rules: the conflict waits for merging, where the merger merges the base
-// forward. Testing and active review do not request a merge for any rule. A
+// forward. So is a parent held for its children, from merging or from retro: both stand at their
+// retro (record.StandsAt). Testing and active review do not request a merge for any rule. A
 // required context is green by a check run on the head that succeeded, or by a success status the
 // record keeps for the head once a settlement stands for it; a failed run, a run or a status of
 // another head, and a status kept while no settlement stands for the head are not green. Each
@@ -60,12 +61,17 @@ func TestConflictNeedsMergeAnswersTheFirstReasonThatHolds(t *testing.T) {
 		{"merging under a strict ruleset", issueIn(phase.Merging), phase.Order, green, strict, record.ConflictMergeNext},
 		{"merging, every check green", issueIn(phase.Merging), phase.Order, green, requires("ci"), record.ConflictMergeNext},
 		{"held from merging", heldFrom(phase.Merging), phase.Order, green, requires("ci"), record.ConflictMergeNext},
+		{"held from merging for its children, on the line of the retro beside the merge, under a strict ruleset",
+			record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Merging, Reason: record.HoldForChildren}},
+			[]phase.Phase{phase.Implementing, phase.Reviewing, phase.Merging}, green, strict, ""},
 		{"accepting a step follows, every check green", issueIn(phase.Accepting), reviewedAfter, green, requires("ci"), ""},
 		{"accepting a step follows, before the rules are read", issueIn(phase.Accepting), reviewedAfter, green, nil, record.ConflictRulesUnread},
 		{"accepting a step follows, a required check with no run", issueIn(phase.Accepting), reviewedAfter, settled(nil), requires("ci"), record.ConflictCheckNotGreen},
 		{"held from accepting a step follows, a required check with no run", heldFrom(phase.Accepting), reviewedAfter, settled(nil), requires("ci"), record.ConflictCheckNotGreen},
 		{"accepting on a line that holds no acceptance, before the rules are read", issueIn(phase.Accepting),
 			[]phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}, green, nil, record.ConflictRulesUnread},
+		{"accepting on the line of the retro beside the merge, a required check with no run", issueIn(phase.Accepting),
+			[]phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Merging}, settled(nil), requires("ci"), ""},
 		{"retro of a task whose acceptance a step follows, under a strict ruleset", issueIn(phase.Retro), reviewedAfter, green, strict, ""},
 		{"merging of a task whose acceptance a step follows", issueIn(phase.Merging), reviewedAfter, green, requires("ci"), record.ConflictMergeNext},
 		{"testing, no rules read", issueIn(phase.Testing), phase.Order, green, nil, ""},
