@@ -1755,9 +1755,8 @@ func toldFinding(r round) record.StuckTold {
 // askMergeState asks the daemon to read GitHub's merge state for the pull request fact is of,
 // when the fact owes that read (mergeStateOwed, Config.ReadMergeState): the round the fact has
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
-// conflict, the fact moves the head of an active issue's open pull request, or it settles the
-// checks of a head the record holds conflicting where the decision on that conflict reads them
-// (settlementRedecidesConflict).
+// conflict, the fact moves the head of an active issue's open pull request, or it is a settlement
+// of the head that settlementRedecidesConflict owes a read for.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -1802,9 +1801,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		// waiting on GitHub, and one push to a branch asks for no ladder beside its synchronize's.
 		pr, err = e.pullRequestRowByBranch(ctx, tx, fact.Repo, fact.Branch)
 	case intake.PullRequestChecks:
-		// A settlement ends the checks of the head it names (the listener settles a commit once
-		// every check it has seen there is terminal), which a conflict put off while they ran waits
-		// for; a settlement of another head ends none of the head the record stands at.
+		// The listener settles a head only once every check it observed there is terminal.
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 		settled = fact.HeadSHA
 	case intake.PullRequestReview:
@@ -1855,18 +1852,16 @@ const (
 	// owes a read for every issue in the workflow.
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
-	// (intake.PullRequestChecks). It owes what causeOther owes, and a read where the record holds
-	// that head conflicting and the decision on the conflict reads the head's checks
-	// (settlementRedecidesConflict).
+	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
+	// settlementRedecidesConflict owes.
 	causeHeadSettled
 )
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
-// when a settlement ends the checks of a head the record holds conflicting where the decision on
-// that conflict reads them (settlementRedecidesConflict), or when a review needs an updated merge
-// state to advance. cause is what the fact did to the pull request (mergeStateCause).
+// when a settlement owes one (settlementRedecidesConflict), or when a review needs an updated
+// merge state to advance. cause is what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
