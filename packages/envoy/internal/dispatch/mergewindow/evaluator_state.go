@@ -63,8 +63,12 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or
-// process. Its transaction ends before HTTP. Ambiguous transport failures keep the reservation.
-func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time) (int64, time.Time, error) {
+// process: it reserves an attempt while the installation's attempts of the last minute are fewer
+// than perMinute and those of the last hour fewer than perHour, PostsPerMinute and PostsPerHour for
+// every post but a patch of a cap wait's numbers, which gets half of each (CapWaitPostsPerMinute,
+// CapWaitPostsPerHour). Its transaction ends before HTTP. Ambiguous transport failures keep the
+// reservation.
+func (e *Evaluator) reservePost(ctx context.Context, installation string, now time.Time, perMinute, perHour int) (int64, time.Time, error) {
 	if installation == "" {
 		return 0, time.Time{}, fmt.Errorf("check-write token has no installation scope")
 	}
@@ -87,7 +91,7 @@ func (e *Evaluator) reservePost(ctx context.Context, installation string, now ti
 			order by attempted_at desc offset $4 limit 1),
 		(select attempted_at from merge_window_post_attempts where installation=$1 and attempted_at>$3
 			order by attempted_at desc offset $5 limit 1)`,
-		installation, now.Add(-time.Hour), now.Add(-time.Minute), PostsPerHour-1, PostsPerMinute-1).Scan(&hour, &minute)
+		installation, now.Add(-time.Hour), now.Add(-time.Minute), perHour-1, perMinute-1).Scan(&hour, &minute)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
