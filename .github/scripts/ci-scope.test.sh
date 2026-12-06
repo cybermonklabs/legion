@@ -888,6 +888,8 @@ refused|github.event_name == 'pull_request' && needs.changes.outputs.typecheck =
 refused|needs.changes.outputs.typecheck == 'true' && (github.event_name == 'pull_request' || github.event_name == 'schedule')
 refused|github.event_name != 'workflow_dispatch' && needs.changes.outputs.typecheck == 'true'
 refused|${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+refused|(github.event_name == 'merge_group' || needs.changes.outputs.merge_group_base != '') && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
+refused|github.event_name == 'merge_group' || needs.changes.outputs.merge_group_base != ''
 null|github.event_name == 'pull_request' && needs.changes.outputs.mixed_or == 'true' || github.event_name == 'workflow_dispatch'
 null|github.event_name == 'pull_request' || needs.changes.outputs.typecheck == 'true'
 null|github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -895,10 +897,16 @@ null|(github.event_name != 'merge_group' || github.run_attempt == '1') && needs.
 null|github.event_name != 'workflow_dispatch' || needs.changes.result == 'success'
 null|contains('github.event_name == ''pull_request''', 'x') && needs.changes.outputs.typecheck == 'true'
 null|${{ !cancelled() }}
+null|(github.event_name == 'merge_group' || needs.changes.outputs.typecheck != '') && needs.changes.outputs.typecheck == 'true'
+null|(needs.changes.outputs.merge_group_base != '' || needs.changes.outputs.merge_group_base != '') && needs.changes.outputs.typecheck == 'true'
+null|(github.event_name == 'workflow_dispatch' || needs.changes.outputs.merge_group_base != '') && needs.changes.outputs.typecheck == 'true'
 ROWS
 check "dispatch_reason reads private-names' whole condition in ci.yaml as no dispatch" \
   "$(is "$(jq -n -r -L "$script_dir" --argjson workflow "$(yq -o=json . "$ci")" \
     'include "ci-job-graph"; {workflow: $workflow, producers: {}} | dispatch_reason("private-names")')" "$no_dispatch_reason")"
+check "dispatch_reason reads worker-image's condition in ci.yaml, its replacement term beside the merge_group test, as no dispatch" \
+  "$(is "$(jq -n -r -L "$script_dir" --argjson workflow "$(yq -o=json . "$ci")" \
+    'include "ci-job-graph"; {workflow: $workflow, producers: {}} | dispatch_reason("worker-image")')" "$no_dispatch_reason")"
 
 echo "case: a failure of the script fails the step, and is no refusal"
 printf '{\n' > "$work/broken-producers.yaml"
@@ -958,6 +966,10 @@ check "a ci-job-graph.jq that ignores the producers file starts tool-fallback wi
 copy=$(scripts_with "$work/graph-no-whole" ci-job-graph.jq $'($condition | _event_test)\n          or (conjuncts' '(conjuncts')
 check "a ci-job-graph.jq that reads no whole-condition event test accepts private-names" \
   "$(SCRIPTS=$copy request private-names && is "$(out refusal)" "")"
+copy=$(scripts_with "$work/graph-no-replacement-term" ci-job-graph.jq \
+  'all($either[]; _event_test or (_unwrap | _replacement_term)) and any($either[]; _event_test)' 'all($either[]; _event_test)')
+check "a ci-job-graph.jq that reads no replacement term accepts a request of worker-image" \
+  "$(SCRIPTS=$copy request worker-image && is "$(out refusal)" "")"
 copy=$(scripts_with "$work/scope-classes" ci-scope.sh \
   'refused=$(graph -r --argjson members "$requested"' 'refused=$(graph -r --argjson classes "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml)" --argjson members "$requested"' \
   '$graph | dispatch_reason($member)' '(if $classes.selected_by[$member] != null or any($classes.always_run[]; . == $member) then $graph | dispatch_reason($member) else "the classes of ci-ok leave it out" end)')

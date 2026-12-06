@@ -27,7 +27,12 @@
 #                          (`&&` binds tighter than `||`), split as conjuncts($job) splits it. An
 #                          event test is an `||` of `github.event_name == '<event>'` tests,
 #                          parenthesized or not, each with an optional `&& github.run_attempt ==
-#                          '1'`, none of them workflow_dispatch. The job is ruled out when the whole
+#                          '1'`, none of them workflow_dispatch; beside at least one such test, a
+#                          disjunct may be the merge queue's replacement term
+#                          `needs.changes.outputs.merge_group_base != ''` (rule 30 of
+#                          check-ci-filters.sh), which holds on ci-replacement.sh's run alone, the
+#                          one writer of that output, and never on a request (the form of
+#                          worker-image). The job is ruled out when the whole
 #                          condition is an event test (the form of private-names), or when the
 #                          condition holds no top-level `||` and one of its top-level `&&`
 #                          conjuncts is an event test or one `github.event_name !=
@@ -130,11 +135,16 @@ def _attempt_one: test("^github\\.run_attempt\\s*==\\s*'1'$"; "i");
 
 def _not_dispatch: test("^github\\.event_name\\s*!=\\s*'workflow_dispatch'$"; "i");
 
+# _replacement_term: whether the input is the merge queue's replacement term, which holds only on
+# the replacement run ci-replacement.sh selects, a dispatch that is no request.
+def _replacement_term: test("^needs\\.changes\\.outputs\\.merge_group_base\\s*!=\\s*''$"; "i");
+
 # _event_test: whether the input is an event test (the header says what one is).
 def _event_test:
   _unwrap
   | _split_top("||") as $either
-  | if ($either | length) > 1 then all($either[]; _event_test)
+  | if ($either | length) > 1 then
+      all($either[]; _event_test or (_unwrap | _replacement_term)) and any($either[]; _event_test)
     else (_split_top("&&") | map(_unwrap)) as $both
       | (($both | length) == 1 and ($both[0] | _event_equal))
         or (($both | length) == 2

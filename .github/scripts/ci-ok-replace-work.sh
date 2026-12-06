@@ -137,9 +137,10 @@ def rw_def($inv): if .def == null then null else $inv.defs[.def] end;
 def rw_fix(f): f as $n | if ($n | length) == length then . else ($n | rw_fix(f)) end;
 # The first of the lines `[<name>, ...]` (the input) of each name, in their order.
 def rw_first_lines: reduce .[] as $l ([]; if any(.[]; .[0] == $l[0]) then . else . + [$l] end);
-# Whether the outputs $out of a changes that succeeded select the ci.yaml job (the input).
+# Whether the outputs $out of a changes that succeeded select the ci.yaml job (the input) on the
+# merge_group run of the group, where a merge-group-only job (ci-ok-classes.jq) is selected by its output.
 def rw_selected($classes; $out):
-  selection(.; $classes.selected_by; $out; $classes.pull_request_only; "merge_group").selected;
+  selection(.; $classes.selected_by; $out; $classes.pull_request_only; ($classes.merge_group_only // []); "merge_group").selected;
 # The first name of each instance of the definitions $cdefs (each leg of a literal matrix) that no
 # name of $by lists, where a matrix job listed once under its bare id stands for every leg.
 def rw_missing($cdefs; $by):

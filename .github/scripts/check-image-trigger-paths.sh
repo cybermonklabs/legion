@@ -156,7 +156,12 @@
 # `github.event_name == '<event>'` terms joined by `||` admits just those events, and a
 # `github.event_name != '<event>'` conjunct excludes that one, so coverage is owed only on the
 # triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
-# called workflow sees its caller's event. Any other use of github.event_name is refused.
+# called workflow sees its caller's event. Any other use of github.event_name is refused. Beside
+# at least one such `==` test, a disjunct of that conjunct may be the merge queue's replacement
+# term `needs.changes.outputs.merge_group_base != ''` (rule 30 of check-ci-filters.sh,
+# REPLACEMENT_TERM): it holds on the replacement run alone, a workflow_dispatch of the router at a
+# merge group's commit, which no path trigger starts, so it admits no event of its own and is no
+# filters clause.
 # `!github.event.pull_request.draft` as a top-level `&&` conjunct of neutral terms skips only a
 # draft's run; it is path-neutral while every `pull_request` and `pull_request_target` trigger
 # that runs its holder - its own workflow's and each `workflow_call` caller's - lists
@@ -180,23 +185,23 @@
 #   4. a run step the net catches, since skipping one leaves an image whose inputs no trigger
 #      owes,
 #   5. no image build found at all, since that checks nothing,
-#   6. the other direction: a pull request trigger path that starts an image build and nothing
-#      else, yet matches a file no build it starts reads, since each push to a pull request
-#      touching only such files then builds an image for nothing. That is (a) a `pull_request`
-#      or `pull_request_target` trigger of a workflow whose every job only builds or needs a job
-#      that does, with no paths-filter filter selecting the
+#   6. the other direction: a pull request or merge group trigger path that starts an image build
+#      and nothing else, yet matches a file no build it starts reads, since each push to a pull
+#      request, and each merge group, touching only such files then builds an image for nothing.
+#      That is (a) a `pull_request` or `pull_request_target` trigger of a workflow whose every job
+#      only builds or needs a job that does, with no paths-filter filter selecting the
 #      build; and (b) a path that paths-filter filters select, where each of those filters
 #      decides only jobs that only build — a building job with nothing beside its build but
 #      checkout, buildx and registry steps, or a call of a workflow whose jobs pass that same
-#      test — and the
-#      job's gates admit a pull request event. There the event's paths AND the filters must
-#      match only files the builds read, the workflows involved (the building one and the
-#      caller), the file that holds the trigger's router, the steps of the changes job the trigger's
-#      workflow calls (workflow_paths.router), or a file of .github/ci-gates, which a filter is
-#      computed from: each decides whether the job runs and reaches no build input. A `push` or
-#      `merge_group` trigger, a filter
-#      that also decides a job doing more, and a workflow with other jobs are left alone: what
-#      they start reads more than an image.
+#      test — and the job's gates admit a pull request or a merge group event. There the
+#      event's paths AND the filters must match only files the builds read, the workflows
+#      involved (the building one and the caller), the file that holds the trigger's router, the
+#      steps of the changes job the trigger's workflow calls (workflow_paths.router), or a file
+#      of .github/ci-gates, which a filter is computed from: each decides whether the job runs
+#      and reaches no build input. A `merge_group` trigger is held only through (b): GitHub
+#      gives that event no `paths`, so one that no filter selects has nothing to narrow, and it
+#      is left alone. So are a `push` trigger, a filter that also decides a job doing more, and
+#      a workflow with other jobs: what they start reads more than an image.
 #      One test for a job wherever its steps are: ci.yaml's jobs each hold theirs in a called
 #      workflow of their own, so a job that builds an image and then runs a suite against it is
 #      a job doing more whether its steps are in ci.yaml or in the file ci.yaml calls.
@@ -303,6 +308,9 @@ DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
+# The merge queue's replacement term (rule 30 of check-ci-filters.sh): ci-replacement.sh is the one
+# writer of merge_group_base, on the replacement run, a workflow_dispatch and no path trigger.
+REPLACEMENT_TERM = re.compile(r"needs\.changes\.outputs\.merge_group_base\s*!=\s*''", re.I)
 # A CALL MODE (the GATES paragraph above): `inputs.<name> == ''`, exactly the empty literal, so
 # `== ''''` (GitHub's escaped quote, the one-quote string) is not one. Neutral only for the input
 # names call_inputs admits for the job's own workflow, the `modes` gate_outputs is handed.
@@ -943,6 +951,17 @@ def unwrap(expression: str) -> str:
     return expression
 
 
+def replacement_disjunct(part: str) -> bool:
+    """Whether a top-level `&&` conjunct is an event term with the merge queue's replacement term
+    beside it: `github.event_name == '<event>'` tests and REPLACEMENT_TERM joined by `||`, at least
+    one of each and nothing else. The replacement term reads an output of `changes`, yet it is no
+    filters clause: it holds on the replacement run alone, which no path trigger starts, so the
+    conjunct admits exactly the events its tests name."""
+    terms = [unwrap(term).strip() for term in split_top(part, "||")]
+    named = [EVENT_TERM.fullmatch(term) for term in terms if not REPLACEMENT_TERM.fullmatch(term)]
+    return len(named) < len(terms) and bool(named) and all(match and match.group(1) == "==" for match in named)
+
+
 def gate_outputs(
     condition: str,
     modes: dict[str, str | None],
@@ -961,7 +980,8 @@ def gate_outputs(
     two event terms `!github.event.pull_request.draft` and `github.event.action != 'closed'`,
     `github.run_attempt == '1'`, and a CALL_MODE comparison on an input `modes` admits; or an
     event term — `github.event_name == '<event>'` tests joined by `||`, which admits only those
-    events, or one `github.event_name != '<event>'`, which excludes that event, and which,
+    events, with the merge queue's replacement term beside them or not (replacement_disjunct),
+    or one `github.event_name != '<event>'`, which excludes that event, and which,
     ||-joined with such neutral terms, excludes none of them; or it is refused, quoting
     the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
     in the filters clause the draft term only widens. gating_filters admits that skip only
@@ -986,7 +1006,7 @@ def gate_outputs(
             kept.append(part)
         else:
             taken.append(entry)
-    clauses = [part for part in kept if NEEDS_OUTPUT.search(part)]
+    clauses = [part for part in kept if NEEDS_OUTPUT.search(part) and not replacement_disjunct(part)]
     for part in kept:
         if part in clauses:
             continue
@@ -994,8 +1014,8 @@ def gate_outputs(
         if all(neutral(term, modes) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue
-        named = [EVENT_TERM.fullmatch(term) for term in terms]
-        if all(match and match.group(1) == "==" for match in named):
+        named = [EVENT_TERM.fullmatch(term) for term in terms if not REPLACEMENT_TERM.fullmatch(term)]
+        if named and all(match and match.group(1) == "==" for match in named):
             admitted &= {match.group(2).lower() for match in named}
             continue
         # One `github.event_name != '<event>'`, alone or ||-joined with neutral terms. Alone it
@@ -1790,9 +1810,9 @@ if not builds:
         "delete this check"
     )
 
-# Per pull request trigger path that starts a build, its filters, the workflow whose trigger it
-# is, the paths-filter filters that select it, and every file the builds it starts read: the
-# reverse check below reads them.
+# Per pull request trigger path that starts a build, and per merge group trigger that paths-filter
+# filters select, its filters, the workflow whose trigger it is, the paths-filter filters that
+# select it, and every file the builds it starts read: the reverse check below reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 # One gate decides every build of its job, so the allowance for a narrowed output is the job's:
 # it holds only while EVERY docker/build-push-action step of the job publishes nothing.
@@ -1863,7 +1883,7 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
     triggers = apply_gates(reached, gates, workflow)
     read = {path for _, files in inputs for path in files}
     for label, event, filters, origin, selectors in triggers:
-        if event in PULL_REQUEST_EVENTS:
+        if event in PULL_REQUEST_EVENTS or (event == "merge_group" and selectors):
             started.setdefault(label, (filters, origin, selectors, set()))[3].update(read)
     for label, _, filters, _, _ in triggers:
         for name, files in inputs:
@@ -2083,15 +2103,17 @@ def jobs_selected_by(workflow: Path, label: str) -> list[str]:
     return selected
 
 
-# The other direction, for a pull request: a trigger path that starts an image build at every
-# push to a pull request whose diff it matches must match nothing the builds it starts do not
-# read (a file the .dockerignore drops, or one no COPY names), or a pull request touching only
-# such files builds an image for nothing, in the queue the required checks wait in. A path is
-# held to this when it starts builds and nothing else: when paths-filter filters select it, each
-# of them decides only jobs that only build (builds_only); when none do, the workflow whose
-# trigger it is only builds (only_builds). A push, a merge group, a filter that also decides a
-# job doing more, and a workflow with other jobs are left alone, since what they start reads
-# more than the image. The workflows involved, the building one and the caller, count as read.
+# The other direction, for a pull request and a merge group: a trigger path that starts an image
+# build at every push to a pull request, or at every merge group, whose diff it matches must match
+# nothing the builds it starts do not read (a file the .dockerignore drops, or one no COPY names),
+# or a pull request or a merge group touching only such files builds an image for nothing, in the
+# queue the required checks wait in. A path is held to this when it starts builds and nothing
+# else: when paths-filter filters select it, each of them decides only jobs that only build
+# (builds_only); when none do, the workflow whose trigger it is only builds (only_builds). A merge
+# group is held only where filters select it, since GitHub gives its event no `paths` to narrow.
+# A push, a filter that also decides a job doing more, and a workflow with other jobs are left
+# alone, since what they start reads more than the image. The workflows involved, the building
+# one and the caller, count as read.
 for label, (filters, origin, selectors, read) in started.items():
     wider = next(
         (
@@ -2122,13 +2144,16 @@ for label, (filters, origin, selectors, read) in started.items():
     own = {declaring_gate_file(name.rsplit(" ", 1)[-1]) for _where, name in selectors} - {None}
     routed = read_router(origin)
     own.add(str(routed.path if routed else origin))
+    # workflow_paths.router names the router's file by its absolute path, and FILES names each
+    # file by its path from the working directory, the tree's root: compare the two resolved.
+    own = {Path(path).resolve() for path in own}
     extra = [
         path
         for path in FILES
         if all(f.covers(path) for f in filters)
         and path not in read
         and path != str(origin)
-        and path not in own
+        and Path(path).resolve() not in own
     ]
     if not extra:
         print(f"{label}: matches only files its image builds read")
@@ -2141,8 +2166,8 @@ for label, (filters, origin, selectors, read) in started.items():
     )
     problems.append(
         f"::error file={origin}::{label} matches {extra[0]}{more}, which no image build reads, "
-        f"so a pull request touching only that builds an image for nothing; narrow the filter "
-        f"so it matches only files the build reads ({how})"
+        f"so a pull request or a merge group touching only that builds an image for nothing; "
+        f"narrow the filter so it matches only files the build reads ({how})"
     )
 
 # Every excusal is printed, so a reader can audit the list against what it excused.

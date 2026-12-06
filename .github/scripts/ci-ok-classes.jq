@@ -1,4 +1,4 @@
-# ci-ok's four classes of the router's jobs, read off each job's own `if:`, so that the only lists
+# ci-ok's five classes of the router's jobs, read off each job's own `if:`, so that the only lists
 # of jobs written beside the jobs are ci-ok's needs: and CI_OK_EXEMPT, and two pull requests that
 # each add a job beside a different one edit no line in common.
 #
@@ -9,6 +9,11 @@
 #                      ci-ok.sh holds the job to success when the output is 'true' (ci-ok.jq);
 #   pull_request_only  those of them whose `if:` also holds `github.event_name == 'pull_request'`:
 #                      selected only on a pull_request run;
+#   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
+#                      the test rule 12 of check-ci-filters.sh reads a merge-group-only job by
+#                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
+#                      holding only `github.event_name != 'merge_group'` does not pass: selected
+#                      only on a merge_group run;
 #   request_only       each job whose `if:` holds the request term with its own id,
 #                      `contains(needs.changes.outputs.requested_jobs, '"<id>"')`, as a conjunct of
 #                      its own (not the right side of a dispatch term's `||`, which every run but a
@@ -72,17 +77,23 @@ def own_request_term($id):
   | ($if | index("contains(needs.changes.outputs.requested_jobs, '\"\($id)\"')")) as $at
   | $at != null and ($if[:$at] | test("[|][|]\\s*$") | not);
 
+# Whether the `if:` holds `github.event_name == '<event>'`.
+def tests_event($event):
+  (.if // "") | tostring | test("github\\.event_name\\s*==\\s*'" + $event + "'");
+
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | .key as $job | .value as $if
    | {job: $job, outputs: ($if | tested_outputs),
       exempt: ($exempt | index($job) != null),
       classed: (($if | tested_outputs | length) <= 1 and ($if | not_true_outputs | length) == 0),
       request: ($if | own_request_term($job)),
-      pull_request: (($if.if // "") | tostring | test("github\\.event_name\\s*==\\s*'pull_request'"))}]
+      pull_request: ($if | tests_event("pull_request")),
+      merge_group: ($if | tests_event("merge_group"))}]
 | (map(select(.classed and .request))) as $request
 | map(select((.exempt | not) and ((.classed and .request) | not)))
 | {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
    pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
+   merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
    request_only: ($request | map({key: .job, value: .outputs[0]}) | from_entries),
    always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],
    unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries)}

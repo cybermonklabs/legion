@@ -7,13 +7,15 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
                                     "decisions to the outputs"),
     (f"{SCRIPTS}/ci_ok_classes.py", "lane-verdicts.py reads each output's jobs through it, and the harness copies it "
                                     "beside the script"),
-    (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output through it"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "the harness reads each gated job's output, and the classes it hands ci-ok.sh, "
+                                    "through it"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci_ok_classes.py and ci-ok-classes.sh run it"),
     (f"{SCRIPTS}/ci-scope.sh", "the changes job's scope step, which ci_router_outputs.py runs in its run root on every "
                                "event, so the outputs, the jobs and the run each case reads are the selector's"),
     (f"{SCRIPTS}/ci-job-graph.jq", "ci-scope.sh runs it for the flags, the step gates, a request's closure and its "
                                    "refusal"),
-    (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests"),
+    (f"{SCRIPTS}/gh-read.sh", "ci-scope.sh sources it for its reads of the pull requests, and runner-shutdown.sh for "
+                              "its bounded gh reads"),
     (f"{SCRIPTS}/ci-scope-outputs.sh", "ci-scope.sh and ci-replacement.sh write their outputs with it"),
     (f"{SCRIPTS}/ci-replacement.sh", "ci-scope.sh hands it the replacement runs the R2 cases dispatch"),
     (".github/wait-in-place-producers.yaml", "ci_router_outputs.py places it in its run root, and the inventory case "
@@ -33,6 +35,10 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
     (".github/workflows/docs-site.yaml", "the workflow ci.yaml's docs calls, whose steps --all-steps reads"),
     (".github/workflows/worker-image.yaml", "the workflow ci.yaml's worker-image calls, which --all-steps reads beside "
                                             "every other a job of ci.yaml calls"),
+    (f"{SCRIPTS}/ci-ok.sh", "the harness runs it over each worker-image row, as ci.yaml's verdict step runs it"),
+    (f"{SCRIPTS}/ci-ok.jq", "ci-ok.sh's program includes it"),
+    (f"{SCRIPTS}/runner-shutdown.sh", "ci-ok.sh sources it, and the harness answers its read of the check runs "
+                                      "with a stand-in gh"),
     (f"{SCRIPTS}/ci-filters-generate.sh", "the harness runs a copy of it to write the fallback file its fall-open "
                                           "cases evaluate the list over"),
     (".github/ci-gates/*.py", "the filter names the script reads (--filters) are the gates' names, which the changes "
@@ -50,7 +56,7 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs and the jobs e
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
     (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports, and PathsFilter matches the probe path "
-                                     "against the generated filters in the harness"),
+                                     "and the worker_image filter's verdicts against the generated filters in the harness"),
     (f"{SCRIPTS}/go_build_tags.py", "the build-tag reader the engine imports"),
     (f"{SCRIPTS}/ci_ts_listing.py", "check-ci-filters.sh's generate mode imports it and starts the listings"),
     (f"{SCRIPTS}/ci_ts_programs.py", "ci_ts_listing.start() reads the pairs it lists"),

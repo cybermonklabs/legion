@@ -3178,13 +3178,13 @@ def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotati
             called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
                            if job_id in called_job_owners(callers, name)}
             # Each of them ends with the report step: always() first, so it runs after a failed
-            # step too, and ended only by the call's own condition (docs-site.yaml's input,
-            # worker-image.yaml's event). Its `job:` is the caller's id, written out or read from an
-            # input this caller passes it, which is how each job of dispatch-browser.yaml reports
-            # for whichever of its callers ran it. A job whose `permissions:` grant
-            # `id-token: write` (write-all among them) carries none: such a job runs no script of
-            # its own (.github/scripts/check-release-credentials.sh), and the VERDICT_JOB job still
-            # judges its failure at the end of the run.
+            # step too, and ended only by the call's own condition (the ci-ok-changes input, in
+            # docs-site.yaml and worker-image.yaml alike). Its `job:` is the caller's id, written
+            # out or read from an input this caller passes it, which is how each job of
+            # dispatch-browser.yaml reports for whichever of its callers ran it. A job whose
+            # `permissions:` grant `id-token: write` (write-all among them) carries none: such a job
+            # runs no script of its own (.github/scripts/check-release-credentials.sh), and the
+            # VERDICT_JOB job still judges its failure at the end of the run.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:
