@@ -454,7 +454,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 		// The runner guards this jj as every jj it starts with -R (execRunner.Run): the clone's
 		// .jj held to a real directory, and each legacy configuration file jj would migrate, the
 		// repository's and the workspace's, removed first.
-		argv := []string{"jj", "new", head, "--color=never", "-R", request.Dir}
+		argv := []string{"jj", "new", byCommitID(head), "--color=never", "-R", request.Dir}
 		result, err := runCommandTimeout(ctx, run, argv, request.jjEnv, request.Dir, bound)
 		_, err = checkedResult(argv, result, err)
 		return err
