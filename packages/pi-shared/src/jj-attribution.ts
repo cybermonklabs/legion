@@ -119,8 +119,10 @@ const JJ_REVERT_PARTS = [
   `"\\n"`,
   `"This reverts commit " ++ commit_id ++ ".\\n"`,
 ];
-/** The duplicate template's test for a source holding an `Omp-Session` or a `Legion-Role` line,
- * whatever its value: the same for every pane, with a role or without one. */
+/** The duplicate template's test for a source holding an `Omp-Session` or a `Legion-Role` line:
+ * a pane with no role, or with another role, must still treat a source that holds another role's
+ * `Legion-Role` line, or another session's `Omp-Session` line, as Legion's, so the test reads the
+ * key alone, whatever its value. */
 const HOLDS_LEGION_LINE = `trailers.any(|t| t.key() == "Omp-Session" || t.key() == "Legion-Role")`;
 
 /** A trailer the overlay writes: its key, then a value the writer checked. */
@@ -176,6 +178,12 @@ function tomlBasicString(value: string): string | undefined {
  * jj template inside a TOML literal, and the grammar holds no quote, backslash or newline. */
 function isTrailerRole(role: string | undefined): role is string {
   return role !== undefined && (isStepRole(role) || role === CONTROLLER_ROLE);
+}
+
+/** Whether `email` may reach the duplicate template's author test: a `PANE_EMAIL`, which holds
+ * nothing that could end the jj string or the TOML literal the value is interpolated into. */
+function isPaneEmail(email: string | undefined): email is string {
+  return email !== undefined && PANE_EMAIL.test(email);
 }
 
 /** `templates.commit_trailers` giving `trailers`, one line each in order. The `\n` between them is
@@ -312,8 +320,7 @@ export interface PaneAttribution {
   readonly repository?: string;
   /** The pane's role, for the `Legion-Role:` line. */
   readonly role?: string;
-  /** The pane's own identity, its `JJ_EMAIL`, for the duplicate template's author test. Leave it
-   * out when it is no `PANE_EMAIL`. */
+  /** The pane's own identity, its `JJ_EMAIL`, for the duplicate template's author test. */
   readonly email?: string;
 }
 
@@ -358,13 +365,13 @@ export async function exportJjSessionAttribution(
   if (active?.split(":").includes(overlay)) return active;
   const base = (active ? withoutOverlays(active) : "") || (await resolveBase());
   if (!base) return undefined;
-  // The session line, then the role line: a caller's role is checked again here, as the key is,
-  // because the value reaches a jj template inside a TOML literal.
+  // The session line, then the role line: a caller's role and email are checked again here, as the
+  // key is, because each value reaches a jj template inside a TOML literal.
   const pair: Trailer[] = [["Omp-Session", sessionId]];
   if (isTrailerRole(role)) pair.push(["Legion-Role", role]);
-  // The pane's own identity, checked as the role is, for the same reason.
-  const ownEmail = email !== undefined && PANE_EMAIL.test(email) ? email : undefined;
-  const contents = templatesTable(pair, ownEmail) + scopeTable(pair, issueKey, repository);
+  const contents =
+    templatesTable(pair, isPaneEmail(email) ? email : undefined) +
+    scopeTable(pair, issueKey, repository);
   try {
     await mkdir(stateDir, { recursive: true });
     const tmp = `${overlay}.${process.pid}.tmp`;
@@ -380,9 +387,9 @@ export async function exportJjSessionAttribution(
   // biome-ignore-end lint/complexity/useLiteralKeys: see above
 }
 
-/** The writer's `issueKey`, `repository`, `role` and `email` for a Legion pane, from the four
- * variables of the pane's environment that give them: the rules both harnesses' callers follow, in
- * one place.
+/** The writer's `issueKey`, `repository`, `role` and `email` for a Legion pane, from the variables
+ * of the pane's environment that give them: the rules both harnesses' callers follow, in one
+ * place.
  *
  * The key is `LEGION_ISSUE_TRAILER` alone, never `LEGION_ISSUE`: a pane works an issue of this
  * deployment's own Dispatch project, and only the daemon knows whether its repository is one the
@@ -413,6 +420,6 @@ export function paneAttributionOptions(env: NodeJS.ProcessEnv): PaneAttribution 
     ...(issueKey ? { issueKey } : {}),
     ...(repository ? { repository } : {}),
     ...(isTrailerRole(role) ? { role } : {}),
-    ...(email !== undefined && PANE_EMAIL.test(email) ? { email } : {}),
+    ...(isPaneEmail(email) ? { email } : {}),
   };
 }

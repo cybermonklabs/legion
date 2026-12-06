@@ -765,6 +765,8 @@ describe("paneAttributionOptions", () => {
       role: "tester",
       email,
     });
+    // Only the local part refuses an `@`: one after the first is the domain's.
+    expect(paneAttributionOptions({ JJ_EMAIL: "a@b@c" })).toEqual({ email: "a@b@c" });
   });
 
   it.each([
@@ -777,18 +779,11 @@ describe("paneAttributionOptions", () => {
     ).not.toHaveProperty("email");
   });
 
-  // CodeQL reported `PANE_EMAIL` as polynomial (`js/polynomial-redos`) while its local part's
-  // class held `@` as its domain's does: a value of many `@`s that fails at its end was tried at
-  // each of them. On Bun 1.4.4, two CPUs under gVisor, one such test of a value of 50,000 `!@`
-  // and a `"` took 12.5 s with that class, and 0.13 ms with `@` out of it.
-  it.each([
-    ["refuses", `${"!@".repeat(50_000)}"`, false],
-    ["accepts", `${"!@".repeat(50_000)}!`, true],
-  ])("%s a JJ_EMAIL of 50,000 `!@` in well under a second", (_verb, email, accepted) => {
+  it('refuses a JJ_EMAIL of 50,000 `!@` and a `"` in under a second', () => {
     const started = performance.now();
-    const options = paneAttributionOptions({ JJ_EMAIL: email });
+    const options = paneAttributionOptions({ JJ_EMAIL: `${"!@".repeat(50_000)}"` });
     expect(performance.now() - started).toBeLessThan(1_000);
-    expect("email" in options).toBe(accepted);
+    expect(options).not.toHaveProperty("email");
   });
 });
 
