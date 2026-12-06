@@ -227,11 +227,18 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 		}
 		return nil
 	})
+	// The reviewer starts with the tester on the same head, takes its task while the tester works,
+	// and its pane too outlives the daemon and connects to the new one.
+	reviewer := r.worker(claim.RoleReviewer)
+	reviewer.take()
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
-	r.review("APPROVED", phase.Accepting)
+	r.finish(tester, "test", testCompletion, phase.Testing)
+	reviewer.ownTurn()
+	reviewer.endTurn()
+	r.approve(reviewer, r.number)
+	r.waitPhase(phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -257,10 +264,11 @@ var stepRecordsSeven = []stepWant{
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// newest first: the delivery branch's (rollBackDeliveryBranch), the waited starts' and the step
-// wait's (rollBackStepWaits), then the held task's (rollBackHeldTask), then the claim session
-// agent's (rollBackClaimSessionAgent), then the key of a phases row by its step's
-// (rollBackStepKey), then the roll forward's as its header carries it
+// newest first: the two of the steps that run together (rollBackJoins), the delivery branch's
+// (rollBackDeliveryBranch), the waited starts' and the step wait's (rollBackStepWaits), then the
+// held task's (rollBackHeldTask), then the claim session agent's (rollBackClaimSessionAgent), then
+// the key of a phases row by its step's (rollBackStepKey), then the roll forward's as its header
+// carries it
 // (internal/textcheck holds it to docs/kubernetes.md), and every outbox row and every count stands
 // after the last two as it stood before them. The earlier release came before the owner's plan
 // and the outbox kinds too, so the rollback also takes, once this release's reads of the walk's
@@ -272,7 +280,8 @@ var stepRecordsSeven = []stepWant{
 // the rows this release reads of it: the issue in testing, and the tester's entry raised again with
 // its last handoff cleared; none of that release's deliveries stands in the store. The newer image
 // boots, its Migrate applying the roll forward, those migrations, the key by step, the claim
-// session agent's, the held task's, the step wait's two and the delivery branch's again, which
+// session agent's, the held task's, the step wait's two, the delivery branch's and the two of the
+// steps that run together again, which
 // leaves the issue with no plan rows, so it walks today's line. The walk ends at done, and the
 // read holds the implementer's run that the earlier release ended stopped at the moment the way
 // back kept, under the id its start wrote, the tester's run that release started as a record of
@@ -308,8 +317,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the stacked merge
-	// snapshots' first of all, which deletes only its version row, then the tree run's, which writes
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the two of the
+	// steps that run together first of all, which drop columns of plan_tasks and plan_steps alone,
+	// which nothing below reads, then the stacked merge snapshots', which deletes only its version
+	// row, then the tree run's, which writes
 	// step_run_witness back as the step records' release wrote it, so the witness the step records'
 	// way back keeps below is that release's; then the delivery branch's, which takes branch off each
 	// queued start and drops a column of pending_task_deliveries, then the step wait's two, which
@@ -323,6 +334,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
+	r.rollBackJoins()
 	r.rollBackStackedSnapshotsAndTreeRun()
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
@@ -476,8 +488,26 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackStackedSnapshotsAndTreeRun runs the ways back of this release's two migrations as an
+// rollBackJoins runs the ways back of the two migrations of the steps that run together as an
 // operator runs them with the daemon stopped, newest first and before every other way back of the
+// rollback, since their release ships after every other migration's (docs/kubernetes.md,
+// docs/rollbacks/20261203095600_join_reports.md, docs/rollbacks/20261203062644_plan_step_together.md):
+// the reports of the steps that run together, in the header of the migration whose name ends
+// _join_reports.up.sql, which drops plan_tasks.join_reported and join_return_to with the check and
+// deletes its version row, then the mark of a step that runs together, in the header of the one
+// whose name ends _plan_step_together.up.sql, which drops plan_steps.together with its check and
+// deletes its version row. They touch no phases row, no count of starts and no outbox row, which
+// the ways back after them read.
+func (r *stepRecordsRig) rollBackJoins() {
+	r.t.Helper()
+	for _, suffix := range []string{"_join_reports.up.sql", "_plan_step_together.up.sql"} {
+		r.exec(r.wayBackEnding(suffix))
+	}
+}
+
+// rollBackStackedSnapshotsAndTreeRun runs the ways back of the tree run's and the stacked merge
+// snapshots' migrations as an operator runs them with the daemon stopped, newest first, after the
+// two of the steps that run together (rollBackJoins) and before every other way back of the
 // rollback, since they stand above every other (docs/kubernetes.md,
 // docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
 // the stacked merge snapshots', in the header of the migration whose name ends
@@ -578,9 +608,10 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
-// first as their migrations' headers give them, before it, but for the delivery branch's, the step
-// wait's two and the held task's, the newest of them, which run before every other way back of the
-// walk's rollback (rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
+// first as their migrations' headers give them, before it, but for the two of the steps that run
+// together, the delivery branch's, the step wait's two and the held task's, the newest of them,
+// which run before every other way back of the walk's rollback (rollBackJoins,
+// rollBackDeliveryBranch, rollBackStepWaits, rollBackHeldTask). The first of these
 // is the way back of the outbox kinds, in the header of the migration whose name ends
 // _outbox_kinds.up.sql, which drops the outbox's foreign key to outbox_kinds, writes
 // outbox_kind_check again from the table's rows, and drops the table and deletes its version row:

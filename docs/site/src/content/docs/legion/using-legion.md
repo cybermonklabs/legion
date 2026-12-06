@@ -181,12 +181,13 @@ check, starts the next change of the same issue by itself: a new pull request on
 for which nobody asks you to approve the design again. Only a new version of the Verification
 document that you approve removes or rewords a check. Where the issue's task has the architect's
 acceptance step, the architect accepted the change before the merge (on the default steps, once
-the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal
-and each requirement of its spec among it; the daemon refuses that acceptance while an issue
-beneath it is still being worked, so a parent is accepted after its children. After the merge the
-role your project's `production_check` names — the tester, unless the setting is `off` — checks
-the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+the tester passed and the reviewer approved the same head), with a comment on the issue
+summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon
+refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted
+after its children. After the merge the role your project's `production_check` names — the
+tester, unless the setting is `off` — checks the change in production and records what it saw as
+results of the issue's checks that run after the merge, with each result's line on the pull
+request, so look in both places.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after

@@ -97,11 +97,13 @@ func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
 }
 
 // walkTo moves key on through the default steps from where it stands until it stands in at:
-// implementing, testing, reviewing, accepting, retro or merging. Each move is the trigger of the
-// phase it stands in, into the next phase of its run's line (Walk.Line). The owner's sign-off moves
-// a run of today's line into retro, which starts the retro's step row and queues the implementer's
-// start of the retro, and a run of the retro beside the merge into merging, which starts the
-// merger and opens the retro beside it.
+// implementing, testing, where the tester and the reviewer run together on the default steps,
+// reviewing on a line that does not join them, accepting, retro or merging. Each move is the
+// trigger of the phase it stands in, into the next phase of its run's line (Walk.Line), past each
+// step the plan joins to the step it stands at, since a join moves as one (joinedTable). The
+// owner's sign-off moves a run of today's line into retro, which starts the retro's step row and
+// queues the implementer's start of the retro, and a run of the retro beside the merge into
+// merging, which starts the merger and opens the retro beside it.
 func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 	t.Helper()
 	triggers := map[phase.Phase]TriggerKind{
@@ -117,9 +119,13 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 		if from == at {
 			return
 		}
-		line := readOnlyWalk(t, r.pool, r.engine, key).Line
+		w := readOnlyWalk(t, r.pool, r.engine, key)
+		line := w.Line
 		trigger, moves := triggers[from]
 		next := slices.Index(line, from) + 1
+		for next > 0 && next < len(w.Steps) && w.Steps[next].Together {
+			next++
+		}
 		if !moves || next == 0 || next >= len(line) {
 			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
 		}
