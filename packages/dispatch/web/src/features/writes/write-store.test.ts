@@ -3076,3 +3076,143 @@ test("a write with a subject keeps it across a reload, and claim refuses a stopp
     }
   });
 });
+
+/** A write a composer shows, kept as one Pending changes shows where its record says the build
+ *  before this one takes it up in no composer of its own (`keptInIndicator`), and whose kept
+ *  refusal `400 NO_HEADER` its kind reads, for such a record, as one that answered only a request
+ *  that build made of it (`refusalOfAnotherBuild`). */
+const olderBuildWrite = defineWriteKind<{ readonly olderBuildShowsIt: boolean }>({
+  kept: (value): value is { readonly olderBuildShowsIt: boolean } =>
+    typeof value === "object" &&
+    value !== null &&
+    "olderBuildShowsIt" in value &&
+    typeof value.olderBuildShowsIt === "boolean",
+  keptInIndicator: ({ olderBuildShowsIt }) => olderBuildShowsIt,
+  name: "test-older-build",
+  refusalOfAnotherBuild: ({ olderBuildShowsIt }, refusal) =>
+    olderBuildShowsIt && refusal.kind === "api" && refusal.code === "NO_HEADER",
+});
+
+// A composer's write whose record its kind keeps for the Pending changes of a build before this
+// one (`keptInIndicator`) is kept as a write Pending changes shows, while here it shows in its
+// composer, at its press and once a take-up has given it back to its composer by the same test of
+// its record. A write its kind does not keep so is kept where it shows, and a record kept as one
+// Pending changes shows that its kind does not keep so is taken up where it was kept.
+test("a composer's write its kind keeps for an older build's Pending changes is kept so, and a take-up gives it back to its composer", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      for (const olderBuildShowsIt of [true, false]) {
+        void before
+          .run({
+            detail: { olderBuildShowsIt },
+            kind: olderBuildWrite,
+            label: olderBuildShowsIt ? "kept for the older build" : "kept where it shows",
+            presentation: "composer",
+            request: put,
+          })
+          .catch(() => {});
+      }
+      await settle();
+      const pressed = before.rows();
+      const kept = pressed.map((write) => tab.kept(write.key));
+      keptEntry(tab, "kept-in-the-indicator", { status: "sending" }, put, {
+        detail: { olderBuildShowsIt: false },
+        kind: olderBuildWrite.name,
+      });
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      await settle();
+      expect({
+        kept,
+        pressed: pressed.map((write) => write.presentation),
+        takenUp: Object.fromEntries(after.rows().map((write) => [write.label, write.presentation])),
+      }).toEqual({
+        kept: [
+          expect.objectContaining({ presentation: "indicator" }),
+          expect.objectContaining({ presentation: "composer" }),
+        ],
+        pressed: ["composer", "composer"],
+        takenUp: {
+          // `keptEntry` labels its write so.
+          "CORE-1 set to done": "indicator",
+          "kept for the older build": "composer",
+          "kept where it shows": "composer",
+        },
+      });
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// A kept refusal its kind reads as one that answered only a request a build before this one made
+// of the write (`refusalOfAnotherBuild`) is no verdict on it: a take-up makes the write again on
+// its own while its last press is within `KEPT_SEND_RESUME_MS`, as it makes one still out, and
+// past that brings it back as any write a reload interrupted after its request went out - not
+// confirmed, for a Retry that makes it again - never as that refusal. The same refusal kept for a
+// record its kind does not read so stands as it was kept.
+test("a kept refusal its kind reads as one only of an older build's request is taken up as still out, and as interrupted past the window", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(Promise.withResolvers<never>().promise);
+    const refused: KeptState = {
+      refusal: { code: "NO_HEADER", kind: "api", message: "a header is required", status: 400 },
+      status: "refused",
+    };
+    const tabs: KeptTab[] = [];
+    try {
+      const taken: Record<string, unknown> = {};
+      for (const [key, olderBuildShowsIt, longAgo] of [
+        ["within-the-window", true, false],
+        ["past-the-window", true, true],
+        ["not-read-so", false, false],
+      ] as const) {
+        const tab = keptTab();
+        tabs.push(tab);
+        keptEntry(tab, key, refused, put, {
+          detail: { olderBuildShowsIt },
+          kind: olderBuildWrite.name,
+        });
+        if (longAgo) pressedLongAgo(tab, key);
+        const atTakeUp = send.mock.calls.length;
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        const write = row(writes);
+        const refusal = write?.status === "refused" ? write.refusal : undefined;
+        const sent = send.mock.calls.slice(atTakeUp).map(([made]) => made);
+        if (refusal !== undefined && write !== undefined) {
+          writes.retry(write.id);
+          await settle();
+        }
+        taken[key] = {
+          refusal:
+            refusal instanceof ApiError
+              ? refusal.code
+              : refusal instanceof SendStoppedError
+                ? "not confirmed"
+                : refusal,
+          retried: send.mock.calls.slice(atTakeUp + sent.length).map(([made]) => made),
+          sent,
+          status: write?.status,
+        };
+      }
+      expect(taken).toEqual({
+        "not-read-so": { refusal: "NO_HEADER", retried: [put], sent: [], status: "refused" },
+        "past-the-window": {
+          refusal: "not confirmed",
+          retried: [put],
+          sent: [],
+          status: "refused",
+        },
+        "within-the-window": { refusal: undefined, retried: [], sent: [put], status: "sending" },
+      });
+    } finally {
+      send.mockRestore();
+      for (const tab of tabs) tab.close();
+    }
+  });
+});

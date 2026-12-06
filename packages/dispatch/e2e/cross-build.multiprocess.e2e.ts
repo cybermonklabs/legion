@@ -13,6 +13,7 @@ import {
 
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   answerAsk,
   baseUrl,
@@ -51,6 +52,7 @@ import {
   keepTabEntriesAtLoad,
   keptEntry,
   keptWrites,
+  outage,
   pendingWrites,
   tabEntries,
   tabEntriesAtLoad,
@@ -122,7 +124,10 @@ import { signIn } from "./users";
  * /api/v1/comments/{id}, this tree's page reloaded in the same tab never sends again, under its key
  * or any other: it reads the comment, ends the write as made where the comment holds the edit, and
  * otherwise shows the edit beside the body, the record standing byte for byte as the older page
- * wrote it, so that page finds it again once the tab is rolled back to it.
+ * wrote it, so that page finds it again once the tab is rolled back to it. A save this tree's
+ * page kept, held to the ETag its editor read, the previous build's page reloaded in the same tab
+ * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and this
+ * tree's page reloaded after that sends it held to that ETag again.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -1450,6 +1455,239 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
       a: commentBodies.edit,
       b: commentBodies.edit,
     });
+  } finally {
+    await context.close();
+  }
+});
+
+/** One save of a comment's body the page sent: the If-Match it carried, `undefined` where it
+ *  carried none, and its body. */
+interface BodySave {
+  readonly body: unknown;
+  readonly ifMatch: string | undefined;
+}
+
+/** Every save of the body at `path` the page sends from here on, in order - one a route fails at
+ *  the connection included, since the request event fires before any route answers. */
+function watchBodySaves(page: Page, path: string): BodySave[] {
+  const saves: BodySave[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === path) {
+      saves.push({ body: request.postDataJSON(), ifMatch: request.headers()["if-match"] });
+    }
+  });
+  return saves;
+}
+
+/** The writes the tab keeps (`dispatch.write:<key>`) whose request saves the body at `path`, as
+ *  the page wrote them. A PUT sends no key, so a row finds its save by its request. */
+async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
+  return Object.values(await tabEntries(page, "dispatch.write:"))
+    .map((json): unknown => JSON.parse(json))
+    .filter(
+      (kept) =>
+        typeof kept === "object" &&
+        kept !== null &&
+        "request" in kept &&
+        typeof kept.request === "object" &&
+        kept.request !== null &&
+        "path" in kept.request &&
+        kept.request.path === path
+    );
+}
+
+// (d) A save of a comment edit this tree's page keeps, held to the ETag its editor read, through a
+// rollback and a roll back to this tree. Every attempt of the save fails at the connection, so it
+// reaches Dispatch nowhere, until the reader stops it once it is late. The tab's page then comes
+// from the previous build, its API from this tree's server, reloaded: its Pending changes lists
+// the save with Retry and Discard, and sends nothing of it. That build keeps no request headers,
+// so its Retry sends the kept PUT with no If-Match, which this tree's server refuses 400
+// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. Another session
+// then changes the body, and the tab's page comes from this tree again, reloaded: it takes the
+// save up and sends it held to the ETag the edit was made against, which the save kept through
+// the previous build's rewrite of its record. Dispatch refuses it 409 PRECONDITION_FAILED, the
+// other session's body stays, and the editor shows the edit beside it.
+// SLOW(>=2s): three page loads in one tab, and the save's deadline (`SEND_DEADLINE_MS`, 30 s) of
+// real time, tried again and again, before the reader's Stop trying.
+test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  await holdToTheFirstRollout();
+  const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
+  const bodyPath = `/api/v2/comments/${comment.id}/body`;
+  const proxiedSaves = async () =>
+    (await proxiedRequests()).filter(
+      (request) => request.method === "PUT" && request.path === bodyPath
+    );
+
+  // This tree's release: the tab's page and its API are both A's.
+  const context = await splitContext(browser, "a", "a");
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    const entry = page.locator('head > script[type="module"][src^="/assets/"]');
+    const saves = watchBodySaves(page, bodyPath);
+    // The outage: every attempt of the save fails at the connection, as on a network that is
+    // down, so none of them reaches Dispatch.
+    const down = await outage(page, `**${bodyPath}`, "PUT");
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const card = commentCard(page, comment.id);
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    // The editor's read as it opens, whose ETag the save is held to.
+    const opening = answerTo(page, "GET", bodyPath);
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    const field = card.getByLabel("Edit comment");
+    await expect(field).toHaveValue(commentBodies.first);
+    const read = await opening;
+    const etag = read.headers().etag;
+    expect({ etag, status: read.status() }, "the editor read the body and its ETag").toEqual({
+      etag: expect.any(String),
+      status: 200,
+    });
+    const save = card.getByRole("button", { exact: true, name: "Save" });
+    await expect(save).toBeVisible();
+    await field.fill(commentBodies.edit);
+    await save.click();
+    // Past its deadline the save is late, and the reader stops trying it.
+    const stop = card.getByRole("button", { name: "Stop trying" });
+    await expect(stop).toBeVisible({ timeout: SEND_DEADLINE_MS + expectTimeout });
+    await stop.click();
+    await expect
+      .poll(() => keptBodySaves(page, bodyPath), { message: "the save the tab keeps, stopped" })
+      .toEqual([
+        expect.objectContaining({ state: { refusal: { kind: "stopped" }, status: "refused" } }),
+      ]);
+    expect(
+      (await keptBodySaves(page, bodyPath))[0],
+      `the save ${builds.a}'s page keeps, as a write the previous build's Pending changes lists`
+    ).toMatchObject({
+      detail: {
+        mutationKey: ["comment-body-save", "comment-edit", comment.id],
+        request: {
+          edit: { base: commentBodies.first, id: comment.id },
+          editSave: { ifMatch: etag },
+        },
+      },
+      kind: "composer",
+      login: "alice",
+      presentation: "indicator",
+      request: { ifMatch: etag, method: "PUT", path: bodyPath },
+    });
+    expect(saves.length, "the save was tried").toBeGreaterThan(0);
+    expect(
+      saves.map(({ ifMatch }) => ifMatch),
+      "every attempt was held to the ETag the editor read"
+    ).toEqual(saves.map(() => etag));
+    expect(await proxiedSaves(), "no attempt of the save reached either server").toEqual([]);
+    expect(await storedBodies(comment.id), "no server holds the edit").toEqual({
+      a: commentBodies.first,
+      b: commentBodies.first,
+    });
+
+    // The rollback: the same tab, its page now the previous build's and its API this tree's
+    // server, reloaded, the network back.
+    down.end();
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "b" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const rolledBack = saves.length;
+    await page.reload();
+    await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("b"))
+    );
+    // Its Pending changes lists the save as not saved, with Retry and Discard.
+    const listed = pendingWrites(page).locator("li").filter({ hasText: "Not saved: Comment" });
+    const retry = listed.getByRole("button", { exact: true, name: "Retry" });
+    const discard = listed.getByRole("button", { exact: true, name: "Discard" });
+    await expect(retry).toBeVisible();
+    await expect(discard).toBeVisible();
+    expect(
+      saves.slice(rolledBack),
+      `${builds.b}'s page sent nothing of the save before its Retry`
+    ).toEqual([]);
+
+    // That build keeps no request headers, so its Retry sends the kept PUT with no If-Match, and
+    // this tree's server refuses it.
+    const retried = answerTo(page, "PUT", bodyPath);
+    await retry.click();
+    const refusal = await retried;
+    expect(
+      {
+        code: (await refusal.json()).code,
+        ifMatch: refusal.request().headers()["if-match"],
+        status: refusal.status(),
+      },
+      `${builds.b}'s Retry, refused by ${builds.a}'s server`
+    ).toEqual({ code: "PRECONDITION_REQUIRED", ifMatch: undefined, status: 400 });
+    expect(
+      saves.slice(rolledBack),
+      "the Retry's one attempt, the kept PUT with no If-Match"
+    ).toEqual([
+      { body: expect.objectContaining({ body: commentBodies.edit }), ifMatch: undefined },
+    ]);
+    expect(
+      (await proxiedSaves()).map((request) => request.upstream),
+      `the Retry went to ${builds.a}'s server`
+    ).toEqual(["a"]);
+    expect(await storedBodies(comment.id), "the body stays as it was stored").toEqual({
+      a: commentBodies.first,
+      b: commentBodies.first,
+    });
+    // The save stays listed, with Discard.
+    await expect(listed).toContainText("Not saved: Comment");
+    await expect(discard).toBeVisible();
+
+    // Alice changes the body from another session, through the API.
+    await editComment(comment.id, { body: commentBodies.other }, { process: "a" });
+
+    // The roll: the same tab, its page and its API this tree's again, reloaded. It takes the save
+    // up and sends it held to the ETag the edit was made against, which Dispatch refuses.
+    await context.addCookies([
+      { name: pagePinCookie, url: baseUrl, value: "a" },
+      { name: apiPinCookie, url: baseUrl, value: "a" },
+    ]);
+    const rolled = saves.length;
+    const takenUp = answerTo(page, "PUT", bodyPath);
+    await page.reload();
+    await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
+      "src",
+      entryChunkOf(webDistOf("a"))
+    );
+    const made = await takenUp;
+    expect(
+      {
+        code: (await made.json()).code,
+        ifMatch: made.request().headers()["if-match"],
+        status: made.status(),
+      },
+      `${builds.a}'s page sent the save held to the ETag its edit was made against`
+    ).toEqual({ code: "PRECONDITION_FAILED", ifMatch: etag, status: 409 });
+    expect(saves.slice(rolled), "the one save it sent, with the edit").toEqual([
+      { body: expect.objectContaining({ body: commentBodies.edit }), ifMatch: etag },
+    ]);
+    expect(await storedBodies(comment.id), "the other session's body stays").toEqual({
+      a: commentBodies.other,
+      b: commentBodies.other,
+    });
+    // The editor shows the newer body read only, with the edit beside it.
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    const changedNote = "This comment changed since you wrote your edit.";
+    const beside = card.getByRole("status").filter({ hasText: changedNote });
+    await expect(beside).toContainText(commentBodies.edit);
+    await expect(field).toHaveValue(commentBodies.other);
+    await expect(field).not.toBeEditable();
+    await expect(card.getByRole("button", { name: "Use my edit" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Discard my edit" })).toBeVisible();
   } finally {
     await context.close();
   }

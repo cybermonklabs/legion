@@ -17,7 +17,7 @@ import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
-import { composerSend } from "../conversation/held-sends";
+import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
@@ -162,6 +162,87 @@ for (const left of ["stopped", "pressed long ago"] as const) {
       unmount();
       read.mockRestore();
       patch.mockRestore();
+      send.mockRestore();
+    }
+  });
+}
+
+// A save of an edit held to the body its editor read is kept as a write Pending changes shows, so
+// that the build before this one, which takes it up in no editor, lists it there
+// (`WriteKind.keptInIndicator`). In this build it is its editor's, as it was before it was kept
+// so: Pending changes lists nothing of it while it is out in the page that pressed it, nor once a
+// reload has taken it up again, out or stopped, while the editor's store holds it, held to the
+// If-Match it was pressed with.
+for (const left of ["out", "stopped"] as const) {
+  test(`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`, async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.withResolvers<never>().promise;
+    });
+    const editKey = ["comment-edit", "comment-1"];
+    const name = "dispatch.write:send-edit";
+    const pressing = mountIndicator();
+    let taking: { readonly client: QueryClient; readonly unmount: () => void } | undefined;
+    try {
+      const request = sentRequest("My edit", null, {
+        edit: {
+          base: "Base",
+          blocks: undefined,
+          id: "comment-1",
+          ifMatch: '"3"',
+          save: saveCommentEdit,
+        },
+        sendKey: "send-edit",
+      });
+      act(() => {
+        heldSends(pressing.client).send(editKey, request);
+      });
+      await settle();
+      const kept: unknown = JSON.parse(sessionStorage.getItem(name) ?? "null");
+      if (kept === null || typeof kept !== "object") {
+        throw new Error("expected the save kept in the tab");
+      }
+      const pressed = {
+        held: heldSends(pressing.client).get(editKey)?.status,
+        kept: "presentation" in kept ? kept.presentation : undefined,
+        shown: screen.queryByTestId("pending-writes"),
+      };
+      // The page goes, and the tab keeps the save as that page left it.
+      act(() => writesOf(pressing.client).clear());
+      sessionStorage.setItem(
+        name,
+        JSON.stringify(
+          left === "stopped"
+            ? { ...kept, state: { refusal: { kind: "stopped" }, status: "refused" } }
+            : kept
+        )
+      );
+      const sends = send.mock.calls.length;
+      taking = mountIndicator();
+      const { client } = taking;
+      act(() => writesOf(client).resume("alice"));
+      await settle();
+      const held = heldSends(client).get(editKey);
+      expect({
+        pressed,
+        takenUp: {
+          held: held?.status,
+          ifMatch: held?.request.edit?.ifMatch,
+          sent: send.mock.calls.slice(sends).map(([made]) => made.ifMatch),
+          shown: screen.queryByTestId("pending-writes"),
+        },
+      }).toEqual({
+        pressed: { held: "sending", kept: "indicator", shown: null },
+        takenUp: {
+          held: left === "stopped" ? "refused" : "sending",
+          ifMatch: '"3"',
+          sent: left === "stopped" ? [] : ['"3"'],
+          shown: null,
+        },
+      });
+    } finally {
+      taking?.unmount();
+      pressing.unmount();
       send.mockRestore();
     }
   });

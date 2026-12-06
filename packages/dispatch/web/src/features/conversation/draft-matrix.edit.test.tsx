@@ -244,18 +244,19 @@ const KEPT_NAME = "dispatch.write:stopped-send";
 
 /** Rewrites the save `stopTheEditSave` kept in the tab as a page of an older build kept one: one
  *  that saved over `PATCH /api/v1/comments/{id}`, its edit with the revision and the block ids
- *  that build carried beside the body (`carried`), which that route held nothing to, under its
- *  composer's own name, and its request sent under its key, standing as `left` says when that page
- *  went. Answers the record's bytes as the tab now holds them. */
+ *  that build carried beside the body (`carried`), which that route held nothing to, and no save
+ *  held to the body its editor read beside it (`editSave`), under its composer's own name as a
+ *  write its composer shows, and its request sent under its key, standing as `left` says when
+ *  that page went. Answers the record's bytes as the tab now holds them. */
 function keptByOlderPage(edited: Comment, left: LeftByOlderPage = "out"): string {
   const kept = JSON.parse(sessionStorage.getItem(KEPT_NAME) ?? "null") as {
     readonly detail: {
       readonly mutationKey: readonly string[];
-      readonly request: { readonly edit: Record<string, unknown> };
+      readonly request: { readonly edit: Record<string, unknown> } & Record<string, unknown>;
     };
   } | null;
   if (kept === null) throw new Error("expected the stopped save kept in the tab");
-  const { blocks: _blocks, ifMatch: _ifMatch, ...edit } = kept.detail.request.edit;
+  const { edit, editSave: _save, ...request } = kept.detail.request;
   const carried = { base_revision: READ_REVISION, blocks: [{ from: 0, id: "b1" }] };
   const bytes = JSON.stringify({
     ...kept,
@@ -263,8 +264,9 @@ function keptByOlderPage(edited: Comment, left: LeftByOlderPage = "out"): string
     detail: {
       ...kept.detail,
       mutationKey: kept.detail.mutationKey.slice(1),
-      request: { ...kept.detail.request, edit: { ...edit, carried } },
+      request: { ...request, edit: { ...edit, carried } },
     },
+    presentation: "composer",
     pressedAt: left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
     request: {
       body: { body: BODY, ...carried },

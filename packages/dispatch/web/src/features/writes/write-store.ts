@@ -27,6 +27,7 @@ import {
 import type { Shape } from "./tab-storage";
 import {
   KEPT_SEND_RESUME_MS,
+  type KeptRefusal,
   type KeptState,
   type KeptWrite,
   keptRefusal,
@@ -189,6 +190,21 @@ export interface WriteKind<D, K = D> {
   /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
    *  and offers its draft to copy on any refusal. */
   readonly recoverInIndicator?: (detail: D) => boolean;
+  /** Whether a write of this kind that its composer shows is kept as one Pending changes shows
+   *  (`indicator`): a build before this one takes it up in no composer of its own, so its
+   *  Pending changes lists it after a reload of the same tab, with Retry and Discard, where kept
+   *  as it shows it would be on no screen there. A take-up here asks again of the record it reads
+   *  and gives a write kept so back to its composer (`resume`). Left out, a write is kept where
+   *  it shows. */
+  readonly keptInIndicator?: (detail: D) => boolean;
+  /** Whether `refusal`, which a kept write of this kind stands refused with, answered only the
+   *  request a build before this one made of it, one no attempt of this build makes, so it is no
+   *  verdict on the write and stored nothing: a take-up here reads such a write as still out at
+   *  its last press, made again on its own within `KEPT_SEND_RESUME_MS` of it as this build makes
+   *  it (`resume`), and past that brought back as any write a reload interrupted is - not
+   *  confirmed where a request of it went out, with Retry and Discard (`refusalFrom`) - never as
+   *  that refusal. Left out, every kept refusal stands. */
+  readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -1193,10 +1209,13 @@ export class Writes {
    * out, since that one may have landed (`refusalFrom`). A refusal shows again; a conflict a
    * surface takes to settle with the reader (`WriteKind.claims`) comes back as that surface's,
    * claimed, and an unsent claim a refused write carries too goes (`#supersedeUnsent`). A quiet
-   * write is let go rather than shown. A write of a kind whose attempts only read what became of
-   * it (`WriteKind.checksOnTakeUp`) is made again at once whatever its age or state, under a key of
-   * its own, the record it was taken up from standing for it as long as it stands
-   * (`Entry.takenUpFrom`). The app calls
+   * write is let go rather than shown. A refusal its kind reads as one that answered only the
+   * request another build made of the write (`WriteKind.refusalOfAnotherBuild`) is no verdict:
+   * that write is taken up as one still out at its last press. A write of a kind whose attempts
+   * only read what became of it (`WriteKind.checksOnTakeUp`) is made again at once whatever its
+   * age or state, under a key of its own, the record it was taken up from standing for it as long
+   * as it stands (`Entry.takenUpFrom`). A write its kind kept as one Pending changes shows for a
+   * build before this one goes back to its composer (`WriteKind.keptInIndicator`). The app calls
    * this once signed in.
    */
   resume(login: string): void {
@@ -1239,7 +1258,15 @@ export class Writes {
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
-    const out = kept.state.status !== "refused";
+    // A refusal that answered only the request another build made of the write is no verdict
+    // on it (`WriteKind.refusalOfAnotherBuild`): the write is taken up as one still out at its
+    // last press, and past the window comes back as any interrupted write does (`refusalFrom`).
+    const refused =
+      kept.state.status === "refused" &&
+      kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
+        ? kept.state.refusal
+        : undefined;
+    const out = refused === undefined;
     // A write that only reads what became of it (`WriteKind.checksOnTakeUp`) is made again at
     // once whatever its age or state, under a key of its own, and nothing goes out under the key
     // its request went out under again. The record it was taken up from stays as it was kept,
@@ -1280,7 +1307,14 @@ export class Writes {
         label: kept.label,
         login: kept.login,
         made: kept.made,
-        presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
+        // A write its kind kept as one Pending changes shows, for a build before this one, goes
+        // back to its composer (`WriteKind.keptInIndicator`).
+        presentation:
+          kind.recoverInIndicator?.(detail) === true
+            ? "indicator"
+            : kept.presentation === "indicator" && kind.keptInIndicator?.(detail) === true
+              ? "composer"
+              : kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: key,
         resumed: true,
@@ -1298,7 +1332,7 @@ export class Writes {
       return;
     }
     const refusal = refusalFrom(
-      kept.state.status === "refused" ? kept.state.refusal : { kind: "interrupted" },
+      refused ?? { kind: "interrupted" },
       kept.key,
       // What the key has carried, read where the retry loop reads it (`#start`) rather than
       // worked out a second time here: `resume` put the entry's own record of it in this map.
@@ -1769,7 +1803,12 @@ export class Writes {
       label: write.label,
       login: write.login,
       made: write.made,
-      presentation: write.presentation,
+      // Where a build before this one shows it: a composer's write that build takes up in no
+      // composer is kept as one its Pending changes shows (`WriteKind.keptInIndicator`).
+      presentation:
+        write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
+          ? "indicator"
+          : write.presentation,
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,
@@ -1835,7 +1874,8 @@ export class Writes {
   }
 }
 
-/** How a kept state resumes once its write is made again. */
+/** How a kept state resumes once its write is made again: a refused one a take-up makes again
+ *  (`WriteKind.refusalOfAnotherBuild`) within its deadline, as any other but a late one. */
 function resumedFrom(state: KeptState): From {
   if (state.status === "late") return state.stopping ? "stopping" : "late";
   return "sending";
