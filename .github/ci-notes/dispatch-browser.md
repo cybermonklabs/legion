@@ -1946,7 +1946,7 @@ publishes four readings of it - the rows, the flake rate, the legs that did not 
 row durations. Each caller's report job runs it: ci.yaml's dispatch-browser-report,
 dispatch-browser-pr-report and dispatch-references-report, and dispatch-browser-nightly.yaml's
 dispatch-browser-report, each needing its call and passing the call's id as the action's input
-(.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite says why each is written as it is).
+(.github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs says why each is written as it is).
 Its first step after the checkout, "Read this run's jobs", writes the jobs list that readings one
 and three read; the action sets Bun up and installs the workspace before its download.
 

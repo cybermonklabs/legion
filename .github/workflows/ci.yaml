@@ -629,7 +629,7 @@ jobs:
       lane: references
       job: dispatch-references
 
-  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  # why: .github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs
   dispatch-browser-report:
     needs: dispatch-browser
     if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -655,7 +655,7 @@ jobs:
         with:
           job: dispatch-browser
 
-  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  # why: .github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs
   dispatch-browser-pr-report:
     needs: dispatch-browser-pr
     if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
@@ -681,7 +681,7 @@ jobs:
         with:
           job: dispatch-browser-pr
 
-  # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+  # why: .github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs
   dispatch-references-report:
     needs: dispatch-references
     if: ${{ !cancelled() && needs.dispatch-references.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}

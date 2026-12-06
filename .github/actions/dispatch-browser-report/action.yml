@@ -23,7 +23,7 @@ inputs:
 runs:
   using: composite
   steps:
-    # why: .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite
+    # why: .github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs
     - uses: ./.github/actions/setup-bun
       if: ${{ !cancelled() }}
     - name: Install the workspace
