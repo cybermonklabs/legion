@@ -15,17 +15,18 @@
 // boots it over the rig of an earlier release's store (newEarlierReleaseRig,
 // deployment_roles_test.go), stopped below the migration of the roles a plan defines.
 //
-// Dispatch's block schema is at version 14 in this release: its manifest reads plan_role from
-// version 13 and creates it only from version 15 (pmdoc/schema/blocks.json), so the release ships
+// Dispatch's block schema is at version 15 in this release: its manifest reads plan_role from
+// version 13 and creates it only from version 16 (pmdoc/schema/blocks.json), so the release ships
 // the daemon's read of the roles a stored plan defines, and Dispatch refuses a write that adds a
 // role block. Each test that writes one first has that write refused (planRoleRefused: 400
 // INVALID_MARKDOWN saying planRoleRefusal), then writes creatable_since at the version Dispatch
-// serves, 14, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role
+// serves, 15, on the plan_role node of Dispatch's store and waits until Dispatch serves plan_role
 // as creatable (makePlanRoleCreatable), and runs its own assertions on that store. This models a
 // store whose manifest creates plan_role at its own version, not a real build that creates it. The
-// refusal's control, run by hand: creatable_since 14 on plan_role in migration
-// 20261201075933_graph_supertags_plan_role.up.sql, the node the server installs its schema from;
-// the upload is then taken 201 and planRoleRefused fails naming that answer.
+// refusal's control, run by hand: creatable_since 15 on plan_role in migration
+// 20261201193844_graph_supertags_version_15.up.sql, in place of the 16 it writes on the node the
+// server installs its schema from; the upload is then taken 201 and planRoleRefused fails naming
+// that answer.
 package daemon
 
 import (
@@ -133,7 +134,7 @@ func planWithProber(model string, block bool) string {
 
 // planRoleRefusal is what this build's Dispatch says of a write that adds a plan_role block to a
 // document that holds none. Its manifest reads plan_role from block schema version 13 and creates
-// it only from version 15 (pmdoc/schema/blocks.json), so the write is refused
+// it only from version 16 (pmdoc/schema/blocks.json), so the write is refused
 // (pmdoc.refuseUncreatable), and an upload route answers that refusal 400 INVALID_MARKDOWN
 // (docs.uploadedInput).
 const planRoleRefusal = `this Dispatch build reads typed block "plan_role" but cannot write it yet`

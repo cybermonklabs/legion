@@ -23,10 +23,10 @@
 // tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
 // plays, each answering with the model its launch's spec named.
 //
-// Dispatch's block schema is at version 14 in this release, which reads plan_role from version 13
-// and creates it only from version 15 (pmdoc/schema/blocks.json), so what ships is the daemon's
+// Dispatch's block schema is at version 15 in this release, which reads plan_role from version 13
+// and creates it only from version 16 (pmdoc/schema/blocks.json), so what ships is the daemon's
 // read of the roles a stored plan defines. The driver first has the owner's write of the role block
-// refused, through the CLI and through the route, then writes creatable_since 14, the version
+// refused, through the CLI and through the route, then writes creatable_since 15, the version
 // Dispatch serves, on the plan_role node of Dispatch's database and waits until Dispatch serves
 // plan_role as creatable (makePlanRoleCreatable, plan_roles_test.go), and proves the daemon reads
 // the stored plan's role and runs it on that store. This models a store whose manifest creates
@@ -199,7 +199,7 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	if err := l.walkImplementerProber(); err != nil {
 		t.Fatal(err)
 	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), retro and merging to done", l.key, planProberModel)
+	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
