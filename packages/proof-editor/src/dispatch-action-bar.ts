@@ -40,6 +40,7 @@ import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
+import { coordsOutsideFolds } from "./outliner-folds";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -66,8 +67,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
 }
 
 function getAnchorBox(view: EditorView, range: MarkRange) {
-  const from = view.coordsAtPos(range.from);
-  const to = view.coordsAtPos(range.to);
+  // An end a fold hides is measured at its fold.
+  const from = coordsOutsideFolds(view, range.from);
+  const to = coordsOutsideFolds(view, range.to);
   return {
     top: Math.min(from.top, to.top),
     bottom: Math.max(from.bottom, to.bottom),

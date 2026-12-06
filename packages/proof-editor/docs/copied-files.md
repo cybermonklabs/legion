@@ -215,6 +215,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It imports `foldAnchor` from `./fold-anchor`, re-exports it with `OUTLINE_HIDDEN_ATTR`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     It imports `revealFoldsAt` from `./outliner-folds`, and `focusMark` and `focusBlock` call it on their element before scrolling, so selecting a margin card opens every fold that hides its text.
     `src/lib.css` imports `./outliner.css`.
+    `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
 ## The two micromark copies
 

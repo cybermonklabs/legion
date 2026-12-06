@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-action-bar.ts
 +++ b/src/dispatch-action-bar.ts
-@@ -25,16 +25,22 @@
+@@ -25,16 +25,23 @@
   * host is expected to collect the actual comment/suggestion body through its
   * own UI, correlated by `markId`. If the hook's promise rejects, the local
   * mark is removed.
@@ -27,11 +27,12 @@
 +import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
  import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 +import { createAskMark, removeAskMark } from "./dispatch-marks";
++import { coordsOutsideFolds } from "./outliner-folds";
 +import { placementOf } from "./record-mark-retype";
  
  const actionBarKey = new PluginKey("dispatch-action-bar");
  const MARGIN = 12;
-@@ -45,6 +51,9 @@ export interface ActionBarOptions {
+@@ -45,6 +52,9 @@ export interface ActionBarOptions {
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
  }
  
@@ -41,7 +42,19 @@
  function getSelectionRange(view: EditorView): MarkRange | null {
    const { from, to } = view.state.selection;
    if (from === to) return null;
-@@ -107,6 +116,31 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -57,8 +67,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
+ }
+ 
+ function getAnchorBox(view: EditorView, range: MarkRange) {
+-  const from = view.coordsAtPos(range.from);
+-  const to = view.coordsAtPos(range.to);
++  // An end a fold hides is measured at its fold.
++  const from = coordsOutsideFolds(view, range.from);
++  const to = coordsOutsideFolds(view, range.to);
+   return {
+     top: Math.min(from.top, to.top),
+     bottom: Math.max(from.bottom, to.bottom),
+@@ -107,6 +118,31 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
    }
  }
  
@@ -73,7 +86,7 @@
  class ActionBarController {
    private view: EditorView;
    private readonly bar: HTMLDivElement;
-@@ -118,6 +152,8 @@ class ActionBarController {
+@@ -118,6 +154,8 @@ class ActionBarController {
    private destroyed = false;
    private selectionChangedAt: number | null = null;
    private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -82,7 +95,7 @@
  
    private readonly handleSelectionChange = () => {
      const range = getSelectionRange(this.view);
-@@ -186,6 +222,7 @@ class ActionBarController {
+@@ -186,6 +224,7 @@ class ActionBarController {
  
      const container = view.dom.parentElement ?? document.body;
      container.appendChild(this.bar);
@@ -90,7 +103,7 @@
      this.buildButtons();
  
      document.addEventListener("selectionchange", this.handleSelectionChange);
-@@ -202,6 +239,7 @@ class ActionBarController {
+@@ -202,6 +241,7 @@ class ActionBarController {
  
    destroy(): void {
      this.destroyed = true;
@@ -98,7 +111,7 @@
      document.removeEventListener("selectionchange", this.handleSelectionChange);
      document.removeEventListener("pointerup", this.handlePointerUp);
      document.removeEventListener("touchend", this.handlePointerUp);
-@@ -218,8 +256,11 @@ class ActionBarController {
+@@ -218,8 +258,11 @@ class ActionBarController {
  
    update(view: EditorView): void {
      this.view = view;
@@ -111,7 +124,7 @@
        this.lastRange = range;
        this.hideBar();
        return;
-@@ -249,9 +290,18 @@ class ActionBarController {
+@@ -249,9 +292,18 @@ class ActionBarController {
      }
    }
  
@@ -131,7 +144,7 @@
  
      const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
      this.selectionSettleTimer = setTimeout(
-@@ -260,9 +310,10 @@ class ActionBarController {
+@@ -260,9 +312,10 @@ class ActionBarController {
          this.selectionSettleTimer = null;
          if (
            this.pointerDown ||
@@ -144,7 +157,7 @@
          ) {
            return;
          }
-@@ -286,6 +337,33 @@ class ActionBarController {
+@@ -286,6 +339,33 @@ class ActionBarController {
      this.bar.style.display = "none";
    }
  
@@ -178,7 +191,7 @@
    private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
      const quote = this.view.state.doc.textBetween(range.from, range.to, "\n", "\n");
      let markId: string;
-@@ -305,7 +383,17 @@ class ActionBarController {
+@@ -305,7 +385,17 @@ class ActionBarController {
      const onMarkAction = this.options.onMarkAction;
      if (!onMarkAction) return;
  
@@ -197,7 +210,7 @@
      try {
        await onMarkAction(action);
      } catch (error) {
-@@ -330,21 +418,37 @@ class ActionBarController {
+@@ -330,21 +420,37 @@ class ActionBarController {
          event.stopPropagation();
        });
        button.addEventListener("click", () => {

@@ -11,7 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import {
   hasSection,
   itemAt,
@@ -418,6 +418,20 @@ export function revealFoldsAt(view: EditorView, element: Element): void {
       .setMeta(outlineFoldsKey, { reveal: pos } satisfies FoldChange)
       .setMeta("addToHistory", false)
   );
+}
+
+/** The box of `pos` in `view`, as `view.coordsAtPos` gives it, except that a position a fold hides
+ *  is measured at its fold (`foldAnchor`): `coordsAtPos` there would lay out the hidden content
+ *  and answer a place the reader cannot see. */
+export function coordsOutsideFolds(
+  view: EditorView,
+  pos: number
+): { top: number; bottom: number; left: number; right: number } {
+  const { node } = view.domAtPos(pos);
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  if (!element?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) return view.coordsAtPos(pos);
+  const { top, bottom, left, right } = foldAnchor(element).getBoundingClientRect();
+  return { top, bottom, left, right };
 }
 
 export function toggleFold(view: EditorView, pos: number): boolean {

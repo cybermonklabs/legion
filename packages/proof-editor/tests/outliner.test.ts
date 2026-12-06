@@ -16,7 +16,13 @@ import { constructProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
 import { linkAddress } from "../src/outliner-actions";
 import { dropAfter } from "../src/outliner-controls";
-import { foldAtSelection, foldRange, outlineFoldsKey, toggleFold } from "../src/outliner-folds";
+import {
+  coordsOutsideFolds,
+  foldAtSelection,
+  foldRange,
+  outlineFoldsKey,
+  toggleFold,
+} from "../src/outliner-folds";
 import {
   moveOutlineRange,
   moveSelectedOutline,
@@ -293,6 +299,32 @@ for (const nested of [false, true]) {
     });
   }
 }
+
+// happy-dom lays nothing out, so each box is the one stated.
+test("a position a fold hides is measured at its hidden block, without coordsAtPos, and a visible one by coordsAtPos", async () => {
+  await withMarksEditor("# First\n\nVisible words\n\n# Last\n\nHidden words\n", ({ view }) => {
+    expect(toggleFold(view, paragraph(view.state.doc, "Last").pos)).toBe(true);
+    const hiddenBlock = paragraph(view.state.doc, "Hidden words");
+    const hidden = view.dom.querySelector(`[data-block-id="${hiddenBlock.node.attrs.blockId}"]`);
+    if (hidden === null) throw new Error("the hidden block is not drawn");
+    expect(hidden.hasAttribute(OUTLINE_HIDDEN_ATTR)).toBe(true);
+    const foldBox = { top: 120, bottom: 120, left: 16, right: 640 };
+    const hiddenBox = spyOn(hidden, "getBoundingClientRect").mockReturnValue(foldBox as DOMRect);
+    const visibleBox = { top: 40, bottom: 60, left: 48, right: 48 };
+    const coordsAtPos = spyOn(view, "coordsAtPos").mockReturnValue(visibleBox);
+    try {
+      expect(coordsOutsideFolds(view, hiddenBlock.pos + 4)).toEqual(foldBox);
+      expect(coordsAtPos).not.toHaveBeenCalled();
+      const visible = paragraph(view.state.doc, "Visible words").pos + 4;
+      expect(coordsOutsideFolds(view, visible)).toEqual(visibleBox);
+      expect(coordsAtPos.mock.calls).toEqual([[visible]]);
+      expect(hiddenBox).toHaveBeenCalledTimes(1);
+    } finally {
+      coordsAtPos.mockRestore();
+      hiddenBox.mockRestore();
+    }
+  });
+});
 
 for (const access of ["comment", "read"] as const) {
   test(`${access} access refuses every new content action and still permits local folds`, async () => {
