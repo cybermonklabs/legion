@@ -177,6 +177,11 @@ linters:
       - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      # dispatch://INFRA-7401 moves the check states settler's one read of CI onto the copy of
+      # the record the intake keeps.
+      - path: ^internal/dispatch/api/check_states_ci\.go$ # cistore: dispatch://INFRA-7401
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
       - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347

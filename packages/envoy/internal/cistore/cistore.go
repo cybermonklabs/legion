@@ -12,6 +12,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -147,7 +148,7 @@ type Suite struct {
 // Status is the newest terminal commit status of one context on a commit (recordStatus). A status
 // is an entry of its own kind: a check run of its name is another entry, it never stands for a
 // check run nor for the tester or architect check run that carries a verdict, and it takes no
-// part in whether the head is ready to settle (settlementReady). Dispatch's CI reconcile records
+// part in whether the head is ready to settle (SettlementReady). Dispatch's CI reconcile records
 // it from GitHub's read of the head; no webhook does, since a status event names no pull request.
 type Status struct {
 	Context string `json:"context"`
@@ -249,6 +250,15 @@ type State struct {
 	VerifyStopped string `json:"verify_stopped,omitempty"`
 	VerifyStops   int    `json:"verify_stops,omitempty"`
 	VerifyRetryAt int64  `json:"verify_retry_at,omitempty"`
+	// ExpiresAt, LastExpiresAt and MultiKey are what one read of a head through a settler's Reader
+	// found of the keys it folded into this state (Reader.Head, WithSettlerLookup): when the first
+	// of those keys leaves the bucket, its earliest put plus the bucket's MaxAge, when the last of
+	// them does, its latest put plus the MaxAge, both zero where the bucket has no MaxAge, and
+	// whether more than one key was folded. The bucket's own expiry decides them, so no record
+	// carries them: they are never written, never decoded and never part of the snapshot (Hash).
+	ExpiresAt     time.Time `json:"-"`
+	LastExpiresAt time.Time `json:"-"`
+	MultiKey      bool      `json:"-"`
 }
 
 // recordSchema stamps every record this listener writes.
@@ -287,7 +297,7 @@ func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 }
 
 // due reports whether r is waiting to settle at now: unsettled, not given up at now
-// (verifyStopped), ready (settlementReady), quiet for debounce since its last event, and not a
+// (verifyStopped), ready (SettlementReady), quiet for debounce since its last event, and not a
 // head-gated listener's leftover (legacyBacklog).
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
 	return !r.SettledEmitted &&
@@ -589,8 +599,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
-// ReadRequests and DoneReading, and no way
+// RecordSuite, RecordStatus, CarriesHead, HasRecord, MaxAge, ReadMarks, VerifyRequests,
+// MarkVerified, DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -740,17 +750,21 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 	}
 }
 
-// Carriage is what the bucket's record of one head says to a reader deciding whether to read the
+// Carriage is what the bucket's records of one head say to a reader deciding whether to read the
 // head from GitHub again (Writer.CarriesHead).
 type Carriage struct {
-	// Carried says the record carries the head on by itself, with no one reading GitHub for it
+	// Carried says a record carries the head on by itself, with no one reading GitHub for it
 	// again (carries).
 	Carried bool
-	// Overflowed says the record overflowed (State.Overflowed), which no read mends.
+	// Overflowed says a record overflowed (State.Overflowed), which no read mends.
 	Overflowed bool
+	// Created is when the newest of the records that carry the head was put, the latest put of
+	// any of their keys, from which the bucket's MaxAge expires that key; zero where none carries
+	// it.
+	Created time.Time
 }
 
-// CarriesHead answers what the bucket's record of one head says (Carriage). The record carries the
+// CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
 // head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
 // head settles once its runs are terminal and, while one is not, has the listener ask for a read
 // of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
@@ -762,23 +776,70 @@ type Carriage struct {
 // Only a listener that marks records ever writes the mark, so a reader tells by the marks the
 // bucket's records hold (ReadMarks) whether such a listener runs.
 //
-// It reads the bucket with one KV Get and never a cache, so it answers from what the bucket holds
-// rather than from this process's own writes: the bucket's TTL expires a key under an unchanged
-// head, and a record may be deleted, after which the head must be read in full again.
+// The listener keys a record by the repository as each webhook spells it, so one head can have a
+// record under each spelling of its repository's name that differs in case alone. CarriesHead
+// reads every one of them (headKeys, then a KV Get of each), never only the key of the spelling
+// it was asked, and answers the latest put among those that carry the head, so an older record
+// under the asked spelling does not hide a newer one under another. It reads the bucket and never
+// a cache, so it answers from what the bucket holds rather than from this process's own writes:
+// the bucket's TTL expires a key under an unchanged head, and a record may be deleted, after which
+// the head must be read in full again. The scan and its reads are bounded by RecordWait.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
-	key := Key(owner, repo, number, sha)
-	entry, err := w.store.kv().Get(key)
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return Carriage{}, nil
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	scanned, err := headKeys(ctx, kv, number, sha, []string{Key(owner, repo, number, sha)})
 	if err != nil {
 		return Carriage{}, err
 	}
-	var st State
-	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
+	var carriage Carriage
+	for _, found := range scanned {
+		entry, err := kv.Get(found.Key())
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return Carriage{}, err
+		}
+		var st State
+		if err := json.Unmarshal(entry.Value(), &st); err != nil {
+			return Carriage{}, fmt.Errorf("cistore: the record of %s does not decode: %w", entry.Key(), err)
+		}
+		carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		if carries(st) {
+			carriage.Carried = true
+			if entry.Created().After(carriage.Created) {
+				carriage.Created = entry.Created()
+			}
+		}
 	}
-	return Carriage{Carried: carries(st), Overflowed: st.Overflowed}, nil
+	return carriage, nil
+}
+
+// HasRecord answers whether the bucket holds a record of one head under any spelling of its
+// repository's name that differs in case alone, and when the newest of them was put: the latest
+// put of any of their keys, from which the bucket's MaxAge expires that key. It reads the keys
+// alone (headKeys), within ctx and RecordWait, and asks GitHub nothing.
+func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
+	scanned, err := headKeys(ctx, w.store.kv(), number, sha, []string{Key(owner, repo, number, sha)})
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	for _, entry := range scanned {
+		if entry.Created().After(created) {
+			created = entry.Created()
+		}
+	}
+	return len(scanned) > 0, created, nil
+}
+
+// MaxAge answers the bucket's MaxAge, read now from its status (learnMaxAge), after which the
+// server removes a key its last put has not renewed; 0 where the bucket has none.
+func (w *Writer) MaxAge() (time.Duration, error) {
+	if err := w.store.learnMaxAge(); err != nil {
+		return 0, err
+	}
+	return max(time.Duration(w.store.maxAge.Load())*time.Millisecond, 0), nil
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
@@ -885,12 +946,13 @@ func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
 	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: decodeRecord, Removed: s.removedLocked})
 }
 
-// decodeState is the state a put record of the bucket leaves, whose row the cache keeps
-// (decodeRecord). A retired head record, and a state stored under a key other than the one its
-// identity builds, are not kept: the summary loop addresses a record by the key its identity
-// builds, so a record stored under any other key could never be claimed, and it waits out its TTL
-// uncached.
-func decodeState(entry kvwatch.Entry) (State, bool, error) {
+// DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
+// (decodeRecord), and whether it leaves one. A retired head record, and a state stored under a key
+// other than the one its identity builds, are not kept: the summary loop addresses a record by the
+// key its identity builds, so a record stored under any other key could never be claimed, and it
+// waits out its TTL uncached. It is exported for a reader of the bucket's watch in another
+// package, which reads each put as the listener's own copy reads it.
+func DecodeState(entry kvwatch.Entry) (State, bool, error) {
 	var marker struct {
 		Kind string `json:"kind"`
 	}
@@ -1370,6 +1432,195 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 	return incoming < stored
 }
 
+// MergeStates folds separate records of one commit into one State, and answers the same whatever
+// order they come in: the records a settler's Reader finds of one head under each spelling of its
+// repository's name (Reader.Head), and the records of each pull request open at one commit. Two
+// records can hold the same run, as the listener copies a run onto each pull request GitHub lists
+// on it, and a record keeps its own revision in the bucket however old its runs are (MarkSettled
+// rewrites one and changes none), so the fold ranks what the records hold and never the order or
+// the revision they were read at.
+//
+// Each check, suite and commit status is the one the records rank highest (checkOrder,
+// suiteOrder, statusOrder). The webhook mark and the overflow are any record's, and the last
+// event, the mark's time and the schema the greatest any holds. The identity is that of the
+// record whose key sorts first. The rest of a record is about settling that one record (its claim,
+// generation, emitted settlements and verify answers) and stays out, as do ExpiresAt,
+// LastExpiresAt and MultiKey, which a read sets on what it answers. The listener's own rule for a
+// new observation of one record, which takes the later of two copies of one run read in an order
+// it knows (observationMayReplace), is apart from this one and unchanged.
+func MergeStates(states ...State) State {
+	if len(states) == 0 {
+		return State{}
+	}
+	first := states[0]
+	for _, st := range states[1:] {
+		if identityOrder(st, first) < 0 {
+			first = st
+		}
+	}
+	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
+		Checks: map[string]Check{}, Suites: map[string]Suite{}}
+	for _, st := range states {
+		for name, check := range st.Checks {
+			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
+				merged.Checks[name] = check
+			}
+		}
+		for id, suite := range st.Suites {
+			if held, ok := merged.Suites[id]; !ok || suiteOrder(suite, held) > 0 {
+				merged.Suites[id] = suite
+			}
+		}
+		for name, status := range st.Statuses {
+			if merged.Statuses == nil {
+				merged.Statuses = map[string]Status{}
+			}
+			if held, ok := merged.Statuses[name]; !ok || statusOrder(status, held) > 0 {
+				merged.Statuses[name] = status
+			}
+		}
+		merged.Webhook = merged.Webhook || st.Webhook
+		merged.Overflowed = merged.Overflowed || st.Overflowed
+		merged.WebhookAt = max(merged.WebhookAt, st.WebhookAt)
+		merged.LastEventAt = max(merged.LastEventAt, st.LastEventAt)
+		merged.Schema = max(merged.Schema, st.Schema)
+	}
+	return merged
+}
+
+// identityOrder orders two records by the key their identity builds, then by the identity as
+// written, so MergeStates takes its identity from the same record in any order.
+func identityOrder(a, b State) int {
+	return cmp.Or(
+		strings.Compare(Key(a.Owner, a.Repo, a.Number, a.SHA), Key(b.Owner, b.Repo, b.Number, b.SHA)),
+		strings.Compare(a.Owner, b.Owner), strings.Compare(a.Repo, b.Repo),
+		strings.Compare(a.Number, b.Number), strings.Compare(a.SHA, b.SHA))
+}
+
+// checkOrder ranks two records' copies of one check for MergeStates, above zero where a ranks
+// higher: the higher run id, as checkRunIDIsOlder keeps it, then the later time it was observed
+// at, a time that reads ranking above one that does not (observedOrder), then the further status
+// (progressRank), then a conclusion over none, then the conclusion, and last the rest of the copy
+// as written, so two copies that differ in anything rank the same way in any order. Of two copies
+// of one run neither of which carries a time, the one that finished ranks highest, where the
+// listener would keep whichever came last.
+func checkOrder(a, b Check) int {
+	return cmp.Or(
+		cmp.Compare(a.CheckRunID, b.CheckRunID),
+		observedOrder(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
+		concludedOrder(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Status, b.Status),
+		strings.Compare(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.URL, b.URL),
+		strings.Compare(a.Name, b.Name))
+}
+
+// suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:
+// the later time, then the further status GitHub reported (reportedStatus), then a conclusion over
+// none, then the conclusion, and last the rest of the copy as written.
+func suiteOrder(a, b Suite) int {
+	return cmp.Or(
+		observedOrder(a.ObservedAt, b.ObservedAt),
+		cmp.Compare(progressRank(reportedStatus(a)), progressRank(reportedStatus(b))),
+		concludedOrder(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Conclusion, b.Conclusion),
+		strings.Compare(a.Status, b.Status),
+		strings.Compare(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.AppID, b.AppID),
+		boolOrder(a.NoPullRequest, b.NoPullRequest))
+}
+
+// statusOrder ranks two records' copies of one context's commit status for MergeStates: the one
+// GitHub created later, as statusMayReplace keeps it, and where neither time orders them, the rest
+// of the copy as written.
+func statusOrder(a, b Status) int {
+	return cmp.Or(
+		observedOrder(a.CreatedAt, b.CreatedAt),
+		strings.Compare(a.State, b.State),
+		strings.Compare(a.CreatedAt, b.CreatedAt),
+		cmp.Compare(a.ObservedAt, b.ObservedAt),
+		strings.Compare(a.URL, b.URL),
+		strings.Compare(a.Description, b.Description),
+		strings.Compare(a.Context, b.Context))
+}
+
+// observedOrder orders two RFC 3339 times, above zero where a is later: a time that reads is
+// later than one that does not, as a copy with no time never replaces one with a time
+// (observationMayReplace), and two that do not read are equal.
+func observedOrder(a, b string) int {
+	at, aErr := time.Parse(time.RFC3339, a)
+	bt, bErr := time.Parse(time.RFC3339, b)
+	switch {
+	case aErr == nil && bErr == nil:
+		return at.Compare(bt)
+	case aErr == nil:
+		return 1
+	case bErr == nil:
+		return -1
+	}
+	return 0
+}
+
+// progressRank is how far a status has gone: completed, then in_progress, then queued, then any
+// other.
+func progressRank(status string) int {
+	switch status {
+	case "completed":
+		return 3
+	case "in_progress":
+		return 2
+	case "queued":
+		return 1
+	}
+	return 0
+}
+
+// concludedOrder ranks a conclusion over none.
+func concludedOrder(a, b string) int {
+	return boolOrder(a != "", b != "")
+}
+
+// boolOrder ranks true over false.
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
+
+// ErrRecordOverflowed is what a settler's Reader answers, inside an *OverflowError, for a head one
+// of whose records overflowed (State.Overflowed): the listener settles that record never again and
+// no read mends it, so a reader tells it apart from a read that failed, which a later read may
+// mend, with errors.Is.
+var ErrRecordOverflowed = errors.New("cistore: the CI record overflowed")
+
+// OverflowError is a settler's Reader's answer for a head one of whose records overflowed
+// (Reader.Head, WithSettlerLookup). It wraps ErrRecordOverflowed and carries what the read found of
+// every key of the head it matched, the overflowed ones included, as State does for a record the
+// read answers: when the first of them leaves the bucket (ExpiresAt), when the last does
+// (LastExpiresAt), both zero where the bucket has no MaxAge, and whether it matched more than one
+// (MultiKey). Once an overflowed key expires, a key beside it answers alone.
+type OverflowError struct {
+	Owner, Repo, Number, SHA string
+	ExpiresAt, LastExpiresAt time.Time
+	MultiKey                 bool
+}
+
+func (e *OverflowError) Error() string {
+	return fmt.Sprintf("cistore: a CI record of %s/%s#%s at %s overflowed, so the listener never settles it and no read mends it",
+		e.Owner, e.Repo, e.Number, e.SHA)
+}
+
+// Unwrap is ErrRecordOverflowed, which errors.Is finds.
+func (e *OverflowError) Unwrap() error {
+	return ErrRecordOverflowed
+}
+
 // casBackoff returns a full-jitter, capped-exponential backoff for CAS retries.
 func casBackoff(attempt int) time.Duration {
 	base := time.Millisecond << attempt
@@ -1502,7 +1753,7 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // of the stream the bucket is held in now (read fresh, streamIdentity), so Dispatch read the head
 // from GitHub after the request, in the stream the request is of; VerifiedRev below the record's
 // own revision, which holds of every answer of the record's stream, since the answer's write lands
-// after the request it answers; and the record still ready to settle (settlementReady) on what
+// after the request it answers; and the record still ready to settle (SettlementReady) on what
 // that read merged into it. A webhook the listener fails to write after this read, and a run
 // GitHub creates after it, come after the settlement, as a run created after a settlement always
 // did: their observation re-arms the record when it lands, and the head settles again,
@@ -1526,7 +1777,7 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, reque
 	if requested == 0 || !held {
 		return state, held, nil
 	}
-	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !settlementReady(state) {
+	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() || !SettlementReady(state) {
 		return state, false, nil
 	}
 	read, cancel := context.WithTimeout(context.Background(), RecordWait)
@@ -1628,10 +1879,11 @@ func reportedStatus(s Suite) string {
 	return s.Status
 }
 
-// settlementReady reports whether st can settle: every check it holds is terminal, one check has
+// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), and the record holds every check of its commit, which
-// an overflowed one does not.
-func settlementReady(st State) bool {
+// an overflowed one does not. It is exported for a reader of the bucket in another package, which
+// tells a record the listener will settle from one it will not by the listener's own rule.
+func SettlementReady(st State) bool {
 	if st.Overflowed || !terminal(st) {
 		return false
 	}
@@ -1693,7 +1945,7 @@ func suiteHolds(suite Suite) bool {
 }
 
 // hasCheckRunID reports whether one of st's checks has a run id; a record whose checks have none
-// does not settle (settlementReady), and its held line names it (logHeld).
+// does not settle (SettlementReady), and its held line names it (logHeld).
 func hasCheckRunID(st State) bool {
 	for _, check := range st.Checks {
 		if check.CheckRunID > 0 {

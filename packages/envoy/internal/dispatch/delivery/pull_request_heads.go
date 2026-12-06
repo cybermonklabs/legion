@@ -842,6 +842,17 @@ const insertHeadForAttribution = `
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
 
+// LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
+// (lockHeadLinkRead), held to tx's end: a writer outside this package that must not write while
+// the pull request's head moves takes it before it reads the row, and a head write waits for it,
+// so either that writer's read and write come before the move or the move comes before its read.
+func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if _, err := tx.Exec(ctx, lockHeadLinkRead, repo, number); err != nil {
+		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
 // A head in either state lets the window settle an owed read.
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
@@ -870,6 +881,9 @@ const unparkLinkedRead = `
 // head_before_sha is the `before` of the push whose head the row stores: a push's write that
 // applies sets it, any other write that changes head_sha clears it, and a write that keeps the
 // head keeps it, as does a copy of the head it names (upsertHeadReplaced), which keeps the head.
+// ci_record_expires_at is when the CI record of the row's head expires, which the CI reconcile and
+// the check states settler write: a write that moves head_sha to another commit clears it, since
+// that time is of the head the row no longer holds, and every other write keeps it.
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
@@ -884,7 +898,9 @@ var upsertHeadQuery = `
 		url = excluded.url,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
-			else stored.head_before_sha end
+			else stored.head_before_sha end,
+		ci_record_expires_at = case when (` + upsertHeadRules[0] + `) <> stored.head_sha then null
+			else stored.ci_record_expires_at end
 	where ` + upsertHeadGuard + `
 	returning 1)
 	select exists (select from written)`

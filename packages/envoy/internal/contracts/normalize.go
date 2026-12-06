@@ -232,7 +232,7 @@ type CIObservation struct {
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
 // never a CI result, and the suite it carries is queued with no run. An App that never adds a run
 // leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
-// record holds it (cistore's settlementReady), would hold the head for ever. This mapping is the
+// record holds it (cistore's SettlementReady), would hold the head for ever. This mapping is the
 // one place a webhook's CI observations are built (the webhook route's only source of them), so
 // the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
 // only completed suites.
@@ -397,6 +397,13 @@ func checkName(name string) string {
 	}
 	digest := sha256.Sum256([]byte(name))
 	return truncateWithEllipsis(name, maxEnvelopeTextRunes) + " " + hex.EncodeToString(digest[:8])
+}
+
+// CheckNameKey is name as the CI store keys a check run of that name (checkName): the key a
+// reader of the store's record looks the run up by, so a name past maxEnvelopeTextRunes is found
+// under the cut text and digest the listener wrote it under, never under the whole name.
+func CheckNameKey(name string) string {
+	return checkName(name)
 }
 
 // StatusObservation is one commit status of a pull request's head for the CI state aggregator:

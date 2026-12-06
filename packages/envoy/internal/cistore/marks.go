@@ -15,7 +15,7 @@ import (
 const recordKeys = "*.*.*.*"
 
 // markedRecord is the part of a record a read of its mark decodes (Writer.ReadMarks): its
-// identity, which must build the key it is stored under, as decodeState requires of a record the
+// identity, which must build the key it is stored under, as DecodeState requires of a record the
 // cache keeps; the kind that names a retired head record, which holds no mark; and the mark, its
 // time (State.WebhookAt) and the record's last event. A read decodes this alone, since a record
 // holds kilobytes of check runs, suites and statuses the mark's time does not need.

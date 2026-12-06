@@ -44,6 +44,37 @@ func TestCanonicalAnswersTheNewNameOfAPairInAnyCase(t *testing.T) {
 	}
 }
 
+// The aliases of a name are the other name of each pair it is a name of, in any case: the old
+// names of a new name, each of them where two old names share it, and the new name of an old one.
+// A name of no pair, and every name under no pairs, has none. It fails at main, which has no
+// RepoAliases.
+func TestRepoAliasesAnswerTheOtherNameOfEachPairANameIsOf(t *testing.T) {
+	t.Parallel()
+	renamed := NewRenames([]store.RepoRename{
+		{From: "acme/a", To: "acme/tools"},
+		{From: "acme/b", To: "acme/tools"},
+		{From: "acme/old.repo", To: "acme/new.repo"},
+	})
+	for _, c := range []struct {
+		owner, repo string
+		want        []string
+	}{
+		{"acme", "tools", []string{"acme/a", "acme/b"}},
+		{"Acme", "Tools", []string{"acme/a", "acme/b"}},
+		{"ACME", "A", []string{"acme/tools"}},
+		{"Acme", "new.repo", []string{"acme/old.repo"}},
+		{"acme", "old.repo", []string{"acme/new.repo"}},
+		{"acme", "widgets", nil},
+	} {
+		if got := renamed.RepoAliases(c.owner, c.repo); !slices.Equal(got, c.want) {
+			t.Errorf("RepoAliases(%q, %q) = %q, want %q", c.owner, c.repo, got, c.want)
+		}
+		if got := (Renames{}).RepoAliases(c.owner, c.repo); got != nil {
+			t.Errorf("RepoAliases(%q, %q) with no pairs = %q, want none", c.owner, c.repo, got)
+		}
+	}
+}
+
 // The SQL form answers what the Go form answers, for every name above, under one pair and under
 // none, and null for null. With no pairs it is the caller's expression itself, so a statement
 // built with no pairs is the statement that names no rename. A name that holds a quote is

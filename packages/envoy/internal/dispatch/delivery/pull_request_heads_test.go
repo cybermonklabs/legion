@@ -1749,6 +1749,57 @@ func TestADelayedCanonicalEnvelopeDoesNotOverwriteANewerOldNameHead(t *testing.T
 	}
 }
 
+// A write that moves a pull request's head to another commit clears the time the CI record of its
+// head expires (ci_record_expires_at), since that time is of the commit the row no longer holds;
+// a write that keeps the head keeps it, a read of the same head and a same-second copy of the head
+// the row's push replaced alike, which keeps the row's head (upsertHeadReplaced). It fails where
+// the write leaves the time as it was over a push.
+func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 560
+	expiresAt := formerHeadsAt(3600)
+	stamp := func(step string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update pull_request_heads set ci_record_expires_at = $3 where repo = $1 and number = $2`,
+			deliveryRepo, number, expiresAt); err != nil {
+			t.Fatalf("%s: stamp the expiry of #%d: %v", step, number, err)
+		}
+	}
+	write := func(step, commit, before string, at time.Time, fromEvent bool) {
+		t.Helper()
+		head := foldHead(deliveryRepo, number, commit)
+		head.EventAt, head.FromEvent, head.Before = &at, fromEvent, before
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("%s: write #%d: %v", step, number, err)
+		}
+	}
+	expect := func(step, head string, want *time.Time) {
+		t.Helper()
+		var stored string
+		var got *time.Time
+		if err := pool.QueryRow(ctx, `select head_sha, ci_record_expires_at from pull_request_heads where repo = $1 and number = $2`,
+			deliveryRepo, number).Scan(&stored, &got); err != nil {
+			t.Fatalf("%s: read #%d: %v", step, number, err)
+		}
+		if stored != head || !sameInstant(got, want) {
+			t.Fatalf("%s: #%d holds %.7s expiring %v, want %.7s expiring %v", step, number, stored, got, head, want)
+		}
+	}
+
+	write("open at H1", formerH1, "", formerHeadsAt(0), true)
+	stamp("open at H1")
+	write("a read of H1", formerH1, "", formerHeadsAt(10), false)
+	expect("a read of the same head", formerH1, &expiresAt)
+	write("push H1 to H2", formerH2, formerH1, formerHeadsAt(20), true)
+	expect("a push to H2", formerH2, nil)
+	stamp("at H2")
+	write("a same-second copy of H1", formerH1, "", formerHeadsAt(20), true)
+	expect("a same-second copy of the head the push replaced", formerH2, &expiresAt)
+	write("push H2 to H3", formerH3, formerH2, formerHeadsAt(30), true)
+	expect("a push to H3", formerH3, nil)
+}
+
 // A rekey keeps the later cutoff of the two rows (check_states_rekey_former_heads): where the old
 // row was reopened at T2 and the canonical row holds no bound, and where the canonical row holds
 // the reopen and the old row none, the canonical row holds opened_at T2 once the write under the
