@@ -17,6 +17,7 @@ import (
 // credential only while it holds that session, so with the setting off Dispatch refuses the
 // controller as it refuses every other role, and a session published under the setting is cleared.
 func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T) {
+	t.Parallel()
 	const session = "controller-session"
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", session)
