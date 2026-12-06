@@ -39,11 +39,40 @@ Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and 
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation writes its build events and its compact execution log into a directory of its own, with the testlogs directory of each test result it names, and the job uploads them as `bazel-kept-<job>-<entry>-<attempt>`, kept 30 days.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
-The lint job runs one step more, the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents.
+The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
-The limits: a shard's 90 minutes hold a cold entry, which runs its share of every configuration of its architecture one group after another; a browser job's 75 hold the `alone` entry's four exclusive targets at the 18 minutes each held on a runner of its own; lint's 30 hold the 10.3 minutes its Bazel steps took at most on green pull-request runs.
+The limits: a shard's 90 minutes hold a cold entry, which runs its share of every configuration of its architecture one group after another; a browser job's 75 hold the `alone` entry's four exclusive targets at the 18 minutes each held on a runner of its own; lint's 30 hold the 10.3 minutes its Bazel steps took at most on green pull-request runs and the quality report, which ends 3 minutes before the job's limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
+
+## What the lint job runs
+
+The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
+Each check that was a step of the lint job before is a target there, tagged manual so that a wildcard run of another configuration leaves it out, and holds as data every file it reads: the whole tree (`//:tree`) where it walks the tree or asks git for every tracked file, and then reads the checkout outside the sandbox; else the files it names, in a copy of them.
+So the remote cache serves a check's result only for the files it read, and in an audit-mode run the lint job runs every check again and compares, as the shards do.
+
+| Target | The step it was |
+| --- | --- |
+| `//:gazelle_diff` | Check every Go package's BUILD.bazel is the one Gazelle writes |
+| `//bazel:test_inventory` | Check every test file is in a Bazel test target |
+| `//.github/scripts:ci_bazel_jobs_test` | the inventory cases against the Bazel graph (every configuration's patterns and targets, the reads of the targets that read more than they name, the tree aggregates, the lock and pin inputs, the Go name lists) |
+| `//.github/scripts:check_image_trigger_paths` | Check image triggers cover every image input |
+| `//.github/scripts:check_bun_version`, `:check_playwright_version`, `:check_bun_workspace_manifests`, `:check_zod_version`, `:check_gh_version`, `:check_gitleaks_version` | the Bun, Playwright, zod, gh and gitleaks version checks |
+| `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins` | the image rows, the tool rows and the action pins |
+| `//.github/scripts:check_plugin_names`, `:check_kept_for_one_release`, `:check_fireevent_reasons`, `:check_readers_place` | the plugin names, the things kept for one release, the fireEvent reasons and the reader's place |
+| `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
+| `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
+| `//.github/scripts:check_legion_release_paths`, `:go_release_notices` | the legion release's version paths, and the Go release archives' notices and cross builds |
+| `//.github/scripts:quality_class_check` | Check every tracked path has a quality class |
+| `//.github/scripts:check_private_names_public` | the public private-name scan, the lint job's second job before |
+| `//packages/dispatch:census_names`, `:check_editor_imports` | the names census and the editor import rule of the Dispatch web package |
+| `//.github/scripts:ci_citations_test`, `:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check`, `:image_build_inputs_check`, `//scripts/e2e/lib:bun_test_nats_image`, `:bun_test_worker_tar` | the steps that ran `bazel test` already |
+| `//.github/scripts:check_daemon_api_contract`, `:shellcheck_check` (`lint-base`) | the daemon API contract, and ShellCheck over the shell files the change adds or edits |
+
+`lint-base` holds the two checks that read the base commit and passes `--test_env=CI_BASE_SHA`, so only their keys follow the base (#the-commit-a-change-is-measured-against); each fetches the base from origin, one commit deep and without blobs, where the checkout lacks it.
+The step that found main's commit under a merge group left with it: CI_BASE_SHA is that base now.
+`//bazel:test_inventory`, `//.github/scripts:ci_bazel_jobs_test` and `:check_image_trigger_paths` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
+ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 
 ## The services every shard job starts
 
@@ -502,11 +531,12 @@ holds the arm's text once, so the rename of the arm alone fails the citation, wh
 of its usage line would not.
 
 No file outside .github is read for its citations. The check runs in the lint job, which every
-pull request and merge group runs, since a rename can be in any file of the repository, after the
-job's setup-go and its bun install, which its scanners need, and its test,
-.github/scripts/ci-citations.test.sh, runs just before it. The TypeScript scanner's bun run
-resolves typescript from this repository, where the scanner stands: in CI from the node_modules
-that the lint job's bun install --frozen-lockfile fills from bun.lock. A local run with no
+pull request and merge group runs, since a rename can be in any file of the repository, as the
+lint configuration's `//.github/scripts:ci_citations_check`, beside its test,
+`//.github/scripts:ci_citations_test` (.github/scripts/ci-citations.test.sh); each holds the pinned
+Bun and Go its scanners need. The TypeScript scanner's bun run resolves typescript from this
+repository, where the scanner stands: in CI from the node_modules of @bun_deps' install, which each
+target places in the checkout (bazel/tools/defs.bzl). A local run with no
 node_modules does not fail on that: Bun installs typescript itself into its own cache, at the
 version the root package.json and bun.lock give.
 
@@ -526,72 +556,63 @@ file of a kind no line names, under one of those directories, keeps the fallback
 packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
 needs its own line.
 
-The lint job's step "Check every tracked path has a quality class" refuses a path with no class
+The lint configuration's `//.github/scripts:quality_class_check` refuses a path with no class
 value and names it: `git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)'
 ':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line
 `x -quality-class`) or set with no value (a bare `quality-class`). The ShellCheck gate below reads
-the `shell` class, and a shell file with no class is one it would never read. The step also
+the `shell` class, and a shell file with no class is one it would never read. The check also
 refuses a tracked .gitattributes outside the root: one could move files into or out of `shell`
 where the gate's sweep trigger, which watches the root file alone, cannot see it. A value the
-table does not hold passes that step, since the path has a value, and fails the quality report's
+table does not hold passes that check, since the path has a value, and fails the quality report's
 check instead (`tools/quality/internal/census/census.go#Check` counts it, `set` and `unset`
 among them, as unknown). To add a class, add its line to .gitattributes and its row to
 classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
 and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
-The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
-severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
-with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
-checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
-script, no harness and no gate file. When the
-change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
-file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
-list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
-holds no error, the changed files are the whole set that can hold a new one. On a pull request the
-base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. On a merge group it is main's commit under the group,
-which the job's step "Find main's commit under this merge group" found with
-edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
-from one commit and the group checks the files of every entry ahead of it
-(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
-finds the commit itself. `!cancelled()` lets the step report beside a failed
-census step or any earlier failed step. When the `shell` class lists no tracked file, the step
-prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
-step, since every path still has a value, and would leave this step nothing to read and a pass. A
-typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
-class value. A dispatched run of main skips the step, as it skips the daemon API contract step of
-the same job (`.github/scripts/check-daemon-api-contract.sh`): the change has
-merged, and no base is there to compare with.
+The lint-base configuration's `//.github/scripts:shellcheck_check` runs
+.github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of
+.github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error`
+over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d`
+from the base commit to the checked-out commit, through the pathspec
+`:(attr:quality-class=shell)`. When the change edits .gitattributes, .github/ci-tools.yaml or the
+script, it reads every `shell`-class file instead, because a reclassified file or another
+ShellCheck then reaches files the diff does not list. `--norc` and no `-x` make the result for
+each file depend on that file alone, so once main holds no error, the changed files are the whole
+set that can hold a new one. The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against),
+which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the
+base, and which the script fetches from origin, one commit deep and without blobs, where the
+checkout lacks it; the daemon API contract check reads the same commit. When the `shell` class
+lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves
+the class empty passes the census, since every path still has a value, and would leave this check
+nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
+report's to show, as an unknown class value.
 
-Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
-One ShellCheck process holds the memory of every file it read, so a process over many files grows
+The script runs one ShellCheck process per file, with `--` before the file's name. One
+ShellCheck process holds the memory of every file it read, so a process over many files grows
 past what the runner holds and is killed with no finding printed. A process per file holds only
 that file, but the largest shell files still need more than a share of the runner: each of the
 two largest takes gigabytes alone, one of them more than 4 GiB. So a file of 400 KiB or more runs
-alone, one after another, capped at the runner's available memory less 1 GiB (4 GiB at least),
-and every other file runs 32 to a container, capped at 4 GiB with no swap, as many at once as the
-available memory holds in 4 GiB parts, at least one and no more than the CPUs. The caps keep one
-file that grows past them from taking the runner's memory: the kernel kills that file's
-ShellCheck alone, and the loop prints an error naming the file and the status. A file with a
-finding prints it in gcc form, and its status 1 needs no other line. A container that ends
-non-zero makes xargs exit 123, as does a `docker run` that cannot start its container (status
-125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
-the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
+alone, one after another, and every other file runs in groups of 32, as many groups at once as the
+available memory holds in 4 GiB parts, at least one and no more than the CPUs. No cap holds a
+process to its share: the Docker run that capped each one is gone with the image. A file with a
+finding prints it in gcc form, and its status 1 needs no other line; any other status prints an
+error naming the file and the status. With no changed `shell` file, xargs runs nothing and the
+check passes.
 
 ## The quality report in the lint job
 
-The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
-of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
-and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
-first parent (the base) and on the merge commit (the head), with the head's tool versions and the
-base's configuration files. A tool runs only when the change touches a file of a class it reads
-(tools/quality/internal/census/classes.go), so with no such file the report installs nothing.
-The job summary holds the table and the findings, the artifact `quality-report` holds
-report.json for 30 days, and a step posts the check run `quality-report` on the pull request's
-head.
-On a dispatch that selects as a pull request (#a-dispatch-that-selects-as-a-pull-request), whose head is no merge commit, the report reads the base the changes job found, and no check is posted, since that step reads the pull request's head.
+The last steps of the lint job, after its targets, build tools/quality/cmd/quality and run
+`quality report`: for each of eight standard linters (golangci-lint, tsc, dependency-cruiser,
+Knip, ShellCheck, sqruff, ryl and markdownlint), the findings the change adds, removes and keeps,
+read on the merge commit's first parent (the base) and on the merge commit (the head), with the
+head's tool versions and the base's configuration files. A tool runs only when the change touches
+a file of a class it reads (tools/quality/internal/census/classes.go), so with no such file the
+report installs nothing. The job summary holds the table and the findings, the artifact
+`quality-report` holds report.json for 30 days, and a step posts the check run `quality-report` on
+the pull request's head.
+These steps are the lint job's only steps that install a tool, and the only checks of the lint job
+that are no target of the lint configuration: whether the report becomes one is still to be
+decided.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every non-draft
@@ -2117,8 +2138,9 @@ CI_BASE_SHA), `//packages/envoy/scripts:e2e_local` (the local acceptance run),
 axioms), `//packages/dispatch:e2e_builds` (the contracts, dashboard and server builds the browser
 targets read), and `//.github/scripts:ci_citations_check`, `:bun_lock_check`,
 `:biome_tree_check` and `:image_build_inputs_check`. A manual one runs in the configuration whose
-patterns name it, since `bazel-shards plan` keeps a manual target a pattern names; `differential`
-and `e2e_builds` are named by no configuration yet.
+patterns name it, since `bazel-shards plan` keeps a manual target a pattern names: `differential`
+in `x86-64-base`, which passes `--test_env=CI_BASE_SHA`, and `e2e_builds` in
+`x86-64-two-builds-browser`. #what-the-lint-job-runs lists the lint job's checks.
 
 ## The remote cache each Bazel job reads
 

@@ -817,6 +817,23 @@
       ]
     },
     {
+      "name": "x86-64-base",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": [
+        "--test_env=CI_BASE_SHA"
+      ],
+      "pattern_sets": [
+        {
+          "from": "envoy-go-build/differential",
+          "patterns": [
+            "//packages/envoy/internal/dispatch/pmdoc/gen:differential"
+          ]
+        }
+      ]
+    },
+    {
       "name": "x86-64-browser-full",
       "architecture": "x86-64",
       "job": "shard",
@@ -1273,6 +1290,12 @@
             "//packages/dispatch:e2e_cross_build_previous",
             "//packages/dispatch:e2e_cross_build_first_rollout"
           ]
+        },
+        {
+          "from": "dispatch-two-builds/builds",
+          "patterns": [
+            "//packages/dispatch:e2e_builds"
+          ]
         }
       ]
     },
@@ -1453,10 +1476,34 @@
       "flags": [],
       "pattern_sets": [
         {
-          "from": "lint/go-notices",
+          "from": "lint/steps",
           "patterns": [
-            "//.github/ci/jobs:lint_go_notices_steps",
-            "//.github/ci/jobs:lint_release_paths_steps"
+            "//:gazelle_diff",
+            "//bazel:test_inventory",
+            "//.github/scripts:check_bun_version",
+            "//.github/scripts:check_playwright_version",
+            "//.github/scripts:check_bun_workspace_manifests",
+            "//.github/scripts:check_zod_version",
+            "//.github/scripts:check_gh_version",
+            "//.github/scripts:check_gitleaks_version",
+            "//.github/scripts:check_image_trigger_paths",
+            "//.github/scripts:ci_bazel_jobs_test",
+            "//.github/scripts:check_ci_images_tree",
+            "//.github/scripts:check_ci_tools",
+            "//.github/scripts:check_action_pins",
+            "//.github/scripts:check_plugin_names",
+            "//.github/scripts:check_kept_for_one_release",
+            "//.github/scripts:check_fireevent_reasons",
+            "//.github/scripts:check_readers_place",
+            "//.github/scripts:check_release_credentials",
+            "//.github/scripts:release_push_fold_orphans",
+            "//.github/scripts:gofmt_check",
+            "//.github/scripts:check_legion_release_paths",
+            "//.github/scripts:go_release_notices",
+            "//.github/scripts:quality_class_check",
+            "//.github/scripts:check_private_names_public",
+            "//packages/dispatch:census_names",
+            "//packages/dispatch:check_editor_imports"
           ]
         },
         {
@@ -1469,6 +1516,24 @@
             "//scripts/e2e/lib:bun_test_nats_image",
             "//scripts/e2e/lib:bun_test_worker_tar",
             "//.github/scripts:image_build_inputs_check"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "lint-base",
+      "architecture": "arm64",
+      "job": "lint",
+      "command": "test",
+      "flags": [
+        "--test_env=CI_BASE_SHA"
+      ],
+      "pattern_sets": [
+        {
+          "from": "lint/base-reading-steps",
+          "patterns": [
+            "//.github/scripts:check_daemon_api_contract",
+            "//.github/scripts:shellcheck_check"
           ]
         }
       ]

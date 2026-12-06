@@ -2663,10 +2663,10 @@ check "  checks pull_request through the call's gate" "$(contains "$out" 'agains
 check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
 check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
 
-echo "case: a gate on the changes job's pull_request output admits pull_request alone, as the event term does"
-# .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs: ci.yaml's worker-image job runs
-# where the run selects as a pull request, which the event step (bazel/bazel-select.sh
-# event-fields) says; the other run that selects so is a dispatch, on which no coverage is owed.
+echo "case: a gate on the changes job's pull_request output is refused"
+# ci.yaml's changes job answers no event any more: no job reads the event off its outputs, so a
+# gate on its pull_request output is a filter like any other, here a second one beside the
+# answer's, and the job's if: is refused, even where the output is the event-fields step's.
 pull_request_output() { # pull_request_output <root> <the output's expression>
   python3 - "$1/.github/workflows/ci.yaml" "$2" <<'PY'
 import sys
@@ -2689,17 +2689,9 @@ root=$(fixture router-pull-request-output)
 ci_router "$root"
 pull_request_output "$root" '${{ steps.event.outputs.pull_request }}'
 run_check "$root"
-check "passes" "$(is "$status" 0)"
-check "  checks pull_request through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image)')"
-check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
-check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
-root=$(fixture router-pull-request-other)
-ci_router "$root"
-pull_request_output "$root" '${{ steps.filter.outputs.pull_request }}'
-run_check "$root"
-check "a pull_request output that is not the event step's is refused" "$(is "$status" 1)"
-check "  naming the output and the step it must be" \
-  "$(contains "$out" 'tests needs.changes.outputs.pull_request, which is not the pull_request output of a step that runs bazel/bazel-select.sh event-fields')"
+check "the event-fields step's pull_request output is refused" "$(is "$status" 1)"
+check "  naming the second filter clause" \
+  "$(contains "$out" "builds or calls an image, and its if: tests needs.*.outputs in more than one &&-joined clause")"
 
 root=$(fixture router-no-ready-for-review)
 ci_router "$root"

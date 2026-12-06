@@ -37,6 +37,18 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/tools:defs.bzl", "tool_attributes")
 
+# What a test that asks Bazel about the tree it runs in takes, in its env and its env_inherit: BAZEL,
+# the command bazel/sh/nested-bazel.sh (a server of its own, beside the one that runs the test, from
+# the checkout's root, where such a test runs), and the variables that command reads from the user's
+# environment (its header says why).
+NESTED_BAZEL_ENV = {"BAZEL": "bazel/sh/nested-bazel.sh"}
+NESTED_BAZEL_ENV_INHERIT = [
+    "BAZELISK_HOME",
+    "BAZELISK_VERIFY_SHA256",
+    "BUN_INSTALL_CACHE_DIR",
+    "HOME",
+]
+
 def _with_tools(tools, data, kwargs):
     """data and the data of tools, after the tools' variables join kwargs' env."""
     held = tool_attributes(tools)

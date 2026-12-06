@@ -2,8 +2,8 @@ load("@gazelle//:def.bzl", "gazelle")
 load("//bazel/bun:defs.bzl", "BUN_WORKSPACES", "bun_manifest_fields", "bun_workspace_file")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
-# `bazel run //:gazelle -- -mode=diff`: a Go change whose BUILD.bazel change is missing fails the
+# Gazelle writes the BUILD.bazel file of every Go package, and the lint configuration's
+# //:gazelle_diff runs it in diff mode: a Go change whose BUILD.bazel change is missing fails the
 # run, and `bazel run //:gazelle` writes it.
 #
 # The library of a package is named after its directory and its test <directory>_test. Every Go
@@ -38,6 +38,30 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
+
+# The lint configuration's "Check every Go package's BUILD.bazel is the one Gazelle writes": the
+# Gazelle above in diff mode over the checkout (BUILD_WORKSPACE_DIRECTORY), whose every BUILD file
+# and Go file it reads. Gazelle's runner finds its binary and the Go SDK through the runfiles
+# library, which RUNFILES_DIR names. Manual, so it runs where the lint configuration names it.
+step_test(
+    name = "gazelle_diff",
+    command = [
+        "bash",
+        "-c",
+        "RUNFILES_DIR=\"$$TEST_SRCDIR\" BUILD_WORKSPACE_DIRECTORY=\"$$PWD\" " +
+        "\"$$TEST_SRCDIR/$(rlocationpath :gazelle)\" -mode=diff || { " +
+        "echo '::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the " +
+        "repository root and commit what it changes' >&2; exit 1; }",
+    ],
+    data = [
+        ":gazelle",
+        ":tree",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+)
 
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
@@ -88,7 +112,10 @@ filegroup(
 filegroup(
     name = "bun_manifests",
     srcs = ["package.json"] + [bun_workspace_file(workspace, "package.json") for workspace in BUN_WORKSPACES],
-    visibility = ["//tools/bazelci/cmd/bun-manifest-fields:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//tools/bazelci/cmd/bun-manifest-fields:__pkg__",
+    ],
 )
 
 # What a `bun install --frozen-lockfile` of the whole workspace reads where it runs outside Bazel:

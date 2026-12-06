@@ -17,9 +17,10 @@ it can change reads. On `pull_request`, `pull_request_review` and `merge_group` 
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
 from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
-refuses any other job that names a secret but GITHUB_TOKEN). The jobs a pull request's own
-workflow files run that check private names (ci-job-lint.yaml's, docs-site.yaml's and
-ci-job-claude-envoy.yaml's private-names jobs, and both pr-title jobs) run the check public-only
+refuses any other job that names a secret but GITHUB_TOKEN). The checks a pull request's own
+workflow files run that check private names (the lint configuration's
+`//.github/scripts:check_private_names_public`, ci.yaml's and docs-site.yaml's private-names jobs,
+ci-job-claude-envoy.yaml's private-names job, and both pr-title jobs) run the check public-only
 (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it

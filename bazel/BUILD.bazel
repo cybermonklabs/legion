@@ -1,4 +1,4 @@
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test")
 
 # The shared target-pattern / `bazel query` module and the scripts beside it: affected.sh asks
 # bazel-diff which test targets a change reaches (no job runs it any more), bazel-select.sh reads
@@ -56,6 +56,25 @@ harness_test(
     data = [
         "cache-fill.sh",
         "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# The lint configuration's "Check every test file is in a Bazel test target": test-inventory.sh over
+# every file git tracks, which it holds to the srcs and data of the graph's test targets that it
+# asks Bazel for, through a server of its own (bazel/sh/nested-bazel.sh), so it runs in the
+# checkout. Manual, so it runs where the lint configuration names it.
+harness_test(
+    name = "test_inventory",
+    timeout = "long",
+    src = "test-inventory.sh",
+    checkout = True,
+    data = ["//:tree"],
+    env = NESTED_BAZEL_ENV,
+    env_inherit = NESTED_BAZEL_ENV_INHERIT,
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

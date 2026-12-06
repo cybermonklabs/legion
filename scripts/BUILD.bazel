@@ -195,9 +195,9 @@ filegroup(
 )
 
 # Files the step targets of //.github/ci/jobs read (the worker image's contract-order step, the
-# files .github/scripts/check-ci-images.sh reads image references out of), and the scripts the
-# image targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
-# //packages/envoy:smoke_image).
+# files .github/scripts/check-ci-images.sh reads image references out of), the scripts the image
+# targets' builds copy (//packages/daemon:worker_image, //packages/envoy:merge_window_image,
+# //packages/envoy:smoke_image), and the notices script //.github/scripts:go_release_notices runs.
 # keep
 exports_files(
     [
@@ -214,6 +214,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

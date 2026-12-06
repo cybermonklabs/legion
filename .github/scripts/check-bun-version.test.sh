@@ -9,9 +9,9 @@
 # root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
 # root, and imports the module from the .github/scripts under it.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every Bun install reads .bun-version"), on every
-# change, so a case here would only run that same check a second time in the same CI run.
+# No case runs the gate over this repository's own tree: the lint configuration's
+# //.github/scripts:check_bun_version does, so a case here would only run that same check a second
+# time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
 # CI runs it in ci.yaml's test job.

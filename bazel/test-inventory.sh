@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (the lint job's step "Check every test file is in a Bazel test target",
-# .github/workflows/ci-job-lint.yaml, runs this). A test file that no target holds would stop
-# running with no failure, so such a file fails this check with its path and the target it joins.
+# reason (//bazel:test_inventory, a target of the lint configuration, runs this). A test file that
+# no target holds would stop running with no failure, so such a file fails this check with its
+# path and the target it joins.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
@@ -19,7 +19,8 @@
 # target, not a test it runs.
 #
 # Usage: bazel/test-inventory.sh
-# BAZEL names the Bazel command to run (default: bazel).
+# BAZEL names the Bazel command to run (default: bazel); //bazel:test_inventory names
+# bazel/sh/nested-bazel.sh, a server of its own beside the one that runs the target.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -42,7 +43,6 @@ docs/research/internet-of-cognition/check.test.sh no job runs it today: the self
 packages/envoy/scripts/dev-airlock-lease.test.sh no job runs it today: a live lease-renewal proof of minutes that starts the real stack
 scripts/daemon-contract-convert.test.sh no job runs it today: a one-off proof of a branch conversion from a worktree of origin/main
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
-.github/scripts/ci-bazel-jobs.test.sh a step of the lint job runs it: the inventory harness, which asks Bazel about the tree it runs in, so it runs beside Bazel, never inside a Bazel test
 '
 
 excluded() {

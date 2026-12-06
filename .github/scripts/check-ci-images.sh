@@ -141,8 +141,7 @@
 # A REFERENCE in those files is one of:
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
 #   * a buildx `driver-opts` `image=` value;
-#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`,
-#     unless the entire input is an expression whose source IMAGE_FROM records;
+#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
@@ -362,7 +361,7 @@ REACH = (
     "tools/quality/internal/tools/sqruff.go",
 )
 
-# Each key is (file, variable name or expression). Its value gives the image's
+# Each key is (file, variable name). Its value gives the image's
 # source and why this check does not need to read the image here.
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
@@ -381,14 +380,6 @@ IMAGE_FROM = {
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
-    ),
-    (".github/workflows/ci-job-envoy-smoke.yaml", "steps.base-images.outputs.images"): (
-        "the base-images step reads the FROM arguments of packages/envoy/docker/Dockerfile, "
-        "which this check reads in that file"
-    ),
-    (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
     ),
 }
 
@@ -440,7 +431,6 @@ EXCEPTIONS = {
 # The grammar of a reference, and the two readers of one, are ci_images.py's, imported above:
 # mirror-ci-images.sh reads a row's upstream with the same two.
 VARIABLE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
-STEP_EXPRESSION = re.compile(r"\s*\$\{\{\s*([^{}]+?)\s*\}\}\s*")
 ASSIGNMENT = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(\S*)")
 STRING = re.compile(r"\"([^\"\n\\]*)\"|'([^'\n\\]*)'|`([^`\n\\]*)`")
 GO_LINE = re.compile(r"^go\s+(\S+)\s*$")
@@ -1263,19 +1253,14 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                             "this buildx driver's image",
                         )
                 if step.get("uses") == "./.github/actions/pull-test-images" and "images" in with_:
-                    image_input = str(with_["images"])
-                    expression = STEP_EXPRESSION.fullmatch(image_input)
-                    if expression and (key := (str(path), expression[1])) in IMAGE_FROM:
-                        used_image_from.add(key)
-                    else:
-                        for image in image_input.splitlines():
-                            if image := image.strip():
-                                note(
-                                    path,
-                                    locate(lines, key_line(with_, "images"), image),
-                                    image,
-                                    "this pull-test-images action's images input",
-                                )
+                    for image in str(with_["images"]).splitlines():
+                        if image := image.strip():
+                            note(
+                                path,
+                                locate(lines, key_line(with_, "images"), image),
+                                image,
+                                "this pull-test-images action's images input",
+                            )
             script = step.get("run")
             if isinstance(script, str):
                 scan_shell(path, script, key_line(step, "run"), lines)
@@ -1307,8 +1292,8 @@ for path, line, text, how in references:
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:
         problems.append(
-            f"{key[0]}:1: IMAGE_FROM names {key[1]} here, but no docker command or pull-test-images "
-            f"step input uses it ({one_line(why)}). Delete the entry."
+            f"{key[0]}:1: IMAGE_FROM names {key[1]} here, but no docker command uses it "
+            f"({one_line(why)}). Delete the entry."
         )
 
 # ---------------------------------------------------------------- rule 11: LEGION_SERVICE_IMAGES

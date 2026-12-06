@@ -13,9 +13,8 @@
 # reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
 # the ci-images job and is the only judge of a copy's state.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every tool asset of .github/ci-tools.yaml agrees
-# with its pin"), on every change, so a case here would only reach that same verdict a second
+# No case runs the gate over this repository's own tree: the lint configuration's
+# //.github/scripts:check_ci_tools does, so a case here would only reach that same verdict a second
 # time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh

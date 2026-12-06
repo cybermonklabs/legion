@@ -148,20 +148,6 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
-name: CI job envoy-smoke
-on: [workflow_call]
-jobs:
-  envoy-smoke:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            ${{ steps.base-images.outputs.images }}
-YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
 description: Pull the images the tests start.
@@ -856,16 +842,6 @@ check "fails" "$(is "$status" 1)"
 check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
-echo "case: an IMAGE_FROM expression is only part of the pull input"
-root=$(fixture image-from-step-input-stale)
-printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
-run_check tree "$root"
-check "fails" "$(is "$status" 1)"
-check "rejects the expression line as an unreadable image" \
-  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
-check "names the unused step input, its source, and what to delete" \
-  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
-
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
 cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
@@ -984,13 +960,10 @@ set -e
 check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
 
-# The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
-# repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job
-# fetches is a row of .github/ci-images.yaml"), so a tree-mode case here would run that same
-# check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
-# ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
-# "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on, whenever the changes job selects it, and there it reads ghcr.io itself. This case runs
+# The package mode alone. The lint configuration's //.github/scripts:check_ci_images_tree runs
+# `check-ci-images.sh tree` over this repository, so a tree-mode case here would run that same
+# check a second time in the same CI run. The package mode runs in a CI run too: an arm64 shard
+# runs //.github/scripts:check_ci_images_package, which reads ghcr.io itself. This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
 # (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
 # every run of this suite, which reaches no registry.

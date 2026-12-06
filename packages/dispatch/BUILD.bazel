@@ -189,6 +189,48 @@ bun_script_test(
     script = "check:programs",
 )
 
+# The lint configuration's "Check the names census of the Dispatch web package" (`bun run
+# census:structure --group names`, whose group is web/scripts/census/groups/names.ts): it reads the
+# tracked files of the whole repository with git ls-files and git grep, so it runs in the checkout
+# with the pinned Bun and @bun_deps' install placed there, whose typescript parses the imports.
+# Manual, so it runs where the lint configuration names it.
+step_test(
+    name = "census_names",
+    command = [
+        "bun",
+        "run",
+        "census:structure",
+        "--group",
+        "names",
+    ],
+    data = ["//:tree"],
+    directory = "packages/dispatch",
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+    ],
+)
+
+# The lint configuration's "Refuse an editor library imported in the dashboard outside its editor
+# widget module": web/scripts/check-editor-imports.ts over every source of web/src, parsed with the
+# install's typescript. Manual, so it runs where the lint configuration names it.
+bun_script_test(
+    name = "check_editor_imports",
+    command = [
+        "bun",
+        "web/scripts/check-editor-imports.ts",
+    ],
+    data = glob(["web/src/**"]) + [
+        "package.json",
+        "web/scripts/check-editor-imports.ts",
+    ],
+    tags = ["manual"],
+)
+
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file

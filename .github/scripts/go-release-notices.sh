@@ -3,13 +3,10 @@
 # cross-builds the commands no other pull-request job builds for each of their targets, into the
 # directory it is given; it prints the line count of each file it wrote.
 #
-# Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), on
-# every pull request and merge group whose `go_notices` output is true (Bazel reached a target of
-# lint's `lint/go-notices` unit), or whose `changes` job did not succeed, and
-# .github/workflows/ci-caches.yaml's notices job, on a push to main, to fill the go-notices cache
-# entry lint restores. The fill must build exactly what lint builds, or the entry warms nothing
-# and lint rebuilds it cold on every run with nothing failing, which is what two copies of these
-# loops drift into the moment a target list or a command changes.
+# //.github/scripts:go_release_notices, a target of the lint configuration, runs it into its
+# undeclared outputs; the remote cache serves the result where the target's inputs (the release
+# commands' Go closures, the target lists, the scripts and the module files) are a run's that
+# passed.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
