@@ -32,10 +32,12 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	arguments := []any{embed.Literal(fixture.embedder.vectors["quokka"]), "OTHER", fixture.embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth}
 	var raw []byte
-	runSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
+	runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
 		func(row pgx.CollectableRow) error { return row.Scan(&raw) })
+	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+	countMeaningDistanceReads(t, nodes)
 	walked := false
-	for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, raw)) {
+	for _, node := range nodes {
 		if node.Index == "embeddings_cosine_ask_part" && node.Loops > 0 {
 			walked = true
 		}

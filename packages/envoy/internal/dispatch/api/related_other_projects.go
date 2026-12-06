@@ -52,7 +52,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          coalesce(i.project_key, a.project_key) as project,
          a.slug as owner_slug, a.name as owner_name,
          e.id as window_id,
-         1 - (e.embedding <=> $1::vector) as r
+         e.embedding <=> $1::vector as distance
     from embeddings e
     join asks k on k.id = `+windowItemUUID+`
     left join issues i on i.key = k.issue_key
@@ -63,8 +63,8 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2`,
 	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
-  select distinct on (other_project_candidates.id) * from other_project_candidates
-   where r >= $4
+  select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
+   where 1 - distance >= $4
    order by other_project_candidates.id, r desc, window_id
 )
 select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.owner_slug, b.owner_name,
