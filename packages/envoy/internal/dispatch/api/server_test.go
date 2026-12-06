@@ -156,6 +156,9 @@ type testServerOptions struct {
 	// every test but the merge window's and the merge order's runs, where every nonempty merge
 	// order is refused.
 	mergeWindowRepos []string
+	// mergeWindowQueueCaps is each of those repositories' queue cap
+	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
+	mergeWindowQueueCaps mergewindow.QueueCaps
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -604,6 +607,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
+		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
 	})
 	if err != nil {

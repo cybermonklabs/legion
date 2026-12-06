@@ -120,8 +120,8 @@ func requireNotJudged(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, t
 	}
 }
 
-// requireLine fails the test unless #n's line holds each of want.
-func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, want ...string) {
+// requireOrderLine fails the test unless #n's line holds each of want.
+func requireOrderLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, want ...string) {
 	t.Helper()
 	_, v := verdictOf(t, verdicts, n)
 	for _, w := range want {
@@ -131,13 +131,13 @@ func requireLine(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, want .
 	}
 }
 
-// evaluate is Evaluate of s, with each pair of heads of edges conflicting each way.
-func evaluate(s mergewindow.Snapshot, edges ...[2]string) []mergewindow.HeadVerdict {
+// evaluateOrder is Evaluate of s, with each pair of heads of edges conflicting each way.
+func evaluateOrder(s mergewindow.Snapshot, edges ...[2]string) []mergewindow.HeadVerdict {
 	var all []edge
 	for _, e := range edges {
 		all = append(all, conflictEdges(e[0], e[1])...)
 	}
-	return mergewindow.Evaluate(s, answer(s, all...))
+	return mergewindow.Evaluate(s, answer(s, all...)).Heads
 }
 
 // both is a conflict each way between the heads of pull requests a and b.
@@ -152,18 +152,18 @@ func TestMergeOrderTwoPRLiveness(t *testing.T) {
 	a, b := pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1))
 	t.Run("the predecessor first", func(t *testing.T) {
 		s := ordered(window(a, b), order{after: after("ACME-2", "ACME-1")})
-		v := evaluate(s, both(1, 2))
+		v := evaluateOrder(s, both(1, 2))
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 		requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
-		requireLine(t, v, 1, "#1 (P3, ACME-1, at the rank of ACME-2, which waits for it;")
-		requireLine(t, v, 2, "ACME-1 (#1)", "has not merged")
+		requireOrderLine(t, v, 1, "#1 (P3, ACME-1, at the rank of ACME-2, which waits for it;")
+		requireOrderLine(t, v, 2, "ACME-1 (#1)", "has not merged")
 		if _, bv := verdictOf(t, v, 2); bv.Holders[0].Number != 1 {
 			t.Fatalf("B's order holder = %+v, want A's pull request #1 as its number", bv.Holders[0])
 		}
 	})
 	t.Run("then the dependent", func(t *testing.T) {
 		s := ordered(window(b), order{after: after("ACME-2", "ACME-1"), done: []string{"ACME-1"}})
-		requireKind(t, evaluate(s), 2, mergewindow.Free, freeTitle(2))
+		requireKind(t, evaluateOrder(s), 2, mergewindow.Free, freeTitle(2))
 	})
 }
 
@@ -181,12 +181,12 @@ func TestMergeOrderThreePRCycle(t *testing.T) {
 	edges := []edge{{headOf(1), headOf(3)}, {headOf(3), headOf(2)}}
 	t.Run("the order and the conflicts", func(t *testing.T) {
 		s := ordered(window(a, pull(2, orderRank("ACME-2", 1)), c), o)
-		v := mergewindow.Evaluate(s, answer(s, edges...))
+		v := mergewindow.Evaluate(s, answer(s, edges...)).Heads
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 		requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
 		requireKind(t, v, 3, mergewindow.Held, "Held by #2", 2)
-		requireLine(t, v, 1, "#1 (P3, ACME-1, at the rank of ACME-2")
-		requireLine(t, v, 3, "#3 (P2, ACME-3;", "#2 (P1, ACME-2;")
+		requireOrderLine(t, v, 1, "#1 (P3, ACME-1, at the rank of ACME-2")
+		requireOrderLine(t, v, 3, "#3 (P2, ACME-3;", "#2 (P1, ACME-2;")
 		for _, p := range s.PullRequests {
 			if p.Rank.BoardRank != p.Rank.IssueKey {
 				t.Fatalf("Evaluate moved #%d's board rank to %q", p.Number, p.Rank.BoardRank)
@@ -195,7 +195,7 @@ func TestMergeOrderThreePRCycle(t *testing.T) {
 	})
 	t.Run("a queued B keeps its success", func(t *testing.T) {
 		s := ordered(window(a, pull(2, orderRank("ACME-2", 1), queued), c), o)
-		v := mergewindow.Evaluate(s, answer(s, edges...))
+		v := mergewindow.Evaluate(s, answer(s, edges...)).Heads
 		requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 	})
 }
@@ -209,12 +209,12 @@ func TestMergeOrderChainInheritance(t *testing.T) {
 	t.Parallel()
 	s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 2), approvedEarlier), pull(3, orderRank("ACME-3", 1)), pull(4, orderRank("ACME-4", 0))),
 		order{after: map[string][]string{"ACME-4": {"ACME-2"}, "ACME-2": {"ACME-1"}}})
-	v := evaluate(s, both(1, 3))
+	v := evaluateOrder(s, both(1, 3))
 	requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 	requireKind(t, v, 3, mergewindow.Held, "Held by #1", 1)
 	requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
 	requireHeld(t, v, 4, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldOrderPending)
-	requireLine(t, v, 1, "at the rank of ACME-4, which waits for it")
+	requireOrderLine(t, v, 1, "at the rank of ACME-4, which waits for it")
 }
 
 // Ready U (P1) merges after Y; Y is not ready and shares its head with ready Z (P3), which merges
@@ -232,20 +232,20 @@ func TestMergeOrderChainThroughSharedCheck(t *testing.T) {
 	u, x := pull(1, orderRank("ACME-1", 1)), pull(4, orderRank("ACME-4", 3))
 	t.Run("a shared head", func(t *testing.T) {
 		s := ordered(window(u, pull(2, orderRank("ACME-2", 2), atHead("yz"), approvedEarlier), pull(3, orderRank("ACME-3", 3), atHead("yz")), x), o)
-		v := evaluate(s, both(1, 4))
+		v := evaluateOrder(s, both(1, 4))
 		requireKind(t, v, 4, mergewindow.Free, freeTitle(4))
 		requireHeld(t, v, 2, "Held by ACME-4 (merge order) #4", "ACME-4 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 3, "Held by ACME-4 (merge order) #4", "ACME-4 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 1, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldOrderPending)
-		requireLine(t, v, 4, "at the rank of ACME-1")
+		requireOrderLine(t, v, 4, "at the rank of ACME-1")
 	})
 	t.Run("a stack", func(t *testing.T) {
 		y := pull(2, orderRank("ACME-2", 2), layerOf(7, "main"), approvedEarlier)
 		top := pull(3, orderRank("ACME-3", 3), layerOf(7, "b2"))
 		s := ordered(window(u, y, top, x), o)
-		v := evaluate(s, both(1, 4))
+		v := evaluateOrder(s, both(1, 4))
 		requireKind(t, v, 4, mergewindow.Held, "Held by #1", 1)
-		requireLine(t, v, 4, "at the rank of ACME-3, which waits for it")
+		requireOrderLine(t, v, 4, "at the rank of ACME-3, which waits for it")
 		requireHeld(t, v, 3, "Held by ACME-4 (merge order) #4", "ACME-4 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 1, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldOrderPending)
 		requireKind(t, v, 2, mergewindow.Free, freeTitle(2))
@@ -276,9 +276,9 @@ func TestMergeOrderClosedUnmergedPredecessor(t *testing.T) {
 				title += " #1"
 			}
 			s = ordered(s, order{after: after("ACME-2", "ACME-1"), reason: map[string]string{"ACME-1": row.reason}})
-			v := evaluate(s)
+			v := evaluateOrder(s)
 			requireHeld(t, v, 2, title, "ACME-1 "+mergewindow.HoldOrderPending)
-			requireLine(t, v, 2, row.says)
+			requireOrderLine(t, v, 2, row.says)
 		})
 	}
 }
@@ -291,7 +291,7 @@ func TestMergeOrderClosedUnmergedPredecessor(t *testing.T) {
 func TestMergeOrderQueuedAlias(t *testing.T) {
 	t.Parallel()
 	s := ordered(window(pull(1, orderRank("ACME-1", 2), atHead("s"), queued), pull(2, orderRank("ACME-2", 1), atHead("s"))), order{after: after("ACME-2", "ACME-3")})
-	head, p := verdictOf(t, evaluate(s), 2)
+	head, p := verdictOf(t, evaluateOrder(s), 2)
 	if head.Conclusion != "success" || head.Title != queuedTitle(1) {
 		t.Fatalf("the shared head is %s %q; want the queued success %q", head.Conclusion, head.Title, queuedTitle(1))
 	}
@@ -317,17 +317,17 @@ func TestMergeOrderSharedHead(t *testing.T) {
 	// Negative control: take a unit's orders from its first member alone (order.go, unit: range
 	// over u.members[:1]), and the head is free.
 	t.Run("one_order", func(t *testing.T) {
-		v := evaluate(alias(), both(3, 4))
+		v := evaluateOrder(alias(), both(3, 4))
 		requireHeld(t, v, 1, "Held by ACME-3 (merge order) #3", "ACME-3 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 2, "Held by ACME-3 (merge order) #3", "ACME-3 "+mergewindow.HoldOrderPending)
 	})
 	// Negative control: lend only the ready members whose own issue names a predecessor (order.go,
 	// receive: skip a member whose issue's merge_after list is empty), and A is held by C.
 	t.Run("lends_combined_rank", func(t *testing.T) {
-		v := evaluate(alias(), both(3, 4))
+		v := evaluateOrder(alias(), both(3, 4))
 		requireKind(t, v, 3, mergewindow.Free, freeTitle(3))
 		requireKind(t, v, 4, mergewindow.Held, "Held by #3", 3)
-		requireLine(t, v, 3, "at the rank of ACME-1, which waits for it")
+		requireOrderLine(t, v, 3, "at the rank of ACME-1, which waits for it")
 	})
 	// Two orders at one head: each must be complete.
 	// Negative control: take a unit's orders from its first member alone (as one_order), and the
@@ -335,9 +335,9 @@ func TestMergeOrderSharedHead(t *testing.T) {
 	t.Run("different_orders", func(t *testing.T) {
 		prs := []mergewindow.PullRequest{pull(1, orderRank("ACME-1", 1), atHead(shared)), pull(2, orderRank("ACME-2", 3), atHead(shared))}
 		orders := map[string][]string{"ACME-1": {"ACME-3"}, "ACME-2": {"ACME-4"}}
-		v := evaluate(ordered(window(prs...), order{after: orders, done: []string{"ACME-3"}}))
+		v := evaluateOrder(ordered(window(prs...), order{after: orders, done: []string{"ACME-3"}}))
 		requireHeld(t, v, 1, "Held by ACME-4 (merge order)", "ACME-4 "+mergewindow.HoldOrderPending)
-		v = evaluate(ordered(window(prs...), order{after: orders, done: []string{"ACME-3", "ACME-4"}}))
+		v = evaluateOrder(ordered(window(prs...), order{after: orders, done: []string{"ACME-3", "ACME-4"}}))
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 		requireKind(t, v, 2, mergewindow.Free, freeTitle(1))
 	})
@@ -345,7 +345,7 @@ func TestMergeOrderSharedHead(t *testing.T) {
 	// and the head is free.
 	t.Run("unread", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 1), atHead(shared)), pull(2, orderRank("ACME-2", 3), atHead(shared))), order{after: after("ACME-1", "ACME-3"), unknown: []string{"ACME-3"}})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireNotJudged(t, v, 1, "Not judged: the merge of ACME-3")
 		requireNotJudged(t, v, 2, "Not judged: the merge of ACME-3")
 	})
@@ -356,7 +356,7 @@ func TestMergeOrderSharedHead(t *testing.T) {
 	// replacement turns the hold into Free.
 	t.Run("top_request_held", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 0), atHead(shared)), pull(2, orderRank("ACME-2", 3), atHead(shared), approvedEarlier)), order{after: after("ACME-2", "ACME-3")})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 1, "Held by ACME-3 (merge order)", "ACME-3 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 2, "Held by ACME-3 (merge order)", "ACME-3 "+mergewindow.HoldOrderPending)
 	})
@@ -366,10 +366,10 @@ func TestMergeOrderSharedHead(t *testing.T) {
 	// separate_entry.
 	t.Run("unsatisfiable", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 1), atHead(shared)), pull(2, orderRank("ACME-2", 3), atHead(shared))), order{after: after("ACME-1", "ACME-2")})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 1, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldUnenforceable)
 		requireHeld(t, v, 2, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldUnenforceable)
-		requireLine(t, v, 1, "cannot enter the merge queue apart")
+		requireOrderLine(t, v, 1, "cannot enter the merge queue apart")
 	})
 }
 
@@ -388,7 +388,7 @@ func TestMergeOrderUnreadPredecessor(t *testing.T) {
 	t.Run("an unknown completion", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1)), pull(3, orderRank("ACME-3", 2))),
 			order{after: after("ACME-2", "ACME-1"), unknown: []string{"ACME-1"}})
-		v := evaluate(s, both(1, 3))
+		v := evaluateOrder(s, both(1, 3))
 		requireNotJudged(t, v, 2, "Not judged: the merge of ACME-1")
 		requireNotJudged(t, v, 1, "Not judged: the merge of ACME-1")
 		requireNotJudged(t, v, 3, "Not judged: the merge of ACME-1")
@@ -396,14 +396,14 @@ func TestMergeOrderUnreadPredecessor(t *testing.T) {
 	t.Run("the order relation not read", func(t *testing.T) {
 		s := window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1), queued))
 		s.OrderUnread = mergewindow.MergeOrderNotRead
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireNotJudged(t, v, 1, "Not judged: merge order not read")
 		requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 	})
 	t.Run("a waiting unit whose order no read answered", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1)), pull(3, orderRank("ACME-3", 2))), order{after: after("ACME-3", "ACME-9"), done: []string{"ACME-9"}})
 		delete(s.MergeOrders, "ACME-2")
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireNotJudged(t, v, 1, "Not judged: merge order not read")
 		requireNotJudged(t, v, 3, "Not judged: merge order not read")
 	})
@@ -412,15 +412,15 @@ func TestMergeOrderUnreadPredecessor(t *testing.T) {
 	t.Run("a conflict holder with the order relation not read", func(t *testing.T) {
 		s := window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1)))
 		s.OrderUnread = mergewindow.MergeOrderNotRead
-		v := evaluate(s, both(1, 2))
+		v := evaluateOrder(s, both(1, 2))
 		requireNotJudged(t, v, 1, "Not judged: merge order not read")
 		requireNotJudged(t, v, 2, "Not judged: merge order not read")
-		requireLine(t, v, 1, "is not judged. Not read: merge order not read")
+		requireOrderLine(t, v, 1, "is not judged. Not read: merge order not read")
 	})
 	t.Run("a conflict holder with a waiting unit's order not read", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1))), order{})
 		delete(s.MergeOrders, "ACME-2")
-		v := evaluate(s, both(1, 2))
+		v := evaluateOrder(s, both(1, 2))
 		requireNotJudged(t, v, 1, "Not judged: merge order not read")
 		requireNotJudged(t, v, 2, "Not judged: merge order not read")
 	})
@@ -429,13 +429,13 @@ func TestMergeOrderUnreadPredecessor(t *testing.T) {
 	t.Run("a subject at a queued head with the order relation not read", func(t *testing.T) {
 		s := window(pull(1, orderRank("ACME-1", 2), atHead("s"), queued), pull(2, orderRank("ACME-2", 1), atHead("s")))
 		s.OrderUnread = mergewindow.MergeOrderNotRead
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		_, q := verdictOf(t, v, 1)
 		head, p := verdictOf(t, v, 2)
 		if q.Kind != mergewindow.Queued || p.Kind != mergewindow.NotJudged || head.Conclusion != "success" || head.Title != queuedTitle(1) {
 			t.Fatalf("Q = kind %d, P = kind %d held by %v, head %s %q; want Q queued and P Not judged under the queued success %q", q.Kind, p.Kind, holds(p), head.Conclusion, head.Title, queuedTitle(1))
 		}
-		requireLine(t, v, 2, "Not read: merge order not read", "cannot hold #2 while #1 is queued")
+		requireOrderLine(t, v, 2, "Not read: merge order not read", "cannot hold #2 while #1 is queued")
 	})
 }
 
@@ -449,11 +449,11 @@ func TestMergeOrderWithQueueAhead(t *testing.T) {
 	prs := []mergewindow.PullRequest{pull(2, orderRank("ACME-2", 1)), pull(3, orderRank("ACME-3", 3), queued)}
 	conflicting := edge{headOf(2), headOf(3)}
 	s := ordered(window(prs...), order{after: after("ACME-2", "ACME-1")})
-	v := mergewindow.Evaluate(s, answer(s, conflicting))
+	v := mergewindow.Evaluate(s, answer(s, conflicting)).Heads
 	requireHeld(t, v, 2, "Held by ACME-1 (merge order), #3", "ACME-1 "+mergewindow.HoldOrderPending, "#3")
 	requireKind(t, v, 3, mergewindow.Queued, queuedTitle(3))
 	s = ordered(window(prs...), order{after: after("ACME-2", "ACME-1"), done: []string{"ACME-1"}})
-	requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting)), 2, mergewindow.Held, "Held by #3", 3)
+	requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting)).Heads, 2, mergewindow.Held, "Held by #3", 3)
 }
 
 // An order added after B entered the queue does not remove or judge B again: B keeps its queued
@@ -472,7 +472,7 @@ func TestLateMergeOrderPreservesQueuedAndGroupSuccess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			s := ordered(window(pull(2, orderRank("ACME-2", 1), queued)), row.o)
 			s.MergeGroups = []string{"group"}
-			v := evaluate(s)
+			v := evaluateOrder(s)
 			requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 			group := v[slices.IndexFunc(v, func(h mergewindow.HeadVerdict) bool { return h.Head == "group" })]
 			if group.Conclusion != "success" || group.Title != mergeGroupTitle {
@@ -493,7 +493,7 @@ func TestMergeOrderStackRun(t *testing.T) {
 	t.Run("lower_layer_order", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 2), layerOf(7, "main")), pull(2, orderRank("ACME-2", 2), layerOf(7, "b1")), pull(3, orderRank("ACME-3", 2), layerOf(7, "b2"))),
 			order{after: after("ACME-2", "ACME-9")})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 3, "Held by ACME-9 (merge order)", "ACME-9 "+mergewindow.HoldOrderPending)
 		requireHeld(t, v, 2, "Held by ACME-9 (merge order)", "ACME-9 "+mergewindow.HoldOrderPending)
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
@@ -503,7 +503,7 @@ func TestMergeOrderStackRun(t *testing.T) {
 	// request of a request's GitHub stack), and L is held.
 	t.Run("shorter_run", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 2), layerOf(7, "main")), pull(2, orderRank("ACME-2", 2), layerOf(7, "b1"))), order{after: after("ACME-2", "ACME-9")})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 2, "Held by ACME-9 (merge order)", "ACME-9 "+mergewindow.HoldOrderPending)
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 	})
@@ -513,9 +513,9 @@ func TestMergeOrderStackRun(t *testing.T) {
 	// order_pending.
 	t.Run("inside_run", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 2), layerOf(7, "main")), pull(2, orderRank("ACME-2", 2), layerOf(7, "b1"))), order{after: after("ACME-2", "ACME-1")})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldSeparateEntry)
-		requireLine(t, v, 2, "lower layer")
+		requireOrderLine(t, v, 2, "lower layer")
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 	})
 }
@@ -527,8 +527,8 @@ func TestMergeOrderStackRun(t *testing.T) {
 func TestMergeOrderBeforeQueueEntry(t *testing.T) {
 	t.Parallel()
 	o := order{after: after("ACME-2", "ACME-1")}
-	requireHeld(t, evaluate(ordered(window(pull(2, orderRank("ACME-2", 1))), o)), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
-	requireKind(t, evaluate(ordered(window(pull(2, orderRank("ACME-2", 1), queued)), o)), 2, mergewindow.Queued, queuedTitle(2))
+	requireHeld(t, evaluateOrder(ordered(window(pull(2, orderRank("ACME-2", 1))), o)), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
+	requireKind(t, evaluateOrder(ordered(window(pull(2, orderRank("ACME-2", 1), queued)), o)), 2, mergewindow.Queued, queuedTitle(2))
 }
 
 // B merges after two predecessors: held naming each one unfinished, and free once both are
@@ -541,9 +541,9 @@ func TestMergeOrderEachPredecessor(t *testing.T) {
 	o := func(done ...string) mergewindow.Snapshot {
 		return ordered(window(b), order{after: after("ACME-3", "ACME-1", "ACME-2"), done: done})
 	}
-	requireHeld(t, evaluate(o()), 3, "Held by ACME-1 (merge order), ACME-2 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending, "ACME-2 "+mergewindow.HoldOrderPending)
-	requireHeld(t, evaluate(o("ACME-1")), 3, "Held by ACME-2 (merge order)", "ACME-2 "+mergewindow.HoldOrderPending)
-	requireKind(t, evaluate(o("ACME-1", "ACME-2")), 3, mergewindow.Free, freeTitle(3))
+	requireHeld(t, evaluateOrder(o()), 3, "Held by ACME-1 (merge order), ACME-2 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending, "ACME-2 "+mergewindow.HoldOrderPending)
+	requireHeld(t, evaluateOrder(o("ACME-1")), 3, "Held by ACME-2 (merge order)", "ACME-2 "+mergewindow.HoldOrderPending)
+	requireKind(t, evaluateOrder(o("ACME-1", "ACME-2")), 3, mergewindow.Free, freeTitle(3))
 }
 
 // orderSnapshots is a snapshot of each kind of order verdict: pending with and without a pull
@@ -579,7 +579,7 @@ func TestMergeOrderTitleKeepsTheMergersPrefixes(t *testing.T) {
 	for name, s := range orderSnapshots() {
 		t.Run(name, func(t *testing.T) {
 			failed := false
-			for _, h := range evaluate(s) {
+			for _, h := range evaluateOrder(s) {
 				if h.Conclusion == "failure" {
 					failed = true
 					if !strings.HasPrefix(h.Title, "Held by ") && !strings.HasPrefix(h.Title, "Not judged: ") {
@@ -613,36 +613,36 @@ func TestMergeOrderNamesNoPrivateKey(t *testing.T) {
 	}
 	private := []string{"PRIV"}
 	t.Run("a predecessor with no pull request here", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "PRIV-1"), private: private}))
+		v := evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "PRIV-1"), private: private}))
 		requireHeld(t, v, 1, "Held by an issue of another project (merge order)", "PRIV-1 "+mergewindow.HoldOrderPending)
 		head, _ := verdictOf(t, v, 1)
 		secret(t, head, "PRIV-1")
 	})
 	t.Run("a predecessor with a pull request here", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("ACME-1", 1)), pull(2, orderRank("PRIV-1", 3))), order{after: after("ACME-1", "PRIV-1"), private: private}))
+		v := evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 1)), pull(2, orderRank("PRIV-1", 3))), order{after: after("ACME-1", "PRIV-1"), private: private}))
 		requireHeld(t, v, 1, "Held by an issue of another project (merge order) #2", "PRIV-1 "+mergewindow.HoldOrderPending)
 		head, _ := verdictOf(t, v, 1)
 		secret(t, head, "PRIV-1")
-		requireLine(t, v, 1, "an issue of another project (#2)")
+		requireOrderLine(t, v, 1, "an issue of another project (#2)")
 	})
 	t.Run("an unread predecessor", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "PRIV-1"), unknown: []string{"PRIV-1"}, private: private}))
+		v := evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "PRIV-1"), unknown: []string{"PRIV-1"}, private: private}))
 		requireNotJudged(t, v, 1, "Not judged: the merge of an issue of another project")
 		head, _ := verdictOf(t, v, 1)
 		secret(t, head, "PRIV-1")
 	})
 	t.Run("a lender", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("PRIV-2", 1))), order{after: after("PRIV-2", "ACME-1"), private: private}))
-		requireLine(t, v, 1, "at the rank of an issue of another project #2, which waits for it")
+		v := evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("PRIV-2", 1))), order{after: after("PRIV-2", "ACME-1"), private: private}))
+		requireOrderLine(t, v, 1, "at the rank of an issue of another project #2, which waits for it")
 		head, _ := verdictOf(t, v, 1)
 		secret(t, head, "PRIV-2")
 	})
 	t.Run("a private issue of the dependent's own project", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("PRIV-2", 1))), order{after: after("PRIV-2", "PRIV-1"), private: private}))
+		v := evaluateOrder(ordered(window(pull(1, orderRank("PRIV-2", 1))), order{after: after("PRIV-2", "PRIV-1"), private: private}))
 		requireHeld(t, v, 1, "Held by PRIV-1 (merge order)", "PRIV-1 "+mergewindow.HoldOrderPending)
 	})
 	t.Run("an issue of another project that is not private", func(t *testing.T) {
-		v := evaluate(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "OPEN-1"), private: private}))
+		v := evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 1))), order{after: after("ACME-1", "OPEN-1"), private: private}))
 		requireHeld(t, v, 1, "Held by OPEN-1 (merge order)", "OPEN-1 "+mergewindow.HoldOrderPending)
 	})
 }
@@ -672,10 +672,10 @@ func TestMergeOrderPeerRepository(t *testing.T) {
 	}
 	lends := func(t *testing.T, peer mergewindow.Snapshot) {
 		t.Helper()
-		v := evaluate(here(peer), both(1, 3))
+		v := evaluateOrder(here(peer), both(1, 3))
 		requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 		requireKind(t, v, 3, mergewindow.Held, "Held by #1", 1)
-		requireLine(t, v, 1, "at the rank of ACME-4, which waits for it")
+		requireOrderLine(t, v, 1, "at the rank of ACME-4, which waits for it")
 	}
 	t.Run("a ready dependent there", func(t *testing.T) {
 		lends(t, peerOf(pull(10, orderRank("ACME-4", 1))))
@@ -687,26 +687,26 @@ func TestMergeOrderPeerRepository(t *testing.T) {
 		})))
 	})
 	t.Run("its approval not carried", func(t *testing.T) {
-		v := evaluate(here(peerOf(pull(10, orderRank("ACME-4", 1), approvedEarlier))), both(1, 3))
+		v := evaluateOrder(here(peerOf(pull(10, orderRank("ACME-4", 1), approvedEarlier))), both(1, 3))
 		requireKind(t, v, 1, mergewindow.Held, "Held by #3", 3)
 	})
 	t.Run("a ready dependent there on a trunk that is not the default branch", func(t *testing.T) {
-		v := evaluate(here(peerOf(pull(10, orderRank("ACME-4", 1), func(p *mergewindow.PullRequest) { p.BaseRef = "release" }))), both(1, 3))
+		v := evaluateOrder(here(peerOf(pull(10, orderRank("ACME-4", 1), func(p *mergewindow.PullRequest) { p.BaseRef = "release" }))), both(1, 3))
 		requireKind(t, v, 1, mergewindow.Held, "Held by #3", 3)
 	})
 	t.Run("a ready dependent there whose trunk was not read", func(t *testing.T) {
-		v := evaluate(here(peerOf(pull(10, orderRank("ACME-4", 1), func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }))), both(1, 3))
+		v := evaluateOrder(here(peerOf(pull(10, orderRank("ACME-4", 1), func(p *mergewindow.PullRequest) { p.BaseRef, p.StackKnown = "feature", false }))), both(1, 3))
 		requireNotJudged(t, v, 1, "Not judged: the pull requests of another repository")
 	})
 	t.Run("a peer not read", func(t *testing.T) {
 		peer := peerOf(pull(10, orderRank("ACME-4", 1)))
 		peer.Unread = "GitHub not read since 2026-12-05T08:00:00Z"
-		v := evaluate(here(peer), both(1, 3))
+		v := evaluateOrder(here(peer), both(1, 3))
 		requireNotJudged(t, v, 1, "Not judged: the pull requests of another repository")
 		requireNotJudged(t, v, 3, "Not judged: the pull requests of another repository")
 	})
 	t.Run("a peer whose load failed", func(t *testing.T) {
-		v := evaluate(here(mergewindow.Snapshot{Repo: "acme/other", Unread: "Dispatch's facts of the repository not read"}), both(1, 3))
+		v := evaluateOrder(here(mergewindow.Snapshot{Repo: "acme/other", Unread: "Dispatch's facts of the repository not read"}), both(1, 3))
 		requireNotJudged(t, v, 1, "Not judged: the pull requests of another repository")
 	})
 }
@@ -718,7 +718,7 @@ func TestMergeOrderPeerRepository(t *testing.T) {
 func TestMergeOrderNoRankFalls(t *testing.T) {
 	t.Parallel()
 	s := ordered(window(pull(1, orderRank("ACME-1", 1)), pull(3, orderRank("ACME-3", 2)), pull(4, orderRank("ACME-4", 3))), order{after: after("ACME-4", "ACME-1")})
-	v := evaluate(s, both(1, 3))
+	v := evaluateOrder(s, both(1, 3))
 	requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 	requireKind(t, v, 3, mergewindow.Held, "Held by #1", 1)
 	head, a := verdictOf(t, v, 1)
@@ -738,11 +738,11 @@ func TestMergeOrderNoRankFalls(t *testing.T) {
 func TestMergeOrderSeparateBoards(t *testing.T) {
 	t.Parallel()
 	s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("OTHER-1", 1)), pull(3, orderRank("ACME-3", 1))), order{after: after("OTHER-1", "ACME-1")})
-	v := evaluate(s, both(1, 3))
+	v := evaluateOrder(s, both(1, 3))
 	requireKind(t, v, 1, mergewindow.Free, freeTitle(1))
 	requireKind(t, v, 3, mergewindow.Free, freeTitle(3))
 	requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
-	requireLine(t, v, 1, "at the rank of OTHER-1")
+	requireOrderLine(t, v, 1, "at the rank of OTHER-1")
 }
 
 // A cycle read from storage ends, and every unit on it is held as unenforceable, naming the
@@ -753,14 +753,14 @@ func TestMergeOrderStoredCycle(t *testing.T) {
 	t.Parallel()
 	t.Run("two issues", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 2)), pull(2, orderRank("ACME-2", 2))), order{after: map[string][]string{"ACME-1": {"ACME-2"}, "ACME-2": {"ACME-1"}}})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 1, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldUnenforceable)
 		requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldUnenforceable)
-		requireLine(t, v, 1, "is a cycle: ACME-1 merges after ACME-2, which merges after ACME-1")
+		requireOrderLine(t, v, 1, "is a cycle: ACME-1 merges after ACME-2, which merges after ACME-1")
 	})
 	t.Run("through an issue with no pull request here", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 2)), pull(2, orderRank("ACME-2", 2))), order{after: map[string][]string{"ACME-1": {"ACME-2"}, "ACME-2": {"ACME-3"}, "ACME-3": {"ACME-1"}}})
-		v := evaluate(s)
+		v := evaluateOrder(s)
 		requireHeld(t, v, 1, "Held by ACME-2 (merge order) #2", "ACME-2 "+mergewindow.HoldUnenforceable)
 		requireHeld(t, v, 2, "Held by ACME-3 (merge order)", "ACME-3 "+mergewindow.HoldUnenforceable)
 	})
@@ -813,7 +813,7 @@ func TestMergeOrderCoverageInput(t *testing.T) {
 	}
 	judge := func(t *testing.T, coverage mergewindow.Coverage, reason string, done ...string) {
 		t.Helper()
-		v := evaluate(snapshot(coverage, done...))
+		v := evaluateOrder(snapshot(coverage, done...))
 		requireKind(t, v, 3, mergewindow.Free, freeTitle(3))
 		if reason == "" {
 			requireHeld(t, v, 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
@@ -982,13 +982,13 @@ func TestMergeOrderInReadGap(t *testing.T) {
 	t.Run("gives_way", func(t *testing.T) {
 		gap := s
 		gap.Unread, gap.GiveWay = why, true
-		head, v := verdictOf(t, evaluate(gap), 2)
+		head, v := verdictOf(t, evaluateOrder(gap), 2)
 		if head.Conclusion != "success" || head.Title != gaveWayPrefix+why || v.Kind != mergewindow.GivesWay || len(v.Holders) != 0 {
 			t.Fatalf("B in the gap = kind %d held by %v, head %s %q; want the give-way success", v.Kind, holds(v), head.Conclusion, head.Title)
 		}
 	})
 	t.Run("held_again", func(t *testing.T) {
-		requireHeld(t, evaluate(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
+		requireHeld(t, evaluateOrder(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
 	})
 }
 
@@ -1015,30 +1015,30 @@ var composition = map[string]struct {
 		// B (P1) waits for A (P3); C (P2) and D (P0) each conflict with A, both ways. A, at B's
 		// P1, holds C, and D's P0 still holds A.
 		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1)), pull(3, orderRank("ACME-3", 2)), pull(4, orderRank("ACME-4", 0))), order{after: after("ACME-2", "ACME-1")})
-		v := evaluate(s, both(1, 3), both(1, 4))
+		v := evaluateOrder(s, both(1, 3), both(1, 4))
 		requireKind(t, v, 1, mergewindow.Held, "Held by #4", 4)
 		requireKind(t, v, 3, mergewindow.Held, "Held by #1", 1)
 		requireKind(t, v, 4, mergewindow.Free, freeTitle(4))
 	}}}},
 	"r-ready": {rows: []compositionRow{{"a dependent that is not ready lends nothing, and is held", func(t *testing.T) {
 		s := ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1), approvedEarlier), pull(3, orderRank("ACME-3", 2))), order{after: after("ACME-2", "ACME-1")})
-		v := evaluate(s, both(1, 3))
+		v := evaluateOrder(s, both(1, 3))
 		requireKind(t, v, 1, mergewindow.Held, "Held by #3", 3)
 		requireHeld(t, v, 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
 	}}}},
 	"r-window": {rows: []compositionRow{{"an ordered subject is held by a conflict above it too", func(t *testing.T) {
 		s := ordered(window(pull(2, orderRank("ACME-2", 1)), pull(4, orderRank("ACME-4", 0))), order{after: after("ACME-2", "ACME-1")})
-		requireHeld(t, evaluate(s, both(2, 4)), 2, "Held by ACME-1 (merge order), #4", "ACME-1 "+mergewindow.HoldOrderPending, "#4")
+		requireHeld(t, evaluateOrder(s, both(2, 4)), 2, "Held by ACME-1 (merge order), #4", "ACME-1 "+mergewindow.HoldOrderPending, "#4")
 	}}}},
 	"r-entry": {rows: []compositionRow{{"a queued subject lands whatever its order", func(t *testing.T) {
-		requireKind(t, evaluate(ordered(window(pull(2, orderRank("ACME-2", 1), queued)), order{after: after("ACME-2", "ACME-1")})), 2, mergewindow.Queued, queuedTitle(2))
+		requireKind(t, evaluateOrder(ordered(window(pull(2, orderRank("ACME-2", 1), queued)), order{after: after("ACME-2", "ACME-1")})), 2, mergewindow.Queued, queuedTitle(2))
 	}}}},
 	"r-explicit-order":   {rows: []compositionRow{{"held until its predecessor completes", TestMergeOrderBeforeQueueEntry}}},
 	"r-rank-inheritance": {rows: []compositionRow{{"through every unfinished link", TestMergeOrderChainInheritance}}},
 	"r-order-grouping":   {rows: []compositionRow{{"a shared head", TestMergeOrderSharedHead}}},
 	"r-fresh":            {reason: "the events that wake the window are outside Evaluate: api's TestAMergeOrderWriteWakesTheMergeWindow holds that a merge_after write wakes it, and legion's TestAPhaseObservationWakesTheMergeWindow that a predecessor's phase does"},
 	"r-names": {rows: []compositionRow{{"the check names its predecessor", func(t *testing.T) {
-		requireHeld(t, evaluate(ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1))), order{after: after("ACME-2", "ACME-1")})), 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
+		requireHeld(t, evaluateOrder(ordered(window(pull(1, orderRank("ACME-1", 3)), pull(2, orderRank("ACME-2", 1))), order{after: after("ACME-2", "ACME-1")})), 2, "Held by ACME-1 (merge order) #1", "ACME-1 "+mergewindow.HoldOrderPending)
 	}}}},
 	"r-stacks": {rows: []compositionRow{{"a stack run", TestMergeOrderStackRun}}},
 	"r-unknown": {rows: []compositionRow{
@@ -1047,13 +1047,13 @@ var composition = map[string]struct {
 	}},
 	"r-no-signal": {rows: []compositionRow{{"no branch name lets an ordered subject pass", func(t *testing.T) {
 		s := ordered(window(pull(2, orderRank("ACME-2", 1), func(p *mergewindow.PullRequest) { p.HeadRef = "merge-order-done" })), order{after: after("ACME-2", "ACME-1")})
-		requireHeld(t, evaluate(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
+		requireHeld(t, evaluateOrder(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
 	}}}},
 	"r-repos": {reason: "which repositories require the check is their rulesets' configuration, which no verdict changes"},
 	"r-forks": {rows: []compositionRow{{"a fork's pull request is held for its predecessor", func(t *testing.T) {
 		// LoadWindowSnapshot keeps no HeadRef for a fork's pull request (windowPullRequest).
 		s := ordered(window(pull(2, orderRank("ACME-2", 1), func(p *mergewindow.PullRequest) { p.HeadRef = "" })), order{after: after("ACME-2", "ACME-1")})
-		requireHeld(t, evaluate(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
+		requireHeld(t, evaluateOrder(s), 2, "Held by ACME-1 (merge order)", "ACME-1 "+mergewindow.HoldOrderPending)
 	}}}},
 	"r-merger-waits": {reason: "the merger's turn is outside Evaluate: the live merger-waits case of c-guidance-order holds it, on the title prefix TestMergeOrderTitleKeepsTheMergersPrefixes keeps"},
 	"r-stays":        {reason: "the daemon's hold on a parent's sign-off reads no merge order"},
@@ -1063,7 +1063,7 @@ var composition = map[string]struct {
 	"r-merge-order": {rows: []compositionRow{{"an order the window does not enforce gives no new success", func(t *testing.T) {
 		s := ordered(window(pull(2, orderRank("ACME-2", 1))), order{after: after("ACME-2", "ACME-1")})
 		s.Coverage = mergewindow.Coverage{Reason: mergewindow.CoverageNotRequired}
-		requireNotJudged(t, evaluate(s), 2, "Not judged: merge order not enforced (not_required)")
+		requireNotJudged(t, evaluateOrder(s), 2, "Not judged: merge order not enforced (not_required)")
 	}}}},
 	"r-model":        {reason: "INFRA-6540's M9 replays the model's traces against Evaluate, with an enforced Coverage"},
 	"r-after-review": {reason: "the admission slot after review is the daemon's, and reads no merge order"},

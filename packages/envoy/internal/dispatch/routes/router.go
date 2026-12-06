@@ -195,6 +195,9 @@ type AppContextOptions struct {
 	// nil where it does not; see api.DepsInput.
 	MergeWindowRules  mergewindow.RulesSource
 	MergeWindowTrunks mergewindow.TrunkSource
+	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -314,6 +317,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		MergeWindowRepos:       opts.MergeWindowRepos,
 		MergeWindowRules:       opts.MergeWindowRules,
 		MergeWindowTrunks:      opts.MergeWindowTrunks,
+		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,

@@ -9,12 +9,14 @@ import (
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix and
-// gaveWayPrefix, a success the merger may merge on).
+// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix,
+// gaveWayPrefix, a success the merger may merge on, queueCapPrefix and layerWaitPrefix).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
 	gaveWayPrefix   = "Could not judge, holds nothing: "
+	queueCapPrefix  = "Waiting for the queue cap: "
+	layerWaitPrefix = "Waiting for #"
 	mergeGroupTitle = "Merge group: the queued pull requests land"
 )
 
@@ -26,7 +28,11 @@ const maxTitleBytes = 255
 
 // headTitle is the title for head, with no queued pull request: a hold names every holder, each
 // order holder first (holderName) and then each conflict holder by number; else the first unread
-// fact or give-way names its reason; else a pass names a pull request, preferring a top one.
+// fact or give-way names its reason; else the first pull request that waits gives the title,
+// naming the layer below it in its stack where it waits for that layer, and itself and the cap
+// where it waits for the queue cap; else a pass names a pull request, preferring a top one. No
+// wait's title names anything that moves as the queue does, so a new queue length or count above
+// is a patch of the summary, never a new run that wakes a merger.
 func (w *window) headTitle(head string, verdicts []PullRequestVerdict, tops []int) string {
 	var orders []Holder
 	var holders []int
@@ -66,6 +72,14 @@ func (w *window) headTitle(head string, verdicts []PullRequestVerdict, tops []in
 		if len(v.Unread) > 0 {
 			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
 			return title
+		}
+	}
+	for _, v := range verdicts {
+		switch v.Kind {
+		case WaitsForLayer:
+			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.LowerLayer)
+		case WaitsForCap:
+			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {
@@ -126,6 +140,40 @@ func pullNames(numbers []int, prs []PullRequest) []string {
 		names[k] = fmt.Sprintf("#%d", n)
 	}
 	return names
+}
+
+// entriesText is n queue entries in words.
+func entriesText(n int) string {
+	if n == 1 {
+		return "1 entry"
+	}
+	return fmt.Sprintf("%d entries", n)
+}
+
+// aboveText is how many pull requests wait above one for the queue cap, as the subject and verb
+// of a clause.
+func aboveText(n int) string {
+	switch n {
+	case 0:
+		return "no pull request waits"
+	case 1:
+		return "1 pull request waits"
+	}
+	return fmt.Sprintf("%d pull requests wait", n)
+}
+
+// capWaitText is what a pull request that waits for the queue cap waits on, as its line says it:
+// the queue's length, its cap and how many pull requests wait above it.
+func capWaitText(w CapWait) string {
+	return fmt.Sprintf("the queue holds %s and its cap is %d, and %s above it", entriesText(w.Length), w.Cap, aboveText(w.Above))
+}
+
+// layerWaitText is what a pull request that waits for below, a layer below it in its stack, waits
+// for, as its line and its admission say it after "waits for ": that layer, and that it cannot
+// enter the merge queue before that layer. It names no queue length, cap or count above: the wait
+// is not for the cap, and a line with no number that moves is never patched as the queue moves.
+func layerWaitText(below int) string {
+	return fmt.Sprintf("#%d, a layer below it, to enter first: that layer of its stack is neither in the merge queue nor freed, and it cannot enter the merge queue before that layer", below)
 }
 
 // summary is the lines of a head's pull requests, one each, within MaxSummaryBytes: the lines
@@ -216,6 +264,31 @@ func (w *window) effectiveRankText(i int) string {
 	return text
 }
 
+// admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
+// counts at (sources), its own first, with its board rank, so the log alone orders two of them. A
+// rank lent along the merge order names its lender (lenderName), and a rank along the merge order
+// that was not read says what was not read.
+func (w *window) admissionRank(i int) string {
+	ranks := make([]string, len(w.sources[i]))
+	for k, m := range w.sources[i] {
+		r := m.rank
+		ranks[k] = rankText(r)
+		if r.Known && r.HasIssue && r.BoardRank != "" {
+			ranks[k] += ", board rank " + r.BoardRank
+		}
+		switch {
+		case k == 0:
+		case !m.order:
+			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[m.place].Number, ranks[k])
+		case r.Known:
+			ranks[k] = fmt.Sprintf("at the rank of %s, which waits for it, %s", w.lenderName(i, m), ranks[k])
+		default:
+			ranks[k] = "at a rank along the merge order, " + ranks[k]
+		}
+	}
+	return strings.Join(ranks, "; ")
+}
+
 // basisText is a pull request's readiness as a line prints it: the basis it holds others on
 // ("approved at <sha7>", "queued"), the fact its readiness could not read, or not ready.
 func basisText(r Readiness) string {
@@ -256,6 +329,10 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
 	case GivesWay:
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+	case WaitsForCap:
+		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
+	case WaitsForLayer:
+		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), shared)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }

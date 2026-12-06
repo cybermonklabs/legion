@@ -553,7 +553,7 @@ func codeVerdicts(f modelFacts) (map[int]mergewindow.HeadVerdict, error) {
 		return nil, err
 	}
 	judged := map[int]mergewindow.HeadVerdict{}
-	for _, v := range mergewindow.Evaluate(snapshot, answers) {
+	for _, v := range mergewindow.Evaluate(snapshot, answers).Heads {
 		head, ok := modelCommitOf(v.Head)
 		if !ok {
 			return nil, fmt.Errorf("the code judged %q, which is no model head", v.Head)

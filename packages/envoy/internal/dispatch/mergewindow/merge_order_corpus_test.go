@@ -199,7 +199,7 @@ func corpusJudge() ([]mergewindow.Snapshot, [][]corpusVerdict) {
 	for k := range corpusSize {
 		s, a := g.snapshot()
 		snapshots[k] = s
-		heads := mergewindow.Evaluate(s, a)
+		heads := mergewindow.Evaluate(s, a).Heads
 		verdicts[k] = make([]corpusVerdict, 0, len(heads))
 		for _, h := range heads {
 			verdicts[k] = append(verdicts[k], corpusVerdict{Head: h.Head, Conclusion: h.Conclusion, Title: h.Title, Summary: h.Summary})

@@ -15,6 +15,7 @@ It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merg
 It wires the window's rules observation (`delivery.WindowRulesSource`) into the API's check of a `merge_after` write (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`, through `routes.AppContextOptions`) and into the evaluator's `Load`, which fills `mergewindow.Snapshot.Coverage` from it.
 With the list empty, neither starts and no source is wired, so the window reads nothing from GitHub, posts no `merge-window` check run, and every nonempty merge order is refused.
 The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
+`DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a merge queue cap, which the boot validates against the list and hands the evaluator (`mergewindow.QueueCaps`) and the API, and the component's `mergeWindowQueueCaps` renders; the read-only subcommand `merge-window-tail` prints the one removal of a queue's tail a new cap calls for (`mergewindow.TailRemovals`), and the read-only route `GET /api/v1/merge-window/repos/{owner}/{name}/tail` serves the same plan, both from one read (`delivery.ReadWindowTail`).
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.

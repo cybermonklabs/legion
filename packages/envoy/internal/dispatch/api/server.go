@@ -153,6 +153,14 @@ type Deps struct {
 	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
+	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
+	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
+	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
+	// the removal of a queue's tail for these repositories alone, with that cap. A nonempty
+	// merge order is written only for an issue in one of these repositories whose rules
+	// observation enforces the order (refuseUnenforcedMergeOrder).
+	MergeWindowRepos     []string
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -181,11 +189,6 @@ type Deps struct {
 	// status write of the architect of an issue above (legion_status_scope.go). False refuses none
 	// of them, which is every deployment that has not turned it on.
 	LegionStatusScope bool
-	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the owner/name repositories, lower-cased,
-	// whose merge window Dispatch runs. A nonempty merge order (merge_after) is written only for an
-	// issue whose repository is one of them and whose window's rules observation enforces the
-	// order (refuseUnenforcedMergeOrder); nil names none, so every such write is refused.
-	MergeWindowRepos []string
 	// MergeWindowRules and MergeWindowTrunks are the merge window's rules observation of each of
 	// its repositories and that repository's window trunk, which the window's Dispatch reconcile
 	// produces (mergewindow.RulesObservation). Nil is a deployment whose window wires
@@ -341,7 +344,9 @@ type Deps struct {
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
-	// (parseAgentStateCutoff). Nil, which every deployment leaves it, is clock.Real(), for a
+	// (parseAgentStateCutoff). GET /api/v1/merge-window/repos/{owner}/{name}/tail makes its plan at
+	// Clock's now, which the window's bounds on its reads of GitHub and of the queue are judged
+	// from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -412,9 +417,13 @@ type DepsInput struct {
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
-	// issue write changes (delivery.Attributor.WithMergeWindow), and Deps.MergeWindowRepos takes
-	// them as the repositories a merge order may be written for. None is the window off.
+	// issue write changes (delivery.Attributor.WithMergeWindow). The merge-order check and the
+	// tail route use these repositories alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
+	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
+	// none. See Deps.MergeWindowQueueCaps.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -570,13 +579,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:       input.MergeWindowRepos,
+		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
-		MergeWindowRepos:       input.MergeWindowRepos,
 		MergeWindowRules:       input.MergeWindowRules,
 		MergeWindowTrunks:      input.MergeWindowTrunks,
 		SearchHedgeAfter:       input.SearchHedgeAfter,

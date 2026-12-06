@@ -1,14 +1,15 @@
 --- a/packages/envoy/internal/dispatch/mergewindow/evaluator.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/evaluator.go
-@@ -461,6 +461,11 @@
+@@ -483,7 +483,12 @@
  	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
  	cancel()
- 	verdicts := w.evaluate(answers)
+ 	evaluation := w.evaluate(answers)
 +	for _, p := range s.PullRequests {
 +		if p.Queued {
 +			e.GitHub.GraphQL(ctx, m.token, `mutation($number: Int!) { dequeuePullRequest(number: $number) { clientMutationId } }`, map[string]any{"number": p.Number})
 +		}
 +	}
- 	m.cost.heads = len(verdicts)
+ 	verdicts := evaluation.Heads
+ 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
  	rows, err := e.readVerdicts(ctx, lease, m.repo)
  	if err != nil {

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/mergewindow/window.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/window.go
-@@ -756,11 +756,8 @@
+@@ -842,11 +842,8 @@
  	}
  	if !w.s.GiveWay {
  		hold := w.orderAt(head)
@@ -13,4 +13,4 @@
 +			judged[k] = hold.apply(judged[k], false)
  		}
  	}
- 	verdict := HeadVerdict{Head: head, Conclusion: "success", PullRequests: make([]PullRequestVerdict, len(members)), Rank: w.postRank(members)}
+ 	queued := -1

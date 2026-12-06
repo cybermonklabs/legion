@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -47,11 +46,21 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	}
 }
 
-// relationRefused is a refs.Queryer over another that refuses the read of the merge order
-// relation, the one statement that names issue_links' kind merge_after, as a read that failed.
+// relationRefused opens a snapshot transaction and refuses its read of the merge order relation,
+// the one statement that names issue_links' kind merge_after, as a read that failed.
 type relationRefused struct {
-	refs.Queryer
+	pgx.Tx
+	begin   func(context.Context, pgx.TxOptions) (pgx.Tx, error)
 	refused int
+}
+
+func (q *relationRefused) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := q.begin(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	q.Tx = tx
+	return q, nil
 }
 
 func (q *relationRefused) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -59,7 +68,7 @@ func (q *relationRefused) Query(ctx context.Context, sql string, args ...any) (p
 		q.refused++
 		return nil, errors.New("the relation read was refused")
 	}
-	return q.Queryer.Query(ctx, sql, args...)
+	return q.Tx.Query(ctx, sql, args...)
 }
 
 // TestLoadWindowSnapshotCarriesTheMergeOrder: the snapshot carries the merge order of the issue of
@@ -124,7 +133,7 @@ func TestLoadWindowSnapshotCarriesTheMergeOrder(t *testing.T) {
 		t.Fatalf("the snapshot carries coverage %+v and peers %+v, want neither: the evaluator fills them", snapshot.Coverage, snapshot.Peers)
 	}
 
-	refused := &relationRefused{Queryer: h.Store.Pool}
+	refused := &relationRefused{begin: h.Store.Pool.BeginTx}
 	snapshot, err = delivery.LoadWindowSnapshot(ctx, refused, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatalf("a refused relation read failed the load: %v", err)
@@ -226,7 +235,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		}
 		answers[mergewindow.ConflictKey{Base: snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = answer
 	}
-	verdicts := mergewindow.Evaluate(snapshot, answers)
+	verdicts := mergewindow.Evaluate(snapshot, answers).Heads
 	for _, want := range []mergewindow.HeadVerdict{
 		{Head: head1, Conclusion: "failure", Title: "Not judged: the state of #2"},
 		{Head: head3, Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #3"},
