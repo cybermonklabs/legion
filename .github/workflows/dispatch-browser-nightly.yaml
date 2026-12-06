@@ -181,11 +181,16 @@ jobs:
         # a row deleted, or one that stopped reading what it read - would be found by nobody.
         # DISPATCH_E2E_STUB_RECORDINGS is what moves it (packages/dispatch/e2e/stub/
         # recordings.ts), and the comparison step below refuses the committed directory.
+        # DISPATCH_TEST_CREATE_STAGED=1 starts the harness's server with staged creation, as
+        # `bun run e2e:stub:record` does: the math rows of layout-rule.stub.e2e.ts read a stored
+        # formula, which only that server stores, and their seed refuses one that reads it as text.
+        # No other stubbed row's seed writes text that server reads another way, and nothing a page
+        # reads changes with it (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
         run: |
           # The stack's Postgres, the copy in ghcr.io/cybermonklabs/legion/ci the shard job uses.
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
-          DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
+          DISPATCH_E2E_STUB_RECORD=1 DISPATCH_TEST_CREATE_STAGED=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone
         working-directory: packages/dispatch
       # Uploaded whether or not it matches, so whoever reads a red run applies the new set by

@@ -11,10 +11,10 @@
  *  not, on a page that drew too little, and on a fact its route holds each reading to
  *  (`LayoutRoute.holds`). Each reading prints one `LAYOUT …` line to stdout, and one
  *  `LAYOUT-FACTS …` line for a route that holds such facts.
- *  Re-record after a change to the stress layer or to what a page reads. The math routes need a
- *  server that creates the math nodes, so record against one started with staged creation (the
- *  dashboard stays the ordinary build, which draws a stored formula):
- *  `DISPATCH_TEST_CREATE_STAGED=1 bun run e2e:stub:record -- layout-rule.stub`. */
+ *  Re-record after a change to the stress layer or to what a page reads:
+ *  `bun run e2e:stub:record -- layout-rule.stub`. The math routes need a server that creates the
+ *  math nodes, which that script starts (`DISPATCH_TEST_CREATE_STAGED=1`, e2e/stub/README.md); the
+ *  dashboard stays the ordinary build, which draws a stored formula. */
 import { expectTimeout } from "./expect-timeout";
 import { checkLayout, layoutRowTimeoutMs } from "./layout-check";
 import { layoutRoutes } from "./layout-routes";

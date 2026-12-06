@@ -328,8 +328,8 @@ export async function requireFormulaAsMath(seed: LayoutSeed): Promise<void> {
   if (!JSON.stringify(comment).includes('"type":"math_block"')) {
     throw new Error(
       "the server reads the math routes' formula as text, not as a math node: record the " +
-        "layout rows against a server started with DISPATCH_TEST_CREATE_STAGED=1 " +
-        "(e2e/layout-rule.stub.e2e.ts)"
+        "layout rows against a server started with DISPATCH_TEST_CREATE_STAGED=1, as " +
+        "`bun run e2e:stub:record` starts it (e2e/stub/README.md)"
     );
   }
 }
