@@ -1703,19 +1703,7 @@ const maxPostgresFirstMessage = 4 + 10_000
 // and pumps both ways.
 func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
-	var length [4]byte
-	if _, err := io.ReadFull(client, length[:]); err != nil {
-		return
-	}
-	size := binary.BigEndian.Uint32(length[:])
-	if size < 8 || size > maxPostgresFirstMessage {
-		return
-	}
-	first := make([]byte, size)
-	copy(first, length[:])
-	if _, err := io.ReadFull(client, first[4:]); err != nil {
-		return
-	}
+	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
@@ -1730,6 +1718,31 @@ func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Dur
 	default:
 		return
 	}
+	forwardPostgresStartup(client, upstream, first)
+}
+
+// readPostgresFirstMessage reads one complete startup packet, or returns nil for an invalid
+// length or a connection that ends before the packet is complete.
+func readPostgresFirstMessage(client net.Conn) []byte {
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return nil
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return nil
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return nil
+	}
+	return first
+}
+
+// forwardPostgresStartup sends the startup packet already read from client, then pumps both
+// ways until a connection ends. Its caller closes client.
+func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return

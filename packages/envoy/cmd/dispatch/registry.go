@@ -131,20 +131,20 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 // isConnectionError recognizes a pgconn dial failure or closed connection, EOF or unexpected EOF,
 // a network error (not the context deadline itself), or a Postgres connection exception (SQLSTATE
 // class 08), admin shutdown (57P01), crash shutdown (57P02), or server not accepting connections
-// (57P03). Wrapped errors count too.
+// (57P03). A server's SQLSTATE takes precedence over a connection wrapper. Wrapped errors count too.
 func isConnectionError(err error) bool {
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
-		return true
-	}
-	if errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "57P01", "57P02", "57P03":
 			return true
 		}
 		return strings.HasPrefix(pgErr.Code, "08")
+	}
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+		return true
+	}
+	if errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
 	}
 	networkErr, ok := errors.AsType[net.Error](err)
 	return ok && networkErr != context.DeadlineExceeded

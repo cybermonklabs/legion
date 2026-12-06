@@ -135,7 +135,7 @@ func (g *readinessGate) noteMissingAssets() {
 	g.mu.Unlock()
 }
 
-// noteFailedRead records a connection failure during registration until the poller's next read.
+// noteFailedRead records a connection failure during registration until the poller's next successful read.
 func (g *readinessGate) noteFailedRead() {
 	g.mu.Lock()
 	g.readFailed = true
@@ -170,6 +170,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 			assetsEpoch = g.assetsEpoch
 			g.mu.Unlock()
 			available, err = readiness.CheckAssets(readCtx, pool, build.DashboardBuild, build.DashboardAssets)
+			if err == nil && build.DashboardBuild == "" {
+				// CheckAssets does no I/O without a dashboard. Only a database round trip
+				// can clear a registration failure or open the gate after the final check.
+				err = pool.PingHealthWithin(readCtx, readinessPollTimeout)
+			}
 		} else {
 			report, err = readiness.Check(readCtx, pool, build)
 		}

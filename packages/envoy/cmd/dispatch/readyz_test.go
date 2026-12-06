@@ -246,6 +246,77 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	waitReadyz(t, p)
 }
 
+func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
+	// Not parallel: it samples the diagnostic through three real readiness poll periods;
+	// parallel load could hide an incorrect registry-only response between retries.
+	db := storetest.Open(t)
+	env := map[string]string{
+		"DISPATCH_WEB_DIST": t.TempDir(), "DISPATCH_MIGRATE_STEP": "on",
+		"DATABASE_URL": db.Pool.Config().ConnString(),
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	unlock := holdServingRegistry(t, db)
+	dsn, err := url.Parse(env["DATABASE_URL"])
+	if err != nil {
+		t.Fatal("the test database URL does not parse")
+	}
+	upstream := dsn.Host
+	link := &postgresLink{open: map[net.Conn]struct{}{}}
+	var blocked atomic.Bool
+	release := make(chan struct{})
+	var once sync.Once
+	restore := func() {
+		link.restore()
+		blocked.Store(false)
+		once.Do(func() { close(release) })
+	}
+	defer restore()
+	dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
+		defer client.Close()
+		if blocked.Load() {
+			select {
+			case <-release:
+			case <-t.Context().Done():
+				return
+			}
+		}
+		link.serve(client, upstream)
+	})
+	// Do not inherit cuttablePostgres's two-second connect timeout: the replacement
+	// health connection must stay silent through several readiness polls.
+	query := dsn.Query()
+	query.Del("connect_timeout")
+	dsn.RawQuery = query.Encode()
+	env["DATABASE_URL"] = dsn.String()
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
+
+	// Drop the registration connection, then keep every replacement unanswered so
+	// another quick refusal cannot restore the diagnostic a no-I/O poll erased.
+	blocked.Store(true)
+	link.cut()
+	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
+	waitReadyz(t, p, "registry", "database")
+	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
+		requireReadyz(t, p.url(""), time.Second, "registry", "database")
+		time.Sleep(testwait.Poll)
+	}
+	requireStartingRoutes(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Fatalf("%d processes registered during the outage, want 0", n)
+	}
+
+	restore()
+	waitReadyz(t, p, "registry")
+	unlock()
+	waitReadyz(t, p)
+	p.waitHealthy(t)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
+		t.Fatalf("%d processes registered after recovery, want 1", n)
+	}
+}
+
 // postgresLink is a proxy in front of a test database that can drop every connection it carries.
 type postgresLink struct {
 	mu     sync.Mutex
