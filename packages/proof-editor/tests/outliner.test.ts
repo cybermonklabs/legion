@@ -1523,6 +1523,56 @@ test("a peer's typing inside a hidden paragraph keeps the fold closed", async ()
   );
 });
 
+test("typing above a folded heading, the reader's and a peer's, moves the fold with it and hides the same blocks", async () => {
+  await withMarksEditor(
+    `Above\n\n${peerFoldDocument}`,
+    ({ view, ydoc }) => {
+      caretIn(view, "Above", 5);
+      expect(toggleFold(view, paragraph(view.state.doc, "Folded").pos)).toBe(true);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+      view.dispatch(view.state.tr.insertText(" typed"));
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+      fromPeer(ydoc, (_fragment, peer) => peerText(peer, 0).insert(0, "Peer "));
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Peer Above typed",
+        "Folded",
+        "Hidden one",
+        "Hidden two",
+        "Hidden three",
+        "Next",
+        "Next body",
+      ]);
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      expect(hiddenTexts(view)).toEqual(["Hidden one", "Hidden two", "Hidden three"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a peer's deletion that collapses the reader's selection inside a hidden paragraph opens the fold", async () => {
+  await withMarksEditor(
+    peerFoldDocument,
+    ({ view, ydoc }) => {
+      foldPeerSection(view);
+      // A selection over "two" in a hidden paragraph: the caret rule leaves a range alone.
+      const hidden = paragraph(view.state.doc, "Hidden two");
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, hidden.pos + 8, hidden.pos + 11)
+        )
+      );
+      expect(foldedAt(view)).toEqual([paragraph(view.state.doc, "Folded").pos]);
+      // The peer deletes "two", and the reader's selection collapses to a caret inside it.
+      fromPeer(ydoc, (_fragment, peer) => peerText(peer, 2).delete(7, 3));
+      expect(view.state.selection.empty).toBe(true);
+      expect(foldedAt(view)).toEqual([]);
+      expect(hiddenTexts(view)).toEqual([]);
+    },
+    { undo: "shared" }
+  );
+});
+
 const peerItemDocument = "- Parent\n\n  First child\n\n  Second child\n\n- Next item\n";
 
 /** Fold the list item reading "Parent" in `peerItemDocument`, with the caret in the next item. */

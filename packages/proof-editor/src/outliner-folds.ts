@@ -1,5 +1,12 @@
 import type { Node } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
+import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
@@ -154,6 +161,57 @@ function decorations(
   return DecorationSet.create(doc, result);
 }
 
+/** The folds after `tr`, a transaction without a fold change, where it cannot change the blocks
+ *  any fold hides: a change of selection alone, or a change, the reader's or another reader's,
+ *  that rewrote only inline content inside one textblock (typing, a deletion inside a line, a
+ *  mark) and so adds, removes and moves no block. Each fold and each hidden block keeps its
+ *  place or moves with the text before it, through the previous set, and no walk or new set is
+ *  made; where nothing moves, the previous state comes back. Undefined where the full walk must
+ *  decide: any other change, and a caret inside a hidden block, which opens its fold. */
+function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldState | undefined {
+  const after = tr.doc;
+  let kept = previous;
+  const from = tr.docChanged ? before.content.findDiffStart(after.content) : null;
+  const end = from === null ? null : before.content.findDiffEnd(after.content);
+  if (from !== null && end !== null) {
+    // Where the two ends overlap, a run repeated on both sides of the change, both move up by
+    // the overlap, as ProseMirror's own document comparison does.
+    const overlap = Math.max(from - Math.min(end.a, end.b), 0);
+    const to = end.a + overlap;
+    const toAfter = end.b + overlap;
+    const $from = before.resolve(from);
+    const $fromAfter = after.resolve(from);
+    if (
+      !$from.parent.isTextblock ||
+      !$from.sameParent(before.resolve(to)) ||
+      !$fromAfter.parent.isTextblock ||
+      !$fromAfter.sameParent(after.resolve(toAfter)) ||
+      blockIdOf($fromAfter.parent) !== blockIdOf($from.parent)
+    )
+      return undefined;
+    // A change after every hidden block moves no fold and no hidden block. Otherwise the change
+    // maps them by the documents' own difference, not by `tr.mapping`: y-prosemirror writes
+    // another reader's change, and a local replace of the whole document writes the reader's, as
+    // one step that maps every position as deleted. The difference is exact for each position
+    // outside the rewritten text, where every fold and every hidden block's edge lies, so the one
+    // map serves the reader's own transactions and the room's.
+    if (previous.decorations.find(from).length > 0) {
+      const mapping = new Mapping([new StepMap([from, to - from, toAfter - from])]);
+      const folds = new Map<number, ReadonlySet<string> | undefined>();
+      for (const [pos, holds] of previous.folds) folds.set(mapping.map(pos), holds);
+      kept = { folds, decorations: previous.decorations.map(mapping, after) };
+    }
+  }
+  // A caret inside a hidden block opens its fold: the full walk applies that rule.
+  const caret = tr.selection.empty ? tr.selection.from : undefined;
+  if (
+    caret !== undefined &&
+    kept.decorations.find(caret, caret).some((hidden) => caret < hidden.to)
+  )
+    return undefined;
+  return kept;
+}
+
 /** The siblings the reader sees in `state`, through which a move or a drop finds its neighbour and
  *  its landing place: among its siblings, a block is hidden where a heading's fold hides it, as
  *  the decorations draw it. A list item's fold hides the item's own blocks, never a sibling of the
@@ -240,6 +298,8 @@ export const outlinerFoldsPlugin = $prose(
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           if (previous.folds.size === 0 && !change) return previous;
+          const carried = change ? undefined : keptFolds(tr, previous, oldState.doc);
+          if (carried) return carried;
           const restoring = change && "restore" in change ? change.restore : undefined;
           // Each fold by position, with the block IDs a heading's fold holds.
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
