@@ -17,6 +17,7 @@ import {
   planTaskRows,
 } from "./gantt-rows";
 import {
+  type GanttAxis,
   type GanttLayout,
   type GanttOptions,
   type GanttReason,
@@ -918,6 +919,80 @@ function laWallTime(at: number): string {
   }).format(at);
 }
 
+/** The date `at` reads in `zone`, as whole days since 1970-01-01. Apart from the chart's code:
+ *  Intl reads the date, and `setUTCFullYear`, which takes every year as written, puts a date at
+ *  its UTC midnight. */
+function localDay(at: number, zone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "numeric",
+    timeZone: zone,
+    year: "numeric",
+  }).formatToParts(at);
+  const field = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((part) => part.type === type)?.value);
+  const midnight = new Date(0);
+  midnight.setUTCFullYear(field("year"), field("month") - 1, field("day"));
+  return midnight.getTime() / DAY;
+}
+
+function atMidnight(at: number, zone: string): boolean {
+  const wall = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    hourCycle: "h23",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZone: zone,
+  }).format(at);
+  return at % 1000 === 0 && wall === "00:00:00";
+}
+
+/** The date of the first midnight on `axis` in `zone`: the date of its start where the start is
+ *  that midnight, else the date after. */
+function firstDay(axis: GanttAxis, zone: string): number {
+  return localDay(axis.from, zone) + (atMidnight(axis.from, zone) ? 0 : 1);
+}
+
+/** An oracle for R4's day ticks, apart from the chart's code: how many ticks `days` calendar
+ *  days apart, from the first midnight on `axis`, stand on it in `zone`, counted one by one. In
+ *  UTC and in Los Angeles each date has its midnight, so a date's midnight is on the axis from
+ *  `firstDay` to the date `axis.to` reads. */
+function oracleTicks(axis: GanttAxis, days: number, zone: string): number {
+  const last = localDay(axis.to, zone);
+  let count = 0;
+  for (let day = firstDay(axis, zone); day <= last; day += days) count += 1;
+  return count;
+}
+
+/**
+ * R4 where no fixed step fits: the ticks stand the smallest whole multiple of 28 days apart that
+ * puts at most `most` on the axis, at local midnights from the first midnight on it. By
+ * `oracleTicks`, 7 days lays more than `most`, and so does each finer step, whose ticks hold
+ * each tick of 7 days; the chart's multiple lays as many ticks as the chart drew, at most
+ * `most`; and the multiple of 28 days before it lays more than `most`.
+ */
+function expectSmallestFourWeeks(layout: GanttLayout, most: number, zone: string): void {
+  const { axis } = layout;
+  const days = axis.step / DAY;
+  expect(days % 28, `${days} days is a whole multiple of 28 days`).toBe(0);
+  expect(days).toBeGreaterThanOrEqual(28);
+  expect(oracleTicks(axis, 7, zone), "7 days lays more ticks than allowed").toBeGreaterThan(most);
+  expect(axis.ticks.length).toBeLessThanOrEqual(most);
+  expect(axis.ticks.length, `the ticks ${days} days apart`).toBe(oracleTicks(axis, days, zone));
+  if (days > 28) {
+    expect(
+      oracleTicks(axis, days - 28, zone),
+      `${days - 28} days lays more than ${most} ticks`
+    ).toBeGreaterThan(most);
+  }
+  const first = firstDay(axis, zone);
+  for (const [index, tick] of axis.ticks.entries()) {
+    expect(tick.day).toBe(true);
+    expect(atMidnight(tick.at, zone), `${iso(tick.at)} is a local midnight`).toBe(true);
+    expect(localDay(tick.at, zone)).toBe(first + index * days);
+  }
+}
+
 // R4: the axis holds the shapes, now and the end of the due day; the step is the smallest that
 // puts no more ticks on it than are allowed; a tick of hours stands at a whole step from local
 // midnight and a tick of days at local midnight.
@@ -991,24 +1066,127 @@ test("a span of ten days with 12 ticks allowed draws no more than 12", () => {
   expect(layout.axis.ticks.length).toBeLessThanOrEqual(12);
 });
 
-test("a span of two years has ticks 28 days apart", () => {
-  const layout = chartOf(
-    asIssues([{ end: "18:00", label: "A" }]).map((row) => ({
-      ...row,
-      start: Date.parse("2025-01-01T12:00:00Z"),
-    }))
-  );
-  expect(layout.axis.step).toBe(28 * DAY);
+/** One row from 2025-01-01T12:00Z, 04:00 in Los Angeles, to its close at 18:00 on 2026-11-24:
+ *  with now, a span of two years over four clock changes. */
+function twoYears(): readonly GanttRow[] {
+  return asIssues([{ end: "18:00", label: "A" }]).map((row) => ({
+    ...row,
+    start: Date.parse("2025-01-01T12:00:00Z"),
+  }));
+}
+
+// R4: where no fixed step fits, the ticks stand the smallest whole multiple of 28 days apart
+// that does. The 691 days from 2025-01-02 to 2026-11-24 take 25 ticks 28 days apart, 13 ticks
+// 56 days apart and 9 ticks 84 days apart.
+test("a span of two years has ticks 84 days apart, the smallest whole multiple of 28 days that puts at most 12 on it", () => {
+  const layout = chartOf(twoYears());
+  expect(layout.axis.step).toBe(84 * DAY);
   const ticks = layout.axis.ticks;
-  expect(ticks.length).toBeGreaterThan(12);
+  expect(ticks.length).toBe(9);
   expect(iso(ticks[0]?.at ?? 0), "the first midnight on the axis").toBe("2025-01-02T08:00:00.000Z");
   for (const [index, tick] of ticks.entries()) {
     expect(tick.day).toBe(true);
     expect(laWallTime(tick.at)).toBe("00:00");
     const before = ticks[index - 1];
     if (before !== undefined) {
-      expect(Math.round((tick.at - before.at) / DAY), "28 days after the tick before").toBe(28);
+      expect(Math.round((tick.at - before.at) / DAY), "84 days after the tick before").toBe(84);
     }
+  }
+  expectSmallestFourWeeks(layout, 12, ZONE);
+});
+
+// R4: a due date is any day from 0001-01-01 to 9999-12-31 (`parseIssueDueDate`), and the due
+// mark stands at the end of that day. `Date.UTC` reads the years 0 to 99 as 1900 to 1999, which
+// would put the marks of 0001-01-01 and 0099-12-31 at 1901-01-02 and 2000-01-01. With the step
+// fixed at 28 days, 9999-12-31 would put 104,005 ticks on the axis.
+test("in UTC with now at 2026-11-24T19:00:00Z, the due dates 9999-12-31, 0001-01-01 and 0099-12-31", () => {
+  const rows = asIssues([{ estimate: 60, label: "A" }]);
+  for (const [due, end] of [
+    ["9999-12-31", "+010000-01-01T00:00:00.000Z"],
+    ["0001-01-01", "0001-01-02T00:00:00.000Z"],
+    ["0099-12-31", "0100-01-01T00:00:00.000Z"],
+  ] as const) {
+    const where = `with the due date ${due}`;
+    const layout = chartOf(rows, { due, timeZone: "UTC" });
+    expect(
+      layout.due === undefined ? undefined : iso(layout.due),
+      `${where} the due mark stands at the end of that day`
+    ).toBe(end);
+    expect(layout.now).toBe(NOW);
+    expect(
+      [iso(layout.axis.from), iso(layout.axis.to)],
+      `${where} the axis holds A, now and the due mark`
+    ).toEqual(Date.parse(end) > NOW ? [t("19:00"), end] : [end, t("20:00")]);
+    expect(layout.axis.ticks.length, `${where} at most 12 ticks`).toBeLessThanOrEqual(12);
+    expectSmallestFourWeeks(layout, 12, "UTC");
+    const none = chartOf(rows, { due, ticks: 0, timeZone: "UTC" });
+    expect(none.axis.ticks, `${where} and 0 ticks allowed, the axis has no tick`).toEqual([]);
+    expect([none.axis.from, none.axis.to, none.due, none.now]).toEqual([
+      layout.axis.from,
+      layout.axis.to,
+      layout.due,
+      layout.now,
+    ]);
+  }
+});
+
+// R4: the multiple is the smallest that fits for each number of ticks allowed, not merely one
+// that fits, on the span to the due date 9999-12-31 in UTC and on the two years in Los Angeles.
+test("ticks the smallest whole multiple of 28 days apart for each number allowed from 1 to 12", () => {
+  const rows = asIssues([{ estimate: 60, label: "A" }]);
+  for (let most = 1; most <= 12; most += 1) {
+    expectSmallestFourWeeks(
+      chartOf(rows, { due: "9999-12-31", ticks: most, timeZone: "UTC" }),
+      most,
+      "UTC"
+    );
+    expectSmallestFourWeeks(chartOf(twoYears(), { ticks: most }), most, ZONE);
+  }
+});
+
+// R4 counts calendar days. From midnight on 1 January 2025 in Los Angeles (PST) to the midnight
+// 168 days later (18 June, PDT) is an hour short of 168 times 24 hours, and ticks 28 days apart
+// still lay 7, the last at the axis's end: so 6 allowed take 56 days there, and 28 days a day
+// sooner.
+test("over a clock change, a tick at the axis's end counts toward the ticks allowed", () => {
+  const now = Date.parse("2025-01-01T08:00:00Z");
+  for (const [days, step] of [
+    [167, 28],
+    [168, 56],
+    [169, 56],
+  ] as const) {
+    // The due day ends at the midnight `days` days after 1 January.
+    const due = new Date(Date.UTC(2025, 0, days)).toISOString().slice(0, 10);
+    const layout = chartOf([], { due, now, ticks: 6 });
+    expect(layout.axis.from).toBe(now);
+    expect(layout.axis.to - layout.axis.from, "an hour short").toBe(days * DAY - HOUR);
+    expect(layout.axis.step, `${days} days to the due mark`).toBe(step * DAY);
+    expectSmallestFourWeeks(layout, 6, ZONE);
+  }
+});
+
+// R4: an axis that allows no tick has none, and keeps its span, now and the due mark: the span of
+// 30 hours in Los Angeles, and one of 30 hours in UTC from now at 2026-11-24T19:00:00Z.
+test("the span of 30 hours with 0 ticks allowed", () => {
+  for (const [zone, rows, options] of [
+    [
+      ZONE,
+      asIssues([{ estimate: 60, label: "A" }]),
+      { due: "2026-11-25", now: Date.parse("2026-11-25T02:00:00Z") },
+    ],
+    ["UTC", asIssues([{ estimate: 30 * 60, label: "A" }]), {}],
+  ] as const) {
+    const allowed = chartOf(rows, { ...options, timeZone: zone });
+    const none = chartOf(rows, { ...options, ticks: 0, timeZone: zone });
+    expect(none.axis.to - none.axis.from, `in ${zone} the span`).toBe(30 * HOUR);
+    expect(allowed.axis.ticks.length, `in ${zone} 12 allowed lay ticks`).toBeGreaterThan(0);
+    expect(none.axis.ticks, `in ${zone} 0 allowed lay no tick`).toEqual([]);
+    expect([none.axis.from, none.axis.to, none.due, none.now]).toEqual([
+      allowed.axis.from,
+      allowed.axis.to,
+      allowed.due,
+      allowed.now,
+    ]);
   }
 });
 

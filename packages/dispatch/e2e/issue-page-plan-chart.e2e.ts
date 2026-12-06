@@ -1,7 +1,6 @@
 /** @stack real the chart is drawn from the plan blocks the real server stores, each task's size
  *  among their attributes, and from the step records Legion's daemon persists through the steps
  *  route, which the server's steps read answers task by task in its own order */
-import { join } from "node:path";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
@@ -67,8 +66,9 @@ const REVIEWING = { role: "reviewer", step: 2, type: "review" } as const;
  *  1241 px and the chart's own 761 px, its narrowest with a head row. */
 const WIDE = [1440, 1241, 1024, 761] as const;
 
-/** The widths a screenshot of the wide chart is taken at. */
-const SHOT_WIDTHS: readonly number[] = [1440, 1024];
+/** The widths a screenshot of the wide chart is taken at, for the pull request: the Contents
+ *  pane's 1440 and 1024 px and the chart's own 761 px. */
+const SHOT_WIDTHS: readonly number[] = [1440, 1024, 761];
 
 /** One plan task block: its id, its attributes and its words. */
 function planTask(id: string, attributes: readonly string[], words: string): string {
@@ -408,15 +408,11 @@ function shapesOutsideTheirTracks(page: Page): Promise<string[]> {
   );
 }
 
-/** Writes a screenshot of the page as the reader sees it, named `name` and the project's name:
- *  into the directory `PLAN_CHART_SHOTS` names where it names one, else into the row's own output
- *  directory, and prints where. */
+/** Writes a screenshot of the page as the reader sees it into the row's own output directory,
+ *  named `name` and the project's name, and prints where. */
 async function screenshot(page: Page, name: string): Promise<void> {
   const project = test.info().project.name;
-  const file = `${name}-${project}.png`;
-  const shots = process.env.PLAN_CHART_SHOTS;
-  const path =
-    shots === undefined || shots === "" ? test.info().outputPath(file) : join(shots, file);
+  const path = test.info().outputPath(`${name}-${project}.png`);
   await page.screenshot({ path });
   console.log(`PLAN-CHART [${project}] ${name}: ${path}`);
 }
@@ -518,8 +514,8 @@ function timedPlanRows({ tasks }: TimedPlanSeed): Record<string, RowMarks> {
 // the due mark. At each width from 761 px the head row's axis column holds no more ticks than one
 // for each 48 px of it and than 12, and no two ticks' words overlap (R4); at 1440 px the ticks
 // stand 6 hours apart and their words hold "Nov 25" and "12:00"; and the page does not scroll
-// sideways (R7). A screenshot is taken at 1440 and 1024 px and on the phone.
-// SLOW(>=2s): one seeded plan read at four widths and on the phone, a screenshot at three of them.
+// sideways (R7). A screenshot is taken at 1440, 1024 and 761 px and on the phone.
+// SLOW(>=2s): one seeded plan read at four widths and on the phone, a screenshot at four of them.
 test("the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone", async ({
   browser,
 }) => {

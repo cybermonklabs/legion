@@ -445,9 +445,30 @@ interface WallTime {
   readonly year: number;
 }
 
+/** A local date, its day possibly past the end of its month, which carries on into the next. */
+type WallDate = Pick<WallTime, "day" | "month" | "year">;
+
 interface WallClock {
   readonly instant: (year: number, month: number, day: number, hour: number) => number;
   readonly read: (at: number) => WallTime;
+}
+
+/** The Gregorian calendar repeats every 400 years, which are 146,097 days. */
+const GREGORIAN_CYCLE = 146_097 * DAY;
+
+/** A wall time read as UTC, in epoch milliseconds, for every year the chart reads, 1 to 10000.
+ *  `Date.UTC` reads a year from 0 to 99 as 1900 to 1999, so this reads the same wall time one
+ *  cycle of the calendar later and takes the cycle off again. A day or a month past the end of
+ *  its month or year carries on into the next, as in `Date.UTC`. */
+function utcOf(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute = 0,
+  second = 0
+): number {
+  return Date.UTC(year + 400, month - 1, day, hour, minute, second) - GREGORIAN_CYCLE;
 }
 
 function wallClock(timeZone: string): WallClock {
@@ -477,13 +498,11 @@ function wallClock(timeZone: string): WallClock {
   const offsetAt = (at: number): number => {
     const wall = read(at);
     const whole = Math.floor(at / 1000) * 1000;
-    return (
-      Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second) - whole
-    );
+    return utcOf(wall.year, wall.month, wall.day, wall.hour, wall.minute, wall.second) - whole;
   };
   // Read the offset twice because it can change between UTC and the local instant.
   const instant = (year: number, month: number, day: number, hour: number): number => {
-    const wall = Date.UTC(year, month - 1, day, hour);
+    const wall = utcOf(year, month, day, hour);
     return wall - offsetAt(wall - offsetAt(wall));
   };
   return { instant, read };
@@ -497,7 +516,9 @@ function dayEnd(date: string, clock: WallClock): number | undefined {
 }
 
 const HOUR_STEPS = [1, 3, 6, 12];
-const DAY_STEPS = [1, 7, 28] as const;
+const DAY_STEPS = [1, 7];
+/** The coarsest step of days R4 names, and the unit of each coarser step. */
+const FOUR_WEEKS = 28;
 
 /** Whole steps from local midnight, including a clock change. Each candidate is the first local
  *  whole hour at or after one hour past the last: a change of part of an hour, such as Lord
@@ -519,20 +540,35 @@ function hourTicks(from: number, to: number, hours: number, clock: WallClock): G
   return ticks;
 }
 
-/** Local midnights, starting with the first midnight on the axis. */
-function dayTicks(from: number, to: number, days: number, clock: WallClock): GanttTick[] {
-  const wall = clock.read(from);
-  const first = clock.instant(wall.year, wall.month, wall.day, 0) < from ? wall.day + 1 : wall.day;
+/** The local date of the first midnight on the axis: the date `from` reads, or the next where
+ *  `from` is past that date's midnight. */
+function firstMidnight(from: number, clock: WallClock): WallDate {
+  const { day, month, year } = clock.read(from);
+  return { day: clock.instant(year, month, day, 0) < from ? day + 1 : day, month, year };
+}
+
+/** The local date of the last midnight on the axis: the date `to` reads, or the date before
+ *  where that date's midnight comes after `to`. */
+function lastMidnight(to: number, clock: WallClock): WallDate {
+  const { day, month, year } = clock.read(to);
+  return { day: clock.instant(year, month, day, 0) <= to ? day : day - 1, month, year };
+}
+
+/** Local midnights `days` apart up to `to`, starting with `first`, the first midnight on the
+ *  axis. */
+function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): GanttTick[] {
   const ticks: GanttTick[] = [];
   for (let count = 0; ; count += 1) {
-    const at = clock.instant(wall.year, wall.month, first + count * days, 0);
+    const at = clock.instant(first.year, first.month, first.day + count * days, 0);
     if (!(at <= to)) return ticks;
     ticks.push({ at, day: true });
   }
 }
 
-/** The smallest allowed step that fits; the coarsest day step when none fits. */
+/** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1 or 7 days, else 28 days or the
+ *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
 function axisOf(from: number, to: number, most: number, clock: WallClock): GanttAxis {
+  const first = firstMidnight(from, clock);
   const steps = [
     ...HOUR_STEPS.map((hours) => ({
       step: hours * HOUR,
@@ -540,7 +576,7 @@ function axisOf(from: number, to: number, most: number, clock: WallClock): Gantt
     })),
     ...DAY_STEPS.map((days) => ({
       step: days * DAY,
-      ticks: () => dayTicks(from, to, days, clock),
+      ticks: () => dayTicks(first, to, days, clock),
     })),
   ];
   for (const { step, ticks } of steps) {
@@ -548,8 +584,37 @@ function axisOf(from: number, to: number, most: number, clock: WallClock): Gantt
     const laid = ticks();
     if (laid.length <= most) return { from, step, ticks: laid, to };
   }
-  const coarsest = DAY_STEPS[DAY_STEPS.length - 1];
-  return { from, step: coarsest * DAY, ticks: dayTicks(from, to, coarsest, clock), to };
+  return fourWeekAxis(from, to, first, most, clock);
+}
+
+/**
+ * The axis whose ticks stand the smallest whole multiple of 28 days apart that puts at most
+ * `most` ticks on it, and no tick where none is allowed (R4). It works the step out from the
+ * first and the last midnight on the axis and lays only the ticks it keeps, so its work grows
+ * with `most`, not with the span.
+ *
+ * No local midnight comes before the one of the date before it, so the ticks `step` days apart
+ * are the midnights of the dates `first + j * step` up to the last midnight on the axis, `days`
+ * days after `first`: `floor(days / step) + 1` of them. That is at most `most` exactly where
+ * `days < step * most`, so the smallest multiple of 28 days that fits is
+ * `28 * (floor(days / (28 * most)) + 1)`, and the multiple before it lays at least `most + 1`.
+ * Both count calendar days, so no clock change on the axis moves them.
+ */
+function fourWeekAxis(
+  from: number,
+  to: number,
+  first: WallDate,
+  most: number,
+  clock: WallClock
+): GanttAxis {
+  const allowed = Math.floor(most);
+  if (allowed < 1) return { from, step: FOUR_WEEKS * DAY, ticks: [], to };
+  const last = lastMidnight(to, clock);
+  const days =
+    (utcOf(last.year, last.month, last.day, 0) - utcOf(first.year, first.month, first.day, 0)) /
+    DAY;
+  const step = FOUR_WEEKS * (Math.floor(Math.max(days, 0) / (FOUR_WEEKS * allowed)) + 1);
+  return { from, step: step * DAY, ticks: dayTicks(first, to, step, clock), to };
 }
 
 /**

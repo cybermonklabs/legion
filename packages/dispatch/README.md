@@ -31,6 +31,11 @@ The issue page's Plan view uses `plan-filter/GanttChart.tsx` for its time chart.
 `plan-order.ts` orders the rows and computes their bars, dependencies and shared time axis.
 The chart marks now and the issue's due date in the reader's time zone, with cards at phone widths.
 
+Ticks stand 1, 3, 6 or 12 hours, 1 or 7 days, or a whole multiple of 28 days apart.
+The axis draws at most one tick for each 48 px, and never more than 12.
+Long spans use the smallest 28-day multiple that fits this bound.
+The bound holds for every accepted due date, from year 1 through year 9999.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
