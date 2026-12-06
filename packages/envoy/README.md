@@ -208,6 +208,7 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | Setting | Default |
 | --- | --- |
 | `MERGE_WINDOW_LISTEN` | `:8780` |
+| `MERGE_WINDOW_LISTEN_FD`, an inherited listening TCP socket (its descriptor number) it serves on in place of binding, for a test harness that holds the port; `MERGE_WINDOW_LISTEN`, when set and not empty, must then name the socket's address, and a descriptor that is no listening TCP socket refuses the start, with nothing bound in its place | unset: it binds `MERGE_WINDOW_LISTEN` |
 | `MERGE_WINDOW_GIT_DIR` | `/var/lib/merge-window` |
 | `MERGE_WINDOW_ORIGIN` | `https://github.com` |
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
