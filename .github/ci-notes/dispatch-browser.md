@@ -314,7 +314,7 @@ count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-c0dcb63b): Playwright's own browser host, which bakes Chromium, WebKit and
+tag browser-5a189e86): Playwright's own browser host, which bakes Chromium, WebKit and
 Firefox and every host package they need under /ms-playwright - where its
 PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
@@ -1373,7 +1373,7 @@ not rise for them, so the job's limit no longer holds the sum of its steps' own.
 
 The step runs .github/scripts/fetch-main-history.sh, as the dispatch-two-builds job's step of the
 same name (.github/workflows/ci-job-dispatch-two-builds.yaml) does, for the reason
-.github/ci-notes/ci.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
+.github/ci-notes/ci-job-dispatch-two-builds.md#why-the-two-builds-jobs-check-out-one-commit-and-check-out-again-only-after-a-cut
 gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main, the legion-envoy-v* tags
 and the history that joins them to HEAD, and the checkout takes this commit alone. The script
 fetches main and the release tags with their history but no file
